@@ -668,9 +668,23 @@ fn n0s_public_relays_are_refused_without_the_development_switch_in_a_release_bui
         relay: RelayChoice::PublicForDevelopment,
         ..MeshConfig::default()
     };
+    let refused = config.check_for_build(false, false).expect_err(
+        "a release build must refuse n0's public relays without the development switch",
+    );
+    assert!(refused.contains("development"), "{refused}");
+    assert!(
+        config.check_for_build(false, true).is_ok(),
+        "a release build allows n0's public relays when the development switch is set"
+    );
+    assert!(
+        config.check_for_build(true, false).is_ok(),
+        "a debug build allows n0's public relays without the development switch"
+    );
     if cfg!(debug_assertions) {
         assert!(config.check().is_ok(), "a development build may use them");
-    } else if std::env::var_os(host_iroh_transport::PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR).is_none() {
+    } else if std::env::var_os(host_iroh_transport::PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR)
+        .is_none_or(|v| v != "1")
+    {
         assert!(config.check().unwrap_err().contains("development"));
     }
     assert!(
@@ -696,18 +710,83 @@ fn two_machines_that_dial_each_other_at_once_keep_one_connection_and_say_which_t
     let (mut a, mut b) = (Node::start(loopback(), true), Node::start(loopback(), true));
     let (ma, mb) = pair(&mut a, &mut b);
     b.mesh.add_peer(a.mesh.ticket()).unwrap();
-    // Each mesh keeps its ticketed peers connected of itself: both dial, with no frame to send.
-    turn_until("both connected", &mut [&mut a, &mut b], |n| {
-        n[0].mesh.is_connected(mb) && n[1].mesh.is_connected(ma)
+    // Admit and dial concurrently from both sides at a barrier so both dials race together.
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let barrier = &barrier;
+        let a_node = &mut a;
+        let b_node = &mut b;
+        scope.spawn(move || {
+            barrier.wait();
+            a_node.follow();
+            a_node.mesh.dial(mb);
+        });
+        scope.spawn(move || {
+            barrier.wait();
+            b_node.follow();
+            b_node.mesh.dial(ma);
+        });
     });
-    std::thread::sleep(Duration::from_millis(500));
-    a.follow();
-    b.follow();
+    let lower = ma.min(mb);
+    let mut last_seq = None;
+    let mut quiet_since = Instant::now();
+    turn_until(
+        "one surviving connection settled",
+        &mut [&mut a, &mut b],
+        |n| {
+            let seq = (n[0].mesh.receipts_seq(), n[1].mesh.receipts_seq());
+            if last_seq != Some(seq) {
+                last_seq = Some(seq);
+                quiet_since = Instant::now();
+            }
+            if !n[0].mesh.is_connected(mb) || !n[1].mesh.is_connected(ma) {
+                quiet_since = Instant::now();
+                return false;
+            }
+            let (stays, stays_peer, higher, higher_peer) = if lower == ma {
+                (&*n[0], mb, &*n[1], ma)
+            } else {
+                (&*n[1], ma, &*n[0], mb)
+            };
+            let stays_rows = stays.mesh.receipts();
+            let higher_rows = higher.mesh.receipts();
+            let stays_side = stays_rows
+                .iter()
+                .find(|r| {
+                    r.machine == Some(stays_peer) && matches!(r.outcome, Outcome::Connected(_))
+                })
+                .map(|r| r.side);
+            let higher_side = higher_rows
+                .iter()
+                .find(|r| {
+                    r.machine == Some(higher_peer) && matches!(r.outcome, Outcome::Connected(_))
+                })
+                .map(|r| r.side);
+            let duplicated = [&stays_rows, &higher_rows].iter().any(|rows| {
+                rows.iter().any(|r| {
+                    matches!(
+                        &r.outcome,
+                        Outcome::Closed(w) | Outcome::Refused(w) if w == words::DUPLICATE_CONNECTION
+                    )
+                })
+            });
+            let consistent = match (stays_side, higher_side) {
+                (Some(s), Some(h)) if s != h => {
+                    !duplicated || (s == Side::Dialed && h == Side::Accepted)
+                }
+                _ => false,
+            };
+            if !consistent {
+                quiet_since = Instant::now();
+                return false;
+            }
+            quiet_since.elapsed() >= Duration::from_millis(300)
+        },
+    );
     assert!(
         a.mesh.is_connected(mb) && b.mesh.is_connected(ma),
         "one connection stays"
     );
-    let lower = ma.min(mb);
     for node in [&a, &b] {
         let rows = node.mesh.receipts();
         let connected = rows
@@ -723,36 +802,58 @@ fn two_machines_that_dial_each_other_at_once_keep_one_connection_and_say_which_t
             "every connection but the one that stays is said closed: {rows:?}"
         );
     }
-    // When both dials got through, the connection that stays is the one the lower machine id dialed; when one
-    // machine found the other's connection live first, it never dialed and there was no duplicate at all.
-    let stays = if lower == ma { &a } else { &b };
-    let other = if lower == ma { mb } else { ma };
-    let rows = stays.mesh.receipts();
-    let duplicated = [&a, &b].iter().any(|n| {
-        n.mesh.receipts().iter().any(|r| {
+    let (stays, stays_peer, higher, higher_peer) = if lower == ma {
+        (&a, mb, &b, ma)
+    } else {
+        (&b, ma, &a, mb)
+    };
+    let stays_rows = stays.mesh.receipts();
+    let higher_rows = higher.mesh.receipts();
+    let stays_newest = stays_rows
+        .iter()
+        .find(|r| r.machine == Some(stays_peer) && matches!(r.outcome, Outcome::Connected(_)))
+        .unwrap();
+    let higher_newest = higher_rows
+        .iter()
+        .find(|r| r.machine == Some(higher_peer) && matches!(r.outcome, Outcome::Connected(_)))
+        .unwrap();
+    assert_ne!(
+        stays_newest.side, higher_newest.side,
+        "one surviving connection must have opposite sides on its two peers"
+    );
+    let duplicated = [&stays_rows, &higher_rows].iter().any(|rows| {
+        rows.iter().any(|r| {
             matches!(
                 &r.outcome,
                 Outcome::Closed(w) | Outcome::Refused(w) if w == words::DUPLICATE_CONNECTION
             )
         })
     });
-    let newest = rows
-        .iter()
-        .find(|r| r.machine == Some(other) && matches!(r.outcome, Outcome::Connected(_)))
-        .unwrap();
     if duplicated {
-        assert_eq!(newest.side, Side::Dialed, "{rows:?}");
+        assert_eq!(stays_newest.side, Side::Dialed, "{stays_rows:?}");
+        assert_eq!(higher_newest.side, Side::Accepted, "{higher_rows:?}");
     }
     send_when_connected(
-        "frames still cross",
+        "a sends on surviving link",
         &mut a,
         &mut b,
         mb,
-        vec![(Lane::Interactive, b"one link".to_vec())],
+        vec![(Lane::Interactive, b"one link a->b".to_vec())],
     );
     assert_eq!(
-        take_until("b takes", &mut b, &mut a, 1),
-        vec![(ma, b"one link".to_vec())]
+        take_until("b takes from a", &mut b, &mut a, 1),
+        vec![(ma, b"one link a->b".to_vec())]
+    );
+    send_when_connected(
+        "b sends on surviving link",
+        &mut b,
+        &mut a,
+        ma,
+        vec![(Lane::Interactive, b"one link b->a".to_vec())],
+    );
+    assert_eq!(
+        take_until("a takes from b", &mut a, &mut b, 1),
+        vec![(mb, b"one link b->a".to_vec())]
     );
 }
 
@@ -857,6 +958,227 @@ fn a_revoked_machine_cannot_bypass_revocation_by_presenting_a_fresh_endpoint_bin
     assert_eq!(
         b.mesh.receipts()[0].outcome,
         Outcome::Refused(words::MACHINE_REVOKED.into())
+    );
+}
+
+fn present_binding_over_bind(
+    target: &PeerTicket,
+    secret: iroh::SecretKey,
+    binding: &EndpointBinding,
+) -> iroh::endpoint::ConnectionError {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(secret)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let addr = iroh::EndpointAddr::from_parts(
+            target.binding.check().unwrap(),
+            target.direct.iter().copied().map(iroh::TransportAddr::Ip),
+        );
+        let conn = client
+            .connect(addr, alpn::BIND)
+            .await
+            .expect("bind handshake completes");
+        let mut send = conn.open_uni().await.unwrap();
+        let bytes = postcard::to_allocvec(binding).unwrap();
+        send.write_all(&bytes).await.unwrap();
+        let _ = send.finish();
+        let reason = conn.closed().await;
+        client.close().await;
+        reason
+    })
+}
+
+#[test]
+fn endpoint_rotation_while_admitted_cannot_bypass_revocation_and_ma2() {
+    let mut keystore = Keystore::in_memory();
+    let handle = keystore.generate();
+    let signer_b = keystore
+        .signer_for(&handle, PURPOSE_TRANSPORT_BINDING)
+        .unwrap();
+    let id_b = TransportIdentity::of_machine(&signer_b).unwrap();
+    let mut a = Node::start(loopback(), true);
+    let mut b = Node {
+        mesh: Mesh::start(&id_b, loopback(), true).unwrap(),
+        admits: BTreeSet::new(),
+    };
+    let (ma, mb) = pair(&mut a, &mut b);
+
+    // 1. Admit B and establish a live QUIC connection.
+    send_when_connected(
+        "connect a and b",
+        &mut a,
+        &mut b,
+        mb,
+        vec![(Lane::Interactive, b"initial".to_vec())],
+    );
+    assert_eq!(
+        take_until("b takes initial", &mut b, &mut a, 1),
+        vec![(ma, b"initial".to_vec())]
+    );
+
+    // 2. Send a frame from B to A without A calling take() yet so it sits unread in A's inbound queue.
+    let before_in = a.mesh.counts().interactive_frames_in;
+    send_when_connected(
+        "b sends unread frame to a",
+        &mut b,
+        &mut a,
+        ma,
+        vec![(Lane::Interactive, b"unread-before-rotation".to_vec())],
+    );
+    turn_until("a queues unread frame from b", &mut [&mut a, &mut b], |n| {
+        n[0].mesh.counts().interactive_frames_in > before_in
+    });
+    assert!(a.mesh.is_connected(mb));
+    assert!(!a.mesh.awaits_judgement());
+
+    // 3. While admitted, B presents a freshly signed binding for endpoint2 != endpoint1 on alpn::BIND,
+    // moving B's standing on A from Admitted to Waiting before removal.
+    let alt_secret2 = iroh::SecretKey::from_bytes(&[71u8; 32]);
+    let alt_secret2_id = alt_secret2.public();
+    assert_ne!(alt_secret2_id, id_b.endpoint_id());
+    let alt_endpoint2 = *alt_secret2.public().as_bytes();
+    let binding2 = EndpointBinding {
+        machine: mb,
+        key: signer_b.public(),
+        endpoint: alt_endpoint2,
+        signature: signer_b.sign(&transport_binding_message(mb, &alt_endpoint2)),
+    };
+    let a_ticket = a.mesh.ticket();
+    let a_ticket_for_bind2 = a_ticket.clone();
+    let bind2_thread = std::thread::spawn(move || {
+        present_binding_over_bind(&a_ticket_for_bind2, alt_secret2, &binding2)
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !a.mesh.awaits_judgement() {
+        assert!(
+            Instant::now() < deadline,
+            "endpoint2 BIND presentation did not move B to Standing::Waiting"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        a.mesh.is_connected(mb),
+        "live connection stays open while rotated endpoint waits for judgement"
+    );
+
+    // 4. Remove B from A's vault judgement and follow().
+    a.admits.remove(&mb);
+    let lost = a.mesh.follow(&mut |machine, _| {
+        if machine == mb {
+            Judgement::Refused(words::MACHINE_REVOKED.into())
+        } else {
+            replica_only()
+        }
+    });
+    assert_eq!(
+        lost,
+        vec![mb],
+        "endpoint rotation while admitted must not prevent B from being returned in lost"
+    );
+    assert!(
+        !a.mesh.is_connected(mb),
+        "A must close B's live QUIC connection on revocation"
+    );
+    assert!(
+        a.mesh.receipts().iter().any(|r| r.machine == Some(mb)
+            && r.outcome == Outcome::Closed(words::MACHINE_REVOKED.into())),
+        "A must record a MACHINE_REVOKED close receipt: {:?}",
+        a.mesh.receipts()
+    );
+    let bind2_closed = bind2_thread.join().unwrap();
+    assert!(
+        matches!(bind2_closed, iroh::endpoint::ConnectionError::Reset)
+            || format!("{bind2_closed:?}").contains(words::MACHINE_REVOKED),
+        "endpoint2 BIND must be refused with MACHINE_REVOKED: {bind2_closed:?}"
+    );
+    let bind2_short = alt_secret2_id.fmt_short().to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !a.mesh.receipts().iter().any(|r| {
+        r.machine == Some(mb)
+            && r.endpoint == bind2_short
+            && r.protocol == "oneiron/bind/1"
+            && r.outcome == Outcome::Refused(words::MACHINE_REVOKED.into())
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "missing MACHINE_REVOKED refusal receipt for endpoint2: {:?}",
+            a.mesh.receipts()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    turn_until("b observes revoked close", &mut [&mut b], |n| {
+        !n[0].mesh.is_connected(ma)
+            && n[0]
+                .mesh
+                .receipts()
+                .iter()
+                .any(|r| r.outcome == Outcome::Closed(words::MACHINE_REVOKED.into()))
+    });
+    assert!(
+        a.mesh.take().is_empty(),
+        "B's unread inbound frame must be purged on revocation"
+    );
+
+    // 5. A third rotated endpoint from B must be immediately refused as Revoked without re-entering Waiting (MA-2).
+    let alt_secret3 = iroh::SecretKey::from_bytes(&[73u8; 32]);
+    let alt_secret3_id = alt_secret3.public();
+    assert_ne!(alt_secret3_id, id_b.endpoint_id());
+    let alt_endpoint3 = *alt_secret3_id.as_bytes();
+    let binding3 = EndpointBinding {
+        machine: mb,
+        key: signer_b.public(),
+        endpoint: alt_endpoint3,
+        signature: signer_b.sign(&transport_binding_message(mb, &alt_endpoint3)),
+    };
+    let seq_before_bind3 = a.mesh.receipts_seq();
+    let bind3_closed = present_binding_over_bind(&a_ticket, alt_secret3, &binding3);
+    assert!(
+        matches!(bind3_closed, iroh::endpoint::ConnectionError::Reset)
+            || format!("{bind3_closed:?}").contains(words::MACHINE_REVOKED),
+        "third rotated endpoint must stay permanently revoked: {bind3_closed:?}"
+    );
+    assert!(
+        !a.mesh.awaits_judgement(),
+        "a revoked machine's rotated endpoint must not move standing back to Waiting"
+    );
+    let bind3_short = alt_secret3_id.fmt_short().to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.mesh.receipts_seq() <= seq_before_bind3
+        || !a.mesh.receipts().iter().any(|r| {
+            r.seq > seq_before_bind3
+                && r.machine == Some(mb)
+                && r.endpoint == bind3_short
+                && r.protocol == "oneiron/bind/1"
+                && r.outcome == Outcome::Refused(words::MACHINE_REVOKED.into())
+        })
+    {
+        assert!(
+            Instant::now() < deadline,
+            "missing MACHINE_REVOKED refusal receipt for endpoint3: {:?}",
+            a.mesh.receipts()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Even if the host judge later returns Admitted for B, MA-2 keeps B permanently revoked.
+    assert!(a.mesh.follow(&mut |_, _| replica_only()).is_empty());
+    let refused = a
+        .mesh
+        .send(mb, vec![(Lane::Interactive, b"after-revocation".to_vec())])
+        .unwrap_err();
+    assert!(
+        refused.why.contains(words::MACHINE_REVOKED),
+        "MA-2 must refuse re-admission after revocation: {refused:?}"
     );
 }
 

@@ -58,6 +58,15 @@ const MAX_CONCURRENT_BINDS: usize = 32;
 /// Backpressure watermark on the unread inbound queue (bytes); readers pause once reached so QUIC flow control
 /// throttles peers instead of exhausting memory.
 const INBOUND_BACKPRESSURE_BYTES: usize = 256 << 20;
+/// Per-frame inbound queue slot overhead accounted toward [`INBOUND_BACKPRESSURE_BYTES`] so empty frames cannot
+/// bypass inbound backpressure.
+const INBOUND_FRAME_OVERHEAD: usize = std::mem::size_of::<(MachineId, Vec<u8>)>();
+/// Maximum unread inbound frames queued before stream readers pause for backpressure.
+const MAX_INBOUND_FRAMES: usize = 65_536;
+
+fn inbound_frame_cost(payload_len: usize) -> usize {
+    payload_len.saturating_add(INBOUND_FRAME_OVERHEAD)
+}
 /// Lazy network-read growth step (prevents upfront multi-megabyte allocations from untrusted length headers).
 const READ_GROW_STEP: usize = 64 << 10;
 /// QUIC stream scheduling priorities: interactive frames always preempt bulk transfers under congestion.
@@ -135,6 +144,53 @@ struct Link {
 struct InboundQueue {
     frames: VecDeque<(MachineId, Vec<u8>)>,
     bytes: usize,
+}
+
+impl InboundQueue {
+    fn push_batch(&mut self, machine: MachineId, frames: Vec<Vec<u8>>) {
+        let added = frames.iter().fold(0usize, |acc, f| {
+            acc.saturating_add(inbound_frame_cost(f.len()))
+        });
+        self.bytes = self.bytes.saturating_add(added);
+        self.frames
+            .extend(frames.into_iter().map(|frame| (machine, frame)));
+    }
+
+    fn take_all(&mut self) -> Vec<(MachineId, Vec<u8>)> {
+        let taken: Vec<(MachineId, Vec<u8>)> = self.frames.drain(..).collect();
+        for (_, frame) in &taken {
+            self.bytes = self.bytes.saturating_sub(inbound_frame_cost(frame.len()));
+        }
+        if self.frames.is_empty() {
+            self.bytes = 0;
+        }
+        taken
+    }
+
+    fn revoke(&mut self, machine: MachineId) {
+        self.frames.retain(|(from, _)| *from != machine);
+        self.bytes = self.frames.iter().fold(0usize, |acc, (_, f)| {
+            acc.saturating_add(inbound_frame_cost(f.len()))
+        });
+    }
+
+    fn is_backpressured(&self) -> bool {
+        !self.frames.is_empty()
+            && (self.bytes >= INBOUND_BACKPRESSURE_BYTES || self.frames.len() >= MAX_INBOUND_FRAMES)
+    }
+}
+
+/// Returns `true` when an incoming live connection (`incoming_side`) loses to an existing live connection
+/// (`existing_side`) for the same peer and must be closed as a duplicate. Between opposite sides, the connection
+/// dialed by the lower machine id stays on both sides alike; same-side reconnects displace the older link.
+fn incoming_loses_duplicate_tie(
+    me: MachineId,
+    peer: MachineId,
+    existing_side: Side,
+    incoming_side: Side,
+) -> bool {
+    let dialer = |s: Side| if s == Side::Dialed { me } else { peer };
+    dialer(incoming_side) != dialer(existing_side) && dialer(incoming_side) > dialer(existing_side)
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -423,8 +479,7 @@ impl Shared {
             if let Some(old) = links.get(&machine)
                 && old.conn.close_reason().is_none()
             {
-                let dialer = |s: Side| if s == Side::Dialed { self.me } else { machine };
-                if dialer(side) != dialer(old.side) && dialer(side) > dialer(old.side) {
+                if incoming_loses_duplicate_tie(self.me, machine, old.side, side) {
                     conn.close(
                         VarInt::from_u32(CLOSE_DUPLICATE),
                         words::DUPLICATE_CONNECTION.as_bytes(),
@@ -507,7 +562,6 @@ impl Shared {
         if self.stopping.load(Ordering::Acquire) {
             return false;
         }
-        let added_bytes: usize = frames.iter().map(Vec::len).sum();
         {
             let mut inbound = lock(&self.inbound);
             if self.stopping.load(Ordering::Acquire)
@@ -515,17 +569,22 @@ impl Shared {
             {
                 return false;
             }
-            inbound.bytes = inbound.bytes.saturating_add(added_bytes);
-            inbound
-                .frames
-                .extend(frames.into_iter().map(|frame| (machine, frame)));
+            inbound.push_batch(machine, frames);
         }
         self.wake_host();
         true
     }
-    /// Pauses stream readers when unread inbound bytes exceed [`INBOUND_BACKPRESSURE_BYTES`] so QUIC flow control
-    /// slows the peer instead of exhausting RAM. Returns `false` if `conn` closed while waiting.
+    /// Pauses stream readers when unread inbound bytes reach [`INBOUND_BACKPRESSURE_BYTES`] or queued frames reach
+    /// [`MAX_INBOUND_FRAMES`] so QUIC flow control slows the peer instead of exhausting RAM. Returns `false` if
+    /// `conn` closed while waiting.
     async fn wait_inbound_room(&self, conn: &Connection) -> bool {
+        self.wait_inbound_room_until(async {
+            let _ = conn.closed().await;
+        })
+        .await
+    }
+    async fn wait_inbound_room_until<F: Future<Output = ()>>(&self, closed: F) -> bool {
+        tokio::pin!(closed);
         loop {
             let notified = self.inbound_drained.notified();
             tokio::pin!(notified);
@@ -533,12 +592,12 @@ impl Shared {
             notified.as_mut().enable();
             {
                 let inbound = lock(&self.inbound);
-                if inbound.bytes < INBOUND_BACKPRESSURE_BYTES || inbound.frames.is_empty() {
+                if !inbound.is_backpressured() {
                     return true;
                 }
             }
             tokio::select! {
-                _ = conn.closed() => return false,
+                _ = &mut closed => return false,
                 _ = notified => {}
             }
         }
@@ -551,8 +610,7 @@ impl Shared {
         lock(&self.redial).remove(&machine);
         {
             let mut inbound = lock(&self.inbound);
-            inbound.frames.retain(|(from, _)| *from != machine);
-            inbound.bytes = inbound.frames.iter().map(|(_, f)| f.len()).sum();
+            inbound.revoke(machine);
         }
         self.inbound_drained.notify_waiters();
         lock(&self.presented).remove(&machine);
@@ -1730,11 +1788,7 @@ impl Mesh {
     }
     /// Every frame that arrived from an admitted machine, in the order each stream gave it.
     pub fn take(&self) -> Vec<(MachineId, Vec<u8>)> {
-        let taken: Vec<(MachineId, Vec<u8>)> = {
-            let mut inbound = lock(&self.shared.inbound);
-            inbound.bytes = 0;
-            inbound.frames.drain(..).collect()
-        };
+        let taken = lock(&self.shared.inbound).take_all();
         self.shared.inbound_drained.notify_waiters();
         taken
     }
@@ -1874,5 +1928,176 @@ mod tests {
             sanitize_close_reason(&vec![b'a'; MAX_CLOSE_WORD + 1]),
             words::CONNECTION_ENDED
         );
+    }
+
+    fn fresh_identity() -> TransportIdentity {
+        let mut ks = core_secret::Keystore::in_memory();
+        let handle = ks.generate();
+        let signer = ks
+            .signer_for(&handle, core_replica::path::PURPOSE_TRANSPORT_BINDING)
+            .unwrap();
+        TransportIdentity::of_machine(&signer).unwrap()
+    }
+
+    #[test]
+    fn duplicate_connection_tie_breaker_keeps_lower_machine_id_dialer_in_both_directions() {
+        let a = fresh_identity().machine();
+        let b = fresh_identity().machine();
+        let (low, high) = if a < b { (a, b) } else { (b, a) };
+        assert!(low < high);
+
+        // From the lower machine id's viewpoint, its own Side::Dialed always wins over Side::Accepted.
+        assert!(
+            incoming_loses_duplicate_tie(low, high, Side::Dialed, Side::Accepted),
+            "lower machine refuses incoming Accepted when it already holds Dialed"
+        );
+        assert!(
+            !incoming_loses_duplicate_tie(low, high, Side::Accepted, Side::Dialed),
+            "lower machine's incoming Dialed displaces existing Accepted"
+        );
+
+        // From the higher machine id's viewpoint, Side::Accepted (dialed by lower) always wins over Side::Dialed.
+        assert!(
+            incoming_loses_duplicate_tie(high, low, Side::Accepted, Side::Dialed),
+            "higher machine refuses incoming Dialed when it already holds Accepted from lower"
+        );
+        assert!(
+            !incoming_loses_duplicate_tie(high, low, Side::Dialed, Side::Accepted),
+            "higher machine's incoming Accepted from lower displaces existing Dialed"
+        );
+
+        // Same-side reconnects always displace the older connection on both peers.
+        for (me, peer) in [(low, high), (high, low)] {
+            assert!(!incoming_loses_duplicate_tie(
+                me,
+                peer,
+                Side::Dialed,
+                Side::Dialed
+            ));
+            assert!(!incoming_loses_duplicate_tie(
+                me,
+                peer,
+                Side::Accepted,
+                Side::Accepted
+            ));
+        }
+    }
+
+    #[test]
+    fn empty_frame_flood_triggers_inbound_backpressure_accounting() {
+        assert!(inbound_frame_cost(0) > 0);
+        assert_eq!(inbound_frame_cost(0), INBOUND_FRAME_OVERHEAD);
+        assert_eq!(inbound_frame_cost(128), 128 + INBOUND_FRAME_OVERHEAD);
+        assert_eq!(inbound_frame_cost(usize::MAX), usize::MAX);
+
+        let local = fresh_identity();
+        let peer1 = fresh_identity();
+        let peer2 = fresh_identity();
+        let (m1, m2) = (peer1.machine(), peer2.machine());
+        let config = MeshConfig {
+            listen: vec!["127.0.0.1:0".parse().unwrap()],
+            ..MeshConfig::default()
+        };
+        let mesh = Mesh::start(&local, config, true).unwrap();
+        mesh.shared.desk.offer(peer1.binding(), true).unwrap();
+        mesh.shared.desk.offer(peer2.binding(), true).unwrap();
+        let replica = BTreeSet::from([alpn::REPLICA.to_vec()]);
+        mesh.follow(&mut |_, _| Judgement::Admitted(replica.clone()));
+
+        // Valid zero-length frames below the watermark deliver normally and account strictly positive cost.
+        assert!(mesh.shared.deliver(m1, vec![Vec::new(); 10]));
+        {
+            let inbound = lock(&mesh.shared.inbound);
+            assert_eq!(inbound.frames.len(), 10);
+            assert_eq!(inbound.bytes, 10 * inbound_frame_cost(0));
+            assert!(inbound.bytes > 0);
+            assert!(!inbound.is_backpressured());
+        }
+        assert!(
+            mesh.handle
+                .block_on(mesh.shared.wait_inbound_room_until(std::future::pending()))
+        );
+
+        // Flooding empty frames to MAX_INBOUND_FRAMES pauses wait_inbound_room until Mesh::take() drains.
+        assert!(
+            mesh.shared
+                .deliver(m1, vec![Vec::new(); MAX_INBOUND_FRAMES - 10])
+        );
+        {
+            let inbound = lock(&mesh.shared.inbound);
+            assert_eq!(inbound.frames.len(), MAX_INBOUND_FRAMES);
+            assert_eq!(inbound.bytes, MAX_INBOUND_FRAMES * inbound_frame_cost(0));
+            assert!(inbound.is_backpressured());
+        }
+        let taken = mesh.handle.block_on(async {
+            let mut wait = Box::pin(mesh.shared.wait_inbound_room_until(std::future::pending()));
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("wait_inbound_room must pause at MAX_INBOUND_FRAMES"),
+                _ = tokio::task::yield_now() => {}
+            }
+            let taken = mesh.take();
+            let resumed = tokio::time::timeout(Duration::from_secs(2), &mut wait)
+                .await
+                .expect("take() wakes paused inbound reader");
+            assert!(resumed);
+            taken
+        });
+        assert_eq!(taken.len(), MAX_INBOUND_FRAMES);
+        {
+            let inbound = lock(&mesh.shared.inbound);
+            assert!(inbound.frames.is_empty());
+            assert_eq!(inbound.bytes, 0);
+            assert!(!inbound.is_backpressured());
+        }
+
+        // revoke() purges only the revoked peer's frames, recomputes inbound.bytes using inbound_frame_cost,
+        // and wakes backpressured readers.
+        assert!(
+            mesh.shared
+                .deliver(m1, vec![Vec::new(); MAX_INBOUND_FRAMES])
+        );
+        assert!(mesh.shared.deliver(
+            m2,
+            vec![Vec::new(), Vec::new(), Vec::new(), vec![0xAB; 100]]
+        ));
+        assert!(lock(&mesh.shared.inbound).is_backpressured());
+        mesh.handle.block_on(async {
+            let mut wait = Box::pin(mesh.shared.wait_inbound_room_until(std::future::pending()));
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("wait_inbound_room must pause before revoke()"),
+                _ = tokio::task::yield_now() => {}
+            }
+            mesh.shared.revoke(m1);
+            let resumed = tokio::time::timeout(Duration::from_secs(2), &mut wait)
+                .await
+                .expect("revoke() wakes paused inbound reader");
+            assert!(resumed);
+        });
+        {
+            let inbound = lock(&mesh.shared.inbound);
+            assert_eq!(inbound.frames.len(), 4);
+            assert_eq!(
+                inbound.bytes,
+                3 * inbound_frame_cost(0) + inbound_frame_cost(100)
+            );
+            assert!(!inbound.is_backpressured());
+        }
+        assert_eq!(mesh.take().len(), 4);
+        assert_eq!(lock(&mesh.shared.inbound).bytes, 0);
+
+        // Byte watermark also pauses readers independently of MAX_INBOUND_FRAMES (never deadlocking when empty).
+        let mut queue = InboundQueue {
+            bytes: INBOUND_BACKPRESSURE_BYTES,
+            ..InboundQueue::default()
+        };
+        assert!(!queue.is_backpressured());
+        queue.push_batch(m2, vec![Vec::new()]);
+        queue.bytes = INBOUND_BACKPRESSURE_BYTES;
+        assert!(queue.is_backpressured());
+        assert_eq!(queue.take_all().len(), 1);
+        assert_eq!(queue.bytes, 0);
+        assert!(!queue.is_backpressured());
     }
 }

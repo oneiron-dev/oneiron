@@ -52,6 +52,9 @@ struct Bound {
     key: PublicKey,
     endpoint: EndpointId,
     standing: Standing,
+    /// True once this machine has ever been admitted in this process; preserved across endpoint rotations so
+    /// moving `Admitted -> Waiting` before removal cannot bypass MA-2 sticky revocation.
+    ever_admitted: bool,
     /// Added locally via `add_peer` (ticketed peer), rather than learned solely from an unauthenticated `BIND`.
     pinned: bool,
     /// Monotonic counter for evicting the oldest unpinned refused strangers.
@@ -152,6 +155,8 @@ impl RosterDesk {
                     return Err(OfferFault::DeskFull);
                 }
                 let held = desk.bound.get_mut(&machine).expect("machine present");
+                held.ever_admitted |=
+                    matches!(held.standing, Standing::Judged(Judgement::Admitted(_)));
                 if pinned {
                     held.pinned = true;
                 }
@@ -171,6 +176,8 @@ impl RosterDesk {
             }
             let was_pinned = held.pinned;
             let was_waiting = held.standing == Standing::Waiting;
+            let ever_admitted = held.ever_admitted
+                || matches!(held.standing, Standing::Judged(Judgement::Admitted(_)));
             if !pinned && !was_pinned && !was_waiting && waiting_unpinned >= MAX_WAITING_STRANGERS {
                 return Err(OfferFault::DeskFull);
             }
@@ -182,6 +189,7 @@ impl RosterDesk {
                     key: binding.key,
                     endpoint,
                     standing: Standing::Waiting,
+                    ever_admitted,
                     pinned: pinned || was_pinned,
                     touched: touch,
                 },
@@ -201,6 +209,7 @@ impl RosterDesk {
                 key: binding.key,
                 endpoint,
                 standing: Standing::Waiting,
+                ever_admitted: false,
                 pinned,
                 touched: touch,
             },
@@ -309,12 +318,16 @@ impl RosterDesk {
                 }
                 judged_any = true;
                 let now = judge(*machine, &bound.key);
-                let was_admitted =
-                    matches!(bound.standing, Standing::Judged(Judgement::Admitted(_)));
+                let was_admitted = bound.ever_admitted
+                    || matches!(bound.standing, Standing::Judged(Judgement::Admitted(_)));
                 bound.standing = match now {
                     Judgement::Refused(word) if was_admitted => {
                         lost.push(*machine);
                         Standing::Revoked(word)
+                    }
+                    Judgement::Admitted(protocols) => {
+                        bound.ever_admitted = true;
+                        Standing::Judged(Judgement::Admitted(protocols))
                     }
                     judged => Standing::Judged(judged),
                 };
@@ -419,6 +432,66 @@ mod tests {
             desk.admits_machine(machine, alpn::REPLICA),
             Err(words::MACHINE_REVOKED.into())
         );
+    }
+
+    #[test]
+    fn admitted_machine_remains_revocable_after_repeated_endpoint_rotations() {
+        let desk = RosterDesk::new();
+        let (signer, binding1) = fresh_binding();
+        let machine = binding1.machine;
+        assert_eq!(desk.offer(&binding1, false), Ok((machine, true)));
+
+        let replica = BTreeSet::from([alpn::REPLICA.to_vec()]);
+        assert!(
+            desk.follow(&mut |_, _| Judgement::Admitted(replica.clone()))
+                .is_empty()
+        );
+        assert!(desk.admits_machine(machine, alpn::REPLICA).is_ok());
+
+        // Rotate endpoint twice before the host judges again (Admitted -> Waiting -> Waiting).
+        for seed in [51u8, 52u8] {
+            let alt_secret = SecretKey::from_bytes(&[seed; 32]);
+            let alt_endpoint = *alt_secret.public().as_bytes();
+            let rotated = EndpointBinding {
+                machine,
+                key: signer.public(),
+                endpoint: alt_endpoint,
+                signature: signer.sign(&transport_binding_message(machine, &alt_endpoint)),
+            };
+            assert_eq!(desk.offer(&rotated, false), Ok((machine, true)));
+            assert_eq!(desk.standing(machine), Some(Standing::Waiting));
+        }
+
+        // Removing the machine now must still revoke it (MA-2) and report it in `lost`.
+        assert_eq!(
+            desk.follow(&mut |_, _| Judgement::Refused("machine.removed".into())),
+            vec![machine]
+        );
+        assert_eq!(
+            desk.standing(machine),
+            Some(Standing::Revoked("machine.removed".into()))
+        );
+        assert_eq!(
+            desk.admits_machine(machine, alpn::REPLICA),
+            Err(words::MACHINE_REVOKED.into())
+        );
+
+        // A third rotated endpoint and a later Admitted judgement cannot clear MA-2 revocation.
+        let alt3_secret = SecretKey::from_bytes(&[53u8; 32]);
+        let alt3_endpoint = *alt3_secret.public().as_bytes();
+        let rotated3 = EndpointBinding {
+            machine,
+            key: signer.public(),
+            endpoint: alt3_endpoint,
+            signature: signer.sign(&transport_binding_message(machine, &alt3_endpoint)),
+        };
+        assert_eq!(desk.offer(&rotated3, false), Ok((machine, false)));
+        assert!(desk.machine_of(&alt3_secret.public()).is_none());
+        assert!(
+            desk.follow(&mut |_, _| Judgement::Admitted(replica.clone()))
+                .is_empty()
+        );
+        assert!(matches!(desk.standing(machine), Some(Standing::Revoked(_))));
     }
 
     #[test]

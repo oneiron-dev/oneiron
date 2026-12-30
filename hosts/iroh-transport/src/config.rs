@@ -72,10 +72,15 @@ impl MeshConfig {
     /// Refuses n0's public relays in a release build unless the development variable is `1`, and rejects invalid
     /// relay URLs or degenerate limits before the endpoint binds.
     pub fn check(&self) -> Result<(), String> {
-        if self.relay == RelayChoice::PublicForDevelopment
-            && !cfg!(debug_assertions)
-            && std::env::var_os(PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR).is_none_or(|v| v != "1")
-        {
+        let allow_dev_env =
+            std::env::var_os(PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR).is_some_and(|v| v == "1");
+        self.check_for_build(cfg!(debug_assertions), allow_dev_env)
+    }
+
+    /// Checks this configuration for an explicit build mode (`is_debug`) and development-relay switch
+    /// (`allow_dev_env`).
+    pub fn check_for_build(&self, is_debug: bool, allow_dev_env: bool) -> Result<(), String> {
+        if self.relay == RelayChoice::PublicForDevelopment && !is_debug && !allow_dev_env {
             return Err(format!(
                 "n0's public relays are for development alone; a release build uses a private relay map (set {PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR}=1 to develop with them)"
             ));
