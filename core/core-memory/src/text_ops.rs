@@ -33,9 +33,12 @@ pub const KIND_DOCUMENT_OP: Name = Name::new("memory.document_op");
 /// chain of operations; an arrived row past it is skipped, so no stored length makes a read walk more than this.
 pub const MOST_CHARS_OF_ONE_OP: u32 = 1 << 16;
 
+/// The most times one text operation may be redacted with a new non-empty generation split.
+pub const MAX_REDACTIONS_PER_OP: usize = 16;
+
 /// The stored body of an operation's row, of a text ([`OpRow`]) or of a layout (`crate::layout_ops::LayoutOpRow`): the
 /// operation, who wrote it, where its words came from, and when.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationRow<O> {
     pub op: O,
     pub writer: Writer,
@@ -44,21 +47,270 @@ pub struct OperationRow<O> {
     /// An operation of a text put WHOLE: how many operations of that text come after this one, so that its last (0) is
     /// the text, and a part that arrived alone is never read as it. `None`: an edit, every operation of a layout, and a
     /// row written before the field.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::shapes::number_if_kept")]
     pub whole: Option<u64>,
+    /// Prior non-zero split boundaries strictly below `op.emptied` when a text operation has been redacted two or more
+    /// times; empty on unredacted and single-redacted rows.
+    pub redaction_splits: Vec<u32>,
+}
+
+impl<O: Serialize> Serialize for OperationRow<O> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let len = if !self.redaction_splits.is_empty() {
+            6
+        } else if self.whole.is_some() {
+            5
+        } else {
+            4
+        };
+        let mut s = serializer.serialize_struct("OperationRow", len)?;
+        s.serialize_field("op", &self.op)?;
+        s.serialize_field("writer", &self.writer)?;
+        s.serialize_field("source", &self.source)?;
+        s.serialize_field("at", &self.at)?;
+        if !self.redaction_splits.is_empty() {
+            s.serialize_field("whole", &self.whole)?;
+            s.serialize_field("redaction_splits", &self.redaction_splits)?;
+        } else if self.whole.is_some() {
+            s.serialize_field("whole", &self.whole)?;
+        }
+        s.end()
+    }
+}
+
+fn is_postcard_eof(err: &impl std::fmt::Display) -> bool {
+    use std::fmt::Write;
+    const EOF_MSG: &str = "Hit the end of buffer, expected more data";
+    struct Exact<'a>(&'a [u8], bool);
+    impl Write for Exact<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let bytes = s.as_bytes();
+            if self.1 && self.0.starts_with(bytes) {
+                self.0 = &self.0[bytes.len()..];
+            } else {
+                self.1 = false;
+            }
+            Ok(())
+        }
+    }
+    let mut exact = Exact(EOF_MSG.as_bytes(), true);
+    let _ = write!(exact, "{err}");
+    exact.1 && exact.0.is_empty()
+}
+
+struct TrailingWhole<'a>(&'a mut bool);
+
+impl<'de> serde::de::DeserializeSeed<'de> for TrailingWhole<'_> {
+    type Value = Option<u64>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct WholeVisitor<'a>(&'a mut bool);
+
+        impl<'de> serde::de::Visitor<'de> for WholeVisitor<'_> {
+            type Value = Option<u64>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional whole count")
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                *self.0 = true;
+                Ok(None)
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                *self.0 = true;
+                u64::deserialize(deserializer).map(Some)
+            }
+        }
+
+        deserializer.deserialize_option(WholeVisitor(self.0))
+    }
+}
+
+struct TrailingSplits<'a>(&'a mut bool);
+
+impl<'de> serde::de::DeserializeSeed<'de> for TrailingSplits<'_> {
+    type Value = Vec<u32>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct SplitsVisitor<'a>(&'a mut bool);
+
+        impl<'de> serde::de::Visitor<'de> for SplitsVisitor<'_> {
+            type Value = Vec<u32>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("redaction split boundaries")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                *self.0 = true;
+                let mut splits = Vec::new();
+                while let Some(split) = seq.next_element::<u32>()? {
+                    splits.push(split);
+                }
+                Ok(splits)
+            }
+        }
+
+        deserializer.deserialize_seq(SplitsVisitor(self.0))
+    }
+}
+
+impl<'de, O: Deserialize<'de>> Deserialize<'de> for OperationRow<O> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const FIELDS: &[&str] = &["op", "writer", "source", "at", "whole", "redaction_splits"];
+
+        struct OperationRowVisitor<O>(std::marker::PhantomData<O>);
+
+        impl<'de, O: Deserialize<'de>> serde::de::Visitor<'de> for OperationRowVisitor<O> {
+            type Value = OperationRow<O>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct OperationRow")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let op = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let writer = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                let source = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
+                let at = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(3, &self))?;
+                let mut saw_whole = false;
+                let (whole, redaction_splits) =
+                    match seq.next_element_seed(TrailingWhole(&mut saw_whole)) {
+                        Ok(Some(whole)) => {
+                            let mut saw_splits = false;
+                            let splits =
+                                match seq.next_element_seed(TrailingSplits(&mut saw_splits)) {
+                                    Ok(Some(splits)) => splits,
+                                    Ok(None) => Vec::new(),
+                                    Err(err) if !saw_splits && is_postcard_eof(&err) => Vec::new(),
+                                    Err(err) => return Err(err),
+                                };
+                            (whole, splits)
+                        }
+                        Ok(None) => (None, Vec::new()),
+                        Err(err) if !saw_whole && is_postcard_eof(&err) => (None, Vec::new()),
+                        Err(err) => return Err(err),
+                    };
+                Ok(OperationRow {
+                    op,
+                    writer,
+                    source,
+                    at,
+                    whole,
+                    redaction_splits,
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut op = None;
+                let mut writer = None;
+                let mut source = None;
+                let mut at = None;
+                let mut whole = None;
+                let mut redaction_splits = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "op" => {
+                            if op.is_some() {
+                                return Err(serde::de::Error::duplicate_field("op"));
+                            }
+                            op = Some(map.next_value()?);
+                        }
+                        "writer" => {
+                            if writer.is_some() {
+                                return Err(serde::de::Error::duplicate_field("writer"));
+                            }
+                            writer = Some(map.next_value()?);
+                        }
+                        "source" => {
+                            if source.is_some() {
+                                return Err(serde::de::Error::duplicate_field("source"));
+                            }
+                            source = Some(map.next_value()?);
+                        }
+                        "at" => {
+                            if at.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            at = Some(map.next_value()?);
+                        }
+                        "whole" => {
+                            if whole.is_some() {
+                                return Err(serde::de::Error::duplicate_field("whole"));
+                            }
+                            whole = Some(map.next_value()?);
+                        }
+                        "redaction_splits" => {
+                            if redaction_splits.is_some() {
+                                return Err(serde::de::Error::duplicate_field("redaction_splits"));
+                            }
+                            redaction_splits = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(OperationRow {
+                    op: op.ok_or_else(|| serde::de::Error::missing_field("op"))?,
+                    writer: writer.ok_or_else(|| serde::de::Error::missing_field("writer"))?,
+                    source: source.ok_or_else(|| serde::de::Error::missing_field("source"))?,
+                    at: at.ok_or_else(|| serde::de::Error::missing_field("at"))?,
+                    whole: whole.unwrap_or(None),
+                    redaction_splits: redaction_splits.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_struct(
+            "OperationRow",
+            FIELDS,
+            OperationRowVisitor(std::marker::PhantomData),
+        )
+    }
 }
 
 /// The stored body of a text operation's row.
 pub type OpRow = OperationRow<DocumentOp>;
 
 /// The id of an operation: a hash of its whole row (line, cause, place, text, deletes, writer and class, source,
-/// moment), taken with `emptied` at 0, so a row with the same id and another source or writer is no operation.
+/// moment), taken with `emptied` at 0 and `redaction_splits` empty, so a row with the same id and another source or
+/// writer is no operation.
 pub fn op_id(row: &OpRow) -> OpId {
-    if row.op.emptied == 0 {
+    if row.op.emptied == 0 && row.redaction_splits.is_empty() {
         return OpId::of(&[&crate::stored::bytes(row)]);
     }
     let mut whole = row.clone();
     whole.op.emptied = 0;
+    whole.redaction_splits.clear();
     OpId::of(&[&crate::stored::bytes(&whole)])
 }
 
@@ -86,7 +338,7 @@ fn bound_op(view: &dyn View, key: &RowKey, row: &Row, entity: EntityId, id: OpId
     if body.op.document.entity != entity {
         return None;
     }
-    if body.op.emptied == 0 && op_id(&body) == id {
+    if body.op.emptied == 0 && body.redaction_splits.is_empty() && op_id(&body) == id {
         return Some(body);
     }
     // Only a redaction mark authorizes replacement text under the original id.
@@ -126,6 +378,7 @@ fn wholes_of<'a>(rows: impl IntoIterator<Item = (OpId, &'a OpRow)>) -> Wholes {
 /// old-door edits, and the newest stamp among every document row (matching `moves::document_edited`).
 struct ScannedDocument {
     ops: BTreeMap<OpId, DocumentOp>,
+    redaction_splits: HashMap<OpId, Vec<u32>>,
     wholes: Wholes,
     edits: Vec<(RowKey, DocumentEdit)>,
     newest: Option<(Moment, Id)>,
@@ -140,6 +393,7 @@ fn scan_document(
 ) -> ScannedDocument {
     let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
     let mut ops = BTreeMap::new();
+    let mut redaction_splits = HashMap::new();
     let mut wholes = BTreeMap::new();
     let mut edits = Vec::new();
     let mut newest: Option<(Moment, Id)> = None;
@@ -156,6 +410,9 @@ fn scan_document(
                 if let Some(left) = body.whole {
                     wholes.insert(id, (left, body.at));
                 }
+                if !body.redaction_splits.is_empty() {
+                    redaction_splits.insert(id, body.redaction_splits);
+                }
                 ops.insert(id, body.op);
             }
         } else if crate::keys::document_key_parts(&key).is_some() {
@@ -167,7 +424,7 @@ fn scan_document(
             note_newest(&row);
         }
     }
-    ScannedDocument { ops, wholes, edits, newest }
+    ScannedDocument { ops, redaction_splits, wholes, edits, newest }
 }
 
 /// Every edit key of the old door that stands for `entity`, reusing the already-scanned old-door edits
@@ -556,24 +813,83 @@ fn depths_hash<T: Caused>(ops: &HashMap<OpId, T>) -> Option<HashMap<OpId, u64>> 
     Some(depth)
 }
 
-fn run_pos_of(len: u32, split: u32, index: u32) -> u32 {
-    if split == 0 {
-        index
-    } else if index >= split {
-        index - split
-    } else {
-        (len - split) + index
+/// Validates and builds the chronological generation ranges `[(lo, hi), ...]` for an operation's
+/// character indices `0..(emptied + insert_len)`.
+///
+/// Returns `None` when any generation invariant fails; returns `Some((len, None))` for a single
+/// generation (identity walk) or `Some((len, Some(gens)))` when two or more generations must be
+/// walked newest-first.
+fn build_generations(
+    emptied: u32,
+    insert_len: u32,
+    redaction_splits: &[u32],
+) -> Option<(u32, Option<Vec<(u32, u32)>>)> {
+    if insert_len > MOST_CHARS_OF_ONE_OP || redaction_splits.len() > MAX_REDACTIONS_PER_OP {
+        return None;
     }
+    let len = emptied.checked_add(insert_len)?;
+    if emptied == 0 {
+        return redaction_splits.is_empty().then_some((len, None));
+    }
+    let mut gens = Vec::with_capacity(redaction_splits.len() + 1 + usize::from(insert_len > 0));
+    let mut prev = 0u32;
+    for &split in redaction_splits {
+        if split <= prev || split >= emptied || split - prev > MOST_CHARS_OF_ONE_OP {
+            return None;
+        }
+        gens.push((prev, split));
+        prev = split;
+    }
+    if emptied - prev > MOST_CHARS_OF_ONE_OP {
+        return None;
+    }
+    gens.push((prev, emptied));
+    if insert_len > 0 {
+        gens.push((emptied, len));
+    }
+    let multi = (gens.len() > 1).then_some(gens);
+    Some((len, multi))
 }
 
-fn run_char_index(len: u32, split: u32, pos: u32) -> u32 {
-    if split == 0 {
-        pos
-    } else if pos < len - split {
-        split + pos
-    } else {
-        pos - (len - split)
+/// True when `(emptied, insert_len, redaction_splits)` satisfies every generation invariant of
+/// [`build_generations`].
+pub(crate) fn valid_redaction_generations(
+    emptied: u32,
+    insert_len: u32,
+    redaction_splits: &[u32],
+) -> bool {
+    build_generations(emptied, insert_len, redaction_splits).is_some()
+}
+
+fn run_pos_of(gens: Option<&[(u32, u32)]>, index: u32) -> u32 {
+    let Some(gens) = gens else {
+        return index;
+    };
+    let mut pos = 0u32;
+    for &(lo, hi) in gens.iter().rev() {
+        if index >= lo && index < hi {
+            return pos + (index - lo);
+        }
+        pos += hi - lo;
     }
+    debug_assert!(false, "char index {index} out of generation ranges {gens:?}");
+    index
+}
+
+fn run_char_index(gens: Option<&[(u32, u32)]>, pos: u32) -> u32 {
+    let Some(gens) = gens else {
+        return pos;
+    };
+    let mut rem = pos;
+    for &(lo, hi) in gens.iter().rev() {
+        let span = hi - lo;
+        if rem < span {
+            return lo + rem;
+        }
+        rem -= span;
+    }
+    debug_assert!(false, "walk pos {pos} out of generation ranges {gens:?}");
+    pos
 }
 
 /// THE fold of a text document: the base characters of the old door, then every operation of `set`, which must be
@@ -587,13 +903,20 @@ fn run_char_index(len: u32, split: u32, pos: u32) -> u32 {
 /// (the operations a write's cursors name) is left out of `order` and of the walk: it adds no character and no run
 /// hangs on it, so the text, `places` and every kept cursor's place are the same, and a read or a write costs the
 /// characters that can still show. [`Loaded`] gives it the base of the old door's edits the set holds.
-fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
-    fold_places_need(base, ops, set, kept, FoldNeed::ALL)
+fn fold_places(
+    base: &[(CharId, Option<char>)],
+    ops: &BTreeMap<OpId, DocumentOp>,
+    redaction_splits: &HashMap<OpId, Vec<u32>>,
+    set: &BTreeSet<OpId>,
+    kept: Option<&BTreeSet<OpId>>,
+) -> Option<Folded> {
+    fold_places_need(base, ops, redaction_splits, set, kept, FoldNeed::ALL)
 }
 
 fn fold_places_need(
     base: &[(CharId, Option<char>)],
     ops: &BTreeMap<OpId, DocumentOp>,
+    redaction_splits: &HashMap<OpId, Vec<u32>>,
     set: &BTreeSet<OpId>,
     kept: Option<&BTreeSet<OpId>>,
     need: FoldNeed,
@@ -614,27 +937,32 @@ fn fold_places_need(
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     in_order.sort_unstable();
     // Which operations are placed: an anchor is a character of the base or of an operation placed before.
-    let mut splits = HashMap::new();
+    let mut op_gens: HashMap<OpId, Vec<(u32, u32)>> = HashMap::new();
     let mut lens: HashMap<OpId, u32> = HashMap::with_capacity(in_order.len());
     let mut placed: Vec<(u64, OpId, &DocumentOp, u32)> = Vec::with_capacity(in_order.len());
     let mut skipped: Vec<OpId> = Vec::new();
     for (d, id) in in_order {
         let op = chosen[&id];
         let insert_len = u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX);
-        let len = op.emptied.saturating_add(insert_len);
-        if op.emptied > MOST_CHARS_OF_ONE_OP
-            || insert_len > MOST_CHARS_OF_ONE_OP
-            || op.after.is_some_and(|after| {
-                (base_places.is_empty() || !base_places.contains(&after))
-                    && lens.get(&after.op).is_none_or(|l| after.index >= *l)
-            })
-        {
+        let op_splits = if redaction_splits.is_empty() {
+            &[][..]
+        } else {
+            redaction_splits.get(&id).map_or(&[][..], Vec::as_slice)
+        };
+        let Some((len, gens)) = build_generations(op.emptied, insert_len, op_splits) else {
+            skipped.push(id);
+            continue;
+        };
+        if op.after.is_some_and(|after| {
+            (base_places.is_empty() || !base_places.contains(&after))
+                && lens.get(&after.op).is_none_or(|l| after.index >= *l)
+        }) {
             skipped.push(id);
             continue;
         }
         lens.insert(id, len);
-        if op.emptied > 0 && insert_len > 0 {
-            splits.insert(id, op.emptied);
+        if let Some(gens) = gens {
+            op_gens.insert(id, gens);
         }
         placed.push((d, id, op, len));
     }
@@ -647,7 +975,7 @@ fn fold_places_need(
     spans.sort_unstable();
     let (mut merged, mut hidden): (Vec<(OpId, u32, u32)>, HashMap<OpId, u32>) =
         (Vec::with_capacity(spans.len()), HashMap::new());
-    let mut orig_hidden: HashMap<OpId, u32> = HashMap::new();
+    let mut prior_hidden: HashMap<OpId, Vec<u32>> = HashMap::new();
     let mut walked: Option<(OpId, u32)> = None;
     for (op, from, to) in spans {
         let from = match walked {
@@ -657,10 +985,23 @@ fn fold_places_need(
         if from < to {
             let len = lens.get(&op).copied().unwrap_or(0);
             *hidden.entry(op).or_default() += to.min(len).saturating_sub(from);
-            if let Some(&split) = splits.get(&op)
-                && from < split
+            if !op_gens.is_empty()
+                && let Some(gens) = op_gens.get(&op)
             {
-                *orig_hidden.entry(op).or_default() += to.min(split).saturating_sub(from);
+                let emptied = chosen[&op].emptied;
+                if from < emptied {
+                    let prior_count = gens.iter().take_while(|&&(_, hi)| hi <= emptied).count();
+                    let counts = prior_hidden
+                        .entry(op)
+                        .or_insert_with(|| vec![0u32; prior_count]);
+                    for (slot, &(lo, hi)) in counts.iter_mut().zip(&gens[..prior_count]) {
+                        let overlap_lo = from.max(lo);
+                        let overlap_hi = to.min(hi);
+                        if overlap_lo < overlap_hi {
+                            *slot += overlap_hi - overlap_lo;
+                        }
+                    }
+                }
             }
             merged.push((op, from, to));
             walked = Some((op, to));
@@ -682,7 +1023,8 @@ fn fold_places_need(
             }
         }
     }
-    let mut runs: Vec<(OpId, RunData<'_>, u32)> = Vec::with_capacity(placed.len());
+    let mut runs: Vec<(OpId, RunData<'_>, Option<Vec<(u32, u32)>>)> =
+        Vec::with_capacity(placed.len());
     let mut run_of: HashMap<OpId, usize> = HashMap::with_capacity(placed.len());
     let mut kids: HashMap<Option<CharId>, Vec<(u64, OpId, usize)>> = HashMap::new();
     let mut est_bytes = base.len();
@@ -690,20 +1032,28 @@ fn fold_places_need(
     let mut est_all = base.len();
     for (d, id, op, len) in placed {
         let hid = hidden.get(&id).copied().unwrap_or(0);
-        let orig_all_deleted = splits
-            .get(&id)
-            .is_some_and(|&split| orig_hidden.get(&id).copied().unwrap_or(0) >= split);
-        let emptied_blank = (op.emptied > 0 && op.insert.is_empty()) || orig_all_deleted;
+        let gens = if op_gens.is_empty() {
+            None
+        } else {
+            op_gens.remove(&id)
+        };
+        let prior_any_deleted = gens.as_ref().is_some_and(|gens| {
+            prior_hidden.get(&id).is_some_and(|counts| {
+                gens.iter()
+                    .zip(counts.iter())
+                    .any(|(&(lo, hi), &del)| hi <= op.emptied && del >= hi - lo)
+            })
+        });
+        let emptied_blank = (op.emptied > 0 && op.insert.is_empty()) || prior_any_deleted;
         let gone = emptied_blank || hid >= len;
         if len == 0 || (gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id))) {
             continue;
         }
-        let split = if emptied_blank { 0 } else { op.emptied };
         let data = if emptied_blank {
             RunData::Emptied(len)
-        } else if split > 0 {
-            // Walk the replacement before the hidden original slots. Anchors in the original
-            // text keep their indexes and cannot break up the replacement.
+        } else if op.emptied > 0 {
+            // Walk the newest replacement before all hidden prior generations. Anchors in any
+            // prior generation keep their indexes and stay in newest-first generation order.
             let mut chars: Vec<Option<char>> = op.insert.chars().map(Some).collect();
             chars.resize(len as usize, None);
             RunData::Sparse(chars)
@@ -717,7 +1067,7 @@ fn fold_places_need(
         }
         kids.entry(op.after).or_default().push((d, id, runs.len()));
         run_of.insert(id, runs.len());
-        runs.push((id, data, split));
+        runs.push((id, data, gens));
     }
     for k in kids.values_mut() {
         k.sort_unstable();
@@ -726,14 +1076,15 @@ fn fold_places_need(
     let mut base_hidden: HashMap<OpId, Vec<(u32, u32)>> = HashMap::new();
     for (op, from, to) in merged {
         if let Some(&r) = run_of.get(&op) {
-            let (_, data, split) = &mut runs[r];
+            let (_, data, gens) = &mut runs[r];
             if let RunData::Live(text, _) = data {
                 *data = RunData::Sparse(text.chars().map(Some).collect());
             }
             if let RunData::Sparse(chars) = data {
                 let len = chars.len() as u32;
+                let gens = gens.as_deref();
                 for idx in from..to.min(len) {
-                    chars[run_pos_of(len, *split, idx) as usize] = None;
+                    chars[run_pos_of(gens, idx) as usize] = None;
                 }
             }
         }
@@ -760,7 +1111,7 @@ fn fold_places_need(
     for at in kids.keys().flatten() {
         match run_of.get(&at.op) {
             Some(&r) if (at.index as usize) < runs[r].1.len() => {
-                stops[r].push(run_pos_of(runs[r].1.len() as u32, runs[r].2, at.index));
+                stops[r].push(run_pos_of(runs[r].2.as_deref(), at.index));
             }
             _ if !base.is_empty() => {
                 base_stops.insert(*at);
@@ -820,9 +1171,8 @@ fn fold_places_need(
                 }
             },
             Frame::Run(r, from) => {
-                let (id, data, split) = (&runs[r].0, &runs[r].1, runs[r].2);
+                let (id, data, gens) = (&runs[r].0, &runs[r].1, runs[r].2.as_deref());
                 let run_len = data.len();
-                let len = run_len as u32;
                 let stop = stops[r].get(stops[r].partition_point(|s| *s < from)).copied();
                 let to = stop.map_or(run_len, |s| s as usize + 1);
                 let from_u = from as usize;
@@ -867,8 +1217,14 @@ fn fold_places_need(
                     }
                     RunData::Emptied(_) => {
                         if need.order {
-                            for index in from_u..to {
-                                folded.order.push((CharId { op: *id, index: index as u32 }, false));
+                            for pos in from_u..to {
+                                folded.order.push((
+                                    CharId {
+                                        op: *id,
+                                        index: run_char_index(gens, pos as u32),
+                                    },
+                                    false,
+                                ));
                             }
                         }
                     }
@@ -876,7 +1232,7 @@ fn fold_places_need(
                         for (pos, c) in chars.iter().enumerate().take(to).skip(from_u) {
                             let place = CharId {
                                 op: *id,
-                                index: run_char_index(len, split, pos as u32),
+                                index: run_char_index(gens, pos as u32),
                             };
                             if need.order {
                                 folded.order.push((place, c.is_some()));
@@ -898,7 +1254,7 @@ fn fold_places_need(
                         &mut stack,
                         Some(CharId {
                             op: *id,
-                            index: run_char_index(len, split, s),
+                            index: run_char_index(gens, s),
                         }),
                     );
                 }
@@ -1169,6 +1525,7 @@ pub fn head_text(view: &dyn View, entity: EntityId) -> String {
 /// entity's operation rows once, not once per question.
 pub struct Loaded {
     ops: BTreeMap<OpId, DocumentOp>,
+    redaction_splits: HashMap<OpId, Vec<u32>>,
     /// The operations of `ops` that are of a text put whole, the edits an entity was born with among them.
     wholes: Wholes,
     /// The text the entity's row names (`EntityBody::text_version`).
@@ -1203,7 +1560,7 @@ impl Loaded {
         doc: ScannedDocument,
         named_override: Option<Option<OpId>>,
     ) -> Loaded {
-        let ScannedDocument { mut ops, mut wholes, edits, .. } = doc;
+        let ScannedDocument { mut ops, redaction_splits, mut wholes, edits, .. } = doc;
         let (edits, links, births) = legacy_edits_from(view, entity, edits);
         wholes.extend(births.into_iter().map(|id| (id, (0, Moment::default()))));
         let named = match named_override {
@@ -1221,34 +1578,41 @@ impl Loaded {
             let link = DocumentOp { document: DocumentId::head(entity), cause: Version::of(before), after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
             ops.entry(id).or_insert(link);
         }
-        Loaded { ops, wholes, named, edits, base, anchored }
+        Loaded { ops, redaction_splits, wholes, named, edits, base, anchored }
     }
 
     /// The fold of `set` of `ops` (the loaded operations and any made beside them) on the base of the old door's
     /// edits `set` holds (each a link), with every hidden place an operation of `ops` anchors on: an operation made
     /// on a place the loaded base dropped is placed, never skipped. `kept`: see [`fold_places`].
-    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
-        self.fold_need(ops, set, kept, FoldNeed::ALL)
+    fn fold(
+        &self,
+        ops: &BTreeMap<OpId, DocumentOp>,
+        redaction_splits: &HashMap<OpId, Vec<u32>>,
+        set: &BTreeSet<OpId>,
+        kept: Option<&BTreeSet<OpId>>,
+    ) -> Option<Folded> {
+        self.fold_need(ops, redaction_splits, set, kept, FoldNeed::ALL)
     }
 
     fn fold_need(
         &self,
         ops: &BTreeMap<OpId, DocumentOp>,
+        redaction_splits: &HashMap<OpId, Vec<u32>>,
         set: &BTreeSet<OpId>,
         kept: Option<&BTreeSet<OpId>>,
         need: FoldNeed,
     ) -> Option<Folded> {
         if self.edits.is_empty() {
-            return fold_places_need(&self.base, ops, set, kept, need);
+            return fold_places_need(&self.base, ops, redaction_splits, set, kept, need);
         }
         let held = || self.edits.iter().filter(|(id, _)| set.contains(id));
         let anchored = anchors(ops);
         // A place of an old-door edit (not of an operation) that the loaded base left out.
         let dropped = |place: &CharId| self.edits.iter().any(|(id, _)| *id == place.op) && !self.base.iter().any(|(p, _)| p == place);
         if held().count() == self.edits.len() && !anchored.difference(&self.anchored).any(dropped) {
-            return fold_places_need(&self.base, ops, set, kept, need);
+            return fold_places_need(&self.base, ops, redaction_splits, set, kept, need);
         }
-        fold_places_need(&base_of(held(), &anchored), ops, set, kept, need)
+        fold_places_need(&base_of(held(), &anchored), ops, redaction_splits, set, kept, need)
     }
 
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
@@ -1268,7 +1632,13 @@ impl Loaded {
             None => standing(view, &self.ops, &self.wholes, self.named, document)?,
         };
         let set = closure(&self.ops, &version)?;
-        let folded = self.fold_need(&self.ops, &set, Some(&BTreeSet::new()), FoldNeed::READ)?;
+        let folded = self.fold_need(
+            &self.ops,
+            &self.redaction_splits,
+            &set,
+            Some(&BTreeSet::new()),
+            FoldNeed::READ,
+        )?;
         Some(DocumentRead {
             waiting,
             ..folded.into_read(version)
@@ -1287,7 +1657,13 @@ impl Loaded {
             None => standing(view, &self.ops, &self.wholes, self.named, document)?.0,
         };
         let set = closure(&self.ops, &version)?;
-        let folded = self.fold_need(&self.ops, &set, Some(&BTreeSet::new()), FoldNeed::TEXT)?;
+        let folded = self.fold_need(
+            &self.ops,
+            &self.redaction_splits,
+            &set,
+            Some(&BTreeSet::new()),
+            FoldNeed::TEXT,
+        )?;
         Some(folded.text)
     }
 
@@ -1315,8 +1691,15 @@ impl Loaded {
         at: &Version,
     ) -> Option<DocumentRead> {
         let ops = self.with(made);
+        let splits = self.with_splits(made);
         let set = closure(&ops, at)?;
-        let folded = self.fold_need(&ops, &set, Some(&BTreeSet::new()), FoldNeed::READ)?;
+        let folded = self.fold_need(
+            &ops,
+            splits.as_ref(),
+            &set,
+            Some(&BTreeSet::new()),
+            FoldNeed::READ,
+        )?;
         Some(folded.into_read(at.clone()))
     }
 
@@ -1335,7 +1718,7 @@ impl Loaded {
         named: &BTreeSet<OpId>,
     ) -> Option<(Version, Folded)> {
         let set = closure(&self.ops, heads)?;
-        let folded = fold_places(&[], &self.ops, &set, Some(named))?;
+        let folded = fold_places(&[], &self.ops, &self.redaction_splits, &set, Some(named))?;
         Some((frontier(&self.ops, &set), folded))
     }
 
@@ -1343,6 +1726,24 @@ impl Loaded {
         let mut ops = self.ops.clone();
         ops.extend(made.iter().map(|(id, row)| (*id, row.op.clone())));
         ops
+    }
+
+    fn with_splits(&self, made: &[(OpId, OpRow)]) -> std::borrow::Cow<'_, HashMap<OpId, Vec<u32>>> {
+        if !made.iter().any(|(id, row)| {
+            !row.redaction_splits.is_empty() || self.redaction_splits.contains_key(id)
+        })
+        {
+            return std::borrow::Cow::Borrowed(&self.redaction_splits);
+        }
+        let mut splits = self.redaction_splits.clone();
+        for (id, row) in made {
+            if row.redaction_splits.is_empty() {
+                splits.remove(id);
+            } else {
+                splits.insert(*id, row.redaction_splits.clone());
+            }
+        }
+        std::borrow::Cow::Owned(splits)
     }
 
     /// The version `document` reads at now, judged on the view (see [`standing`]).
@@ -1364,14 +1765,27 @@ impl Loaded {
             let head = standing(view, &self.ops, &self.wholes, self.named, DocumentId::head(entity))
                 .map(|(version, _)| version);
             let folded = head.and_then(|at| {
-                self.fold_need(&self.ops, &closure(&self.ops, &at)?, Some(&nothing), FoldNeed::TEXT)
+                self.fold_need(
+                    &self.ops,
+                    &self.redaction_splits,
+                    &closure(&self.ops, &at)?,
+                    Some(&nothing),
+                    FoldNeed::TEXT,
+                )
             });
             return folded.map(|f| f.text).unwrap_or_default();
         }
         let ops = self.with(made);
+        let splits = self.with_splits(made);
         let head = self.line_with(view, DocumentId::head(entity), &ops, made);
         let folded = head.and_then(|at| {
-            self.fold_need(&ops, &closure(&ops, &at)?, Some(&nothing), FoldNeed::TEXT)
+            self.fold_need(
+                &ops,
+                splits.as_ref(),
+                &closure(&ops, &at)?,
+                Some(&nothing),
+                FoldNeed::TEXT,
+            )
         });
         folded.map(|f| f.text).unwrap_or_default()
     }
@@ -1407,7 +1821,7 @@ impl Loaded {
             return Err(missing());
         }
         let set = closure(ops, at).ok_or_else(missing)?;
-        self.fold(ops, &set, kept).ok_or_else(missing)
+        self.fold(ops, &self.redaction_splits, &set, kept).ok_or_else(missing)
     }
 
     /// The operation that brings `at` of the line `from` into the line `into`: refused where `from` is another
@@ -1426,7 +1840,14 @@ impl Loaded {
         let cause = Version::of(target.heads.iter().chain(&at.heads).copied());
         let op = DocumentOp { document: into, cause, after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
         let (writer, source, at) = (cx.writer, Source::UserStated, cx.at);
-        let row = OpRow { op, writer, source, at, whole: None };
+        let row = OpRow {
+            op,
+            writer,
+            source,
+            at,
+            whole: None,
+            redaction_splits: Vec::new(),
+        };
         Ok((op_id(&row), row))
     }
 
@@ -1462,7 +1883,12 @@ pub fn cursor_offset(view: &dyn View, document: DocumentId, at: Option<&Version>
         Some(at) => at.clone(),
         None => loaded.line_now(view, document)?,
     };
-    let folded = loaded.fold(&loaded.ops, &closure(&loaded.ops, &version)?, None)?;
+    let folded = loaded.fold(
+        &loaded.ops,
+        &loaded.redaction_splits,
+        &closure(&loaded.ops, &version)?,
+        None,
+    )?;
     let stands = position(&folded, cursor)?;
     Some(folded.order[..stands].iter().filter(|(_, shown)| *shown).count())
 }
@@ -1509,7 +1935,14 @@ fn ops_made(document: DocumentId, at: &Version, folded: &Folded, changes: &[Text
             let last = (insert.chars().count() as u32).checked_sub(1);
             let op = DocumentOp { document, cause: cause.clone(), after, insert, delete: delete.take().unwrap_or_default(), emptied: 0, opens_fork: false };
             let whole = whole.then_some(left);
-            let row = OpRow { op, writer: cx.writer, source, at: cx.at, whole };
+            let row = OpRow {
+                op,
+                writer: cx.writer,
+                source,
+                at: cx.at,
+                whole,
+                redaction_splits: Vec::new(),
+            };
             let id = op_id(&row);
             cause = Version::of([id]);
             after = last.map(|index| CharId { op: id, index });
@@ -1522,7 +1955,14 @@ fn ops_made(document: DocumentId, at: &Version, folded: &Folded, changes: &[Text
 /// The operation that opens a fork of `document` at `at`, and the fork's id.
 pub fn fork_op(document: DocumentId, at: &Version, cx: &WriteContext) -> (DocumentId, OpId, OpRow) {
     let op = DocumentOp { document, cause: at.clone(), after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: true };
-    let row = OpRow { op, writer: cx.writer, source: Source::UserStated, at: cx.at, whole: None };
+    let row = OpRow {
+        op,
+        writer: cx.writer,
+        source: Source::UserStated,
+        at: cx.at,
+        whole: None,
+        redaction_splits: Vec::new(),
+    };
     let id = op_id(&row);
     (DocumentId { entity: document.entity, fork: Some(id) }, id, row)
 }

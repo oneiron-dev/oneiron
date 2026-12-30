@@ -950,3 +950,1190 @@ fn redact_document_op_hides_words_from_read_and_search_preserves_later_edits_and
         );
     }
 }
+
+#[test]
+fn re_redact_document_op_preserves_anchor_order_prevents_resurrection_and_allows_max_len() {
+    use crate::layout_ops::LayoutOpRow;
+    use crate::lineage::LINEAGE_BY_SOURCE;
+    use crate::stored::{bytes, read_whole};
+    use crate::text_ops::{
+        KIND_DOCUMENT_OP, MAX_REDACTIONS_PER_OP, MOST_CHARS_OF_ONE_OP, OpRow, cursor_offset,
+        op_key, read_at,
+    };
+    use crate::{
+        NewEntity, TABLE_ENTITY, edit_text, entity_key, plain_search, put_entity_with_document,
+        read_document, redact, words,
+    };
+    use core_base::register::Name;
+    use core_rows::document::{CharId, DocumentId, DocumentOp, TextChange, TextCursor, Version};
+    use core_rows::layout::{DocumentLayout, LayoutChange, LayoutOp, LayoutStep};
+    use core_rows::memory::Query;
+    use core_rows::store::{DocumentForm, KindDecl, Shape};
+
+    let mut page = KindDecl::new(
+        Name::new("test.reredact_page"),
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    page.indexed.words = true;
+    page.indexed.vector = true;
+    let op_kind = kinds()
+        .into_iter()
+        .find(|k| k.name == KIND_DOCUMENT_OP)
+        .expect("memory.document_op kind");
+    let place = Place::whole_world(id("world-reredact"));
+    let reader = ScopeValue {
+        reader: id("reader-reredact"),
+        at: Moment(1000),
+        sights: vec![Sight {
+            place,
+            window: Window::ALWAYS,
+            floor: 9,
+        }],
+    };
+    let search_hits = |view: &dyn View, word: &str, target: &RowKey| {
+        let q = Query {
+            words: Some(word.into()),
+            limit: 20,
+            ..Query::default()
+        };
+        let idx_hit = crate::index::search(view, &reader, &q)
+            .iter()
+            .any(|h| &h.row == target);
+        let plain_hit = plain_search(view, &reader, &q)
+            .iter()
+            .any(|f| &f.hit.row == target);
+        assert_eq!(idx_hit, plain_hit);
+        idx_hit
+    };
+
+    // Helper: birth entity with empty text, insert "secret" (op1), " tail" anchored at (op1, 5),
+    // 1st redact "[redacted]" (6..16), " note" anchored at (op1, 15) -> "[redacted] note tail".
+    let setup_redacted_once = |origin: &str| {
+        let (store, mut handle) = Store::open_in_memory();
+        handle.keep_index(LINEAGE_BY_SOURCE);
+        let (entity, birth_batch) = put_entity_with_document(
+            &store.snapshot(),
+            &|_| true,
+            &page,
+            &cx(1, WriterClass::Human),
+            NewEntity {
+                origin: origin.as_bytes().to_vec(),
+                place,
+                label: "ledger".into(),
+                fields: Default::default(),
+                level: 0,
+                document: Some(String::new()),
+                source: Source::UserStated,
+                written_from: vec![],
+            },
+        )
+        .expect("birth entity");
+        apply(&mut handle, 1, birth_batch);
+        let head = DocumentId::head(entity);
+
+        let r0 = read_at(&store.snapshot(), head, None).expect("read empty");
+        let (v1, op1_batch) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(2, WriterClass::Human),
+            head,
+            &r0.version,
+            vec![TextChange {
+                from: r0.cursor(0),
+                to: r0.cursor(0),
+                insert: "secret".into(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("op1");
+        apply(&mut handle, 2, op1_batch);
+        let op1_id = v1.heads[0];
+        let op1_key = op_key(entity, op1_id);
+
+        let r1 = read_at(&store.snapshot(), head, None).expect("read op1");
+        let (_, op2_batch) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(3, WriterClass::Human),
+            head,
+            &r1.version,
+            vec![TextChange {
+                from: r1.cursor(6),
+                to: r1.cursor(6),
+                insert: " tail".into(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("op2");
+        apply(&mut handle, 3, op2_batch);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some("secret tail")
+        );
+
+        let red1 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(4, WriterClass::Human),
+            &op1_key,
+            "[redacted]".into(),
+        )
+        .expect("1st redact");
+        apply(&mut handle, 4, red1);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some("[redacted] tail")
+        );
+
+        let r2 = read_at(&store.snapshot(), head, None).expect("read after 1st redact");
+        let (_, op3_batch) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(5, WriterClass::Human),
+            head,
+            &r2.version,
+            vec![TextChange {
+                from: r2.cursor("[redacted]".chars().count()),
+                to: r2.cursor("[redacted]".chars().count()),
+                insert: " note".into(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("op3");
+        apply(&mut handle, 5, op3_batch);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some("[redacted] note tail")
+        );
+
+        (store, handle, entity, head, op1_id, op1_key)
+    };
+
+    // A1. Non-empty 2nd redaction "[gone]" keeps " note" before " tail", and a 3rd redaction ""
+    // with an edit anchored on "[gone]" keeps all three generations in exact newest-first order.
+    {
+        let (store, mut handle, entity, head, op1_id, op1_key) =
+            setup_redacted_once("reredact-nonempty/1");
+        let ekey = entity_key(entity);
+        let red2 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(6, WriterClass::Human),
+            &op1_key,
+            "[gone]".into(),
+        )
+        .expect("2nd redact non-empty");
+        apply(&mut handle, 6, red2);
+        let v = store.snapshot();
+        assert_eq!(
+            read_document(&v, &reader, entity).as_deref(),
+            Some("[gone] note tail"),
+            "2nd non-empty redaction must preserve newest-first anchor order"
+        );
+        assert!(search_hits(&v, "gone", &ekey));
+        assert!(search_hits(&v, "note", &ekey));
+        assert!(search_hits(&v, "tail", &ekey));
+        assert!(!search_hits(&v, "redacted", &ekey));
+        assert!(!search_hits(&v, "secret", &ekey));
+
+        let r3 = read_at(&v, head, None).expect("read after 2nd redact");
+        let (_, op4_batch) = edit_text(
+            &v,
+            &page,
+            &cx(7, WriterClass::Human),
+            head,
+            &r3.version,
+            vec![TextChange {
+                from: r3.cursor("[gone]".chars().count()),
+                to: r3.cursor("[gone]".chars().count()),
+                insert: " mid".into(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("op4 on 2nd replacement");
+        apply(&mut handle, 7, op4_batch);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some("[gone] mid note tail")
+        );
+
+        let red3 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(8, WriterClass::Human),
+            &op1_key,
+            String::new(),
+        )
+        .expect("3rd redact empty");
+        apply(&mut handle, 8, red3);
+        let v3 = store.snapshot();
+        assert_eq!(
+            read_document(&v3, &reader, entity).as_deref(),
+            Some(" mid note tail"),
+            "3rd empty redaction must preserve all prior generation anchor orders"
+        );
+        assert_eq!(
+            cursor_offset(
+                &v3,
+                head,
+                None,
+                &TextCursor {
+                    after: Some(CharId { op: op1_id, index: 21 }),
+                }
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            cursor_offset(
+                &v3,
+                head,
+                None,
+                &TextCursor {
+                    after: Some(CharId { op: op1_id, index: 15 }),
+                }
+            ),
+            Some(" mid".len())
+        );
+        assert_eq!(
+            cursor_offset(
+                &v3,
+                head,
+                None,
+                &TextCursor {
+                    after: Some(CharId { op: op1_id, index: 5 }),
+                }
+            ),
+            Some(" mid note".len())
+        );
+    }
+
+    // A2. Empty 2nd redaction "" directly after 1st redaction keeps " note" before " tail".
+    {
+        let (store, mut handle, entity, head, op1_id, op1_key) =
+            setup_redacted_once("reredact-empty/1");
+        let ekey = entity_key(entity);
+        let red2 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(6, WriterClass::Human),
+            &op1_key,
+            String::new(),
+        )
+        .expect("2nd redact empty");
+        apply(&mut handle, 6, red2);
+        let v = store.snapshot();
+        assert_eq!(
+            read_document(&v, &reader, entity).as_deref(),
+            Some(" note tail"),
+            "2nd empty redaction must keep ' note' ahead of ' tail'"
+        );
+        assert_eq!(
+            cursor_offset(
+                &v,
+                head,
+                None,
+                &TextCursor {
+                    after: Some(CharId { op: op1_id, index: 15 }),
+                }
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            cursor_offset(
+                &v,
+                head,
+                None,
+                &TextCursor {
+                    after: Some(CharId { op: op1_id, index: 5 }),
+                }
+            ),
+            Some(" note".len())
+        );
+        assert!(!search_hits(&v, "redacted", &ekey));
+        assert!(!search_hits(&v, "secret", &ekey));
+        assert!(search_hits(&v, "note", &ekey));
+        assert!(search_hits(&v, "tail", &ekey));
+    }
+
+    // B1. Zero resurrection: original [0..6) deleted before 1st redact stays blank on 1st AND 2nd redact.
+    {
+        let (store, mut handle) = Store::open_in_memory();
+        handle.keep_index(LINEAGE_BY_SOURCE);
+        let (entity, birth_batch) = put_entity_with_document(
+            &store.snapshot(),
+            &|_| true,
+            &page,
+            &cx(1, WriterClass::Human),
+            NewEntity {
+                origin: b"reredact-resurrect-orig/1".to_vec(),
+                place,
+                label: "ledger".into(),
+                fields: Default::default(),
+                level: 0,
+                document: Some(String::new()),
+                source: Source::UserStated,
+                written_from: vec![],
+            },
+        )
+        .expect("birth");
+        apply(&mut handle, 1, birth_batch);
+        let ekey = entity_key(entity);
+        let head = DocumentId::head(entity);
+
+        let r0 = read_at(&store.snapshot(), head, None).expect("r0");
+        let (v1, b1) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(2, WriterClass::Human),
+            head,
+            &r0.version,
+            vec![TextChange {
+                from: r0.cursor(0),
+                to: r0.cursor(0),
+                insert: "secret".into(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("op1");
+        apply(&mut handle, 2, b1);
+        let op1_key = op_key(entity, v1.heads[0]);
+
+        let r1 = read_at(&store.snapshot(), head, None).expect("r1");
+        let (_, b2) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(3, WriterClass::Human),
+            head,
+            &r1.version,
+            vec![TextChange {
+                from: r1.cursor(6),
+                to: r1.cursor(6),
+                insert: " tail".into(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("op2");
+        apply(&mut handle, 3, b2);
+
+        let r2 = read_at(&store.snapshot(), head, None).expect("r2");
+        let (_, del_orig) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(4, WriterClass::Human),
+            head,
+            &r2.version,
+            vec![TextChange {
+                from: r2.cursor(0),
+                to: r2.cursor(6),
+                insert: String::new(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("delete orig");
+        apply(&mut handle, 4, del_orig);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some(" tail")
+        );
+
+        let red1 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(5, WriterClass::Human),
+            &op1_key,
+            "[redacted]".into(),
+        )
+        .expect("1st redact after delete");
+        apply(&mut handle, 5, red1);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some(" tail")
+        );
+
+        let red2 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(6, WriterClass::Human),
+            &op1_key,
+            "[gone]".into(),
+        )
+        .expect("2nd redact after delete");
+        apply(&mut handle, 6, red2);
+        let v = store.snapshot();
+        assert_eq!(
+            read_document(&v, &reader, entity).as_deref(),
+            Some(" tail"),
+            "2nd redaction must not resurrect text whose original span was deleted"
+        );
+        assert!(!search_hits(&v, "gone", &ekey));
+        assert!(!search_hits(&v, "redacted", &ekey));
+        assert!(!search_hits(&v, "secret", &ekey));
+    }
+
+    // B2. Zero resurrection: 1st replacement [6..16) deleted before 2nd redact stays blank AND keeps order.
+    {
+        let (store, mut handle, entity, head, _, op1_key) =
+            setup_redacted_once("reredact-resurrect-gen1/1");
+        let ekey = entity_key(entity);
+        let r = read_at(&store.snapshot(), head, None).expect("read");
+        let (_, del_rep1) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(6, WriterClass::Human),
+            head,
+            &r.version,
+            vec![TextChange {
+                from: r.cursor(0),
+                to: r.cursor("[redacted]".chars().count()),
+                insert: String::new(),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("delete 1st replacement");
+        apply(&mut handle, 6, del_rep1);
+        assert_eq!(
+            read_document(&store.snapshot(), &reader, entity).as_deref(),
+            Some(" note tail")
+        );
+
+        let red2 = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(7, WriterClass::Human),
+            &op1_key,
+            "[gone]".into(),
+        )
+        .expect("2nd redact after deleting 1st replacement");
+        apply(&mut handle, 7, red2);
+        let v = store.snapshot();
+        assert_eq!(
+            read_document(&v, &reader, entity).as_deref(),
+            Some(" note tail"),
+            "2nd redaction must not resurrect text when 1st replacement was deleted"
+        );
+        assert!(!search_hits(&v, "gone", &ekey));
+        assert!(!search_hits(&v, "redacted", &ekey));
+    }
+
+    // C. Re-redaction succeeds on an op whose original insert had MOST_CHARS_OF_ONE_OP chars,
+    // and enforces MAX_REDACTIONS_PER_OP splits.
+    {
+        let (store, mut handle) = Store::open_in_memory();
+        handle.keep_index(LINEAGE_BY_SOURCE);
+        let (entity, birth_batch) = put_entity_with_document(
+            &store.snapshot(),
+            &|_| true,
+            &page,
+            &cx(1, WriterClass::Human),
+            NewEntity {
+                origin: b"reredact-maxlen/1".to_vec(),
+                place,
+                label: "maxlen".into(),
+                fields: Default::default(),
+                level: 0,
+                document: Some(String::new()),
+                source: Source::UserStated,
+                written_from: vec![],
+            },
+        )
+        .expect("birth");
+        apply(&mut handle, 1, birth_batch);
+        let head = DocumentId::head(entity);
+        let r0 = read_at(&store.snapshot(), head, None).expect("r0");
+        let (v1, b1) = edit_text(
+            &store.snapshot(),
+            &page,
+            &cx(2, WriterClass::Human),
+            head,
+            &r0.version,
+            vec![TextChange {
+                from: r0.cursor(0),
+                to: r0.cursor(0),
+                insert: "x".repeat(MOST_CHARS_OF_ONE_OP as usize),
+            }],
+            Source::UserStated,
+            &[],
+        )
+        .expect("insert max-len op");
+        apply(&mut handle, 2, b1);
+        assert_eq!(v1.heads.len(), 1);
+        let op1_key = op_key(entity, v1.heads[0]);
+
+        for step in 1..=(MAX_REDACTIONS_PER_OP + 1) {
+            let label = format!("[r{step}]");
+            let batch = redact(
+                &store.snapshot(),
+                &op_kind,
+                &cx(2 + step as u64, WriterClass::Human),
+                &op1_key,
+                label.clone(),
+            )
+            .expect("redaction within MAX_REDACTIONS_PER_OP must succeed on max-len op");
+            apply(&mut handle, 2 + step as u64, batch);
+            assert_eq!(
+                read_document(&store.snapshot(), &reader, entity).as_deref(),
+                Some(label.as_str())
+            );
+        }
+        let err = redact(
+            &store.snapshot(),
+            &op_kind,
+            &cx(100, WriterClass::Human),
+            &op1_key,
+            "[too-many]".into(),
+        )
+        .expect_err("redaction past MAX_REDACTIONS_PER_OP must fail");
+        assert_eq!(err.word, words::NOT_REDACTABLE);
+    }
+
+    // D. Positional postcard round-trip via read_whole for OpRow and LayoutOpRow across 4-, 5-, and
+    // 6-field shapes (both whole: None and whole: Some), plus rejection of malformed/non-canonical bytes.
+    {
+        let doc = DocumentId::head(crate::EntityId(id("wire-entity")));
+        let base_op = DocumentOp {
+            document: doc,
+            cause: Version::default(),
+            after: None,
+            insert: "hello".into(),
+            delete: Vec::new(),
+            emptied: 0,
+            opens_fork: false,
+        };
+        let writer = cx(10, WriterClass::Human).writer;
+        let source = Source::UserStated;
+        let at = Moment(10);
+
+        let row_4 = OpRow {
+            op: base_op.clone(),
+            writer,
+            source,
+            at,
+            whole: None,
+            redaction_splits: Vec::new(),
+        };
+        let row_5 = OpRow {
+            whole: Some(3),
+            ..row_4.clone()
+        };
+        let mut op_reredacted = base_op.clone();
+        op_reredacted.emptied = 16;
+        op_reredacted.insert = "[gone]".into();
+        let row_6_none = OpRow {
+            op: op_reredacted.clone(),
+            writer,
+            source,
+            at,
+            whole: None,
+            redaction_splits: vec![6],
+        };
+        let row_6_some = OpRow {
+            op: op_reredacted,
+            writer,
+            source,
+            at,
+            whole: Some(3),
+            redaction_splits: vec![6],
+        };
+
+        let bytes_4 = bytes(&row_4);
+        let bytes_5 = bytes(&row_5);
+        let bytes_6_none = bytes(&row_6_none);
+        let bytes_6_some = bytes(&row_6_some);
+
+        // Byte-for-byte identical to legacy 4-field and 5-field positional encodings.
+        assert_eq!(
+            bytes_4,
+            postcard::to_allocvec(&(&row_4.op, &row_4.writer, &row_4.source, &row_4.at)).unwrap()
+        );
+        assert_eq!(
+            bytes_5,
+            postcard::to_allocvec(&(
+                &row_5.op,
+                &row_5.writer,
+                &row_5.source,
+                &row_5.at,
+                &Some(3u64)
+            ))
+            .unwrap()
+        );
+
+        assert_eq!(read_whole::<OpRow>(&bytes_4), Some(row_4));
+        assert_eq!(read_whole::<OpRow>(&bytes_5), Some(row_5));
+        assert_eq!(read_whole::<OpRow>(&bytes_6_none), Some(row_6_none));
+        assert_eq!(read_whole::<OpRow>(&bytes_6_some), Some(row_6_some));
+
+        // LayoutOpRow round-trip across all wire shapes.
+        let layout_op = LayoutOp {
+            document: doc,
+            layout: DocumentLayout::Map,
+            cause: Version::default(),
+            change: LayoutChange::Step(LayoutStep::Joins),
+        };
+        for (whole, splits) in [
+            (None, vec![]),
+            (Some(2), vec![]),
+            (None, vec![4]),
+            (Some(2), vec![4]),
+        ] {
+            let lrow = LayoutOpRow {
+                op: layout_op.clone(),
+                writer,
+                source,
+                at,
+                whole,
+                redaction_splits: splits,
+            };
+            let encoded = bytes(&lrow);
+            assert_eq!(read_whole::<LayoutOpRow>(&encoded), Some(lrow));
+        }
+
+        // Non-canonical and malformed encodings must be rejected by read_whole.
+        let mut explicit_none = bytes_4.clone();
+        explicit_none.push(0x00);
+        assert!(read_whole::<OpRow>(&explicit_none).is_none());
+
+        let mut explicit_none_empty_splits = bytes_4.clone();
+        explicit_none_empty_splits.extend_from_slice(&[0x00, 0x00]);
+        assert!(read_whole::<OpRow>(&explicit_none_empty_splits).is_none());
+
+        let mut whole_with_empty_splits = bytes_5.clone();
+        whole_with_empty_splits.push(0x00);
+        assert!(read_whole::<OpRow>(&whole_with_empty_splits).is_none());
+
+        let mut bad_option_tag = bytes_4.clone();
+        bad_option_tag.push(0x02);
+        assert!(postcard::from_bytes::<OpRow>(&bad_option_tag).is_err());
+        assert!(read_whole::<OpRow>(&bad_option_tag).is_none());
+
+        let mut truncated_some = bytes_4.clone();
+        truncated_some.push(0x01);
+        assert!(postcard::from_bytes::<OpRow>(&truncated_some).is_err());
+        assert!(read_whole::<OpRow>(&truncated_some).is_none());
+
+        let mut truncated_splits = bytes_4.clone();
+        truncated_splits.extend_from_slice(&[0x00, 0x02, 0x06]);
+        assert!(postcard::from_bytes::<OpRow>(&truncated_splits).is_err());
+        assert!(read_whole::<OpRow>(&truncated_splits).is_none());
+
+        let mut trailing_garbage = bytes_6_none.clone();
+        trailing_garbage.push(0x99);
+        assert!(read_whole::<OpRow>(&trailing_garbage).is_none());
+    }
+}
+
+#[test]
+fn redact_document_op_concurrent_delete_of_original_preserves_anchor_order() {
+    use crate::indexing::index_arrived;
+    use crate::lineage::LINEAGE_BY_SOURCE;
+    use crate::text_ops::{KIND_DOCUMENT_OP, cursor_offset, op_key, read_at};
+    use crate::{
+        NewEntity, TABLE_ENTITY, edit_text, entity_key, plain_search, put_entity_with_document,
+        read_document, redact,
+    };
+    use core_base::register::{Name, RegisterBuilder};
+    use core_rows::document::{CharId, DocumentId, TextChange, TextCursor};
+    use core_rows::memory::Query;
+    use core_rows::store::{DocumentForm, Draft, KindDecl, Shape};
+
+    let mut page = KindDecl::new(
+        Name::new("test.concurrent_del_page"),
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    page.indexed.words = true;
+    page.indexed.vector = true;
+    let op_kind = kinds()
+        .into_iter()
+        .find(|k| k.name == KIND_DOCUMENT_OP)
+        .expect("memory.document_op kind");
+    let mut reg_builder = RegisterBuilder::new("kind");
+    reg_builder
+        .declare(&Name::new("test"), page.name.clone(), page.clone())
+        .expect("declare page");
+    let kind_reg = reg_builder.close();
+
+    let place = Place::whole_world(id("world-conc-del"));
+    let reader = ScopeValue {
+        reader: id("reader-conc-del"),
+        at: Moment(1000),
+        sights: vec![Sight {
+            place,
+            window: Window::ALWAYS,
+            floor: 9,
+        }],
+    };
+    let search_hits = |view: &dyn View, word: &str, target: &RowKey| {
+        let q = Query {
+            words: Some(word.into()),
+            limit: 20,
+            ..Query::default()
+        };
+        let idx_hit = crate::index::search(view, &reader, &q)
+            .iter()
+            .any(|h| &h.row == target);
+        let plain_hit = plain_search(view, &reader, &q)
+            .iter()
+            .any(|f| &f.hit.row == target);
+        assert_eq!(idx_hit, plain_hit);
+        idx_hit
+    };
+
+    // Two replicas start from identical birth + op1 ("secret").
+    let (store_a, mut handle_a) = Store::open_in_memory();
+    let (store_b, mut handle_b) = Store::open_in_memory();
+    handle_a.keep_index(LINEAGE_BY_SOURCE);
+    handle_b.keep_index(LINEAGE_BY_SOURCE);
+
+    let (entity, birth_batch) = put_entity_with_document(
+        &store_a.snapshot(),
+        &|_| true,
+        &page,
+        &cx(1, WriterClass::Human),
+        NewEntity {
+            origin: b"conc-del/1".to_vec(),
+            place,
+            label: "journal".into(),
+            fields: Default::default(),
+            level: 0,
+            document: Some(String::new()),
+            source: Source::UserStated,
+            written_from: vec![],
+        },
+    )
+    .expect("birth");
+    apply(&mut handle_a, 1, birth_batch.clone());
+    apply(&mut handle_b, 1, birth_batch);
+    let ekey = entity_key(entity);
+    let head = DocumentId::head(entity);
+
+    let r0 = read_at(&store_a.snapshot(), head, None).expect("r0");
+    let (v1, op1_batch) = edit_text(
+        &store_a.snapshot(),
+        &page,
+        &cx(2, WriterClass::Human),
+        head,
+        &r0.version,
+        vec![TextChange {
+            from: r0.cursor(0),
+            to: r0.cursor(0),
+            insert: "secret".into(),
+        }],
+        Source::UserStated,
+        &[],
+    )
+    .expect("op1");
+    apply(&mut handle_a, 2, op1_batch.clone());
+    apply(&mut handle_b, 2, op1_batch);
+    let op1_id = v1.heads[0];
+    let op1_key = op_key(entity, op1_id);
+
+    // Replica A: op2 (" tail") on original [0..6), single redaction "[redacted]" [6..16),
+    // then op3 (" note") on 1st replacement [6..16) -> "[redacted] note tail".
+    let r1_a = read_at(&store_a.snapshot(), head, None).expect("r1_a");
+    let (_, op2_batch) = edit_text(
+        &store_a.snapshot(),
+        &page,
+        &cx(3, WriterClass::Human),
+        head,
+        &r1_a.version,
+        vec![TextChange {
+            from: r1_a.cursor(6),
+            to: r1_a.cursor(6),
+            insert: " tail".into(),
+        }],
+        Source::UserStated,
+        &[],
+    )
+    .expect("op2");
+    apply(&mut handle_a, 3, op2_batch);
+
+    let red1 = redact(
+        &store_a.snapshot(),
+        &op_kind,
+        &cx(4, WriterClass::Human),
+        &op1_key,
+        "[redacted]".into(),
+    )
+    .expect("single redact");
+    apply(&mut handle_a, 4, red1);
+
+    let r2_a = read_at(&store_a.snapshot(), head, None).expect("r2_a");
+    let (_, op3_batch) = edit_text(
+        &store_a.snapshot(),
+        &page,
+        &cx(5, WriterClass::Human),
+        head,
+        &r2_a.version,
+        vec![TextChange {
+            from: r2_a.cursor("[redacted]".chars().count()),
+            to: r2_a.cursor("[redacted]".chars().count()),
+            insert: " note".into(),
+        }],
+        Source::UserStated,
+        &[],
+    )
+    .expect("op3");
+    apply(&mut handle_a, 5, op3_batch);
+    assert_eq!(
+        read_document(&store_a.snapshot(), &reader, entity).as_deref(),
+        Some("[redacted] note tail")
+    );
+
+    // Replica B (concurrently, without seeing redaction): deletes original [0..6).
+    let r1_b = read_at(&store_b.snapshot(), head, None).expect("r1_b");
+    let (v_del, del_batch) = edit_text(
+        &store_b.snapshot(),
+        &page,
+        &cx(6, WriterClass::Human),
+        head,
+        &r1_b.version,
+        vec![TextChange {
+            from: r1_b.cursor(0),
+            to: r1_b.cursor(6),
+            insert: String::new(),
+        }],
+        Source::UserStated,
+        &[],
+    )
+    .expect("concurrent delete of original");
+    apply(&mut handle_b, 6, del_batch);
+    let del_key = op_key(entity, v_del.heads[0]);
+    let del_row = store_b
+        .snapshot()
+        .get(&del_key)
+        .expect("concurrent delete op row");
+
+    // Merge the concurrent delete into Replica A.
+    apply(
+        &mut handle_a,
+        7,
+        Batch::new().put(Draft::new(
+            del_key.clone(),
+            del_row.kind.clone(),
+            del_row.place,
+            del_row.body.clone(),
+        )),
+    );
+    apply(
+        &mut handle_a,
+        7,
+        index_arrived(&store_a.snapshot(), &del_key, &kind_reg),
+    );
+
+    let merged = store_a.snapshot();
+    assert_eq!(
+        read_document(&merged, &reader, entity).as_deref(),
+        Some(" note tail"),
+        "emptied_blank from concurrent delete must preserve generation split order (' note tail', never ' tail note')"
+    );
+    assert_eq!(
+        read_at(&merged, head, None).expect("read_at merged").text,
+        " note tail"
+    );
+    assert_eq!(
+        cursor_offset(
+            &merged,
+            head,
+            None,
+            &TextCursor {
+                after: Some(CharId { op: op1_id, index: 15 }),
+            }
+        ),
+        Some(0)
+    );
+    assert_eq!(
+        cursor_offset(
+            &merged,
+            head,
+            None,
+            &TextCursor {
+                after: Some(CharId { op: op1_id, index: 5 }),
+            }
+        ),
+        Some(" note".len())
+    );
+    assert!(!search_hits(&merged, "redacted", &ekey));
+    assert!(!search_hits(&merged, "secret", &ekey));
+    assert!(search_hits(&merged, "note", &ekey));
+    assert!(search_hits(&merged, "tail", &ekey));
+}
+
+#[test]
+fn entity_arriving_after_document_row_reindexes_waiting_dependents_for_search() {
+    use crate::indexing::{index_arrived, index_arrived_many};
+    use crate::lineage::{LINEAGE_BY_SOURCE, SourceMark};
+    use crate::shapes::record_id;
+    use crate::text_ops::{op_key, read_at};
+    use crate::{
+        EntityBody, NewEntity, TABLE_ENTITY, edit_text, entity_key, lineage_of, plain_search,
+        put_entity, put_entity_with_document,
+    };
+    use core_base::register::{Name, RegisterBuilder};
+    use core_rows::document::{DocumentId, TextChange};
+    use core_rows::memory::Query;
+    use core_rows::store::{DocumentForm, Draft, KindDecl, Shape};
+
+    let record_kind = kinds()
+        .into_iter()
+        .find(|k| k.name == KIND_RECORD)
+        .expect("memory.record kind");
+    let mut page = KindDecl::new(
+        Name::new("test.late_entity_page"),
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    page.indexed.words = true;
+    page.indexed.vector = true;
+
+    let mut reg_builder = RegisterBuilder::new("kind");
+    reg_builder
+        .declare(
+            &Name::new("memory"),
+            record_kind.name.clone(),
+            record_kind.clone(),
+        )
+        .expect("declare memory.record");
+    reg_builder
+        .declare(&Name::new("test"), page.name.clone(), page.clone())
+        .expect("declare page");
+    let kind_reg = reg_builder.close();
+
+    let place = Place::whole_world(id("world-late-entity"));
+    let authorized = ScopeValue {
+        reader: id("reader-late-auth"),
+        at: Moment(1000),
+        sights: vec![Sight {
+            place,
+            window: Window::ALWAYS,
+            floor: 9,
+        }],
+    };
+    let low_floor = ScopeValue {
+        reader: id("reader-late-low"),
+        at: Moment(1000),
+        sights: vec![Sight {
+            place,
+            window: Window::ALWAYS,
+            floor: 0,
+        }],
+    };
+
+    let search_hits = |view: &dyn View, scope: &ScopeValue, word: &str, target: &RowKey| {
+        let q = Query {
+            words: Some(word.into()),
+            limit: 20,
+            ..Query::default()
+        };
+        let idx_hit = crate::index::search(view, scope, &q)
+            .iter()
+            .any(|h| &h.row == target);
+        let plain_hit = plain_search(view, scope, &q)
+            .iter()
+            .any(|f| &f.hit.row == target);
+        assert_eq!(
+            idx_hit, plain_hit,
+            "index::search and plain_search must agree for {word}"
+        );
+        idx_hit
+    };
+
+    // Produce a real TABLE_ENTITY row E (level 1) and a real TABLE_DOCUMENT row op1 on a source store.
+    let (src_store, mut src_handle) = Store::open_in_memory();
+    let (entity, birth_batch) = put_entity_with_document(
+        &src_store.snapshot(),
+        &|_| true,
+        &page,
+        &cx(1, WriterClass::Human),
+        NewEntity {
+            origin: b"late-entity-origin/1".to_vec(),
+            place,
+            label: "dossier".into(),
+            fields: Default::default(),
+            level: 1,
+            document: Some("base ".into()),
+            source: Source::UserStated,
+            written_from: vec![],
+        },
+    )
+    .expect("birth source entity");
+    apply(&mut src_handle, 1, birth_batch);
+    let e_key = entity_key(entity);
+    let head = DocumentId::head(entity);
+
+    let r0 = read_at(&src_store.snapshot(), head, None).expect("read source");
+    let (v1, op1_batch) = edit_text(
+        &src_store.snapshot(),
+        &page,
+        &cx(2, WriterClass::Human),
+        head,
+        &r0.version,
+        vec![TextChange {
+            from: r0.cursor(r0.text.chars().count()),
+            to: r0.cursor(r0.text.chars().count()),
+            insert: "evidence".into(),
+        }],
+        Source::UserStated,
+        &[],
+    )
+    .expect("source op1");
+    apply(&mut src_handle, 2, op1_batch);
+    let op1_key = op_key(entity, v1.heads[0]);
+    let src_view = src_store.snapshot();
+    let e_row = src_view.get(&e_key).expect("source E row");
+    let e_body: EntityBody = crate::Body::body(&e_row).expect("decode E body");
+    let op1_row = src_view.get(&op1_key).expect("source op1 row");
+
+    enum ArrivalPath {
+        IndexArrived,
+        IndexArrivedMany,
+        PutEntityRead,
+    }
+
+    for (path, label) in [
+        (ArrivalPath::IndexArrived, "index_arrived"),
+        (ArrivalPath::IndexArrivedMany, "index_arrived_many"),
+        (ArrivalPath::PutEntityRead, "put_entity_read"),
+    ] {
+        let (store, mut handle) = Store::open_in_memory();
+        handle.keep_index(LINEAGE_BY_SOURCE);
+
+        // 1. Derived row D waits on missing TABLE_DOCUMENT row op1.
+        let d_origin = format!("late-entity-derived/{label}");
+        let new_d = NewRecord {
+            place,
+            text: "vermilion beacon".into(),
+            fields: Default::default(),
+            source: Source::Observed,
+            level: 0,
+            written_from: vec![op1_key.clone()],
+            origin: d_origin.as_bytes().to_vec(),
+            occurred: None,
+        };
+        let (_, d_batch) =
+            put_record(&store.snapshot(), &record_kind, &cx(5, WriterClass::Human), new_d)
+                .expect("put derived D");
+        apply(&mut handle, 5, d_batch);
+        let d_key = record_key(record_id(&KIND_RECORD, d_origin.as_bytes()));
+
+        let before = store.snapshot();
+        assert!(read_row(&before, &authorized, &d_key).is_none());
+        assert!(!search_hits(&before, &authorized, "vermilion", &d_key));
+
+        // 2. TABLE_DOCUMENT row op1 arrives BEFORE its owning TABLE_ENTITY row E.
+        apply(
+            &mut handle,
+            10,
+            Batch::new().put(Draft::new(
+                op1_key.clone(),
+                op1_row.kind.clone(),
+                op1_row.place,
+                op1_row.body.clone(),
+            )),
+        );
+        apply(
+            &mut handle,
+            10,
+            index_arrived(&store.snapshot(), &op1_key, &kind_reg),
+        );
+
+        let mid = store.snapshot();
+        assert_eq!(
+            lineage_of(&mid, &d_key).unwrap().sources.get(&op1_key),
+            Some(&SourceMark::Unknown),
+            "{label}: without owning E, op1 must remain unresolved (Unknown)"
+        );
+        assert!(read_row(&mid, &authorized, &d_key).is_none());
+        assert!(!search_hits(&mid, &authorized, "vermilion", &d_key));
+
+        // 3. Owning TABLE_ENTITY E lands in a later commit.
+        match path {
+            ArrivalPath::IndexArrived => {
+                apply(
+                    &mut handle,
+                    20,
+                    Batch::new().put(Draft::new(
+                        e_key.clone(),
+                        e_row.kind.clone(),
+                        e_row.place,
+                        e_row.body.clone(),
+                    )),
+                );
+                apply(
+                    &mut handle,
+                    20,
+                    index_arrived(&store.snapshot(), &e_key, &kind_reg),
+                );
+            }
+            ArrivalPath::IndexArrivedMany => {
+                apply(
+                    &mut handle,
+                    20,
+                    Batch::new().put(Draft::new(
+                        e_key.clone(),
+                        e_row.kind.clone(),
+                        e_row.place,
+                        e_row.body.clone(),
+                    )),
+                );
+                apply(
+                    &mut handle,
+                    20,
+                    index_arrived_many(&store.snapshot(), std::slice::from_ref(&e_key), &kind_reg),
+                );
+            }
+            ArrivalPath::PutEntityRead => {
+                let put_batch = put_entity(
+                    &store.snapshot(),
+                    &page,
+                    &cx(20, WriterClass::Human),
+                    entity,
+                    place,
+                    &e_body,
+                    &[],
+                )
+                .expect("put_entity E");
+                apply(&mut handle, 20, put_batch);
+            }
+        }
+
+        let after = store.snapshot();
+        assert!(
+            matches!(
+                lineage_of(&after, &d_key).unwrap().sources.get(&op1_key),
+                Some(SourceMark::Seen { level: 1, .. })
+            ),
+            "{label}: after E lands, op1 must resolve with E's level"
+        );
+        assert!(
+            read_row(&after, &authorized, &d_key).is_some(),
+            "{label}: authorized reader must read D after E lands"
+        );
+        assert!(
+            read_row(&after, &low_floor, &d_key).is_none(),
+            "{label}: low-floor reader below E's level must still be denied D"
+        );
+        assert!(
+            search_hits(&after, &authorized, "vermilion", &d_key),
+            "{label}: index::search must immediately return D after E lands"
+        );
+        assert!(
+            !search_hits(&after, &low_floor, "vermilion", &d_key),
+            "{label}: index::search must still hide D from low-floor reader"
+        );
+    }
+}

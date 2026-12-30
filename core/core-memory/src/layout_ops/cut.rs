@@ -91,6 +91,7 @@ impl<'a> Making<'a> {
             source,
             at: self.cx.at,
             whole: None,
+            redaction_splits: Vec::new(),
         };
         let id = layout_op_id(&row);
         self.cause = Version::of([id]);

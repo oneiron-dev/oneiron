@@ -1993,17 +1993,36 @@ pub fn redact(
         };
         let already_redacted = matches!(mark_of(view, key), Some(Mark::Redacted { .. }));
         if b.op.document.entity != entity
-            || (!already_redacted && (b.op.emptied > 0 || crate::text_ops::op_id(&b) != id))
+            || (!already_redacted
+                && (b.op.emptied > 0
+                    || !b.redaction_splits.is_empty()
+                    || crate::text_ops::op_id(&b) != id))
         {
             return Err(not_redactable());
         }
         let prev_insert = u32::try_from(b.op.insert.chars().count()).unwrap_or(u32::MAX);
-        let next_emptied = b.op.emptied.saturating_add(prev_insert);
         let next_insert = u32::try_from(redacted.chars().count()).unwrap_or(u32::MAX);
-        if next_emptied > crate::text_ops::MOST_CHARS_OF_ONE_OP
+        let max_emptied = (crate::text_ops::MAX_REDACTIONS_PER_OP as u32 + 1)
+            * crate::text_ops::MOST_CHARS_OF_ONE_OP;
+        let Some(next_emptied) = b.op.emptied.checked_add(prev_insert) else {
+            return Err(not_redactable());
+        };
+        if prev_insert > crate::text_ops::MOST_CHARS_OF_ONE_OP
             || next_insert > crate::text_ops::MOST_CHARS_OF_ONE_OP
+            || next_emptied > max_emptied
+            || !crate::text_ops::valid_redaction_generations(
+                b.op.emptied,
+                prev_insert,
+                &b.redaction_splits,
+            )
         {
             return Err(not_redactable());
+        }
+        if b.op.emptied > 0 && prev_insert > 0 {
+            if b.redaction_splits.len() >= crate::text_ops::MAX_REDACTIONS_PER_OP {
+                return Err(not_redactable());
+            }
+            b.redaction_splits.push(b.op.emptied);
         }
         b.op.emptied = next_emptied;
         b.op.insert = redacted;

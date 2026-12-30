@@ -352,7 +352,29 @@ pub(crate) fn reindex_waiting_dependents(
     if landed.is_empty() {
         return;
     }
-    let waiting = crate::lineage::waiting_dependents(after, landed);
+    let waiting = if landed.iter().any(|key| key.table == TABLE_ENTITY) {
+        let mut sources: Vec<RowKey> = Vec::with_capacity(landed.len());
+        let mut expanded: BTreeSet<RowKey> = BTreeSet::new();
+        for key in landed {
+            if expanded.insert(key.clone()) {
+                sources.push(key.clone());
+            }
+            if key.table == TABLE_ENTITY
+                && let Some(id) = Id::from_stored(&key.key)
+            {
+                let entity = EntityId(id);
+                for (k, _) in after.scan(&TABLE_DOCUMENT, &entity.0.to_stored()) {
+                    let doc_key = RowKey::new(TABLE_DOCUMENT, k);
+                    if expanded.insert(doc_key.clone()) {
+                        sources.push(doc_key);
+                    }
+                }
+            }
+        }
+        crate::lineage::waiting_dependents(after, &sources)
+    } else {
+        crate::lineage::waiting_dependents(after, landed)
+    };
     if waiting.is_empty() {
         return;
     }
