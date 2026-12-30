@@ -136,6 +136,9 @@ fn an_unread_output_keeps_its_bytes_in_both_views() {
         )
         .unwrap();
         assert_eq!(reply["result"]["structuredContent"], result, "{view}");
+        let said: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(said.get("view").is_none(), "{view}");
     }
 }
 
@@ -197,6 +200,14 @@ fn a_sessions_view_is_its_flag_then_its_environment_then_the_models() {
                 serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())
                     .unwrap();
             assert_eq!(said["output"], shown);
+            for result in [&reply["result"]["structuredContent"], &said] {
+                assert!(result.get("model_output").is_none());
+                if model {
+                    assert_eq!(result["view"], "model");
+                } else {
+                    assert!(result.get("view").is_none());
+                }
+            }
         }
     }
     for words in [

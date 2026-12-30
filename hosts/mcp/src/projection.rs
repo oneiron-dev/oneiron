@@ -573,6 +573,78 @@ fn asked(call: &CallParams) -> Result<Asked, String> {
     Asked::read(&own_fields(fields.unwrap_or_default()))
 }
 
+/// A nullable input is more useful to show filled in than as null.
+fn example_type(schema: &Value) -> &str {
+    if schema.is_null() || schema.get("const") == Some(&Value::Null) {
+        return "null";
+    }
+    if schema.get("properties").is_some() {
+        return "object";
+    }
+    match &schema["type"] {
+        Value::Array(types) => types
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|&kind| kind != "null")
+            .unwrap_or("null"),
+        kind => kind.as_str().unwrap_or_default(),
+    }
+}
+
+fn example_text(schema: &Value) -> &'static str {
+    for field in ["format", "description"] {
+        if let Some(text) = schema[field].as_str()
+            && text
+                .to_ascii_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| matches!(word, "id" | "identifier" | "uuid"))
+        {
+            return "<id>";
+        }
+    }
+    "<text>"
+}
+
+/// Show just the required fields and one item of each list, stopping even on recursive forms.
+fn example_args(schema: &Value, depth: usize) -> Value {
+    if let Some(fixed) = schema["enum"].get(0).or_else(|| schema.get("const")) {
+        return fixed.clone();
+    }
+    let descend = depth < 6;
+    let child = |part: &Value| example_args(part, depth + 1);
+    if descend
+        && let Some(choices) = schema["oneOf"]
+            .as_array()
+            .or_else(|| schema["anyOf"].as_array())
+        && let Some(first) = choices.first()
+    {
+        let choice = choices
+            .iter()
+            .find(|s| example_type(s) != "null")
+            .unwrap_or(first);
+        return child(choice);
+    }
+    match example_type(schema) {
+        "object" => {
+            let mut args = Map::new();
+            if descend && let Some(required) = schema["required"].as_array() {
+                for key in required.iter().filter_map(Value::as_str) {
+                    args.insert(key.to_owned(), child(&schema["properties"][key]));
+                }
+            }
+            Value::Object(args)
+        }
+        "array" if descend && !schema["items"].is_null() => {
+            Value::Array(vec![child(&schema["items"])])
+        }
+        "array" => json!([]),
+        "string" => json!(example_text(schema)),
+        "integer" | "number" => json!(0),
+        "boolean" => json!(false),
+        _ => Value::Null,
+    }
+}
+
 /// The Code Mode guide and its `await` examples do not apply to the dispatcher.
 fn call_help(list: &[Value], forms: &Forms, asked: Asked) -> Result<String, String> {
     let mut names = BTreeSet::new();
@@ -587,9 +659,13 @@ fn call_help(list: &[Value], forms: &Forms, asked: Asked) -> Result<String, Stri
                 let schema = input_schema(verb, forms).ok_or_else(|| {
                     format!("help.refused: input schema for {name} is not available")
                 })?;
+                let args = example_args(&schema, 0);
                 return Ok(format!(
-                    "{CODE_MODE_OFF}\n{}{name} input: {schema}",
-                    not_here_says(verb)
+                    "{CODE_MODE_OFF}\n{}{name} input: {schema}\n\
+                     call: {{\"verb\": {}, \"args\": {args}, \"{VIEW_FIELD}\": {}}}",
+                    not_here_says(verb),
+                    json!(name),
+                    json!(View::Model.word()),
                 ));
             }
             Asked::Path(path) => name

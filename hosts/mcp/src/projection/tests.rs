@@ -860,6 +860,31 @@ fn bare_reader() -> (proofs_host::seats::Served, Server) {
 }
 
 #[test]
+fn call_help_single_verb_includes_parseable_schema_example() {
+    let (_home, server) = bare_reader();
+    for (name, args) in [
+        ("memory.search", json!({"tables": ["<text>"], "limit": 0})),
+        (
+            "scope.read_roster",
+            json!({"of": "<id>", "within": {}, "labels": false}),
+        ),
+        ("grant.badges", json!({"kind": "Person", "id": "<id>"})),
+        ("setting.list", Value::Null),
+    ] {
+        for speak in BOTH {
+            let (failed, help) = text(&call(&server, speak, "help", json!({"path": name})));
+            assert!(!failed, "{help}");
+            let (input, example) = help.split_once("\ncall: ").unwrap();
+            assert!(input.contains(&format!("{name} input: ")), "{input}");
+            let envelope: Value = serde_json::from_str(example).unwrap();
+            assert_eq!(envelope["verb"], name);
+            assert_eq!(envelope["view"], "model");
+            assert_eq!(envelope.get("args"), Some(&args), "{input}");
+        }
+    }
+}
+
+#[test]
 fn call_dispatches_non_object_string_args() {
     let (_home, server) = bare_reader();
     let key = "pack.hold_code_until_its_tests_pass";
