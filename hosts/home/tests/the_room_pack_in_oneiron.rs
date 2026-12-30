@@ -95,6 +95,8 @@ fn one_post_with_and_without_the_room_pack_prints_its_time() {
         home.never_ask();
         let [writer, reader] = members(&home, ["writer", "reader"]);
         let room = home.room(&[&writer, &reader]);
+        let opening = home.post(&room, "Start the log.", json!([{"Person": writer.id}]));
+        home.owner("talk.turn.post", opening);
         (home, writer, room, json!([{"Person": reader.id}]))
     });
     let mut took = [vec![], vec![]];
