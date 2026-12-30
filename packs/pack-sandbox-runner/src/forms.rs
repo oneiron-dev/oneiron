@@ -173,7 +173,7 @@ pub struct FencesAnswer {
     pub for_origin: FenceFor,
 }
 
-/// The form of a `sandbox.manifest` row: one guest run. PUBLISHED, NOT WRITTEN in this build (NEED SBX-N1).
+/// The form of a `sandbox.manifest` record: one admitted guest start (SBX-N1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     /// The runner's fence name that really ran the guest.
@@ -186,6 +186,44 @@ pub struct Manifest {
     pub memory_bytes: u64,
     pub network: Name,
     pub labels: Vec<Name>,
+}
+
+impl Manifest {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    pub fn read(bytes: &[u8]) -> Option<Manifest> {
+        read(bytes)
+    }
+}
+
+impl From<core_pack_api::runner::RunnerManifest> for Manifest {
+    fn from(m: core_pack_api::runner::RunnerManifest) -> Manifest {
+        Manifest {
+            fence: m.fence,
+            proved: m.proved,
+            guest: m.guest,
+            fuel: m.fuel,
+            memory_bytes: m.memory_bytes,
+            network: m.network,
+            labels: m.labels,
+        }
+    }
+}
+
+impl From<&Manifest> for core_pack_api::runner::RunnerManifest {
+    fn from(m: &Manifest) -> core_pack_api::runner::RunnerManifest {
+        core_pack_api::runner::RunnerManifest {
+            fence: m.fence.clone(),
+            proved: m.proved,
+            guest: m.guest,
+            fuel: m.fuel,
+            memory_bytes: m.memory_bytes,
+            network: m.network.clone(),
+            labels: m.labels.clone(),
+        }
+    }
 }
 
 /// The form these bytes are, read strictly: a byte after the form is refused.

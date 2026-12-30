@@ -46,7 +46,7 @@ use core_base::register::Name;
 use core_decls::setting::Value;
 use core_rows::form;
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 // The Gate runs the body, its local runner and synchronous imports on the same thread.
@@ -57,6 +57,15 @@ thread_local! {
     static TRAP_TEXT: Cell<Option<TrapText>> = const { Cell::new(None) };
     // Beside a START and never in it: a `RunnerStart` keeps its stored form, and a replay its digest.
     static RUN_VALUES: Cell<Option<RunValues>> = const { Cell::new(None) };
+    // Beside a START and never in it: the guest origin (fail-closed as Foreign when absent).
+    static GUEST_ORIGIN: Cell<Option<GuestOrigin>> = const { Cell::new(None) };
+    // Beside a START: whether the host readiness probe proved the in-program fence.
+    static IN_PROGRAM_PROVED: Cell<bool> = const { Cell::new(false) };
+    // Active fence load context for the START currently executing on this thread.
+    static FENCE_LOAD_CONTEXT: RefCell<Option<OwnedFenceLoadContext>> =
+        const { RefCell::new(None) };
+    // Only an active `with_manifest` can receive a record, never the next caller on this thread.
+    static MANIFEST: RefCell<Option<ManifestCapture>> = const { RefCell::new(None) };
 }
 
 struct RestoreDeadline(Option<Instant>);
@@ -156,6 +165,218 @@ pub fn with_trap_text<T>(call: impl FnOnce() -> T) -> (T, Option<TrapText>) {
 /// The runner's side of [`with_trap_text`], as it answers [`RunnerStep::Trapped`].
 pub fn leave_trap_text(text: TrapText) {
     TRAP_TEXT.set(Some(text));
+}
+
+/// Whose code a guest is: the vault's own code or foreign code from outside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuestOrigin {
+    /// The vault's own code (e.g. a program an agent wrote under the vault's own Grant).
+    Own,
+    /// Code from outside (e.g. a repository's tests or a downloaded tool).
+    Foreign,
+}
+
+struct RestoreGuestOrigin(Option<GuestOrigin>);
+
+impl Drop for RestoreGuestOrigin {
+    fn drop(&mut self) {
+        GUEST_ORIGIN.set(self.0);
+    }
+}
+
+/// Makes one START carrying `origin` beside its stored [`RunnerStart`] form.
+/// Restores the previous value on every exit, including an unwind.
+pub fn with_guest_origin<T>(origin: GuestOrigin, start: impl FnOnce() -> T) -> T {
+    let _restore = RestoreGuestOrigin(GUEST_ORIGIN.replace(Some(origin)));
+    start()
+}
+
+/// The Gate's side of [`with_guest_origin`]. `None` fails closed as [`GuestOrigin::Foreign`].
+pub fn guest_origin() -> Option<GuestOrigin> {
+    GUEST_ORIGIN.get()
+}
+
+struct RestoreInProgramProved(bool);
+
+impl Drop for RestoreInProgramProved {
+    fn drop(&mut self) {
+        IN_PROGRAM_PROVED.set(self.0);
+    }
+}
+
+/// Runs `start` with the host's in-program readiness status (`false` by default, fail-closed).
+/// Restores the previous value on every exit, including an unwind.
+pub fn with_in_program_proved<T>(proved: bool, start: impl FnOnce() -> T) -> T {
+    let _restore = RestoreInProgramProved(IN_PROGRAM_PROVED.replace(proved));
+    start()
+}
+
+/// Whether the enclosing host scope proved the in-program fence via its readiness probe.
+pub fn in_program_proved() -> bool {
+    IN_PROGRAM_PROVED.get()
+}
+
+/// Policy and START metadata handed to [`InProgramFence::load_with_context`], keeping
+/// [`InProgramFence::load`] unchanged for existing host fences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FenceLoadContext<'a> {
+    /// Whether the guest is the vault's own code or foreign code.
+    pub origin: GuestOrigin,
+    /// The START request metadata (guest hash, fence name, admitted imports, input).
+    pub start: &'a RunnerStart,
+    /// In-force `sandbox.foreign.fence` Setting (`None` fails closed as `microvm`).
+    pub foreign_fence: Option<&'a Value>,
+    /// In-force `sandbox.unproven_fence` Setting (`None` fails closed as `refuse`).
+    pub unproven_fence: Option<&'a Value>,
+    /// In-force `sandbox.unproven_fence.payment_keys` Setting (`None` fails closed as `false`).
+    pub unproven_fence_payment_keys: Option<&'a Value>,
+    /// In-force `sandbox.network` Setting (`None` fails closed as `none`).
+    pub network: Option<&'a Value>,
+    /// Whether the host readiness probe proved the in-program fence (`false` fails closed).
+    pub in_program_proved: bool,
+}
+
+impl<'a> FenceLoadContext<'a> {
+    /// Fail-closed context: all Settings unset (strictest) and `in_program_proved = false`.
+    pub const fn new(origin: GuestOrigin, start: &'a RunnerStart) -> FenceLoadContext<'a> {
+        FenceLoadContext {
+            origin,
+            start,
+            foreign_fence: None,
+            unproven_fence: None,
+            unproven_fence_payment_keys: None,
+            network: None,
+            in_program_proved: false,
+        }
+    }
+
+    pub const fn with_foreign_fence(mut self, value: Option<&'a Value>) -> Self {
+        self.foreign_fence = value;
+        self
+    }
+
+    pub const fn with_unproven_fence(mut self, value: Option<&'a Value>) -> Self {
+        self.unproven_fence = value;
+        self
+    }
+
+    pub const fn with_unproven_fence_payment_keys(mut self, value: Option<&'a Value>) -> Self {
+        self.unproven_fence_payment_keys = value;
+        self
+    }
+
+    pub const fn with_network(mut self, value: Option<&'a Value>) -> Self {
+        self.network = value;
+        self
+    }
+
+    pub const fn with_in_program_proved(mut self, proved: bool) -> Self {
+        self.in_program_proved = proved;
+        self
+    }
+}
+
+/// Owned form of [`FenceLoadContext`] carried across the Gate -> LocalRunner -> `InProgramFence`
+/// call stack on the calling thread without changing `LocalRunner` or `InProgramFence::load`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedFenceLoadContext {
+    pub origin: GuestOrigin,
+    pub start: RunnerStart,
+    pub foreign_fence: Option<Value>,
+    pub unproven_fence: Option<Value>,
+    pub unproven_fence_payment_keys: Option<Value>,
+    pub network: Option<Value>,
+    pub in_program_proved: bool,
+}
+
+impl OwnedFenceLoadContext {
+    pub fn as_context(&self) -> FenceLoadContext<'_> {
+        FenceLoadContext {
+            origin: self.origin,
+            start: &self.start,
+            foreign_fence: self.foreign_fence.as_ref(),
+            unproven_fence: self.unproven_fence.as_ref(),
+            unproven_fence_payment_keys: self.unproven_fence_payment_keys.as_ref(),
+            network: self.network.as_ref(),
+            in_program_proved: self.in_program_proved,
+        }
+    }
+}
+
+struct RestoreFenceLoadContext(Option<OwnedFenceLoadContext>);
+
+impl Drop for RestoreFenceLoadContext {
+    fn drop(&mut self) {
+        FENCE_LOAD_CONTEXT.with(|slot| {
+            *slot.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Installs `ctx` for one START call on this thread so [`InProgramFence::load_observed`] forwards
+/// it to [`InProgramFence::load_with_context`]. Restored on every exit, including an unwind.
+pub fn with_fence_load_context<T>(ctx: OwnedFenceLoadContext, start: impl FnOnce() -> T) -> T {
+    let prev = FENCE_LOAD_CONTEXT.with(|slot| slot.borrow_mut().replace(ctx));
+    let _restore = RestoreFenceLoadContext(prev);
+    start()
+}
+
+/// The active [`OwnedFenceLoadContext`] on this thread, if any.
+pub fn current_fence_load_context() -> Option<OwnedFenceLoadContext> {
+    FENCE_LOAD_CONTEXT.with(|slot| slot.borrow().clone())
+}
+
+/// Move this START to its local runner or fence. A nested load cannot reuse its authority,
+/// and forwarding it does not copy the guest input and import table again.
+pub fn take_fence_load_context() -> Option<OwnedFenceLoadContext> {
+    FENCE_LOAD_CONTEXT.take()
+}
+
+/// Manifest record of an admitted sandboxed guest start (`sandbox.manifest`, SBX-N1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerManifest {
+    /// The runner's fence name that really ran the guest.
+    pub fence: Name,
+    /// Whether the fence passed its readiness probe.
+    pub proved: bool,
+    /// The plain hash of the guest's code, as `RunnerStart::guest` named it.
+    pub guest: ContentHash,
+    /// The step fuel budget the runner bounded the start with.
+    pub fuel: u64,
+    /// The memory budget of the guest in bytes.
+    pub memory_bytes: u64,
+    /// Effective network policy (`none`, `relay`, `direct`).
+    pub network: Name,
+    /// Taint labels carried by the run (`fence_unproven`, `foreign_code_reaches_the_engine`).
+    pub labels: Vec<Name>,
+}
+
+#[derive(Default)]
+struct ManifestCapture(Option<RunnerManifest>);
+
+struct RestoreCapture(Option<ManifestCapture>);
+
+impl Drop for RestoreCapture {
+    fn drop(&mut self) {
+        MANIFEST.set(self.0.take());
+    }
+}
+
+/// Records the manifest of an admitted guest start for the enclosing [`with_manifest`] call.
+pub fn record_manifest(manifest: RunnerManifest) {
+    MANIFEST.with_borrow_mut(|slot| {
+        if let Some(capture) = slot {
+            capture.0 = Some(manifest);
+        }
+    });
+}
+
+/// Return the manifest of one admitted START beside its answer, or `None` on refusal.
+/// A nested call gets its own record and restores the enclosing capture, even on unwind.
+pub fn with_manifest<T>(call: impl FnOnce() -> T) -> (T, Option<RunnerManifest>) {
+    let _restore = RestoreCapture(MANIFEST.replace(Some(ManifestCapture::default())));
+    let answer = call();
+    (answer, MANIFEST.take().and_then(|capture| capture.0))
 }
 
 /// The runner port, filled by the Gate with the host's local runner. A call names NO filler (one that does is
@@ -517,8 +738,22 @@ pub trait InProgramFence: Send + Sync {
         fuel: &mut u64,
     ) -> Result<Box<dyn InProgramGuest>, Name>;
 
+    /// Like [`Self::load`], carrying the guest's origin, START metadata, in-force `sandbox.*`
+    /// Settings, and readiness status. Existing host fences inherit the default delegation to
+    /// [`Self::load`].
+    fn load_with_context(
+        &self,
+        _ctx: &FenceLoadContext<'_>,
+        code: &[u8],
+        input: &[u8],
+        fuel: &mut u64,
+    ) -> Result<Box<dyn InProgramGuest>, Name> {
+        self.load(code, input, fuel)
+    }
+
     /// Like [`Self::load`], carrying the outer call's step-profile handle when profiling is on
-    /// (`None` when off, reading no clock).
+    /// (`None` when off, reading no clock). When a [`FenceLoadContext`] is active on this thread,
+    /// delegates to [`Self::load_with_context`]; otherwise delegates to [`Self::load`].
     fn load_observed(
         &self,
         code: &[u8],
@@ -526,7 +761,12 @@ pub trait InProgramFence: Send + Sync {
         fuel: &mut u64,
         _steps: Option<core_rows::time::StepHandle>,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
-        self.load(code, input, fuel)
+        if let Some(owned) = take_fence_load_context() {
+            let ctx = owned.as_context();
+            self.load_with_context(&ctx, code, input, fuel)
+        } else {
+            self.load(code, input, fuel)
+        }
     }
 }
 
@@ -557,4 +797,109 @@ macro_rules! read_and_encode {
     )*};
 }
 
-read_and_encode!(RunnerResume, RunnerDrop, RunnerStep, HelpFacts);
+read_and_encode!(
+    RunnerResume,
+    RunnerDrop,
+    RunnerStep,
+    HelpFacts,
+    RunnerManifest
+);
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    struct ContextOnlyFence;
+
+    struct DoneGuest;
+
+    impl InProgramGuest for DoneGuest {
+        fn step(&mut self, _answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+            GuestStep::Done {
+                output: b"ok".to_vec(),
+            }
+        }
+    }
+
+    impl InProgramFence for ContextOnlyFence {
+        fn load(
+            &self,
+            _code: &[u8],
+            _input: &[u8],
+            _fuel: &mut u64,
+        ) -> Result<Box<dyn InProgramGuest>, Name> {
+            Err(Name::new("test.bare_refused"))
+        }
+
+        fn load_with_context(
+            &self,
+            ctx: &FenceLoadContext<'_>,
+            _code: &[u8],
+            _input: &[u8],
+            _fuel: &mut u64,
+        ) -> Result<Box<dyn InProgramGuest>, Name> {
+            if ctx.origin == GuestOrigin::Own && ctx.in_program_proved {
+                Ok(Box::new(DoneGuest))
+            } else {
+                Err(Name::new("test.context_refused"))
+            }
+        }
+    }
+
+    #[test]
+    fn load_observed_dispatches_to_load_with_context_and_falls_back_when_absent() {
+        let fence = ContextOnlyFence;
+        let mut fuel = 100;
+        assert_eq!(
+            fence.load_observed(b"c", b"i", &mut fuel, None).err(),
+            Some(Name::new("test.bare_refused"))
+        );
+
+        let start = RunnerStart::new(
+            ContentHash::of(b"c"),
+            b"i".to_vec(),
+            FENCE_IN_PROGRAM,
+            vec![],
+        );
+        let ctx = OwnedFenceLoadContext {
+            origin: GuestOrigin::Own,
+            start,
+            foreign_fence: None,
+            unproven_fence: None,
+            unproven_fence_payment_keys: None,
+            network: None,
+            in_program_proved: true,
+        };
+        let loaded =
+            with_fence_load_context(ctx, || fence.load_observed(b"c", b"i", &mut fuel, None));
+        assert!(
+            loaded.is_ok(),
+            "active FenceLoadContext reaches load_with_context"
+        );
+        assert!(
+            current_fence_load_context().is_none(),
+            "context restored on exit"
+        );
+    }
+
+    #[test]
+    fn runner_manifest_round_trips_and_with_manifest_clears_stale_entries() {
+        let m = RunnerManifest {
+            fence: FENCE_IN_PROGRAM,
+            proved: true,
+            guest: ContentHash::of(b"guest"),
+            fuel: 10_000,
+            memory_bytes: 64 * 1024 * 1024,
+            network: Name::new("none"),
+            labels: vec![],
+        };
+        assert_eq!(RunnerManifest::read(&m.encode()), Some(m.clone()));
+
+        record_manifest(m.clone());
+        let ((), none) = with_manifest(|| {});
+        assert_eq!(none, None, "stale manifest cleared before call");
+
+        let ((), seen) = with_manifest(|| record_manifest(m.clone()));
+        assert_eq!(seen, Some(m));
+    }
+}

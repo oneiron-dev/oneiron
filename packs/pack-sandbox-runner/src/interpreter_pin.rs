@@ -53,6 +53,89 @@ pub fn check_readiness_probe(
     Ok(())
 }
 
+/// Unforgeable proof token that [`crate::InProgram`] passed [`probe_in_program_readiness`].
+/// Because its field is private to this module, no caller can report `in_program_proved == true`
+/// without executing and passing the readiness probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadinessProof {
+    _private: (),
+}
+
+/// Runs the readiness probe against an [`crate::InProgram`] interpreter:
+/// verifies fail-closed bare `load`, deterministic input/concat/output under bounded fuel,
+/// fuel accounting, exact match via [`check_readiness_probe`], and post-end `sandbox.guest_ended`
+/// trapping.
+///
+/// # Errors
+/// Returns a fixed diagnostic reason when any probe check fails.
+pub fn probe_in_program_readiness(
+    interpreter: &crate::InProgram,
+) -> Result<ReadinessProof, &'static str> {
+    // The host uses the default interpreter. Its configuration is immutable; remember
+    // failures too. A non-default memory limit must pass its own probe, not borrow this one.
+    static DEFAULT: std::sync::OnceLock<Result<ReadinessProof, &'static str>> =
+        std::sync::OnceLock::new();
+    if *interpreter == crate::InProgram::default() {
+        *DEFAULT.get_or_init(|| run_probe(interpreter))
+    } else {
+        run_probe(interpreter)
+    }
+}
+
+fn run_probe(interpreter: &crate::InProgram) -> Result<ReadinessProof, &'static str> {
+    use crate::forms::{GuestProgram, Op};
+    use crate::words;
+    use core_pack_api::runner::{GuestStep, HELP, ImportAnswer, InProgramFence};
+
+    // The native stack machine has no JS, file or clock API. Test its real boundary: the
+    // only way out is a named import. Answer it locally; no host operation is performed.
+    const PROBE_FUEL: u64 = 10_000;
+    let input = READINESS_PROBE_CLOCK_MS.to_string().into_bytes();
+    let program = GuestProgram::new(
+        vec![HELP],
+        vec![
+            Op::Bytes(br#"{"sum":42,"now":"#.to_vec()),
+            Op::Input,
+            Op::Import(HELP),
+            Op::Concat,
+            Op::Bytes(br#","clean":true,"typed":true}"#.to_vec()),
+            Op::Concat,
+            Op::Done,
+        ],
+    );
+    let code = program.encode();
+    let mut fuel = PROBE_FUEL;
+    match interpreter.load(&code, &input, &mut fuel) {
+        Err(word) if word == words::FENCE_NOT_ADMITTED_HERE && fuel == PROBE_FUEL => {}
+        _ => return Err("in-program fence bare load did not fail closed"),
+    }
+    let mut guest = interpreter
+        .load_guest(&code, &input, &mut fuel)
+        .map_err(|_| "interpreter readiness probe did not finish")?;
+    if fuel >= PROBE_FUEL {
+        return Err("interpreter readiness probe did not spend fuel");
+    }
+    match guest.step(None, &mut fuel) {
+        GuestStep::Import { import, args } if import == HELP && args == input => {}
+        _ => return Err("interpreter readiness probe asked another import"),
+    }
+    let answer = ImportAnswer::Answered { output: input };
+    let GuestStep::Done { output } = guest.step(Some(answer), &mut fuel) else {
+        return Err("interpreter readiness probe did not finish");
+    };
+    let text = std::str::from_utf8(&output)
+        .map_err(|_| "interpreter readiness probe answered another text")?;
+    check_readiness_probe(true, text, 0)?;
+
+    // Stepping an ended guest must trap with `sandbox.guest_ended`.
+    match guest.step(None, &mut fuel) {
+        GuestStep::Trapped { word } if word == words::GUEST_ENDED => {
+            Ok(ReadinessProof { _private: () })
+        }
+        _ => Err("interpreter readiness probe did not end guest cleanly"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +164,7 @@ mod tests {
         let own_clock = READINESS_PROBE_ANSWER.replace("1700000000000", "1700000000001");
         assert!(check_readiness_probe(true, &own_clock, 0).is_err());
         assert!(READINESS_PROBE_ANSWER.contains(&READINESS_PROBE_CLOCK_MS.to_string()));
+        assert!(probe_in_program_readiness(&crate::InProgram::default()).is_ok());
+        assert!(probe_in_program_readiness(&crate::InProgram { memory_bytes: 4 }).is_err());
     }
 }

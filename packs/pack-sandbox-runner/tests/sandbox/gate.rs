@@ -202,3 +202,551 @@ fn p29_workspace_policy_seed_authorized_override_and_unauthorized() {
     assert!(evidence.reflink_supported && evidence.evict_on_failed_rescue && !evidence.split_disk);
     assert_eq!(evidence.lay_mode, LayMode::Overlay);
 }
+
+
+fn run_origin(
+    vault: &mut proofs_host::Vault,
+    program: Vec<u8>,
+    input: &[u8],
+    imports: Vec<Name>,
+    origin: Option<runner::GuestOrigin>,
+    proved: bool,
+) -> caller::RanWithManifest {
+    let asked = caller::RunOrigin {
+        program,
+        input: input.to_vec(),
+        imports,
+        origin,
+        proved,
+    };
+    vault.owner(caller::RUN_ORIGIN, &asked, home())
+}
+
+fn vault_with_probe(probe: pack_sandbox_runner::HostFenceProbe) -> proofs_host::Vault {
+    let build = proofs_host::Build::default()
+        .with_pack(
+            pack_sandbox_runner::declaration(),
+            pack_sandbox_runner::body_with_probe(probe),
+        )
+        .with_pack(caller::declaration(), caller::body())
+        .with_in_program_runner(
+            runner::FENCE_IN_PROGRAM,
+            Arc::new(pack_sandbox_runner::InProgram::default()),
+        );
+    vault_of(build)
+}
+
+#[test]
+fn a_start_cannot_use_a_different_interpreters_readiness() {
+    use core_pack_api::runner::{FenceLoadContext, GuestOrigin, RunnerStart};
+    use pack_sandbox_runner::forms::{GuestProgram, Op};
+    use pack_sandbox_runner::{InProgram, values};
+
+    // This guest fits in four bytes, but the readiness probe does not.
+    let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+    let start = RunnerStart::new(
+        core_pack_api::ContentHash::of(&code),
+        vec![1],
+        runner::FENCE_IN_PROGRAM,
+        vec![],
+    );
+    let refuse = name(values::REFUSE);
+    let ctx = FenceLoadContext::new(GuestOrigin::Own, &start)
+        .with_unproven_fence(Some(&refuse))
+        .with_in_program_proved(true);
+    let interpreter = InProgram::with_memory_bytes(4);
+    let mut fuel = 100;
+    let (loaded, manifest) = pack_sandbox_runner::with_manifest(|| {
+        interpreter.load_with_context(&ctx, &code, &start.input, &mut fuel)
+    });
+    assert_eq!(loaded.err(), Some(words::UNPROVEN_FENCE_REFUSED));
+    assert_eq!(fuel, 100);
+    assert!(manifest.is_none());
+}
+
+#[test]
+fn a_load_cannot_reuse_an_admission_for_other_code_input_or_imports() {
+    use core_pack_api::runner::{FenceLoadContext, GuestOrigin, RunnerStart};
+    use pack_sandbox_runner::forms::{GuestProgram, Op};
+    use pack_sandbox_runner::{InProgram, values};
+
+    let code = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]).encode();
+    let start = RunnerStart::new(
+        core_pack_api::ContentHash::of(&code),
+        vec![1],
+        runner::FENCE_IN_PROGRAM,
+        vec![],
+    );
+    let labelled = name(values::RUN_LABELLED);
+    let ctx = FenceLoadContext::new(GuestOrigin::Own, &start)
+        .with_unproven_fence(Some(&labelled));
+    let other = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+    for (bytes, input, expected) in [
+        (&other, &[1], words::FENCE_NOT_ADMITTED_HERE),
+        (&code, &[2], words::FENCE_NOT_ADMITTED_HERE),
+        (&code, &[1], words::IMPORT_NOT_ALLOWED),
+    ] {
+        let mut fuel = 100;
+        let (loaded, manifest) = pack_sandbox_runner::with_manifest(|| {
+            InProgram::default().load_with_context(&ctx, bytes, input, &mut fuel)
+        });
+        assert_eq!(loaded.err(), Some(expected));
+        assert_eq!(fuel, 100);
+        assert!(manifest.is_none());
+    }
+}
+
+#[test]
+fn in_program_fence_admits_own_code_enforces_fuel_and_refuses_foreign_under_default_floor() {
+    use core_pack_api::declaration::ContentHash;
+    use core_pack_api::runner::{FenceLoadContext, GuestOrigin, RunnerStart};
+    use pack_sandbox_runner::forms::{GuestProgram, Op};
+    use pack_sandbox_runner::{InProgram, values};
+
+    let program = GuestProgram::new(
+        vec![ECHO],
+        vec![
+            Op::Input,
+            Op::Import(ECHO),
+            Op::Bytes(b"!".to_vec()),
+            Op::Concat,
+            Op::Done,
+        ],
+    );
+    let code = program.encode();
+    let start = RunnerStart::new(
+        ContentHash::of(&code),
+        b"ping".to_vec(),
+        runner::FENCE_IN_PROGRAM,
+        vec![ECHO],
+    );
+    let interpreter = InProgram::default();
+
+    // 1. Bare load() always fails closed without spending fuel.
+    let mut bare_fuel = 1_000;
+    assert_eq!(
+        interpreter.load(&code, b"ping", &mut bare_fuel).err(),
+        Some(words::FENCE_NOT_ADMITTED_HERE)
+    );
+    assert_eq!(bare_fuel, 1_000);
+
+    // 2. load_with_context admits Own code when sandbox settings admit the fence.
+    let foreign_default = name(values::MICROVM_ELSE_CONTAINER);
+    let unproven_labelled = name(values::RUN_LABELLED);
+    let own_ctx = FenceLoadContext::new(GuestOrigin::Own, &start)
+        .with_foreign_fence(Some(&foreign_default))
+        .with_unproven_fence(Some(&unproven_labelled));
+    let mut own_fuel = 1_000;
+    let mut guest = interpreter
+        .load_with_context(&own_ctx, &code, b"ping", &mut own_fuel)
+        .expect("Own code admitted under in-program fence");
+    assert!(own_fuel < 1_000, "load spent fuel");
+    assert_eq!(
+        guest.step(None, &mut own_fuel),
+        GuestStep::Import {
+            import: ECHO,
+            args: b"ping".to_vec()
+        }
+    );
+    assert_eq!(
+        guest.step(
+            Some(ImportAnswer::Answered {
+                output: b"echo:ping".to_vec()
+            }),
+            &mut own_fuel,
+        ),
+        GuestStep::Done {
+            output: b"echo:ping!".to_vec()
+        }
+    );
+
+    // 3. Fuel exhaustion stops cleanly at load and mid-step, ending the guest.
+    let mut tiny_load = 1;
+    assert_eq!(
+        interpreter
+            .load_with_context(&own_ctx, &code, b"ping", &mut tiny_load)
+            .err(),
+        Some(words::FUEL_SPENT_AT_LOAD)
+    );
+    assert_eq!(tiny_load, 0);
+
+    let mut step_guest = interpreter
+        .load_with_context(&own_ctx, &code, b"ping", &mut 1_000)
+        .expect("loads with enough fuel");
+    let mut tiny_step = 1;
+    assert_eq!(step_guest.step(None, &mut tiny_step), GuestStep::OutOfFuel);
+    assert_eq!(tiny_step, 0);
+    assert_eq!(
+        step_guest.step(None, &mut 1_000),
+        GuestStep::Trapped {
+            word: words::GUEST_ENDED
+        }
+    );
+
+    // 4. Foreign code is strictly refused under default microvm / microvm_else_container floors.
+    for floor_name in [values::MICROVM, values::MICROVM_ELSE_CONTAINER] {
+        let floor_val = name(floor_name);
+        let foreign_ctx = FenceLoadContext::new(GuestOrigin::Foreign, &start)
+            .with_foreign_fence(Some(&floor_val))
+            .with_unproven_fence(Some(&unproven_labelled))
+            .with_in_program_proved(true);
+        let mut f = 1_000;
+        assert_eq!(
+            interpreter
+                .load_with_context(&foreign_ctx, &code, b"ping", &mut f)
+                .err(),
+            Some(words::FENCE_NOT_ADMITTED_HERE),
+            "foreign must be refused under {floor_name}"
+        );
+        assert_eq!(f, 1_000);
+    }
+
+    // 5. Unproven policy `refuse` blocks unproved Own code until proved.
+    let refuse_val = name(values::REFUSE);
+    let refused_unproven_ctx = FenceLoadContext::new(GuestOrigin::Own, &start)
+        .with_foreign_fence(Some(&foreign_default))
+        .with_unproven_fence(Some(&refuse_val))
+        .with_in_program_proved(false);
+    assert_eq!(
+        interpreter
+            .load_with_context(&refused_unproven_ctx, &code, b"ping", &mut 1_000)
+            .err(),
+        Some(words::UNPROVEN_FENCE_REFUSED)
+    );
+
+    // 6. End-to-end through real Vault + Gate + BoundedRunner + InProgram.
+    let mut v = vault();
+    let ran_own = run_origin(
+        &mut v,
+        code.clone(),
+        b"vault",
+        vec![ECHO],
+        Some(GuestOrigin::Own),
+        false,
+    );
+    assert_eq!(
+        ran_own.ended,
+        RunnerStep::Done {
+            output: b"echo:vault!".to_vec()
+        }
+    );
+    assert_eq!(ran_own.asked, vec![(ECHO, b"vault".to_vec(), 1)]);
+
+    // Foreign and omitted-origin both fail closed under default floor through Gate.
+    for origin in [Some(GuestOrigin::Foreign), None] {
+        let refused = run_origin(&mut v, code.clone(), b"vault", vec![ECHO], origin, true);
+        assert_eq!(
+            refused.ended,
+            RunnerStep::Trapped {
+                word: words::FENCE_NOT_ADMITTED_HERE
+            }
+        );
+        assert!(refused.asked.is_empty());
+    }
+
+    // Owner lowering sandbox.foreign.fence = in_program admits foreign code.
+    proofs_host::done(
+        v.set(None, keys::FOREIGN_FENCE, name(values::IN_PROGRAM)),
+        &setting_verbs::SET,
+    );
+    let ran_foreign = run_origin(
+        &mut v,
+        code,
+        b"ext",
+        vec![ECHO],
+        Some(GuestOrigin::Foreign),
+        true,
+    );
+    assert_eq!(
+        ran_foreign.ended,
+        RunnerStep::Done {
+            output: b"echo:ext!".to_vec()
+        }
+    );
+}
+
+#[test]
+fn sandbox_fences_reflects_probed_capabilities_and_omits_unproven_label_when_proved() {
+    use pack_sandbox_runner::fence_choice::FencesHere;
+    use pack_sandbox_runner::forms::FenceHere;
+    use pack_sandbox_runner::interpreter_pin::probe_in_program_readiness;
+    use pack_sandbox_runner::{HostFenceProbe, InProgram, values};
+
+    // Fail-closed when unproved (no probe supplied).
+    let mut unproved_vault = vault();
+    let unproved_own = fences(&mut unproved_vault, Origin::Own);
+    assert_eq!(
+        unproved_own.here,
+        vec![FenceHere {
+            fence: runner::FENCE_IN_PROGRAM,
+            proved: false
+        }]
+    );
+    assert_eq!(unproved_own.for_origin, owners_in_program());
+
+    // Readiness probe fails on a broken interpreter and succeeds on the healthy interpreter.
+    assert!(probe_in_program_readiness(&InProgram::with_memory_bytes(4)).is_err());
+    let proof = probe_in_program_readiness(&InProgram::default())
+        .expect("healthy InProgram interpreter passes interpreter_pin readiness probe");
+
+    // Probed in-program fence: proved == true, FENCE_UNPROVEN omitted, runs even under `refuse`.
+    let probe = HostFenceProbe::new(FencesHere::default(), Some(proof));
+    let mut proved_vault = vault_with_probe(probe);
+    let proved_own = fences(&mut proved_vault, Origin::Own);
+    assert_eq!(
+        proved_own.here,
+        vec![FenceHere {
+            fence: runner::FENCE_IN_PROGRAM,
+            proved: true
+        }]
+    );
+    assert_eq!(
+        proved_own.for_origin,
+        FenceFor::Runs {
+            fence: runner::FENCE_IN_PROGRAM,
+            labels: vec![],
+            network: Name::new("none"),
+            payment_keys_lent: true,
+        }
+    );
+
+    proofs_host::done(
+        proved_vault.set(None, keys::UNPROVEN_FENCE, name(values::REFUSE)),
+        &setting_verbs::SET,
+    );
+    assert_eq!(
+        fences(&mut proved_vault, Origin::Own).for_origin,
+        FenceFor::Runs {
+            fence: runner::FENCE_IN_PROGRAM,
+            labels: vec![],
+            network: Name::new("none"),
+            payment_keys_lent: true,
+        },
+        "proved in-program fence stays admitted even when sandbox.unproven_fence = refuse"
+    );
+
+    // Foreign still fails closed when no strong fence is present on the host.
+    assert_eq!(
+        fences(&mut proved_vault, Origin::Foreign).for_origin,
+        FenceFor::Refused {
+            word: words::NO_FENCE_HERE,
+            key: keys::FOREIGN_FENCE
+        }
+    );
+
+    // Lowering foreign floor keeps FOREIGN_CODE_REACHES_THE_ENGINE while omitting FENCE_UNPROVEN.
+    proofs_host::done(
+        proved_vault.set(None, keys::FOREIGN_FENCE, name(values::IN_PROGRAM)),
+        &setting_verbs::SET,
+    );
+    assert_eq!(
+        fences(&mut proved_vault, Origin::Foreign).for_origin,
+        FenceFor::Runs {
+            fence: runner::FENCE_IN_PROGRAM,
+            labels: vec![labels::FOREIGN_CODE_REACHES_THE_ENGINE],
+            network: Name::new("relay"),
+            payment_keys_lent: true,
+        }
+    );
+
+    // Strong host capabilities (KVM + microVM + container) are reported and preferred.
+    let strong_probe = HostFenceProbe::new(
+        FencesHere {
+            kvm_device: true,
+            microvm_installed: true,
+            container: true,
+        },
+        Some(proof),
+    );
+    let mut strong_vault = vault_with_probe(strong_probe);
+    let strong_foreign = fences(&mut strong_vault, Origin::Foreign);
+    assert_eq!(
+        strong_foreign.here,
+        vec![
+            FenceHere {
+                fence: fences::MICROVM,
+                proved: true
+            },
+            FenceHere {
+                fence: fences::CONTAINER,
+                proved: true
+            },
+            FenceHere {
+                fence: runner::FENCE_IN_PROGRAM,
+                proved: true
+            },
+        ]
+    );
+    assert_eq!(
+        strong_foreign.for_origin,
+        FenceFor::Runs {
+            fence: fences::MICROVM,
+            labels: vec![],
+            network: Name::new("relay"),
+            payment_keys_lent: true,
+        }
+    );
+}
+
+#[test]
+fn sandbox_guest_start_records_manifest_with_fence_budget_hash_and_labels() {
+    use core_pack_api::declaration::ContentHash;
+    use core_pack_api::runner::{FenceLoadContext, GuestOrigin, RunnerStart};
+    use pack_sandbox_runner::forms::{GuestProgram, Manifest, Op};
+    use pack_sandbox_runner::interpreter::DEFAULT_MEMORY_BYTES;
+    use pack_sandbox_runner::interpreter_pin::probe_in_program_readiness;
+    use pack_sandbox_runner::{InProgram, values};
+
+    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]);
+    let code = program.encode();
+    let expected_hash = ContentHash::of(&code);
+    let mut v = vault();
+
+    // 1. Unproved Own start records manifest with fence, budget, hash, network, FENCE_UNPROVEN.
+    let unproved = run_origin(
+        &mut v,
+        code.clone(),
+        b"m1",
+        vec![ECHO],
+        Some(GuestOrigin::Own),
+        false,
+    );
+    assert_eq!(
+        unproved.ended,
+        RunnerStep::Done {
+            output: b"echo:m1".to_vec()
+        }
+    );
+    let m1 = unproved.manifest.expect("unproved Own start records manifest");
+    assert_eq!(
+        m1,
+        Manifest {
+            fence: runner::FENCE_IN_PROGRAM,
+            proved: false,
+            guest: expected_hash,
+            fuel: 100_000,
+            memory_bytes: DEFAULT_MEMORY_BYTES,
+            network: Name::new("none"),
+            labels: vec![labels::FENCE_UNPROVEN],
+        }
+    );
+    assert_eq!(Manifest::read(&m1.encode()), Some(m1));
+
+    // 2. Proved Own start omits FENCE_UNPROVEN and sets proved=true.
+    let _proof = probe_in_program_readiness(&InProgram::default()).expect("probe passes");
+    let proved = run_origin(
+        &mut v,
+        code.clone(),
+        b"m2",
+        vec![ECHO],
+        Some(GuestOrigin::Own),
+        true,
+    );
+    assert_eq!(
+        proved.ended,
+        RunnerStep::Done {
+            output: b"echo:m2".to_vec()
+        }
+    );
+    let m2 = proved.manifest.expect("proved Own start records manifest");
+    assert_eq!(
+        m2,
+        Manifest {
+            fence: runner::FENCE_IN_PROGRAM,
+            proved: true,
+            guest: expected_hash,
+            fuel: 100_000,
+            memory_bytes: DEFAULT_MEMORY_BYTES,
+            network: Name::new("none"),
+            labels: vec![],
+        }
+    );
+
+    // 3. Refused Foreign start under default floor records NO manifest.
+    let refused = run_origin(
+        &mut v,
+        code.clone(),
+        b"m3",
+        vec![ECHO],
+        Some(GuestOrigin::Foreign),
+        true,
+    );
+    assert_eq!(
+        refused.ended,
+        RunnerStep::Trapped {
+            word: words::FENCE_NOT_ADMITTED_HERE
+        }
+    );
+    assert_eq!(refused.manifest, None);
+
+    // 4. Owner-admitted Foreign start records network + taint labels (with/without FENCE_UNPROVEN).
+    proofs_host::done(
+        v.set(None, keys::FOREIGN_FENCE, name(values::IN_PROGRAM)),
+        &setting_verbs::SET,
+    );
+    proofs_host::done(
+        v.set(None, keys::NETWORK, name(values::DIRECT)),
+        &setting_verbs::SET,
+    );
+    let foreign_unproved = run_origin(
+        &mut v,
+        code.clone(),
+        b"m4",
+        vec![ECHO],
+        Some(GuestOrigin::Foreign),
+        false,
+    );
+    assert_eq!(
+        foreign_unproved.manifest,
+        Some(Manifest {
+            fence: runner::FENCE_IN_PROGRAM,
+            proved: false,
+            guest: expected_hash,
+            fuel: 100_000,
+            memory_bytes: DEFAULT_MEMORY_BYTES,
+            network: Name::new("direct"),
+            labels: vec![labels::FENCE_UNPROVEN, labels::FOREIGN_CODE_REACHES_THE_ENGINE],
+        })
+    );
+    let foreign_proved = run_origin(
+        &mut v,
+        code.clone(),
+        b"m5",
+        vec![ECHO],
+        Some(GuestOrigin::Foreign),
+        true,
+    );
+    assert_eq!(
+        foreign_proved.manifest,
+        Some(Manifest {
+            fence: runner::FENCE_IN_PROGRAM,
+            proved: true,
+            guest: expected_hash,
+            fuel: 100_000,
+            memory_bytes: DEFAULT_MEMORY_BYTES,
+            network: Name::new("direct"),
+            labels: vec![labels::FOREIGN_CODE_REACHES_THE_ENGINE],
+        })
+    );
+
+    // 5. Custom interpreter memory and fuel budgets are reflected faithfully in the manifest.
+    let custom = InProgram::with_memory_bytes(4_096);
+    let start = RunnerStart::new(
+        expected_hash,
+        b"m6".to_vec(),
+        runner::FENCE_IN_PROGRAM,
+        vec![ECHO],
+    );
+    let ctx = FenceLoadContext::new(GuestOrigin::Own, &start).with_in_program_proved(true);
+    let mut fuel = 7_500;
+    let (loaded, custom_manifest) = pack_sandbox_runner::with_manifest(|| {
+        custom.load_with_context(&ctx, &code, b"m6", &mut fuel)
+    });
+    assert!(loaded.is_ok());
+    let custom_manifest = custom_manifest.expect("direct load_with_context records manifest");
+    assert_eq!(custom_manifest.fuel, 7_500);
+    assert_eq!(custom_manifest.memory_bytes, 4_096);
+    assert_eq!(custom_manifest.guest, expected_hash);
+    assert!(custom_manifest.proved);
+    assert!(custom_manifest.labels.is_empty());
+}

@@ -227,6 +227,111 @@ proptest! {
         };
         prop_assert_eq!(trace(&program), trace(&program));
     }
+
+    /// For every combination of origin, `sandbox.foreign.fence`, `sandbox.unproven_fence`,
+    /// `sandbox.network`, and readiness proof flag:
+    /// - bare `load()` always fails closed with 0 fuel spent;
+    /// - `Foreign` is admitted iff `sandbox.foreign.fence == "in_program"`;
+    /// - unproved runs are admitted iff `sandbox.unproven_fence == "run_labelled"`;
+    /// - refused loads spend 0 fuel and record no manifest;
+    /// - admitted loads record a manifest with hash, budgets, network, and taint labels.
+    #[test]
+    fn load_with_context_policy_fails_closed_and_matches_recorded_manifest(
+        is_foreign in any::<bool>(),
+        foreign_setting in prop_oneof![
+            Just(None),
+            Just(Some("microvm")),
+            Just(Some("microvm_else_container")),
+            Just(Some("in_program")),
+            Just(Some("none")),
+            Just(Some("bogus")),
+        ],
+        unproven_setting in prop_oneof![
+            Just(None),
+            Just(Some("refuse")),
+            Just(Some("run_labelled")),
+            Just(Some("bogus")),
+        ],
+        network_setting in prop_oneof![
+            Just(None),
+            Just(Some("none")),
+            Just(Some("relay")),
+            Just(Some("direct")),
+            Just(Some("bogus")),
+        ],
+        proved in any::<bool>(),
+    ) {
+        use core_pack_api::declaration::ContentHash;
+        use core_pack_api::decls::setting::Value;
+        use core_pack_api::runner::{FENCE_IN_PROGRAM, FenceLoadContext, GuestOrigin, RunnerStart};
+
+        let program = GuestProgram::new(vec![], vec![Op::Input, Op::Done]);
+        let code = program.encode();
+        let start = RunnerStart::new(
+            ContentHash::of(&code),
+            b"x".to_vec(),
+            FENCE_IN_PROGRAM,
+            vec![],
+        );
+        let origin = if is_foreign { GuestOrigin::Foreign } else { GuestOrigin::Own };
+        let f_val = foreign_setting.map(|s| Value::Name(Name::parse(s).unwrap()));
+        let u_val = unproven_setting.map(|s| Value::Name(Name::parse(s).unwrap()));
+        let n_val = network_setting.map(|s| Value::Name(Name::parse(s).unwrap()));
+
+        let ctx = FenceLoadContext::new(origin, &start)
+            .with_foreign_fence(f_val.as_ref())
+            .with_unproven_fence(u_val.as_ref())
+            .with_network(n_val.as_ref())
+            .with_in_program_proved(proved);
+
+        let interpreter = InProgram::default();
+        let mut bare_fuel = 1_000;
+        prop_assert_eq!(
+            interpreter.load(&code, b"x", &mut bare_fuel).err(),
+            Some(words::FENCE_NOT_ADMITTED_HERE)
+        );
+        prop_assert_eq!(bare_fuel, 1_000);
+
+        let floor_admits = !is_foreign || foreign_setting == Some("in_program");
+        let unproven_admits = proved || unproven_setting == Some("run_labelled");
+        let mut fuel = 1_000;
+        let (loaded, manifest) = crate::with_manifest(|| {
+            interpreter.load_with_context(&ctx, &code, b"x", &mut fuel)
+        });
+        if !floor_admits {
+            prop_assert_eq!(loaded.err(), Some(words::FENCE_NOT_ADMITTED_HERE));
+            prop_assert_eq!(fuel, 1_000);
+            prop_assert_eq!(manifest, None);
+        } else if !unproven_admits {
+            prop_assert_eq!(loaded.err(), Some(words::UNPROVEN_FENCE_REFUSED));
+            prop_assert_eq!(fuel, 1_000);
+            prop_assert_eq!(manifest, None);
+        } else {
+            prop_assert!(loaded.is_ok());
+            prop_assert!(fuel < 1_000);
+            let m = manifest.expect("admitted start records manifest");
+            prop_assert_eq!(m.fence, FENCE_IN_PROGRAM);
+            prop_assert_eq!(m.proved, proved);
+            prop_assert_eq!(m.guest, ContentHash::of(&code));
+            prop_assert_eq!(m.fuel, 1_000);
+            prop_assert_eq!(m.memory_bytes, interpreter.memory_bytes());
+            prop_assert_eq!(m.labels.contains(&crate::labels::FENCE_UNPROVEN), !proved);
+            prop_assert_eq!(
+                m.labels.contains(&crate::labels::FOREIGN_CODE_REACHES_THE_ENGINE),
+                is_foreign
+            );
+            let expected_net = if !is_foreign {
+                "none"
+            } else {
+                match network_setting {
+                    Some("relay") => "relay",
+                    Some("direct") => "direct",
+                    _ => "none",
+                }
+            };
+            prop_assert_eq!(m.network.as_str(), expected_net);
+        }
+    }
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

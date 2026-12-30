@@ -4026,6 +4026,193 @@ fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Valu
     }
 }
 
+/// Cached real host fence capability probe: checks `/dev/kvm`, microVM binaries, container
+/// runtime availability, and runs the `pack_sandbox_runner::interpreter_pin` readiness check once.
+static HOST_FENCE_PROBE: std::sync::OnceLock<pack_sandbox_runner::HostFenceProbe> =
+    std::sync::OnceLock::new();
+
+const MICROVM_BINARIES: [&str; 2] = ["firecracker", "cloud-hypervisor"];
+const CONTAINER_BINARIES: [&str; 4] = ["podman", "docker", "runc", "crun"];
+
+fn binary_is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn any_executable_in_dirs(names: &[&str], dirs: &[PathBuf]) -> bool {
+    names
+        .iter()
+        .any(|name| dirs.iter().any(|dir| binary_is_executable(&dir.join(name))))
+}
+
+fn search_dirs_from_env() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    for fallback in ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        let path = PathBuf::from(fallback);
+        if !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+/// Probes host fence capabilities using explicit device/binary search paths and interpreter.
+pub fn probe_host_fences_with(
+    kvm_device_path: &Path,
+    binary_dirs: &[PathBuf],
+    interpreter: &pack_sandbox_runner::InProgram,
+) -> pack_sandbox_runner::HostFenceProbe {
+    let kvm_device = std::fs::metadata(kvm_device_path).is_ok();
+    let microvm_installed = any_executable_in_dirs(&MICROVM_BINARIES, binary_dirs);
+    let container = any_executable_in_dirs(&CONTAINER_BINARIES, binary_dirs);
+    let fences_here = pack_sandbox_runner::fence_choice::FencesHere {
+        kvm_device,
+        microvm_installed,
+        container,
+    };
+    let readiness =
+        pack_sandbox_runner::interpreter_pin::probe_in_program_readiness(interpreter).ok();
+    pack_sandbox_runner::HostFenceProbe::new(fences_here, readiness)
+}
+
+/// Probes real host fence capabilities fresh (uncached): `/dev/kvm`, microVM and container
+/// runtime binaries, and the `interpreter_pin` readiness check.
+pub fn probe_host_fences_fresh() -> pack_sandbox_runner::HostFenceProbe {
+    let dirs = search_dirs_from_env();
+    probe_host_fences_with(
+        Path::new("/dev/kvm"),
+        &dirs,
+        &pack_sandbox_runner::InProgram::default(),
+    )
+}
+
+/// Returns the host's real probed fence capabilities, running `interpreter_pin` readiness once.
+pub fn probe_host_fences() -> pack_sandbox_runner::HostFenceProbe {
+    *HOST_FENCE_PROBE.get_or_init(probe_host_fences_fresh)
+}
+
+/// Builds a [`pack_sandbox_runner::SandboxBody`] wired with this host's real probed fence
+/// capabilities and `interpreter_pin` readiness result.
+pub fn sandbox_body_with_host_probe() -> pack_sandbox_runner::SandboxBody {
+    pack_sandbox_runner::body_with_probe(probe_host_fences())
+}
+
+/// A [`core_gate::types::LocalRunner`] wrapper around [`crate::runner::BoundedRunner`] that reads
+/// in-force `sandbox.*` Settings in `read_bounds` and delegates `start` with a real
+/// [`core_pack_api::runner::FenceLoadContext`] carrying this host's probed readiness result.
+pub struct SandboxLocalRunner {
+    inner: crate::runner::BoundedRunner,
+    probe: pack_sandbox_runner::HostFenceProbe,
+    foreign_fence: Option<core_pack_api::decls::setting::Value>,
+    unproven_fence: Option<core_pack_api::decls::setting::Value>,
+    unproven_fence_payment_keys: Option<core_pack_api::decls::setting::Value>,
+    network: Option<core_pack_api::decls::setting::Value>,
+}
+
+impl SandboxLocalRunner {
+    /// Wraps `interpreter` behind [`core_pack_api::runner::FENCE_IN_PROGRAM`] with `probe`.
+    pub fn new(
+        interpreter: Arc<dyn core_pack_api::runner::InProgramFence>,
+        budget: crate::runner::RunnerBudget,
+        probe: pack_sandbox_runner::HostFenceProbe,
+    ) -> Result<SandboxLocalRunner, Refusal> {
+        let runner = crate::runner::Runner::new(vec![(
+            core_pack_api::runner::FENCE_IN_PROGRAM,
+            interpreter,
+        )])?;
+        Ok(SandboxLocalRunner {
+            inner: crate::runner::BoundedRunner { runner, budget },
+            probe,
+            foreign_fence: None,
+            unproven_fence: None,
+            unproven_fence_payment_keys: None,
+            network: None,
+        })
+    }
+
+    /// Wraps `interpreter` using [`probe_host_fences`].
+    pub fn with_host_probe(
+        interpreter: Arc<dyn core_pack_api::runner::InProgramFence>,
+        budget: crate::runner::RunnerBudget,
+    ) -> Result<SandboxLocalRunner, Refusal> {
+        Self::new(interpreter, budget, probe_host_fences())
+    }
+}
+
+impl core_gate::types::LocalRunner for SandboxLocalRunner {
+    fn read_bounds(
+        &mut self,
+        in_force: &dyn Fn(&Name) -> Option<core_pack_api::decls::setting::Value>,
+    ) {
+        self.inner.read_bounds(in_force);
+        self.foreign_fence = in_force(&pack_sandbox_runner::keys::FOREIGN_FENCE);
+        self.unproven_fence = in_force(&pack_sandbox_runner::keys::UNPROVEN_FENCE);
+        self.unproven_fence_payment_keys =
+            in_force(&pack_sandbox_runner::keys::UNPROVEN_FENCE_PAYMENT_KEYS);
+        self.network = in_force(&pack_sandbox_runner::keys::NETWORK);
+    }
+
+    fn observe_steps(&mut self, steps: Option<core_rows::time::StepHandle>) {
+        self.inner.observe_steps(steps);
+    }
+
+    fn start(
+        &mut self,
+        act: [u8; 32],
+        instance: core_pack_api::RunnerInstance,
+        start: &core_pack_api::RunnerStart,
+        code: &[u8],
+    ) -> core_pack_api::RunnerStep {
+        let ctx = match core_pack_api::runner::take_fence_load_context() {
+            Some(mut active) => {
+                // A caller cannot override a missing or failed host probe.
+                active.in_program_proved = self.probe.in_program_proved();
+                active
+            }
+            None => core_pack_api::runner::OwnedFenceLoadContext {
+                origin: core_pack_api::runner::guest_origin()
+                    .unwrap_or(core_pack_api::runner::GuestOrigin::Foreign),
+                start: start.clone(),
+                foreign_fence: self.foreign_fence.clone(),
+                unproven_fence: self.unproven_fence.clone(),
+                unproven_fence_payment_keys: self.unproven_fence_payment_keys.clone(),
+                network: self.network.clone(),
+                in_program_proved: self.probe.in_program_proved(),
+            },
+        };
+        core_pack_api::runner::with_fence_load_context(ctx, || {
+            self.inner.start(act, instance, start, code)
+        })
+    }
+
+    fn resume(
+        &mut self,
+        act: [u8; 32],
+        resume: &core_pack_api::RunnerResume,
+    ) -> core_pack_api::RunnerStep {
+        self.inner.resume(act, resume)
+    }
+
+    fn drop_guest(&mut self, act: [u8; 32], drop: &core_pack_api::RunnerDrop) {
+        self.inner.drop_guest(act, drop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5469,5 +5656,156 @@ mod tests {
         let on_before = shell_args_with_disclaim(&["/tmp/run", "echo hi"], None, true)
             .expect("parse flag before --sh");
         assert!(on_before.disclaim_responsibility);
+    }
+
+    #[test]
+    fn a_start_cannot_override_a_failed_host_probe() {
+        use core_gate::types::LocalRunner;
+        use core_pack_api::decls::setting::Value;
+        use core_pack_api::runner::{
+            FENCE_IN_PROGRAM, GuestOrigin, OwnedFenceLoadContext, RunnerInstance, RunnerStart,
+            RunnerStep, with_fence_load_context, with_manifest,
+        };
+        use pack_sandbox_runner::forms::{GuestProgram, Op};
+        use pack_sandbox_runner::{HostFenceProbe, InProgram, values, words};
+
+        let budget = crate::runner::RunnerBudget {
+            fuel: 10_000,
+            step: Duration::from_secs(5),
+            setting: Name::new("test.fuel"),
+        };
+        let mut runner = SandboxLocalRunner::new(
+            Arc::new(InProgram::default()),
+            budget,
+            HostFenceProbe::default(),
+        )
+        .expect("register interpreter without a host proof");
+        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+        let start = RunnerStart::new(ContentHash::of(&code), vec![], FENCE_IN_PROGRAM, vec![]);
+        let ctx = OwnedFenceLoadContext {
+            origin: GuestOrigin::Own,
+            start: start.clone(),
+            foreign_fence: None,
+            unproven_fence: Some(Value::Name(Name::new(values::REFUSE))),
+            unproven_fence_payment_keys: None,
+            network: None,
+            in_program_proved: true,
+        };
+        let (step, record) = with_manifest(|| {
+            with_fence_load_context(ctx, || {
+                runner.start([1; 32], RunnerInstance::new([2; 32]), &start, &code)
+            })
+        });
+        assert_eq!(
+            step,
+            RunnerStep::Trapped {
+                word: words::UNPROVEN_FENCE_REFUSED
+            }
+        );
+        assert!(record.is_none());
+    }
+
+    #[test]
+    fn host_fence_probe_reflects_device_binaries_readiness_and_wires_local_runner() {
+        use core_gate::types::LocalRunner;
+        use core_pack_api::decls::setting::Value;
+        use core_pack_api::runner::{
+            FENCE_IN_PROGRAM, GuestOrigin, RunnerInstance, RunnerStart, RunnerStep,
+            with_guest_origin, with_manifest,
+        };
+        use pack_sandbox_runner::forms::{GuestProgram, Op};
+        use pack_sandbox_runner::{InProgram, keys, values, words};
+
+        let dir = std::env::temp_dir().join(format!(
+            "oneiron-host-fence-probe-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create probe temp dir");
+        let missing_kvm = dir.join("no-kvm");
+
+        // No strong fences, healthy interpreter: proved in-program only.
+        let bare = probe_host_fences_with(&missing_kvm, &[dir.clone()], &InProgram::default());
+        assert!(!bare.fences_here().kvm_device);
+        assert!(!bare.fences_here().microvm_installed);
+        assert!(!bare.fences_here().container);
+        assert!(bare.in_program_proved());
+
+        // Broken interpreter fails readiness probe closed.
+        let unproved =
+            probe_host_fences_with(&missing_kvm, &[dir.clone()], &InProgram::with_memory_bytes(4));
+        assert!(!unproved.in_program_proved());
+
+        // Present KVM node + executable microVM and container binaries are detected honestly.
+        let fake_kvm = dir.join("kvm");
+        fs::write(&fake_kvm, b"").expect("write fake kvm");
+        for bin in ["firecracker", "podman"] {
+            let p = dir.join(bin);
+            fs::write(&p, b"#!/bin/sh\n").expect("write fake bin");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod +x");
+        }
+        let full = probe_host_fences_with(&fake_kvm, &[dir.clone()], &InProgram::default());
+        assert!(full.fences_here().kvm_device);
+        assert!(full.fences_here().microvm_installed);
+        assert!(full.fences_here().container);
+        assert!(full.in_program_proved());
+
+        // Cached host probe proves InProgram and feeds SandboxBody.
+        let cached = probe_host_fences();
+        assert!(cached.in_program_proved());
+        assert_eq!(sandbox_body_with_host_probe().probe(), cached);
+
+        // SandboxLocalRunner propagates sandbox settings + readiness into load_with_context.
+        let budget = crate::runner::RunnerBudget {
+            fuel: 10_000,
+            step: Duration::from_secs(5),
+            setting: Name::new("test.fuel"),
+        };
+        let mut runner = SandboxLocalRunner::new(Arc::new(InProgram::default()), budget, bare)
+            .expect("construct SandboxLocalRunner");
+        runner.read_bounds(&|key| {
+            if *key == keys::FOREIGN_FENCE {
+                Some(Value::Name(Name::new(values::MICROVM_ELSE_CONTAINER)))
+            } else if *key == keys::UNPROVEN_FENCE {
+                Some(Value::Name(Name::new(values::REFUSE)))
+            } else if *key == keys::NETWORK {
+                Some(Value::Name(Name::new(values::RELAY)))
+            } else {
+                None
+            }
+        });
+        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+        let start = RunnerStart::new(
+            ContentHash::of(&code),
+            b"hello".to_vec(),
+            FENCE_IN_PROGRAM,
+            vec![],
+        );
+        let (own_step, own_manifest) = with_manifest(|| {
+            with_guest_origin(GuestOrigin::Own, || {
+                runner.start([1; 32], RunnerInstance::new([2; 32]), &start, &code)
+            })
+        });
+        assert_eq!(own_step, RunnerStep::Done { output: b"hello".to_vec() });
+        let own_manifest = own_manifest.expect("admitted own start records manifest");
+        assert!(own_manifest.proved);
+        assert!(own_manifest.labels.is_empty());
+        assert_eq!(own_manifest.guest, ContentHash::of(&code));
+
+        // Foreign guest under default microvm_else_container floor fails closed with no manifest.
+        let (foreign_step, foreign_manifest) = with_manifest(|| {
+            with_guest_origin(GuestOrigin::Foreign, || {
+                runner.start([1; 32], RunnerInstance::new([3; 32]), &start, &code)
+            })
+        });
+        assert_eq!(
+            foreign_step,
+            RunnerStep::Trapped {
+                word: words::FENCE_NOT_ADMITTED_HERE
+            }
+        );
+        assert!(foreign_manifest.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

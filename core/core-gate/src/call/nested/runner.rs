@@ -20,8 +20,10 @@ use crate::Gate;
 use crate::types::{LocalRunner, ReceiptEnd};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
+use core_decls::setting::Value;
 use core_pack_api::runner::{
-    self, RunValues, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep,
+    self, GuestOrigin, OwnedFenceLoadContext, RunValues, RunnerDrop, RunnerInstance,
+    RunnerManifest, RunnerResume, RunnerStart, RunnerStep,
 };
 use core_pack_api::{PortAnswer, PortCall};
 use core_rows::store::{BlobHash, View};
@@ -39,6 +41,14 @@ pub(crate) const PURPOSE_RUNNER_ASKED: Purpose = Purpose::new("gate.runner_asked
 pub(crate) const PURPOSE_RUNNER_ACT: Purpose = Purpose::new("gate.runner_act");
 /// The purpose of the seed of a guest's random bytes: the act's seed and the START's slot.
 pub(crate) const PURPOSE_RUNNER_SEED: Purpose = Purpose::new("gate.runner_seed");
+
+const KEY_FOREIGN_FENCE: Name = Name::new("sandbox.foreign.fence");
+const KEY_UNPROVEN_FENCE: Name = Name::new("sandbox.unproven_fence");
+const KEY_UNPROVEN_FENCE_PAYMENT_KEYS: Name = Name::new("sandbox.unproven_fence.payment_keys");
+const KEY_NETWORK: Name = Name::new("sandbox.network");
+const LABEL_FENCE_UNPROVEN: Name = Name::new("sandbox.fence_unproven");
+const LABEL_FOREIGN_CODE_REACHES_THE_ENGINE: Name =
+    Name::new("sandbox.foreign_code_reaches_the_engine");
 
 /// The most START slots whose steps the open Gate keeps at once. Past it the oldest slot is forgotten: its guest
 /// ends, and a START on it (its act's re-run) answers `RunnerStep::Trapped` with [`runner::REPLAY_DIVERGED`].
@@ -79,9 +89,20 @@ struct Binding {
     steps: BTreeMap<u32, Id>,
     /// What the guest that asked them was told of its run.
     values: Option<RunValues>,
+    /// Manifest recorded when this slot's guest was admitted (`sandbox.manifest`, SBX-N1).
+    manifest: Option<RunnerManifest>,
 }
 
 impl Bindings {
+    /// Manifest recorded for `instance`, if an admitted guest ran under it.
+    #[allow(dead_code)]
+    pub(crate) fn manifest_of(&self, instance: &RunnerInstance) -> Option<&RunnerManifest> {
+        self.slots
+            .values()
+            .find(|b| b.instance == *instance)
+            .and_then(|b| b.manifest.as_ref())
+    }
+
     /// The handle and the binding whose live instance is `instance`, when `act` started it.
     fn of(
         &mut self,
@@ -125,6 +146,7 @@ impl Bindings {
             answered: false,
             steps: BTreeMap::new(),
             values: None,
+            manifest: None,
         });
         self.made += u64::from(binding.made == made);
         // A START on the slot replaces its guest: the one left waiting ends, and a new instance is made.
@@ -146,6 +168,7 @@ impl Bindings {
             binding.imports,
             binding.answered,
         ) = (act, begun, start.imports.clone(), false);
+        binding.manifest = None;
         binding.instance = RunnerInstance::new(
             *digest(
                 PURPOSE_RUNNER_INSTANCE,
@@ -239,6 +262,38 @@ fn not_waiting(what: &str) -> Refusal {
     )
 }
 
+/// Legacy in-program fences have no budget reporting hook. Zero denotes an unknown
+/// bound here only; the sandbox interpreter always records both actual limits at load.
+fn fallback_manifest(ctx: &OwnedFenceLoadContext) -> RunnerManifest {
+    let mut labels = Vec::new();
+    if !ctx.in_program_proved {
+        labels.push(LABEL_FENCE_UNPROVEN);
+    }
+    if ctx.origin == GuestOrigin::Foreign && ctx.start.fence == runner::FENCE_IN_PROGRAM {
+        labels.push(LABEL_FOREIGN_CODE_REACHES_THE_ENGINE);
+    }
+    let network = match ctx.origin {
+        GuestOrigin::Own => "none",
+        GuestOrigin::Foreign => match ctx.network.as_ref() {
+            Some(Value::Name(name)) => match name.as_str() {
+                "relay" => "relay",
+                "direct" => "direct",
+                _ => "none",
+            },
+            _ => "none",
+        },
+    };
+    RunnerManifest {
+        fence: ctx.start.fence.clone(),
+        proved: ctx.in_program_proved,
+        guest: ctx.start.guest,
+        fuel: 0,
+        memory_bytes: 0,
+        network: Name::parse(network).expect("a network value name"),
+        labels,
+    }
+}
+
 impl GateCalls<'_> {
     /// The binding of the act that calls: the same act (also when its body runs again), pack, pin, place, try and
     /// run give the same bytes, any other gives other bytes.
@@ -256,6 +311,56 @@ impl GateCalls<'_> {
         ))
         .expect("plain data: names, ids and a place");
         *Id::of(PURPOSE_RUNNER_ACT, &[&self.slot_base(&[]), &bound]).as_bytes()
+    }
+
+    /// Builds the [`OwnedFenceLoadContext`] for a START from the calling act's origin,
+    /// in-force `sandbox.*` Settings (at this act's place and machine), and host readiness.
+    fn build_fence_load_context(
+        &self,
+        gate: &Gate,
+        now: &dyn View,
+        start: &RunnerStart,
+    ) -> OwnedFenceLoadContext {
+        let mut ctx = OwnedFenceLoadContext {
+            origin: runner::guest_origin().unwrap_or(GuestOrigin::Foreign),
+            start: start.clone(),
+            foreign_fence: None,
+            unproven_fence: None,
+            unproven_fence_payment_keys: None,
+            network: None,
+            in_program_proved: runner::in_program_proved(),
+        };
+        if gate.tables.keys.get(&KEY_FOREIGN_FENCE).is_none() {
+            return ctx;
+        }
+        // The fence and payment keys are machine settings, but a project's network
+        // setting can be stricter than the vault's. Never skip an unreadable parent.
+        let chain = match self.place.project {
+            core_rows::scope::Axis::One(project) => {
+                let Ok(chain) = core_project::parent_chain(now, core_project::ProjectId(project))
+                else {
+                    return ctx;
+                };
+                chain
+            }
+            core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(self.place),
+        };
+        let at = core_setting::ReadAt {
+            chain,
+            machine: Some(gate.machine),
+            ..core_setting::ReadAt::vault()
+        };
+        let read_key = |key: &Name| {
+            gate.tables.keys.get(key)?;
+            core_setting::value_in_force(now, &gate.tables.keys, key, &at)
+                .ok()
+                .map(|in_force| in_force.value)
+        };
+        ctx.foreign_fence = read_key(&KEY_FOREIGN_FENCE);
+        ctx.unproven_fence = read_key(&KEY_UNPROVEN_FENCE);
+        ctx.unproven_fence_payment_keys = read_key(&KEY_UNPROVEN_FENCE_PAYMENT_KEYS);
+        ctx.network = read_key(&KEY_NETWORK);
+        ctx
     }
 
     /// What the guest of a START is told of its run: what the calling body says of a run that it keeps, else the time
@@ -361,6 +466,7 @@ impl GateCalls<'_> {
                     ));
                 };
                 let now = gate.store.snapshot();
+                let load_ctx = self.build_fence_load_context(gate, &now, &start);
                 let Gate { ports, runner, .. } = &mut *gate;
                 let local = ports.runner.as_deref_mut().expect("checked above");
                 runner.forget_landed(&now);
@@ -373,8 +479,23 @@ impl GateCalls<'_> {
                     Ok(instance) => {
                         let binding = runner.slots.get_mut(&handle).expect("bound above");
                         let values = binding.told(self.run_values(&slot));
+                        let legacy = (start.fence == runner::FENCE_IN_PROGRAM)
+                            .then(|| fallback_manifest(&load_ctx));
                         let starts = || local.start(act, instance, &start, &code);
-                        (handle, runner::with_run_values(values, starts))
+                        let (step, recorded) = runner::with_manifest(|| {
+                            runner::with_fence_load_context(load_ctx, || {
+                                runner::with_run_values(values, starts)
+                            })
+                        });
+                        binding.manifest = recorded.or_else(|| {
+                            legacy.filter(|_| {
+                                matches!(step, RunnerStep::Done { .. } | RunnerStep::Import { .. })
+                            })
+                        });
+                        if let Some(manifest) = &binding.manifest {
+                            runner::record_manifest(manifest.clone());
+                        }
+                        (handle, step)
                     }
                     Err(diverged) => return Ok(PortAnswer::Answered(diverged.encode())),
                 }
@@ -487,3 +608,51 @@ impl Binding {
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fence_context_tests {
+    use super::*;
+    use core_pack_api::ContentHash;
+
+    #[test]
+    fn fallback_manifest_records_provenance_network_and_taint_labels() {
+        let start = RunnerStart::new(
+            ContentHash::of(b"guest"),
+            vec![],
+            runner::FENCE_IN_PROGRAM,
+            vec![],
+        );
+        let own_proved = OwnedFenceLoadContext {
+            origin: GuestOrigin::Own,
+            start: start.clone(),
+            foreign_fence: None,
+            unproven_fence: None,
+            unproven_fence_payment_keys: None,
+            network: Some(Value::Name(Name::new("direct"))),
+            in_program_proved: true,
+        };
+        let m_own = fallback_manifest(&own_proved);
+        assert_eq!(m_own.fence, runner::FENCE_IN_PROGRAM);
+        assert!(m_own.proved);
+        assert_eq!(m_own.guest, start.guest);
+        assert_eq!(m_own.network, Name::new("none"));
+        assert!(m_own.labels.is_empty());
+
+        let foreign_unproved = OwnedFenceLoadContext {
+            origin: GuestOrigin::Foreign,
+            start,
+            foreign_fence: Some(Value::Name(Name::new("in_program"))),
+            unproven_fence: Some(Value::Name(Name::new("run_labelled"))),
+            unproven_fence_payment_keys: None,
+            network: Some(Value::Name(Name::new("relay"))),
+            in_program_proved: false,
+        };
+        let m_foreign = fallback_manifest(&foreign_unproved);
+        assert!(!m_foreign.proved);
+        assert_eq!(m_foreign.network, Name::new("relay"));
+        assert_eq!(
+            m_foreign.labels,
+            vec![LABEL_FENCE_UNPROVEN, LABEL_FOREIGN_CODE_REACHES_THE_ENGINE]
+        );
+    }
+}

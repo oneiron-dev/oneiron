@@ -1,12 +1,33 @@
-# pack-sandbox-runner: the first build, and its first mend
+# pack-sandbox-runner: the in-program fence
 
-THE FIRST MEND (two readings of the first build): the fence inside the program FAILS CLOSED. A START carries no
-origin and the load no Setting (SBX-N2, SBX-N3), so `sandbox.foreign.fence`, `sandbox.unproven_fence` and the payment
-key could not refuse foreign code on the guest's path: a caller that skipped `sandbox.fences` ran foreign code in the
-engine's process under the default that must refuse it, with no taint on the receipt. Now `InProgram`, as the fence a
-host is handed, refuses EVERY guest with `sandbox.fence_not_admitted_here` and spends no fuel; the interpreter stays,
-proved by this crate's unit and property tests (`InProgram::load_guest`, reached by no host). The Owner's `none` is
-answered as no fence (`sandbox.fence.none`), never the in-program fence in its place.
+## START admission and evidence (SBX-N1, SBX-N2, SBX-N3)
+
+The Gate serves the runner port with the host's local runner. A caller supplies its guest's origin beside START
+(`runner::with_guest_origin`); omission means Foreign. No origin, setting or proof is read from guest bytes.
+The Gate reads the fence, unproved-fence, payment-key and network settings in force, and passes them with the
+pinned START to the interpreter. The port's stored forms are unchanged. Bare `load` still refuses every guest.
+
+`InProgram::load_with_context` admits Own or explicitly permitted Foreign code, checks the guest, input and
+imports against START, and spends load fuel from the step budget. `sandbox.fences` and admission share the
+unproved-fence rule, labels, network and payment-key decision. No interpreter import lends a key by itself.
+A missing host probe never counts as proof. The host checks `/dev/kvm` and installed runtimes and caches the
+native interpreter's readiness result. The probe runs a bounded program, answers its named import locally,
+checks the exact output and checks that the guest ended. It is not a test of a JS engine or a container launch.
+
+On admission `sandbox.manifest` records the actual fence, proof status, step fuel, memory limit, effective
+network, code hash and labels, never input or output. It lives on the Gate's START binding, not in a new vault
+row. A caller can collect it beside the step with `with_manifest`. Refusal at load records nothing.
+
+| Behaviour | Test |
+|---|---|
+| Own, fuel, bare load and the Foreign floor | `in_program_fence_admits_own_code_enforces_fuel_and_refuses_foreign_under_default_floor` |
+| Probed fences and unproved labels | `sandbox_fences_reflects_probed_capabilities_and_omits_unproven_label_when_proved` |
+| The admitted START's record | `sandbox_guest_start_records_manifest_with_fence_budget_hash_and_labels` |
+| Policy and record agree | `load_with_context_policy_fails_closed_and_matches_recorded_manifest` |
+
+## Historical notes: the first build and its first mend
+
+The measurements and gate status below describe the original fail-closed implementation, before contextual START.
 
 ## The three numbers (on the builders' machine)
 
@@ -20,7 +41,7 @@ answered as no fence (`sandbox.fence.none`), never the in-program fence in its p
 - UNTANGLED: the crate names `core-pack-api` and no other crate of the core (dev-dependencies: `proofs-host`, the core
   crates the tests name, `proptest`). Files opened outside the folder: 24 in the first build, 10 in the first mend.
 
-## Where this pack stands in a guest's run (the core since the runner join, J1)
+## Where this pack stood at the first mend (runner join, J1)
 
 The Gate serves the runner port (`gate.sandbox_runner`: start, resume, drop) itself, with the interpreters the host
 hands it by fence name. This pack gives the fence inside the program ONE interpreter, `InProgram`
@@ -109,7 +130,7 @@ nothing to withhold until the manifest exists, SBX-N1); what stays (`a_guests_in
 
 This pack writes no row. A guest's input and output stay in no stored row and no large bytes after its run (scanned).
 
-## What is NOT done
+## What was NOT done at the first mend
 
 - The manifest (SBX-N1), the foreign fence on the guest's path (SBX-N2), the budget as keys and link-time admission
   against the START (SBX-N3): not declared, so `sandbox.step.fuel`, `sandbox.step.memory`, `sandbox.step.deadline`
@@ -131,10 +152,11 @@ words, the manifest's published form.
 
 ## Five-Loss Guard List (break-to-prove)
 
-One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. The first five breaks were made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
 
 - **read/write beyond grant**: Only a guest that exited 0 leaves proposals for the caller to collect; a failed guest's proposals are not kept. Guard: `container_run::tests::only_a_guest_that_exited_0_leaves_proposals_to_collect`. Break: in `src/container_run.rs`, `container_run_end`, `keep_proposals: exit.status == 0,` becomes `keep_proposals: true,`.
 - **read/write beyond grant**: A guest path is canonical: no empty, dot or dotdot component, so it cannot climb out of its mount. Guard: `guest_path::tests::a_guest_path_with_a_dotdot_component_is_refused`. Break: in `src/guest_path.rs`, `parse_guest_path`, `if every().any(|part| part.is_empty() || part == "." || part == "..") {` becomes `if every().any(|part| part.is_empty() || part == ".") {`.
 - **read/write beyond grant**: The small machine's root drive is read-only, so a guest cannot write the host's rootfs image. Guard: `microvm_launch::tests::the_machine_has_a_read_only_root_and_no_network_device`. Break: in `src/microvm_launch.rs`, `machine_config`, `"drives": [{"drive_id": "rootfs", "path_on_host": "/rootfs", "is_root_device": true, "is_read_only": true}],` becomes `"drives": [{"drive_id": "rootfs", "path_on_host": "/rootfs", "is_root_device": true, "is_read_only": false}],`.
 - **read/write beyond grant**: A guest file proposal is kept only for a path under the workspace mount, one effect per path. Guard: `proposal_receiver::tests::a_guest_proposal_is_kept_only_under_the_workspace`. Break: in `src/proposal_receiver.rs`, `open_file`, `if path.mount() != GuestMount::Workspace || !self.occupied.insert(path.as_str().to_owned())` becomes `if !self.occupied.insert(path.as_str().to_owned())`.
 - **sole-copy data lost**: A guest step error drops every proposal of the run and rolls its tree back to the snapshot. Guard: `proposal_receiver::tests::a_guest_step_error_drops_every_proposal_and_rolls_the_tree_back_to_the_snapshot`. Break: in `src/proposal_receiver.rs`, `receive`, `self.drop_proposals();` becomes `let _drop_proposals = ();`.
+- **read/write beyond grant**: `InProgram::load_with_context` refuses foreign code unless `sandbox.foreign.fence` admits `in_program`. Guard: `tests/sandbox/main.rs::gate::in_program_fence_admits_own_code_enforces_fuel_and_refuses_foreign_under_default_floor`. Break: in `src/interpreter.rs`, `load_with_context`, `if choose_fence(origin, floor, FencesHere::default()) != Ok(Fence::InProgram) {` becomes `if false && choose_fence(origin, floor, FencesHere::default()) != Ok(Fence::InProgram) {`.

@@ -1,15 +1,15 @@
 //! The **sandbox** pack (`pack-sandbox-runner`): behind which fence a piece of code runs. Since the core's runner
 //! join (J1) the Gate serves the runner port itself; this pack gives the port ONE interpreter, [`InProgram`], that a
-//! host hands in under `core_pack_api::runner::FENCE_IN_PROGRAM` and that FAILS CLOSED in this build (its load
-//! refuses every guest, `words::FENCE_NOT_ADMITTED_HERE`, until the core hands it the START's origin and the Owner's
-//! keys: SBX-N2, SBX-N3), the guest format it runs ([`forms::GuestProgram`]), and a read verb, [`verbs::FENCES`], that answers which fence a guest of each origin
+//! host hands in under `core_pack_api::runner::FENCE_IN_PROGRAM`. It admits a guest only with
+//! START context, and records a [`forms::Manifest`] beside the answer. The guest format is
+//! [`forms::GuestProgram`]. The read verb [`verbs::FENCES`] answers which fence a guest of each origin
 //! gets here under this pack's Settings. It starts no guest, no process, no thread and no clock: no verb of it runs
 //! a guest beside the Gate's runner.
 //!
 //! The pure modules below (`container_run` to `step_output`) are the rules of the old fences ported ahead
 //! (`PORTED.md`); the two strong fences they serve wait for the host's process join (J5).
 //!
-//! A host adds it with [`declaration`] and [`body`]. Every name the pack declares is a constant here.
+//! A host adds it with [`declaration`] and [`body_with_probe`], or [`body`] without a probe.
 
 mod body;
 mod declaration;
@@ -31,9 +31,10 @@ pub mod step_output;
 #[cfg(test)]
 mod tests;
 
-pub use body::{SandboxBody, body};
+pub use body::{HostFenceProbe, SandboxBody, body, body_with_probe};
 pub use declaration::{VERSION, declaration};
-pub use interpreter::InProgram;
+pub use interpreter::{InProgram, with_manifest};
+pub use interpreter_pin::ReadinessProof;
 
 use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
@@ -45,16 +46,13 @@ pub const PACK: Name = Name::new("sandbox");
 pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Which fences this machine has, whether each is proved, and the fence a guest of the asked origin gets here
-    /// under the four keys below (or the refusal it gets): the in-program fence, or `fences::NONE` under the Owner's
-    /// `none`. A read: it starts nothing and writes nothing. It is the Settings' judgement only: the in-program fence
-    /// of this build admits no guest (`words::FENCE_NOT_ADMITTED_HERE`, SBX-N2). Input `forms::FencesAsked`, output
-    /// `forms::FencesAnswer`.
+    /// under the four keys below (or the refusal it gets). A read: it starts nothing and writes
+    /// nothing. Input `forms::FencesAsked`, output `forms::FencesAnswer`.
     pub const FENCES: Name = Name::new("sandbox.fences");
 }
 
-/// The kinds this pack would write. NOT DECLARED in this build: no code of this pack can write a manifest, because
-/// the Gate's runner tells this pack of no START (NEED SBX-N1 in `CORE-CHANGE-REQUESTS.md`). The name and its form
-/// (`forms::Manifest`) are published so that callers build against them.
+/// The manifest is a START record, not an independently stored kind. The caller can
+/// collect it with [`with_manifest`] without changing the runner port's wire forms.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One guest run: the fence that really ran and whether it was proved, the budget, the network, the guest's hash,
@@ -156,7 +154,7 @@ pub mod words {
     /// the form, or past the program's bound).
     pub const GUEST_UNKNOWN: Name = Name::new("sandbox.guest_unknown");
     /// Load: an op asks an import the program's own table does not name (the link step: only the imports a guest
-    /// names are linked). The START's own list is the Gate's to judge (`gate.runner_import_not_named`).
+    /// names are linked), or the program names an import the START does not allow.
     pub const IMPORT_NOT_ALLOWED: Name = Name::new("sandbox.import_not_allowed");
     /// Step: the guest was handed an answer it did not wait on, or none when it waited on one.
     pub const ANSWER_NOT_ASKED: Name = Name::new("sandbox.answer_not_asked");
@@ -172,16 +170,18 @@ pub mod words {
     pub const FUEL_SPENT_AT_LOAD: Name = Name::new("sandbox.fuel_spent_at_load");
     /// Step: an op ran after the guest ended (the runner stepped a guest that was done or trapped).
     pub const GUEST_ENDED: Name = Name::new("sandbox.guest_ended");
-    /// Load: EVERY guest, in this build. The fence inside the program runs in the engine's own process, and the
-    /// rules that must refuse foreign code there (`sandbox.foreign.fence`, `sandbox.unproven_fence`, the payment
-    /// key) are not handed to it: a START carries no origin and the load no Setting (needs SBX-N2, SBX-N3). Until
-    /// the core hands them in, no guest runs here at all: it fails closed.
+    /// Load: no START context, a different guest or fence, or a foreign floor that does
+    /// not admit the in-program interpreter. No guest runs and no fuel is spent.
     pub const FENCE_NOT_ADMITTED_HERE: Name = Name::new("sandbox.fence_not_admitted_here");
 }
 
 /// The fences a guest can be answered with, by the runner's name (`RunnerStart::fence`).
 pub mod fences {
     use core_pack_api::base::register::Name;
+    /// MicroVM strong fence (KVM + microVM runtime installed on this host).
+    pub const MICROVM: Name = Name::new("sandbox.fence.microvm");
+    /// Container strong fence (container runtime ready on this host).
+    pub const CONTAINER: Name = Name::new("sandbox.fence.container");
     /// No fence: the host's own check runs the code (the old merge queue's check on the host). Only the Owner's
     /// `sandbox.foreign.fence = none` gives it; nothing in this pack starts it.
     pub const NONE: Name = Name::new("sandbox.fence.none");
