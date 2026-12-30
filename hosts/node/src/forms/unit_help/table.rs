@@ -86,6 +86,11 @@ pub static UNITS: &[FormUnits] = &[
             ("context.said.Total.Tokens", TOKENS),
         ],
     ),
+    ("app.form.row_batch", &[("window_ms", MILLISECONDS)]),
+    (
+        "app.form.schema",
+        &[("value.commit_window_ms", MILLISECONDS)],
+    ),
     ("artifacts.form.bytes_read", &[("total", BYTES)]),
     ("artifacts.form.entry_read", &[("total", BYTES)]),
     (
@@ -302,8 +307,8 @@ pub static UNITS: &[FormUnits] = &[
     (
         "dispatch.form.cursor_move",
         &[
-            ("SettleEnded.end.Parked.after_ms", MILLISECONDS),
-            ("SettleRoomEnded.end.Parked.after_ms", MILLISECONDS),
+            ("SettleEnded.ended.end.Parked.after_ms", MILLISECONDS),
+            ("SettleRoomEnded.ended.end.Parked.after_ms", MILLISECONDS),
         ],
     ),
     ("dispatch.form.inbox", &[("cursor.at", UNIX_MS)]),
