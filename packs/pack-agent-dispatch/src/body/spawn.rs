@@ -144,7 +144,7 @@ fn enqueue(
     .enqueuing(verbs::STEP, &child.to_stored(), bytes))
 }
 
-fn call_read<Req: Serialize, Res: serde::de::DeserializeOwned>(
+pub(super) fn call_read<Req: Serialize, Res: serde::de::DeserializeOwned>(
     core: &dyn CoreCalls,
     verb: &Name,
     req: &Req,

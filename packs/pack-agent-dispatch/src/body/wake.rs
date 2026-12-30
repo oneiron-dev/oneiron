@@ -2,7 +2,9 @@
 //! nothing. Also houses the shared `tasks.fact` wire projection and cursor key helpers.
 
 use super::{decode_exact, encode};
-use crate::forms::{AskNoticeRecord, Cause, CursorRow, MessageClass, WakeArgs, WakeRecord, Woken};
+use crate::forms::{
+    AskNoticeRecord, Cause, CursorRow, MessageClass, WakeArgs, WakeCarried, WakeRecord, Woken,
+};
 use crate::{kinds, outside, wake_id, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -164,6 +166,37 @@ pub(crate) fn run_key(run: Id) -> RowKey {
 pub(crate) fn read_wake(view: &dyn View, wake: Id) -> Result<Option<WakeRecord>, Refusal> {
     let row = view.get(&wake_key(wake));
     row.map(|row| wake_of(&row)).transpose()
+}
+
+/// A seat names unacknowledged wakes by id. Redeliver only wakes still shown for
+/// this agent and place. The run's original wake is already in the request.
+pub(super) fn redeliver(
+    cx: &ActContext,
+    view: &dyn View,
+    agent: Id,
+    undone: &[Id],
+    wakes: &mut Vec<WakeCarried>,
+) -> Result<(), Refusal> {
+    if undone.is_empty() {
+        return Ok(());
+    }
+    let mut seen: BTreeSet<_> = wakes.iter().map(|w| w.wake).collect();
+    for &wake in undone {
+        if seen.insert(wake)
+            && let Some(w) = read_wake(view, wake)?
+            && w.wake == wake
+            && w.agent == agent
+            && w.place == cx.place
+        {
+            wakes.push(WakeCarried {
+                wake,
+                cause: w.cause,
+                class: message_class_from_u8(w.class)?,
+                caused_by: w.woken_by,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The wake that a row of `dispatch.cursor` holds.

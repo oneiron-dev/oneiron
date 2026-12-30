@@ -3,6 +3,7 @@
 //! and real `pack-agent-loop` with a host-installed pure local step source.
 
 mod checkin_notifier;
+mod exhaust;
 mod labelled_definition;
 mod hold_defects;
 mod seat;

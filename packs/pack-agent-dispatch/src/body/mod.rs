@@ -3,6 +3,7 @@
 //! `dispatch.inbox`).
 
 pub mod advance;
+mod exhaust;
 pub mod inbox;
 pub mod seat;
 pub mod spawn;
@@ -100,6 +101,15 @@ impl CompiledBody for AgentDispatch {
         if name == &verbs::INBOX {
             return inbox::run_inbox(cx, view, core, &args);
         }
+        if name == &verbs::EXHAUST {
+            return exhaust::read(cx, view, core, decode_exact(&args, "dispatch.exhaust")?);
+        }
+        if name == &verbs::SEAT_INFO {
+            return seat::info(cx, core, decode_exact(&args, "dispatch.seat_info")?);
+        }
+        if name == &verbs::SEAT_NOTE {
+            return seat::note(cx, view, core, decode_exact(&args, "dispatch.seat_note")?);
+        }
         if name == &verbs::NOTIFY {
             return wake::run_notify(cx, view, core, self.cursor_kind(), &args);
         }
@@ -147,6 +157,21 @@ impl CompiledBody for AgentDispatch {
         if verb == &verbs::INBOX {
             return decode_frame().is_some_and(|args| {
                 decode_exact::<crate::forms::InboxArgs>(&args, "inbox").is_ok()
+            });
+        }
+        if verb == &verbs::EXHAUST {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::ExhaustArgs>(&args, "exhaust").is_ok()
+            });
+        }
+        if verb == &verbs::SEAT_INFO {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::SeatInfoArgs>(&args, "seat_info").is_ok()
+            });
+        }
+        if verb == &verbs::SEAT_NOTE {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::SeatNote>(&args, "seat_note").is_ok()
             });
         }
         if verb == &verbs::NOTIFY {

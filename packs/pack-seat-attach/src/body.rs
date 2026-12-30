@@ -4,15 +4,15 @@
 
 use crate::forms::{
     AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, CarriedTry,
-    Detached, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatNote, SeatNoted, SeatRun,
-    TakeArgs, WakesTaken,
+    Detached, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted,
+    SeatRun, StreamLeft, StreamMark, TakeArgs, WakesTaken,
 };
 use crate::{declaration, keys, kinds, lease, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, ReadLogged, read_input,
@@ -20,6 +20,7 @@ use core_pack_api::{
 use forms_dispatch::{InboxArgs, InboxShown};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct SeatAttach {
     declaration: Declaration,
@@ -76,17 +77,95 @@ fn attachment(view: &dyn View, agent: &Id) -> Result<Option<(Row, AttachmentRow)
     }
 }
 
-/// A put of the attachment that expects it as it was read (absent when none was).
-fn put(read: Option<&Row>, row: &AttachmentRow) -> Result<Batch, Refusal> {
+fn stream_blobs(row: &AttachmentRow) -> BTreeMap<BlobHash, u64> {
+    row.carried
+        .iter()
+        .flat_map(|c| &c.streams)
+        .chain(
+            row.ended
+                .iter()
+                .chain(&row.unanswered)
+                .flat_map(|e| &e.answer.streams),
+        )
+        .filter_map(|s| Some((s.blob?, s.byte_len)))
+        .collect()
+}
+
+/// A put alone retains old uses. When an answer falls out of the replay window,
+/// replace the row atomically to release just the blobs no longer referenced.
+fn put(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    read: Option<&Row>,
+    row: &AttachmentRow,
+    fresh: &[StreamMark],
+) -> Result<Batch, Refusal> {
     let key = attachment_key(&row.agent);
     let draft = Draft::in_form(key.clone(), kinds::ATTACHMENT, row.place.clone(), row)
         .map_err(|e| Refusal::new(words::UNREADABLE, format!("{e}")))?;
-    Ok(Batch::new()
-        .expect(
+    let mut batch = Batch::new().expect(
+        key.clone(),
+        read.map_or(Expected::Absent, |r| Expected::Version(r.version())),
+    );
+    let blobs = stream_blobs(row);
+    if let Some(read) = read {
+        let old = read
+            .read_in_form::<AttachmentRow>()
+            .map_err(|e| Refusal::new(words::UNREADABLE, format!("{e}")))?;
+        if stream_blobs(&old).keys().any(|h| !blobs.contains_key(h)) {
+            batch = batch.delete(key.clone());
+        }
+    }
+    batch = batch.put(draft);
+    // The Gate accepts a use only if this act staged the bytes itself.
+    let staged: BTreeSet<_> = fresh.iter().filter_map(|s| s.blob).collect();
+    for (hash, len) in blobs {
+        if !staged.contains(&hash) {
+            let bytes = core.read_blob(view, &key, &hash, ByteRange { from: 0, len })?;
+            core.stage_blob(&bytes)?;
+        }
+        batch = batch.use_blob(key.clone(), hash);
+    }
+    Ok(batch)
+}
+
+fn stage(core: &dyn CoreCalls, stream: StreamLeft) -> Result<StreamMark, Refusal> {
+    let blob = if stream.bytes.is_empty() {
+        None
+    } else {
+        Some(core.stage_blob(&stream.bytes)?)
+    };
+    Ok(StreamMark {
+        label: stream.label,
+        blob,
+        byte_len: stream.bytes.len() as u64,
+        used_a_secret: stream.used_a_secret,
+    })
+}
+
+fn hydrate(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    key: &RowKey,
+    mark: StreamMark,
+) -> Result<StreamLeft, Refusal> {
+    let bytes = match mark.blob {
+        Some(hash) => core.read_blob(
+            view,
             key,
-            read.map_or(Expected::Absent, |r| Expected::Version(r.version())),
-        )
-        .put(draft))
+            &hash,
+            ByteRange {
+                from: 0,
+                len: mark.byte_len,
+            },
+        )?,
+        None => Vec::new(),
+    };
+    Ok(StreamLeft {
+        label: mark.label,
+        bytes,
+        used_a_secret: mark.used_a_secret,
+    })
 }
 
 /// The recorded `alive` calls of `a`'s agent (rows the Gate left in `seatattach.alive_log`, keyed by the act): ALL
@@ -215,26 +294,26 @@ impl SeatAttach {
         }
     }
 
-    /// The agent must be a person the act's view gives at its place (whether that person is an agent and not a human
-    /// is People's form, which no pack reads: SEATATTACH-N2). The rest is `lease::attach`.
+    /// The caller must see the person and People must confirm a live agent.
     fn attach(
         &self,
         cx: &ActContext,
         view: &dyn View,
+        core: &dyn CoreCalls,
         args: AttachArgs,
     ) -> Result<Answer, Refusal> {
         let by = cx.actor.person_id().ok_or_else(not_attached)?;
-        // NEED[SEATATTACH-N2]: "an agent, not a human" waits for a read of People's person kind.
         if !view
             .get(&RowKey::by_id(
                 core_pack_api::rows::memory::TABLE_ENTITY,
                 args.agent,
             ))
             .is_some_and(|r| r.kind == kinds::PERSON)
+            || !core.person_is_live_agent(args.agent)
         {
             return Err(Refusal::new(
                 words::NO_SUCH_AGENT,
-                "no person of that id is shown at this place",
+                "no live agent of that id is shown at this place",
             ));
         }
         let read = attachment(view, &args.agent)?;
@@ -246,7 +325,7 @@ impl SeatAttach {
             cx.place.clone(),
             cx.at,
         )?;
-        let batch = put(read.as_ref().map(|(r, _)| r), &row)?;
+        let batch = put(view, core, read.as_ref().map(|(r, _)| r), &row, &[])?;
         Ok(Answer {
             output: encode(&Attached {
                 agent: args.agent,
@@ -280,7 +359,8 @@ impl SeatAttach {
         let (calls, newest) = recorded_alive(view, &a, None);
         lease::renew(&mut a, newest);
         let ended = lease::detach(&mut a);
-        let batch = calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete);
+        let written = put(view, core, Some(&read), &a, &[])?;
+        let batch = calls.into_iter().fold(written, Batch::delete);
         Ok(Answer {
             output: encode(&Detached {
                 agent: args.agent,
@@ -370,7 +450,7 @@ impl SeatAttach {
         let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
         let (out, changed) = lease::ack(&mut a, &args.run, &args.wakes, cx.at)?;
         let batch = if changed {
-            put(Some(&read), &a)?
+            put(view, core, Some(&read), &a, &[])?
         } else {
             Batch::new()
         };
@@ -391,10 +471,24 @@ impl SeatAttach {
         args: ResultArgs,
     ) -> Result<Answer, Refusal> {
         let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
-        let first = lease::result(&mut a, &args.run, args.end, &args.streams, cx.at)?;
+        let carried = a
+            .carried
+            .as_ref()
+            .filter(|c| c.id == args.run)
+            .ok_or_else(lease::not_this_try)?;
+        let marks = if carried.end.is_none() {
+            args.streams
+                .into_iter()
+                .map(|s| stage(core, s))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
+        let first = lease::result(&mut a, &args.run, args.end, &marks, cx.at)?;
         let batch = if first {
             let (calls, _) = recorded_alive(view, &a, Some(args.run));
-            calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete)
+            let written = put(view, core, Some(&read), &a, &marks)?;
+            calls.into_iter().fold(written, Batch::delete)
         } else {
             Batch::new()
         };
@@ -414,6 +508,7 @@ impl SeatAttach {
         &self,
         cx: &ActContext,
         view: &dyn View,
+        core: &dyn CoreCalls,
         request: SeatRun,
     ) -> Result<Answer, Refusal> {
         let Some((read, mut a)) =
@@ -445,7 +540,17 @@ impl SeatAttach {
         } else {
             None
         };
-        let (mut answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
+        let (marked, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
+        let key = attachment_key(&a.agent);
+        let mut answer = SeatEnded {
+            end: marked.end,
+            undone: marked.undone,
+            streams: marked
+                .streams
+                .into_iter()
+                .map(|s| hydrate(core, view, &key, s))
+                .collect::<Result<_, _>>()?,
+        };
         if child {
             // This fill may report state but cannot commit a batch. Before the first ack,
             // the parked work and the harness's recorded heartbeats carry the lease.
@@ -474,7 +579,8 @@ impl SeatAttach {
         // hand-over interval of calls per carried try. A give-back changes nothing (the port's names), so writes nothing.
         let gave_back = answer.end == crate::forms::SeatEnd::GaveBack;
         let batch = if !gave_back && (changed || !calls.is_empty()) {
-            calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete)
+            let written = put(view, core, Some(&read), &a, &[])?;
+            calls.into_iter().fold(written, Batch::delete)
         } else {
             Batch::new()
         };
@@ -564,7 +670,7 @@ impl CompiledBody for SeatAttach {
             })?;
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
-            n if n == &verbs::ATTACH => self.attach(cx, view, decode(&args)?),
+            n if n == &verbs::ATTACH => self.attach(cx, view, core, decode(&args)?),
             n if n == &verbs::DETACH => self.detach(cx, view, core, decode(&args)?),
             n if n == &verbs::TAKE => self.take(cx, view, core, decode(&args)?),
             n if n == &verbs::ALIVE => self.alive(cx, view, core, decode(&args)?),
@@ -582,7 +688,7 @@ impl CompiledBody for SeatAttach {
                     ..Answer::default()
                 })
             }
-            _ => self.seat_run(cx, view, decode(&args)?),
+            _ => self.seat_run(cx, view, core, decode(&args)?),
         }
     }
 

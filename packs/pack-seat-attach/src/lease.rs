@@ -1,8 +1,10 @@
 //! The pure parts: the lease of a carried try, the page of a take from a cursor, the marks of an ack, and every move
 //! of an attachment row (attach, hand-over, ack, result, detach), so one property drives them in any order.
 
-use crate::forms::{Acked, AttachmentRow, CarriedTry, EndedTry, HarnessEnd, SeatEnd, SeatEnded, SeatRun, StreamLeft, StreamMark};
-use crate::{STREAM_OUTSIDE_TOOL, words};
+use crate::forms::{
+    Acked, AttachmentRow, CarriedTry, EndedTry, HarnessEnd, MarkedEnd, SeatEnd, SeatRun, StreamMark,
+};
+use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -71,9 +73,16 @@ pub fn attach(stored: Option<&AttachmentRow>, agent: Id, by: Id, harness: String
 /// The carried try is closed with `end`: it is carried no more and its wakes enter the cursor's base. Answers its
 /// kept end, for every later hand-over of that run id from `landed` on.
 fn close(a: &mut AttachmentRow, c: CarriedTry, end: SeatEnd, landed: u32) -> EndedTry {
-    let streams = c.streams.iter().map(|s| StreamLeft { label: STREAM_OUTSIDE_TOOL, bytes: Vec::new(), used_a_secret: s.used_a_secret }).collect();
     a.handed += c.wakes.len() as u64;
-    EndedTry { id: c.id, landed, answer: SeatEnded { end, undone: undone(&c.wakes, &c.taken), streams } }
+    EndedTry {
+        id: c.id,
+        landed,
+        answer: MarkedEnd {
+            end,
+            undone: undone(&c.wakes, &c.taken),
+            streams: c.streams,
+        },
+    }
 }
 
 /// A carried try ends with no try of the dispatcher there to hear it (a detach, or a try of another run): with the
@@ -113,8 +122,12 @@ pub fn detach(a: &mut AttachmentRow) -> Option<Id> {
 }
 
 /// The port's "not now": the seat did not start the try, and nothing changed.
-pub fn gave_back() -> SeatEnded {
-    SeatEnded { end: SeatEnd::GaveBack, undone: Vec::new(), streams: Vec::new() }
+pub fn gave_back() -> MarkedEnd {
+    MarkedEnd {
+        end: SeatEnd::GaveBack,
+        undone: Vec::new(),
+        streams: Vec::new(),
+    }
 }
 
 pub fn not_this_try() -> Refusal {
@@ -154,14 +167,20 @@ pub fn ack(a: &mut AttachmentRow, run: &Id, wakes: &[Id], at: Moment) -> Result<
 
 /// The first result ends the try (the lease runs no more) and keeps each stream's mark, no byte; answers whether it
 /// was the first (a repeat changes nothing).
-pub fn result(a: &mut AttachmentRow, run: &Id, end: HarnessEnd, streams: &[StreamLeft], at: Moment) -> Result<bool, Refusal> {
+pub fn result(
+    a: &mut AttachmentRow,
+    run: &Id,
+    end: HarnessEnd,
+    streams: &[StreamMark],
+    at: Moment,
+) -> Result<bool, Refusal> {
     let c = carried_try(a, run)?;
     if c.end.is_some() {
         return Ok(false);
     }
     c.end = Some(end);
     // A row of the pack's own table holds no word of content (DISP-N2 for a stream that used a secret).
-    c.streams = streams.iter().map(|s| StreamMark { used_a_secret: s.used_a_secret }).collect();
+    c.streams = streams.to_vec();
     c.last_call = at;
     Ok(true)
 }
@@ -177,8 +196,22 @@ pub fn result(a: &mut AttachmentRow, run: &Id, end: HarnessEnd, streams: &[Strea
 /// while the kept ends and the carried try fill `kept`, a new run is given back (`GaveBack`, the port's "not now":
 /// nothing changes) until the dispatcher has heard one. An answer that keeps a try carried copies
 /// in the newest `alive` so the caller may delete the recorded calls. A give-back keeps the calls.
-pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64, kept: usize, last_alive: Option<Moment>) -> Result<(SeatEnded, bool), Refusal> {
-    let parked = SeatEnded { end: SeatEnd::Parked { after_ms: lease, left: Vec::new() }, undone: Vec::new(), streams: Vec::new() };
+pub fn hand_over(
+    a: &mut AttachmentRow,
+    request: SeatRun,
+    at: Moment,
+    lease: u64,
+    kept: usize,
+    last_alive: Option<Moment>,
+) -> Result<(MarkedEnd, bool), Refusal> {
+    let parked = MarkedEnd {
+        end: SeatEnd::Parked {
+            after_ms: lease,
+            left: Vec::new(),
+        },
+        undone: Vec::new(),
+        streams: Vec::new(),
+    };
     if let Some(e) = a.ended.as_ref().filter(|e| e.id == request.id) {
         if request.landed < e.landed {
             return Err(Refusal::new(

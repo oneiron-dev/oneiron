@@ -4,6 +4,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -125,8 +126,7 @@ pub enum HarnessEnd {
 }
 
 /// `seatattach.result`: the try, how it ended, and what it left (each stream's bytes, and whether a secret was used).
-/// The first result is a write that ends the try (the lease runs no more); the seat keeps each stream's mark, no
-/// byte of it, until the dispatcher keeps streams (`dispatch.exhaust`).
+/// The first result ends the try; its bytes live in blobs, not the attachment body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultArgs {
     pub agent: Id,
@@ -189,11 +189,20 @@ pub struct CarriedTry {
     pub wrap_at: Option<Moment>,
 }
 
-/// What stays of one stream the harness handed in: whether it used a secret. No byte: the dispatcher keeps no
-/// stream until `dispatch.exhaust` is built, and a row of this table holds no word of content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// An empty stream has no blob. No stream content can enter a stored answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamMark {
+    pub label: Name,
+    pub blob: Option<BlobHash>,
+    pub byte_len: u64,
     pub used_a_secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkedEnd {
+    pub end: SeatEnd,
+    pub undone: Vec<Id>,
+    pub streams: Vec<StreamMark>,
 }
 
 /// A try that ended on this seat, and its answer (ids and marks alone): every hand-over of run `id` with `landed` or
@@ -203,5 +212,5 @@ pub struct StreamMark {
 pub struct EndedTry {
     pub id: Id,
     pub landed: u32,
-    pub answer: SeatEnded,
+    pub answer: MarkedEnd,
 }

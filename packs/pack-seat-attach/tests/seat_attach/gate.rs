@@ -129,6 +129,72 @@ fn s5_a_member_who_does_not_hold_the_agent_can_neither_attach_nor_take_and_anoth
     assert_eq!(refused(named).word, words::NO_SUCH_AGENT, "a person the caller's view does not show is no agent to attach");
 }
 
+#[test]
+fn seatattach_attach_refuses_human_person_and_accepts_live_agent() {
+    let mut vault = installed(LIVE);
+    let human = vault.let_in("human", Some(home()));
+    let args = AttachArgs {
+        agent: human.person.into(),
+        harness: "a tool".into(),
+    };
+    let rejected = vault.owner_answer(verbs::ATTACH, &args, home());
+    assert_eq!(refused(rejected).word, words::NO_SUCH_AGENT);
+
+    let agent = vault.let_in_agent("agent", Some(home())).person.into();
+    assert_eq!(attach(&mut vault, agent).agent, agent);
+    let first = the_try(agent, 1, 0, vec![wake("pending", agent)]);
+    hand(&mut vault, &first);
+    let content = b"contents of the unanswered stream";
+    let streams = vec![
+        StreamLeft {
+            label: Name::new("tool.report"),
+            bytes: content.to_vec(),
+            used_a_secret: true,
+        },
+        StreamLeft {
+            label: Name::new("tool.empty"),
+            bytes: vec![],
+            used_a_secret: false,
+        },
+    ];
+    let result = ResultArgs {
+        agent,
+        run: first.id,
+        end: HarnessEnd::Ended,
+        streams,
+    };
+    let taken: ResultTaken = vault.owner(verbs::RESULT, &result, home());
+    assert!(taken.first);
+    let hash = core_pack_api::rows::store::BlobHash::of(content);
+    let marks = carried(&mut vault, agent).streams;
+    assert_eq!(
+        (marks[0].blob, marks[0].byte_len),
+        (Some(hash), content.len() as u64)
+    );
+    assert_eq!((marks[1].blob, marks[1].byte_len), (None, 0));
+    // A detach moves the result to unanswered. A later hand-over keeps it for replay.
+    let _: Detached = vault.owner(verbs::DETACH, &AgentArgs { agent }, home());
+    assert_eq!(
+        vault.large_bytes_holding(content),
+        vec![format!("{} ({})", kinds::ATTACHMENT, hash.to_hex())]
+    );
+    vault.reopen();
+    let again = the_try_after(&first);
+    let ended = hand(&mut vault, &again);
+    assert_eq!(ended.streams, result.streams);
+    assert_eq!(ended.undone, vec![id("pending")]);
+    for (_, row) in attachment_rows(&mut vault) {
+        assert!(!row.body.windows(content.len()).any(|w| w == content));
+    }
+    assert_eq!(hand(&mut vault, &again), ended);
+    attach(&mut vault, agent);
+    let next = the_try(agent, 2, 0, vec![]);
+    hand(&mut vault, &next);
+    let _: Detached = vault.owner(verbs::DETACH, &AgentArgs { agent }, home());
+    hand(&mut vault, &the_try_after(&next));
+    assert!(vault.large_bytes_holding(content).is_empty());
+}
+
 /// Sentence 7, as far as the pack's own rows go: what a harness returns keeps no byte in a row of the pack (its
 /// marks alone, whether a secret was used); the pack spends nothing and deletes no row of another pack.
 #[test]
@@ -152,8 +218,18 @@ fn s7_what_a_harness_returns_keeps_no_byte_in_the_packs_rows_and_the_pack_spends
         assert!(!rows.iter().any(|(_, r)| r.body.windows(needle.len()).any(|w| w == needle)), "no stored row holds a byte of a stream");
     }
     let ended = hand(&mut vault, &the_try_after(&the_try));
-    let marks: Vec<(usize, bool)> = ended.streams.iter().map(|s| (s.bytes.len(), s.used_a_secret)).collect();
-    assert_eq!(marks, vec![(0, false), (0, true)], "the dispatcher is told of each stream and whether it used a secret, with no byte");
+    let marks: Vec<_> = ended
+        .streams
+        .iter()
+        .map(|s| (s.bytes.as_slice(), s.used_a_secret))
+        .collect();
+    assert_eq!(
+        marks,
+        vec![
+            (b"the harness's plain answer".as_slice(), false),
+            (marker.as_slice(), true),
+        ]
+    );
     let d = declaration();
     assert!(d.verbs.iter().all(|v| v.money.is_none() && v.effects.iter().all(|e| e == &pack_seat_attach::ATTACHMENT_ROWS) && v.ports.is_empty()), "no verb spends, reaches an effect but its own rows, or calls a port");
     assert!(d.effects.iter().all(|e| !e.guarded), "the pack's one effect is unguarded");

@@ -101,9 +101,8 @@ is a plain read again; the lease is kept by `seatattach.alive`, a read that is R
 read, and the run entry reads the newest of them for this agent (at or after the attachment's `at`). The ack and
 result stay one-way writes (an open card of the Owner's), unchanged: no class and no undo changed.
 
-SEATATTACH-N2 bears on sentences 2 and 5 where they name "the agent": attach refuses an id the act's view shows no
-person for (`seatattach.no_such_agent`), but cannot tell an agent from a human (`// NEED[SEATATTACH-N2]` in
-`src/body.rs`). `agent-definitions`' published names give no read from a person id to its definition.
+SEATATTACH-N2: attach requires both a person in the caller's view and a live agent confirmed by
+`person_is_live_agent`. A hidden agent and a human both give `seatattach.no_such_agent`.
 
 ASK-ON-SILENCE, proved: the agent's own ack and result (one-way writes) are held and ask the Owner at once (s2 for
 the agent); another agent's ack on this agent's attachment asks too, and reaches the Owner at the ask's next rung, a
@@ -150,11 +149,9 @@ limit: the try the detach ended does not come back (the dispatcher was told "sea
   (SEATATTACH-N3). Each hand-over and each detach deletes all of the agent's recorded calls, and an idle seat adds
   none, so what stays after an erase is the calls since the last hand-over of the try carried at the erase (one
   hand-over interval; one lease under SEAT-PARK's mend): the agent's id and a run id in each (`s6_erasing_...`).
-- The row holds ids and marks only: the attacher's id (`by`), the carried wakes' ids, the marks taken, and per stream
-  only whether it used a secret. No cause key, no waker's id, no byte of a stream (the guide's part 3: no word of
-  content in a row of the pack's own table). The streams' bytes are not kept: the port's answer needs their marks
-  alone today (`agent-dispatch` counts the streams and keeps none until `dispatch.exhaust`); when that is built,
-  the seat stages a stream as large bytes the row uses, going with the row's erase.
+- The row holds ids and marks only: the attacher, carried and taken wakes, and each stream's label,
+  hash, length and secret flag. The bytes are large bytes of the attachment until the kept answer
+  is replaced or the row erased. Hand-over returns them to the dispatcher for `dispatch.exhaust`.
 - What outlives an erase: the attacher's id after the attacher's erase, and a wake's id after its wake row's erase
   (one key hangs on one row only). Ids, no content.
 
@@ -172,8 +169,6 @@ limit: the try the detach ended does not come back (the dispatcher was told "sea
   the sentences that need the mend are NOT PASSED above.
 - An attacher who stops being an Owner is bound to nothing (the same check as detach's); no door of the base host
   ends an Owner's standing, so no door drives it.
-- Whether the attached id is an AGENT and not a human: People's form, which no pack reads (SEATATTACH-N2); attach
-  checks that the act's view shows a person of that id.
 
 ## Names other packs lean on
 The job folder's `NAMES.md` (verbs, forms, the three entries of `dispatch.seat`, keys, words).

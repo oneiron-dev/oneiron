@@ -78,7 +78,7 @@ fn page_rows(view: &dyn View, agent: Id) -> Vec<(Vec<u8>, Row)> {
 /// The agent's own key reads its own inbox. Anybody else reads it by the power that reads that agent's runs today,
 /// `loop.steps` at this place: a read of no step is asked for as the caller's own, never under this pack's Grant.
 /// Where no installed pack has that read, nobody else reads the inbox either.
-fn may_read(cx: &ActContext, core: &dyn CoreCalls, agent: Id) -> Result<(), Refusal> {
+pub(super) fn may_read(cx: &ActContext, core: &dyn CoreCalls, agent: Id) -> Result<(), Refusal> {
     if cx.actor.person_id() == Some(agent) {
         return Ok(());
     }

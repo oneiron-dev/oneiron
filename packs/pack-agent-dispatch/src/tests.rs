@@ -767,6 +767,11 @@ mod hold_defect_unit_tests {
 
     impl CoreCalls for UnitCore {
         fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+            if verb == &outside::AGENTDEF_SEAT_OF {
+                return InnerCall::Refused(Refusal::new(
+                    outside::AGENTDEF_NO_SUCH_AGENT, "no bound seat",
+                ));
+            }
             if verb == &outside::TASKS_GET {
                 return self.tasks_get.borrow().clone();
             }
@@ -1011,7 +1016,7 @@ mod hold_defect_unit_tests {
                 generation: 1,
                 landed: 0,
                 sequence_fence: 1,
-                phase: RunPhase::Reserved { owner_act, left },
+                phase: RunPhase::Reserved { owner_act, left, undone: Vec::new() },
             }
         }
     }
@@ -1077,20 +1082,7 @@ mod hold_defect_unit_tests {
         let held_direct = HeldAct(Id::of(p, &[b"held-direct"]));
         let held_resume = HeldAct(Id::of(p, &[b"held-resume"]));
 
-        let invalid_undone = SeatEnded {
-            end: SeatEnd::Ended,
-            undone: vec![Id::of(p, &[b"undone-1"])],
-            streams: Vec::new(),
-        };
-        let invalid_stream = SeatEnded {
-            end: SeatEnd::Ended,
-            undone: Vec::new(),
-            streams: vec![StreamLeft {
-                label: Name::new("dispatch.stream"),
-                bytes: vec![1, 2],
-                used_a_secret: false,
-            }],
-        };
+        let corrupt = vec![0xff, 0xff];
 
         // 1. Direct seat::run_seat path: SettleUnknown holding MUST return Answer::waiting_on(held).
         let view_fresh = f.base_view(f.place_p, f.place_p);
@@ -1103,9 +1095,7 @@ mod hold_defect_unit_tests {
             })
             .expect("Prepared encodes"),
         ));
-        core_direct.push_port_answer(PortAnswer::Answered(
-            postcard::to_allocvec(&invalid_undone).expect("SeatEnded encodes"),
-        ));
+        core_direct.push_port_answer(PortAnswer::Answered(corrupt.clone()));
         core_direct.push_cursor_move(InnerCall::Held(held_direct));
 
         let ans_direct = dispatch
@@ -1134,9 +1124,7 @@ mod hold_defect_unit_tests {
         let mut view_reserved = f.base_view(f.place_p, f.place_p);
         f.insert_cursor(&mut view_reserved, f.reserved_cursor(f.act1, None));
         let core_resume = UnitCore::new(f.agent, f.live_seen());
-        core_resume.set_prior_fill(Some(PortAnswer::Answered(
-            postcard::to_allocvec(&invalid_stream).expect("SeatEnded encodes"),
-        )));
+        core_resume.set_prior_fill(Some(PortAnswer::Answered(corrupt.clone())));
         core_resume.push_cursor_move(InnerCall::Held(held_resume));
 
         let ans_resume = dispatch
@@ -1168,9 +1156,7 @@ mod hold_defect_unit_tests {
         f.insert_cursor(&mut view_unknown, unknown_cur);
 
         let core_after = UnitCore::new(f.agent, f.live_seen());
-        core_after.set_prior_fill(Some(PortAnswer::Answered(
-            postcard::to_allocvec(&invalid_stream).expect("SeatEnded encodes"),
-        )));
+        core_after.set_prior_fill(Some(PortAnswer::Answered(corrupt)));
         let err_owner = dispatch
             .call(
                 &verbs::ADVANCE,

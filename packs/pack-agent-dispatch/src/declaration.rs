@@ -22,6 +22,11 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::CHILD, kinds::CHILD, Shape::Table),
         KindDecl::new(kinds::CURSOR, kinds::CURSOR, Shape::Table)
             .read_by(ReaderRule::ReadersOfSources),
+        // Private to this pack: not a source other packs can hear. The verb checks
+        // the inbox boundary, including holders of the run-reading power.
+        KindDecl::new(kinds::EXHAUST, kinds::EXHAUST, Shape::Table)
+            .read_by(ReaderRule::Undeclared)
+            .goes_with(&[core_pack_api::base::register::Name::new("people.person")]),
         KindDecl::new(kinds::NOTICE, kinds::NOTICE, Shape::Table)
             .read_by(ReaderRule::AnyoneInThePlace),
     ];
@@ -53,8 +58,13 @@ pub fn declaration() -> Declaration {
     ];
     d.ports_filled = vec![core_pack_api::notifier::PORT];
     d.verbs = declared_verbs();
-    // The inbox asks one read as its caller: whether they hold the power that reads the agent's runs.
-    d.runs_caller_program = vec![verbs::INBOX];
+    // These verbs check the run-reading power under the caller's own Grant.
+    d.runs_caller_program = vec![
+        verbs::INBOX,
+        verbs::EXHAUST,
+        verbs::SEAT_INFO,
+        verbs::SEAT_NOTE,
+    ];
     d.work = vec![WorkDecl::new(verbs::STEP).may_be_taken_again(&[])];
     d.words = Words {
         purposes: purposes::ALL.to_vec(),
@@ -66,15 +76,35 @@ pub fn declaration() -> Declaration {
         role_presets: vec![
             RolePreset {
                 role: roles::ADMIN,
-                powers: vec![verbs::SPAWN, verbs::WAKE, verbs::INBOX],
+                powers: vec![
+                    verbs::SPAWN,
+                    verbs::WAKE,
+                    verbs::INBOX,
+                    verbs::EXHAUST,
+                    verbs::SEAT_INFO,
+                    verbs::SEAT_NOTE,
+                ],
             },
             RolePreset {
                 role: roles::MEMBER,
-                powers: vec![verbs::CURSOR_MOVE, verbs::WAKE, verbs::INBOX],
+                powers: vec![
+                    verbs::CURSOR_MOVE,
+                    verbs::WAKE,
+                    verbs::INBOX,
+                    verbs::EXHAUST,
+                    verbs::SEAT_INFO,
+                    verbs::SEAT_NOTE,
+                ],
             },
             RolePreset {
                 role: roles::DELEGATE,
-                powers: vec![verbs::WAKE, verbs::INBOX],
+                powers: vec![
+                    verbs::WAKE,
+                    verbs::INBOX,
+                    verbs::EXHAUST,
+                    verbs::SEAT_INFO,
+                    verbs::SEAT_NOTE,
+                ],
             },
         ],
     };
@@ -155,6 +185,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         &fx,
     );
     let inbox = VerbDecl::read(verbs::INBOX, form::INBOX, form::INBOX_SHOWN);
+    let exhaust = VerbDecl::read(verbs::EXHAUST, form::EXHAUST, form::EXHAUST_SHOWN);
+    let info = VerbDecl::read(verbs::SEAT_INFO, form::SEAT_INFO, form::SEAT_DESCRIBED)
+        .calling(ports::SEAT, ports::SEAT_DESCRIBE);
+    let note = VerbDecl::write(
+        verbs::SEAT_NOTE,
+        form::SEAT_NOTE,
+        form::SEAT_NOTED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    )
+    .calling(ports::SEAT, ports::SEAT_NOTE);
     let notify = VerbDecl::write(
         verbs::NOTIFY,
         form::CHECKIN_NOTICE,
@@ -164,5 +206,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
         &fx,
     )
     .filling(core_pack_api::notifier::PORT, core_pack_api::notifier::SEND);
-    vec![spawn, step, wake, advance, cursor_move, inbox, notify]
+    vec![
+        spawn,
+        step,
+        wake,
+        advance,
+        cursor_move,
+        inbox,
+        notify,
+        exhaust,
+        info,
+        note,
+    ]
 }

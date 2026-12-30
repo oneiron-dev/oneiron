@@ -2,10 +2,10 @@
 //! through the shared `seat` hand-over and advances, parks, or ends the work from `SeatEnded`.
 
 use super::seat::{self, SeatHandover};
-use super::{decode_exact, encode, wake};
+use super::{decode_exact, encode, exhaust, wake};
 use crate::forms::{
-    Cause, ChildStart, MessageClass, RunRef, SeatEnd, SeatRun, StepLeft, StepWork, WakeArgs,
-    WakeCarried,
+    Cause, ChildStart, ExhaustArgs, MessageClass, RunRef, SeatEnd, SeatRun, StepLeft, StepWork,
+    WakeArgs, WakeCarried,
 };
 use crate::{kinds, verbs, wake_id, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -53,11 +53,19 @@ pub(crate) fn run_step(
         decode_exact::<(StepWork, crate::fork_forms::ForkSeal)>(&tried.bytes, what)
             .map(|(work, _)| work)
     })?;
-    let (landed, seat_left) = match &tried.left {
-        None => (0, None),
+    let (landed, seat_left, undone) = match &tried.left {
+        None => (0, None, Vec::new()),
         Some(bytes) => {
-            let prev: StepLeft = decode_exact(bytes, "the parked state of dispatch.step")?;
-            (prev.landed, Some(prev.seat_left))
+            let what = "the parked state of dispatch.step";
+            // Already parked work predating undone ids has just the first two fields.
+            let prev: StepLeft = decode_exact(bytes, what).or_else(|_| {
+                decode_exact::<(u32, Vec<u8>)>(bytes, what).map(|(landed, seat_left)| StepLeft {
+                    landed,
+                    seat_left,
+                    undone: Vec::new(),
+                })
+            })?;
+            (prev.landed, Some(prev.seat_left), prev.undone)
         }
     };
     let attached = work.seat.as_str() == "seatattach";
@@ -69,7 +77,7 @@ pub(crate) fn run_step(
         kind,
         row: RowKey::by_id(kinds::CHILD, child),
     };
-    let wakes = if attached {
+    let mut wakes = if attached {
         let cause = cause(verbs::SPAWN);
         vec![WakeCarried {
             wake: wake_id(&agent, &cause),
@@ -80,8 +88,21 @@ pub(crate) fn run_step(
     } else {
         Vec::new()
     };
+    wake::redeliver(cx, view, agent, &undone, &mut wakes)?;
     let request = request(work, landed, seat_left, wakes);
-    let next = next_move(seat::run_seat(core, seat, &request), landed, attached)?;
+    let outcome = seat::run_seat(core, seat, &request);
+    let exhaust = match &outcome {
+        SeatHandover::Ended(ended) => {
+            let attempt = ExhaustArgs {
+                agent,
+                run: child,
+                landed: u64::from(landed) + 1,
+            };
+            exhaust::record(cx, core, attempt, ended)?
+        }
+        _ => Batch::new(),
+    };
+    let next = next_move(outcome, landed, attached)?;
     let mut batch = Batch::new();
     if attached && let Some(start) = &request.child {
         let signal = match next {
@@ -113,7 +134,7 @@ pub(crate) fn run_step(
     }
     Ok(Answer {
         next,
-        batch,
+        batch: batch.and(exhaust),
         ..Answer::default()
     })
 }
@@ -127,14 +148,12 @@ fn next_move(outcome: SeatHandover, landed: u32, attached: bool) -> Result<NextM
         SeatHandover::Held(_) => return give_up(words::SEAT_HELD),
         SeatHandover::Unrecoverable => return give_up(words::SEAT_UNREADABLE),
     };
-    if !ended.streams.is_empty() || !ended.undone.is_empty() {
-        return give_up(words::SEAT_UNREADABLE);
-    }
     let park = |after_ms, seat_left| NextMove::TryAgainAfter {
         after_ms,
         left: encode(&StepLeft {
             landed: landed.saturating_add(1),
             seat_left,
+            undone: ended.undone,
         }),
     };
     match ended.end {

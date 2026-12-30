@@ -131,7 +131,7 @@ pub mod outside {
 /// The one effect of the pack's writes: its own attachment rows, unguarded.
 pub const ATTACHMENT_ROWS: Name = Name::new("seatattach.attachment_rows");
 
-/// The label a harness's streams carry when the dispatcher keeps them (`dispatch.exhaust`, not built there yet).
+/// A label a harness may use for an outside tool. The seat preserves the supplied label.
 pub const STREAM_OUTSIDE_TOOL: Name = Name::new("seatattach.outside_tool");
 
 #[cfg(test)]

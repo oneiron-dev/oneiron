@@ -33,11 +33,12 @@ pub mod kinds {
     pub const CURSOR: Name = Name::new("dispatch.cursor");
     /// Content-free Check-in ask notices recorded at the ask's place as the lineage source of ask wakes.
     pub const NOTICE: Name = Name::new("dispatch.notice");
+    /// Private per-try stream references and unacknowledged wake ids.
+    pub const EXHAUST: Name = Name::new("dispatch.exhaust");
 }
 
 /// Its verbs: `dispatch.spawn`, `dispatch.step` (CoreOnly work entry), `dispatch.wake`,
-/// `dispatch.advance`, the internal self-only cursor transition helper, and the one read,
-/// `dispatch.inbox`.
+/// `dispatch.advance`, the internal cursor transition, inbox, exhaust and seat operations.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const SPAWN: Name = Name::new("dispatch.spawn");
@@ -46,6 +47,9 @@ pub mod verbs {
     pub const ADVANCE: Name = Name::new("dispatch.advance");
     pub(crate) const CURSOR_MOVE: Name = Name::new("dispatch.cursor.move");
     pub const INBOX: Name = Name::new("dispatch.inbox");
+    pub const EXHAUST: Name = Name::new("dispatch.exhaust");
+    pub const SEAT_INFO: Name = Name::new("dispatch.seat_info");
+    pub const SEAT_NOTE: Name = Name::new("dispatch.seat_note");
     /// Core-only entry filling `checkin.notifier checkin.notifier.send`.
     pub const NOTIFY: Name = Name::new("dispatch.notify");
 }
@@ -134,6 +138,8 @@ pub mod outside {
     pub const AGENTDEF_OFF: Name = Name::new("agentdef.off");
     pub const AGENTDEF_RETIRED: Name = Name::new("agentdef.retired");
     pub const AGENTDEF_NO_SUCH_DEFINITION: Name = Name::new("agentdef.no_such_definition");
+    pub const AGENTDEF_NO_SUCH_AGENT: Name = Name::new("agentdef.no_such_agent");
+    pub const AGENTDEF_NO_SUCH_VERSION: Name = Name::new("agentdef.no_such_version");
     pub const TASKS_GET: Name = Name::new("tasks.get");
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     pub const LOOP_PACK: Name = Name::new("loop");

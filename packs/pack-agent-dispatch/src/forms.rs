@@ -7,7 +7,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{BlobHash, RowKey};
 pub use forms_dispatch::{
     Cause, ChildStart, InboxArgs, InboxMark, InboxShown, MessageClass, Narrowing, RunRef,
     SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted, SeatRun, SpawnArgs, Spawned,
@@ -29,6 +29,9 @@ pub mod names {
     pub const CURSOR_MOVED: Name = Name::new("dispatch.form.cursor_moved");
     pub const INBOX: Name = Name::new("dispatch.form.inbox");
     pub const INBOX_SHOWN: Name = Name::new("dispatch.form.inbox_shown");
+    pub const EXHAUST: Name = Name::new("dispatch.form.exhaust");
+    pub const EXHAUST_SHOWN: Name = Name::new("dispatch.form.exhaust_shown");
+    pub const SEAT_INFO: Name = Name::new("dispatch.form.seat_info");
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
     pub const SEAT_RUN: Name = Name::new("dispatch.form.seat_run");
@@ -59,6 +62,7 @@ pub struct StepWork {
 pub(crate) struct StepLeft {
     pub landed: u32,
     pub seat_left: Vec<u8>,
+    pub undone: Vec<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +81,40 @@ pub(crate) struct ChildRecord {
     pub need: Name,
     pub prompt: RowKey,
     pub narrowing: Option<Narrowing>,
+}
+
+/// The try number is the count after settlement (`Advanced.landed`), starting at one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExhaustArgs {
+    pub agent: Id,
+    pub run: Id,
+    pub landed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExhaustShown {
+    pub streams: Vec<StreamLeft>,
+    pub undone: Vec<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StreamMark {
+    pub label: Name,
+    pub blob: Option<BlobHash>,
+    pub byte_len: u64,
+    pub used_a_secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ExhaustRow {
+    pub attempt: ExhaustArgs,
+    pub streams: Vec<StreamMark>,
+    pub undone: Vec<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatInfoArgs {
+    pub agent: Id,
 }
 
 // ---- dispatch.wake & dispatch.advance ----
@@ -276,14 +314,20 @@ pub(crate) enum RunPhase {
     Idle {
         due_at: Moment,
         left: Option<Vec<u8>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        undone: Vec<Id>,
     },
     Reserved {
         owner_act: Id,
         left: Option<Vec<u8>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        undone: Vec<Id>,
     },
     Terminal {
         end: SeatEnd,
         owner_act: Option<Id>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        undone: Vec<Id>,
     },
     Unknown,
 }
@@ -344,7 +388,7 @@ pub(crate) enum CursorMove {
         agent: Id,
         expected_generation: u64,
         owner_act: Id,
-        end: SeatEnd,
+        ended: SeatEnded,
         source: RowKey,
     },
     SettleFailed {
@@ -378,7 +422,7 @@ pub(crate) enum CursorMove {
         agent: Id,
         expected_generation: u64,
         owner_act: Id,
-        end: SeatEnd,
+        ended: SeatEnded,
         sources: Vec<RowKey>,
     },
     SettleRoomFailed {
@@ -423,6 +467,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CursorMoved>(names::CURSOR_MOVED);
     w.form::<InboxArgs>(names::INBOX);
     w.form::<InboxShown>(names::INBOX_SHOWN);
+    w.form::<ExhaustArgs>(names::EXHAUST);
+    w.form::<ExhaustShown>(names::EXHAUST_SHOWN);
+    w.form::<SeatInfoArgs>(names::SEAT_INFO);
     w.form::<()>(names::SEAT_NOTHING);
     w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
     w.form::<SeatRun>(names::SEAT_RUN);

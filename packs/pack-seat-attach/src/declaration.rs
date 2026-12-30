@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo,
-    VerbDecl, Version, Words, act_power_name,
+    VerbDecl, VerbMark, Version, Words, act_power_name,
 };
 
 pub const VERSION: Version = Version::new(0, 5, 0);
@@ -104,6 +104,7 @@ pub fn declaration() -> Declaration {
         )
         .filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
+    d.verb_marks = vec![(verbs::ATTACH, VerbMark::AsksLiveAgent)];
     d.ports_filled = vec![outside::DISPATCH_SEAT];
     // A bound dispatch seat cannot write rows. The harness reads pending child wakes
     // through dispatch.inbox as the caller, never with a Grant of this pack.
