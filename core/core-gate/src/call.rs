@@ -5766,6 +5766,7 @@ fn first_secret_pattern_of_put(
     batch: &Batch,
     used: &[(core_rows::store::BlobHash, nested::StagedPart)],
     work: &[core_pack_api::EnqueueWork],
+    outside: &[crate::effect::OutsideRequest],
     left: Option<&[u8]>,
     kept_answer: Option<&[u8]>,
 ) -> Option<(Name, String)> {
@@ -5798,13 +5799,19 @@ fn first_secret_pattern_of_put(
             })
         })
     });
+    let mut outside = outside.iter().enumerate().filter_map(|(n, req)| {
+        first(&req.request, &|| {
+            format!("the bytes of outside request {n} on port {}", req.port)
+        })
+    });
     let left = left.and_then(|left| first(left, &|| "what the try leaves for its next try".into()));
     let kept = kept_answer.and_then(|answer| {
         first(answer, &|| {
             "the answer the act keeps for a repeat of its call or hands on".into()
         })
     });
-    rows.chain(blobs).chain(work).chain(left).chain(kept).next()
+    let found = rows.chain(blobs).chain(work).chain(left).chain(kept).next();
+    found.or_else(|| outside.next())
 }
 
 /// GA-2 still decides authority. Compare its ordered Grants, not the receipt's `under`,
@@ -6337,7 +6344,7 @@ fn write(
     // first response and stored kept answer, then keeps its answer whatever its verb says (`Paid::keeps`).
     out.paid
         .scrub_for_storage(&mut output, allowed_pattern.as_ref());
-    let keeps = !read_only && out.paid.keeps(&judged.verb, &output, allowed_pattern.as_ref()) && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. })
+    let keeps = !read_only && out.paid.keeps(&judged.verb, &output, allowed_pattern.as_ref(), gate) && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. })
         // The served floor, until run 3 stamps a kept answer (decision D6): an act served a held row lands and keeps no
         // answer, as an act that read large bytes keeps none; a repeat of its call is told the answer is not kept.
         && floor.is_none()
@@ -6366,6 +6373,7 @@ fn write(
             &out.batch,
             &used,
             &out.work,
+            &out.outside,
             left,
             (keeps || (hands_answer && f.answer_waited_on(&read.snapshot)))
                 .then_some(output.as_slice()),
@@ -8499,17 +8507,21 @@ mod security_wave2_tests {
     use crate::core_body::part_b::{
         checkin as checkin_verbs, grant as grant_verbs, people as people_verbs,
     };
+    use crate::effect::{LookUp, OutsidePort, OutsideRequest, RequestFrame, SendOutcome};
     use crate::open::{OpenArgs, Start, StoreAt, vault_place};
     use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
     use core_base::fingerprint::{Id, Purpose};
-    use core_checkin::{ProofKind as AnswerProof, Reply, classes};
+    use core_checkin::{
+        Author, Mode, ModeRow, ProofKind as AnswerProof, Reply, Subject, Whom, classes, mode_row_id,
+    };
     use core_decls::grant::{Give, GrantKind, Holder, Reach as GrantReach, powers};
     use core_grant::GrantId;
     use core_grant::fold::TakeBack;
     use core_pack::Verdict;
     use core_pack_api::{
         ActContext, ActInput, Answer, Audience, BodyForm, CompiledBody, CoreCalls, Declaration,
-        EffectDecl, HookOutcome, HookPoint, Pin, ShownTo, Undo, VerbDecl, Version,
+        EffectDecl, HookOutcome, HookPoint, Pin, PortCall, PortDecl, PortOperation,
+        Reach as PortReach, ShownTo, Undo, VerbDecl, Version,
     };
     use core_people::{PersonId, PersonKind, Presented};
     use core_rows::scope::Moment;
@@ -8527,6 +8539,16 @@ mod security_wave2_tests {
     const PLAIN_READ_NOTE: Name = Name::new("plainpack.read_note");
     const PLAIN_SHOW_SUMMARY: Name = Name::new("plainpack.show_summary");
     const PLAIN_READ_SUMMARY: Name = Name::new("plainpack.read_summary");
+
+    const OUTPACK: Name = Name::new("outpack");
+    const OUTPACK_SEND: Name = Name::new("outpack.send");
+    const OUTPACK_SENT: Name = Name::new("outpack.sent");
+    const OUTPACK_PORT: Name = Name::new("outpack.port");
+    const OUTPACK_OP: Name = Name::new("outpack.port.send");
+
+    const IMPORT_PACK: Name = Name::new("import");
+    const IMPORT_SESSION: Name = Name::new("import.session");
+    const IMPORT_EFFECT: Name = Name::new("import.effect");
 
     fn at(ms: u64) -> Times {
         Times {
@@ -10407,5 +10429,392 @@ mod security_wave2_tests {
             "core kind standing in mismatched table must be withheld even for Owner, got {repeat_mismatched:?}"
         );
         assert_eq!(gate.store.snapshot().seq(), seq_after_mismatch);
+    }
+
+    struct DummyPort;
+
+    impl OutsidePort for DummyPort {
+        fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
+            SendOutcome::Sent {
+                answer: core_pack_api::FarAnswer {
+                    status: 200,
+                    body: b"ok".to_vec(),
+                    ..Default::default()
+                }
+                .encode(),
+            }
+        }
+        fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+    }
+
+    fn outpack_decl() -> Declaration {
+        let mut d = Declaration::new(OUTPACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: OUTPACK_SENT,
+            guarded: false,
+        }];
+        let send_verb = VerbDecl::write(
+            OUTPACK_SEND,
+            Name::new("outpack.in"),
+            Name::new("outpack.out"),
+            classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[OUTPACK_SENT],
+        )
+        .calling(OUTPACK_PORT, OUTPACK_OP);
+        d.verbs = vec![send_verb];
+        let op = PortOperation::new(
+            OUTPACK_OP,
+            PortReach::EffectOutside,
+            Name::new("outpack.req"),
+            Name::new("outpack.res"),
+        );
+        d.ports_offered = vec![
+            PortDecl::new(
+                OUTPACK_PORT,
+                Name::new("outpack.req"),
+                Name::new("outpack.res"),
+            )
+            .with(op),
+        ];
+        d.requests.shapes = vec![core_decls::secret::RequestShape {
+            host: "hook.example".into(),
+            method: "POST".into(),
+            path: "/deliver".into(),
+            class: core_decls::secret::RequestClass::Send,
+        }];
+        d
+    }
+
+    struct OutPackBody;
+
+    impl CompiledBody for OutPackBody {
+        fn pin(&self) -> Pin {
+            outpack_decl().pin()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if *name != OUTPACK_SEND {
+                return Err(Refusal::new(Name::new("outpack.unknown"), "unknown verb"));
+            }
+            let frame_in: ActInput = postcard::from_bytes(input)
+                .map_err(|_| Refusal::new(Name::new("outpack.bad"), "bad frame"))?;
+            let payload: String = postcard::from_bytes(&frame_in.args)
+                .map_err(|_| Refusal::new(Name::new("outpack.bad"), "bad payload"))?;
+            let req = RequestFrame {
+                host: "hook.example".into(),
+                method: "POST".into(),
+                path: "/deliver".into(),
+                body: payload.into_bytes(),
+                ..RequestFrame::default()
+            };
+            let _ = core
+                .call_port(
+                    &PortCall::new(OUTPACK_PORT, OUTPACK_OP),
+                    &req.encode(),
+                    None,
+                )
+                .journalled()?;
+            Ok(Answer {
+                output: b"queued".to_vec(),
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn import_pack_decl() -> Declaration {
+        let mut d = Declaration::new(IMPORT_PACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: IMPORT_EFFECT,
+            guarded: false,
+        }];
+        d.verbs = vec![VerbDecl::write(
+            IMPORT_SESSION,
+            Name::new("import.asked"),
+            Name::new("import.done"),
+            classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[IMPORT_EFFECT],
+        )];
+        d
+    }
+
+    struct ImportPackBody;
+
+    impl CompiledBody for ImportPackBody {
+        fn pin(&self) -> Pin {
+            import_pack_decl().pin()
+        }
+        fn call(
+            &self,
+            _name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            _core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            Ok(Answer {
+                output: b"imported".to_vec(),
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn put_scan_catches_outside_requests_renewed_paid_keeps_and_bad_session_args() {
+        let mut ms = 1_000u64;
+        let mut ports = Ports::default();
+        ports.outside.insert(OUTPACK_PORT, Arc::new(DummyPort));
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![outpack_decl(), import_pack_decl()],
+            bodies: vec![Arc::new(OutPackBody), Arc::new(ImportPackBody)],
+            ports,
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(ms),
+        })
+        .expect("vault opens");
+        let owner = gate.folded.people.first_person().expect("owner");
+        install_pack(&mut gate, &outpack_decl(), &mut ms);
+        install_pack(&mut gate, &import_pack_decl(), &mut ms);
+
+        // --- Part 1: `first_secret_pattern_of_put` catches secrets in `&out.outside` ---
+        let tag = 'Q';
+        let secret_val = format!("Sec{tag}8192{tag}val");
+        let secret_query = format!("page=1&api_key={secret_val}&ok=1");
+        let bad_req = OutsideRequest::new(OUTPACK_PORT, secret_query.as_bytes().to_vec());
+        let hit =
+            first_secret_pattern_of_put(None, &Batch::new(), &[], &[], &[bad_req], None, None);
+        let (pattern, desc) = hit.expect("outside request secret must be detected");
+        assert_eq!(pattern, core_secret::scan::SENSITIVE_ASSIGNMENT);
+        assert!(
+            desc.contains("outside request 0"),
+            "put description should name outside request: {desc}"
+        );
+
+        let handle_text = format!("token=[secret:{}]", "ab".repeat(2) + &"12".repeat(3) + "ab");
+        let clean_req = OutsideRequest::new(OUTPACK_PORT, handle_text.as_bytes().to_vec());
+        assert!(
+            first_secret_pattern_of_put(None, &Batch::new(), &[], &[], &[clean_req], None, None)
+                .is_none(),
+            "clean outside request carrying handle text must pass scan"
+        );
+
+        // End-to-end Gate::call on pack outside request: secret refused, clean succeeds.
+        ms += 10;
+        let bad_call = CallId::of(&[b"outpack-secret"]);
+        match owner_call_input(
+            &mut gate,
+            "outpack-secret",
+            OUTPACK_SEND,
+            frame(&secret_query),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(
+                    refusal.word,
+                    core_secret::words::CONTENT_HOLDS_A_SECRET,
+                    "outside request holding secret must be refused: {refusal:?}"
+                );
+            }
+            other => panic!("expected Refused for secret outside request, got {other:?}"),
+        }
+        assert!(
+            crate::effect::rows::read_intent(
+                &gate.store.snapshot(),
+                &crate::effect::IntentKey {
+                    call: bad_call,
+                    number: 0,
+                },
+            )
+            .expect("reads")
+            .is_none(),
+            "refused outside request must not be journalled"
+        );
+
+        ms += 10;
+        match owner_call_input(
+            &mut gate,
+            "outpack-clean",
+            OUTPACK_SEND,
+            frame(&handle_text),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => assert_eq!(output, b"queued"),
+            other => panic!("clean outside request must succeed, got {other:?}"),
+        }
+
+        // --- Part 2: `Paid::keeps` blocks renewed short-lived secrets in kept answers ---
+        let renewed_value = b"opaque-renewed-short-lived-9f8e7d6c";
+        gate.renewed.keep(
+            (test_id("renewed-login"), 1),
+            renewed_value,
+            Some(Moment(500_000)),
+        );
+        let output_with_renewed = format!(
+            "fetched payload: {}",
+            std::str::from_utf8(renewed_value).unwrap()
+        )
+        .into_bytes();
+        assert!(
+            core_secret::scan::first_pattern_in_stored(&output_with_renewed, None).is_none(),
+            "opaque renewed token is not matched by static pattern scan alone"
+        );
+        let paid_read = paid::Paid {
+            read: true,
+            cost: None,
+        };
+        let mut kept_verb = VerbDecl::write(
+            Name::new("paid.fetch"),
+            Name::new("paid.in"),
+            Name::new("paid.out"),
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[],
+        );
+        assert!(
+            !paid_read.keeps(&kept_verb, &output_with_renewed, None, &gate),
+            "Paid::keeps must refuse to keep an answer containing a renewed short-lived secret"
+        );
+        assert!(
+            paid_read.keeps(&kept_verb, b"fetched payload: sunny 22C", None, &gate),
+            "Paid::keeps must still keep a clean paid-read answer"
+        );
+        let unpaid = paid::Paid {
+            read: false,
+            cost: None,
+        };
+        assert!(unpaid.keeps(&kept_verb, b"clean", None, &gate));
+        kept_verb.answer_not_kept = true;
+        assert!(!unpaid.keeps(&kept_verb, b"clean", None, &gate));
+
+        // --- Part 3: malformed `import.session` args fail closed with VALUE_NEVER_HELD ---
+        let (bob, bob_keys, bob_key) = invite_person(&mut gate, "BobImport", &mut ms);
+        let _bob_import = give_grant(
+            &mut gate,
+            "give-bob-import-session",
+            bob,
+            &[IMPORT_SESSION],
+            &mut ms,
+        );
+        let about = Subject::Class(classes::OUTBOUND_SEND);
+        let author = Author::PolicyHolder(owner);
+        let always_ask = ModeRow {
+            id: mode_row_id(&about, &GrantReach::Vault, &Whom::Person(bob), &author),
+            about,
+            at: GrantReach::Vault,
+            whom: Whom::Person(bob),
+            mode: Mode::AlwaysAsk,
+            author,
+        };
+        owner_done(
+            &mut gate,
+            "bob-import-always-ask",
+            checkin_verbs::WRITE_MODE_ROW,
+            &checkin_verbs::ModeChange::Put(always_ask),
+            &mut ms,
+        );
+
+        // Malformed postcard args for `import.session` must fail closed with VALUE_NEVER_HELD.
+        let malformed_input = ActInput {
+            args: b"\xff\xff\xffnot-valid-session-asked".to_vec(),
+            ..ActInput::default()
+        }
+        .encode();
+        ms += 10;
+        match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-import-malformed",
+            IMPORT_SESSION,
+            malformed_input,
+            at(ms),
+        ) {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(
+                    refusal.word,
+                    words::VALUE_NEVER_HELD,
+                    "malformed import.session args must fail closed with VALUE_NEVER_HELD: {refusal:?}"
+                );
+            }
+            other => panic!("expected Refused(VALUE_NEVER_HELD) for malformed args, got {other:?}"),
+        }
+
+        // Valid `SessionAsked` carrying a secret pattern is also refused with VALUE_NEVER_HELD.
+        let secret_session_input = ActInput {
+            args: session_evidence::encode_session_asked_for_test(secret_query.as_bytes().to_vec()),
+            ..ActInput::default()
+        }
+        .encode();
+        ms += 10;
+        match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-import-secret",
+            IMPORT_SESSION,
+            secret_session_input,
+            at(ms),
+        ) {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, words::VALUE_NEVER_HELD);
+            }
+            other => panic!("expected Refused(VALUE_NEVER_HELD) for secret args, got {other:?}"),
+        }
+
+        // Legitimate clean `SessionAsked` is permitted to be held by Check-in.
+        let clean_session_input = ActInput {
+            args: session_evidence::encode_session_asked_for_test(
+                b"ordinary clean session transcript".to_vec(),
+            ),
+            ..ActInput::default()
+        }
+        .encode();
+        ms += 10;
+        match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-import-clean",
+            IMPORT_SESSION,
+            clean_session_input,
+            at(ms),
+        ) {
+            CallAnswer::Held { .. } => {}
+            other => panic!("clean import.session under AlwaysAsk must be Held, got {other:?}"),
+        }
     }
 }

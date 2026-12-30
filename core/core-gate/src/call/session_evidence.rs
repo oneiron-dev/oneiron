@@ -546,7 +546,10 @@ pub(super) fn forbid_hold_with_secret(gate: &Gate, judged: &Judged) -> Result<()
     }
     if judged.verb.name.as_str() == VERB_IMPORT_SESSION {
         let Ok(args) = postcard::from_bytes::<SessionAsked>(&judged.input.args) else {
-            return Ok(());
+            return Err(Refusal::new(
+                super::words::VALUE_NEVER_HELD,
+                "import.session arguments could not be read and are never retained in a held row",
+            ));
         };
         if args.snapshot.is_some() || !locate_spans(&args.bytes).is_empty() {
             return Err(Refusal::new(
@@ -568,6 +571,28 @@ pub(super) fn forbid_hold_with_secret(gate: &Gate, judged: &Judged) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn encode_session_asked_for_test(bytes: Vec<u8>) -> Vec<u8> {
+    let args = SessionAsked {
+        harness: "test".into(),
+        native: "sess-1".into(),
+        parent: None,
+        bytes,
+        room: None,
+        turn: None,
+        snapshot: None,
+        offset: None,
+        total: None,
+        project: None,
+        task: None,
+        task_type_revision: None,
+        attempt: None,
+        actor: None,
+        call: None,
+    };
+    postcard::to_allocvec(&args).expect("SessionAsked encodes")
 }
 
 /// Retires consumed upload keys after a commit lands.
@@ -696,7 +721,7 @@ pub(super) fn reconstruct_reply(
     };
 
     // Nested consumers, jobs, work tries, and hearing entries ALWAYS see span-masked evidence.
-    if !matches!(f.origin, Origin::Host { .. }) || f.heard.is_some() {
+    if !matches!(f.origin, Origin::Host) || f.heard.is_some() {
         if let Json::Obj(entries) = &mut doc {
             entries.retain(|(k, _)| k != "spans");
             return encode_session_read(&doc).unwrap_or(output);
@@ -868,24 +893,25 @@ pub(super) fn reconstruct_reply(
     // If this session has real Gate custody bindings, filter `spans` to only spans this caller
     // is actually authorized to open (and remove `spans` if empty). Sessions without Gate custody
     // bindings (e.g., direct `talk.session.ingest` tests) keep `pack-talk`'s reply untouched.
-    if any_custody && let Json::Obj(entries) = &mut doc {
-        if let Some(pos) = entries.iter().position(|(k, _)| k == "spans") {
-            let keep_any = match &mut entries[pos].1 {
-                Json::Arr(list) => {
-                    list.retain(|item| {
-                        item.get("reference")
-                            .and_then(json_as_id)
-                            .is_some_and(|id| opened_refs.contains(&id))
-                    });
-                    !list.is_empty()
-                }
-                _ => false,
-            };
-            if !keep_any {
-                entries.remove(pos);
+    if any_custody
+        && let Json::Obj(entries) = &mut doc
+        && let Some(pos) = entries.iter().position(|(k, _)| k == "spans")
+    {
+        let keep_any = match &mut entries[pos].1 {
+            Json::Arr(list) => {
+                list.retain(|item| {
+                    item.get("reference")
+                        .and_then(json_as_id)
+                        .is_some_and(|id| opened_refs.contains(&id))
+                });
+                !list.is_empty()
             }
-            changed = true;
+            _ => false,
+        };
+        if !keep_any {
+            entries.remove(pos);
         }
+        changed = true;
     }
 
     if !changed {
@@ -949,7 +975,7 @@ fn reconstruct_json_blob_slice(
         .flatten()?;
     let mut full = Wiped(full_bytes);
     // Apply from highest offset downward so earlier offsets stay invariant.
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut prev_start = full.0.len();
     let mut changed = false;
     for (start, end, rep) in edits {
@@ -985,7 +1011,7 @@ fn apply_field_spans(
     let mut changed = false;
     for (ptr, mut list) in by_pointer {
         // Apply highest offset first so earlier offsets stay invariant.
-        list.sort_by(|a, b| b.offset.cmp(&a.offset));
+        list.sort_by_key(|a| std::cmp::Reverse(a.offset));
         let Some(Json::Str(s)) = target.pointer_mut(ptr) else {
             continue;
         };
@@ -1256,7 +1282,7 @@ fn run_import_session(
     } else {
         let masked_raw = mask_raw(&full_raw.0, &located);
         let (parse_bytes, markers) = build_parse_stream(&full_raw.0, &located, &gate.keystore)?;
-        for (loc, marker) in located.iter().zip(markers.into_iter()) {
+        for (loc, marker) in located.iter().zip(markers) {
             let ref_id = span_id(
                 &mut gate.keystore,
                 place,

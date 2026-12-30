@@ -946,6 +946,109 @@ fn kinds_of(read: &ReadState) -> Vec<KindDecl> {
     read.tables.kinds.iter().map(|d| d.what.clone()).collect()
 }
 
+/// True when an `OwnerYes(yes_id)` basis for `secret.lend` / `secret.reveal` is backed by
+/// either a direct proved Owner call or a settled Owner-answered Check-in for this resumed act.
+fn owner_yes_proved(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    yes_id: core_base::fingerprint::Id,
+) -> bool {
+    if crate::judge::proved_owner(read, &judged.actor) {
+        return true;
+    }
+    let Some((held, _)) = f.resumed.as_ref() else {
+        return false;
+    };
+    if held.ask.0 != yes_id {
+        return false;
+    }
+    let Some(ask_row) = read
+        .snapshot
+        .get(&RowKey::by_id(core_checkin::TABLE_ASK, yes_id))
+        .and_then(|row| row.read::<core_checkin::AskRow>())
+    else {
+        return false;
+    };
+    let settled_state = matches!(
+        ask_row.state,
+        core_checkin::AskState::Answered
+            | core_checkin::AskState::Bound
+            | core_checkin::AskState::Spent
+    );
+    settled_state
+        && ask_row.settlement.as_ref().is_some_and(|s| {
+            s.how == core_checkin::SettledBy::Answer
+                && s.reply.is_go()
+                && !s.by.is_empty()
+                && s.by.iter().all(|p| read.folded.owners().contains(p))
+        })
+}
+
+fn verify_lend_basis(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    basis: Option<core_secret::custody::LendBasis>,
+) -> Result<(), Refusal> {
+    use core_secret::custody::LendBasis;
+    match basis {
+        None | Some(LendBasis::GuardRelaxed) => Ok(()),
+        Some(LendBasis::FurtherGrant(grant_id)) => {
+            if judged.under().contains(&grant_id) {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    core_secret::words::LEND_WITHOUT_BASIS,
+                    "the named further Grant is not one this act runs under",
+                ))
+            }
+        }
+        Some(LendBasis::OwnerYes(yes_id)) => {
+            if owner_yes_proved(read, judged, f, yes_id) {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    core_secret::words::LEND_WITHOUT_BASIS,
+                    "the named Owner yes is not backed by a direct proved Owner or settled Owner Check-in for this act",
+                ))
+            }
+        }
+    }
+}
+
+fn verify_reveal_basis(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    basis: Option<core_secret::custody::RevealBasis>,
+) -> Result<(), Refusal> {
+    use core_secret::custody::RevealBasis;
+    match basis {
+        None | Some(RevealBasis::GuardRelaxed) => Ok(()),
+        Some(RevealBasis::CoveringGrant(grant_id)) => {
+            if judged.under().contains(&grant_id) {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    core_secret::words::REVEAL_WITHOUT_BASIS,
+                    "the named covering Grant is not one this act runs under",
+                ))
+            }
+        }
+        Some(RevealBasis::OwnerYes(yes_id)) => {
+            if owner_yes_proved(read, judged, f, yes_id) {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    core_secret::words::REVEAL_WITHOUT_BASIS,
+                    "the named Owner yes is not backed by a direct proved Owner or settled Owner Check-in for this act",
+                ))
+            }
+        }
+    }
+}
+
 /// The owner's key the actor proved now, when the fold says it is owner-grade (Replica's
 /// `BringIn::owner_keys`: "the key the acting owner proved now").
 fn proved_owner_key(actor: &ProvedActor) -> BTreeSet<PublicKey> {
@@ -1244,8 +1347,9 @@ pub(super) fn run(
             if gate.ports.sandbox.is_none() {
                 return Err(core_secret::custody::no_sandbox());
             }
-            let (answer, pending) = secret::lend_outside_body(&cx, &view, input, &facts)?;
             let a: secret::LendArgs = part_b::args(&route.verb, input)?;
+            verify_lend_basis(read, judged, f, a.basis)?;
+            let (answer, pending) = secret::lend_outside_body(&cx, &view, input, &facts)?;
             let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::Lend {
                 secret: a.secret,
@@ -1258,8 +1362,9 @@ pub(super) fn run(
             if gate.ports.reveal_recipient.is_none() {
                 return Err(core_secret::custody::no_recipient());
             }
-            let (answer, pending) = secret::reveal_outside_body(&cx, &view, input, &facts)?;
             let a: secret::RevealArgs = part_b::args(&route.verb, input)?;
+            verify_reveal_basis(read, judged, f, a.basis)?;
+            let (answer, pending) = secret::reveal_outside_body(&cx, &view, input, &facts)?;
             let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::Reveal {
                 secret: a.secret,
@@ -1345,7 +1450,7 @@ pub(super) fn run(
             let kept = core_rows::store::Draft::of(
                 sealed_image_key(f.call),
                 crate::kinds::KIND_SEALED_IMAGE,
-                f.place.clone(),
+                f.place,
                 &handed.image.to_bytes(),
             );
             let mut out = plain(answer.output, answer.batch, &view);
@@ -2469,5 +2574,708 @@ mod tests {
         assert!(report.refused.is_empty(), "{:?}", report.refused);
         assert!(gate.keystore.pending_deposits().is_empty());
         assert_no_raw_bytes(&gate, &genuine_rotate_val);
+    }
+}
+
+#[cfg(test)]
+mod basis_verification_tests {
+    use super::*;
+    use crate::call::invitee::accept_on_own_proof;
+    use crate::call::{FirstProof, admit, judge_flight};
+    use crate::core_body::part_b::{
+        checkin as checkin_verbs, grant as grant_verbs, people as people_verbs,
+        secret as secret_verbs,
+    };
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::types::{CallAnswer, CallId, CallReq, Origin, Ports, ReceiptEnd, Times};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_checkin::{
+        AskRow, AskState, Author, Mode, ModeRow, ProofKind as AnswerProof, Reply, SettledBy,
+        Settlement, Subject, TABLE_ASK, Whom, classes, mode_row_id,
+    };
+    use core_decls::grant::{Give, GrantKind, Holder, Reach};
+    use core_pack_api::ActInput;
+    use core_people::{PersonId, PersonKind, Presented};
+    use core_rows::scope::Moment;
+    use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
+    use core_secret::broker::{Binding, Destination, Placement};
+    use core_secret::custody::{LendBasis, LendTarget, RevealBasis};
+    use core_secret::{KeyHandle, Keystore};
+    use proofs_harness::recording::Taken;
+    use serde::Serialize;
+
+    const TEST_SECRET: &[u8] = b"sk-basis-test-0123456789abcdefgh";
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn frame<T: Serialize>(args: &T) -> Vec<u8> {
+        ActInput {
+            args: postcard::to_allocvec(args).expect("args encode"),
+            ..ActInput::default()
+        }
+        .encode()
+    }
+
+    fn owner_call<T: Serialize>(
+        gate: &mut Gate,
+        call_name: &str,
+        verb: Name,
+        args: &T,
+        t: Times,
+    ) -> CallAnswer {
+        let call = CallId::of(&[call_name.as_bytes()]);
+        let presented = gate
+            .present_signing_key(call, t)
+            .expect("owner signing key present");
+        gate.call(
+            CallReq {
+                call,
+                verb,
+                input: frame(args),
+                presented,
+                for_whom: None,
+                place: vault_place(),
+            },
+            t,
+        )
+    }
+
+    fn owner_done<T: Serialize>(
+        gate: &mut Gate,
+        call_name: &str,
+        verb: Name,
+        args: &T,
+        ms: &mut u64,
+    ) -> Vec<u8> {
+        *ms += 10;
+        match owner_call(gate, call_name, verb, args, at(*ms)) {
+            CallAnswer::Done { output, .. } => output,
+            CallAnswer::Held { held, .. } => {
+                let (row, _) = read_held(&gate.store.snapshot(), &held).expect("held row");
+                *ms += 10;
+                let a = checkin_verbs::AnswerArgs {
+                    ask: row.ask,
+                    reply: Reply::ApproveOnce,
+                    proof: AnswerProof::ConfirmByHand,
+                    effect: row.effect,
+                };
+                match owner_call(
+                    gate,
+                    &format!("{call_name}:confirm"),
+                    checkin_verbs::ANSWER,
+                    &a,
+                    at(*ms),
+                ) {
+                    CallAnswer::Done { .. } => {}
+                    other => panic!("confirm failed: {other:?}"),
+                }
+                *ms += 10;
+                let report = gate.tick(at(*ms), crate::tick::TickBudget::default());
+                assert!(report.refused.is_empty(), "{:?}", report.refused);
+                Vec::new()
+            }
+            other => panic!("owner call {call_name} failed: {other:?}"),
+        }
+    }
+
+    fn dev_req<T: Serialize>(
+        gate: &Gate,
+        keys: &Keystore,
+        handle: &KeyHandle,
+        call_name: &str,
+        verb: Name,
+        args: &T,
+        t: Times,
+    ) -> CallReq {
+        let call = CallId::of(&[call_name.as_bytes()]);
+        let message = gate.challenge_for(call, t).message();
+        let presented = Presented::Key {
+            key: keys.public(handle).expect("dev public key"),
+            signature: keys
+                .sign(handle, core_people::proof::PURPOSE_CALLER_PROOF, &message)
+                .expect("dev signs"),
+        };
+        CallReq {
+            call,
+            verb,
+            input: frame(args),
+            presented,
+            for_whom: None,
+            place: vault_place(),
+        }
+    }
+
+    fn dev_call<T: Serialize>(
+        gate: &mut Gate,
+        keys: &Keystore,
+        handle: &KeyHandle,
+        call_name: &str,
+        verb: Name,
+        args: &T,
+        t: Times,
+    ) -> CallAnswer {
+        let req = dev_req(gate, keys, handle, call_name, verb, args, t);
+        gate.call(req, t)
+    }
+
+    fn give_grant(
+        gate: &mut Gate,
+        label: &str,
+        person: PersonId,
+        powers: &[Name],
+        ms: &mut u64,
+    ) -> core_base::fingerprint::Id {
+        let before: Vec<Id> = gate.folded.grant.all().map(|(g, _)| g.id.0).collect();
+        let give = Give::new(
+            Holder::person(person),
+            None,
+            powers.iter().cloned().collect(),
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        owner_done(gate, label, grant_verbs::GIVE, &give, ms);
+        gate.folded
+            .grant
+            .all()
+            .map(|(g, _)| g.id.0)
+            .find(|id| !before.contains(id))
+            .expect("new grant id present")
+    }
+
+    fn set_outbound_mode(
+        gate: &mut Gate,
+        owner: PersonId,
+        person: PersonId,
+        mode: Mode,
+        label: &str,
+        ms: &mut u64,
+    ) {
+        let about = Subject::Class(classes::OUTBOUND_SEND);
+        let author = Author::PolicyHolder(owner);
+        let row = ModeRow {
+            id: mode_row_id(&about, &Reach::Vault, &Whom::Person(person), &author),
+            about,
+            at: Reach::Vault,
+            whom: Whom::Person(person),
+            mode,
+            author,
+        };
+        owner_done(
+            gate,
+            label,
+            checkin_verbs::WRITE_MODE_ROW,
+            &checkin_verbs::ModeChange::Put(row),
+            ms,
+        );
+    }
+
+    fn test_id(tag: &str) -> Id {
+        Id::of(Purpose::new("test.gate.hands.basis"), &[tag.as_bytes()])
+    }
+
+    #[test]
+    fn lend_and_reveal_reject_fabricated_grant_and_owner_yes_basis() {
+        let mut ms = 1_000u64;
+        let sandbox = Taken::default();
+        let recipient = Taken::default();
+        let ports = Ports {
+            sandbox: Some(Box::new(sandbox.clone())),
+            reveal_recipient: Some(Box::new(recipient.clone())),
+            ..Ports::default()
+        };
+
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports,
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(ms),
+        })
+        .expect("vault opens");
+        let owner = gate.folded.people.first_person().expect("owner");
+
+        // Owner puts a secret.
+        let put_args = secret_verbs::PutArgs {
+            bindings: vec![Binding {
+                account: test_id("acct"),
+                destination: Destination {
+                    host: "api.example.com".into(),
+                    subdomains: false,
+                },
+                purpose: secret_verbs::USE,
+            }],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: TEST_SECRET.to_vec(),
+        };
+        let put_out = owner_done(
+            &mut gate,
+            "put-secret",
+            secret_verbs::PUT,
+            &put_args,
+            &mut ms,
+        );
+        let secret_id = postcard::from_bytes::<secret_verbs::PutDone>(&put_out)
+            .expect("PutDone")
+            .secret;
+
+        // Invite and accept non-Owner Bob.
+        let inv_out = owner_done(
+            &mut gate,
+            "invite-bob",
+            people_verbs::INVITE,
+            &people_verbs::InviteArgs {
+                kind: PersonKind::Human,
+                label: "Bob".into(),
+                lasts: 86_400_000,
+                by_link: true,
+                asks_account: false,
+            },
+            &mut ms,
+        );
+        let handed: crate::call::HandedValue = postcard::from_bytes(&inv_out).expect("handed");
+        let invited: people_verbs::Invited = postcard::from_bytes(&handed.answer).expect("invited");
+        let bob = invited.person;
+        let mut bob_keys = Keystore::in_memory();
+        let bob_key = bob_keys.generate();
+        ms += 10;
+        let accepted = accept_on_own_proof(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            invited.invitation,
+            handed.value.as_slice().try_into().expect("32 bytes"),
+            "accept-bob",
+            vault_place(),
+            at(ms),
+        )
+        .expect("accept succeeds");
+        assert!(matches!(accepted, CallAnswer::Done { .. }), "{accepted:?}");
+
+        // Give Bob two grants: one covering secret.lend/secret.reveal, and one unrelated grant.
+        let grant_lend_reveal = give_grant(
+            &mut gate,
+            "give-bob-lend-reveal",
+            bob,
+            &[secret_verbs::LEND, secret_verbs::REVEAL],
+            &mut ms,
+        );
+        let grant_unrelated = give_grant(
+            &mut gate,
+            "give-bob-unrelated",
+            bob,
+            &[secret_verbs::LIST],
+            &mut ms,
+        );
+
+        let mk_lend = |basis: LendBasis| secret_verbs::LendArgs {
+            secret: secret_id,
+            holder: test_id("sandbox-holder"),
+            target: LendTarget::Sandbox(test_id("sandbox")),
+            until: Moment(999_000),
+            basis: Some(basis),
+        };
+        let mk_reveal = |basis: RevealBasis| secret_verbs::RevealArgs {
+            secret: secret_id,
+            why: "audit test".into(),
+            basis: Some(basis),
+        };
+
+        // --- A. Resumed Check-in OwnerYes verification (end-to-end wrong-id + unit edge cases) ---
+        set_outbound_mode(
+            &mut gate,
+            owner,
+            bob,
+            Mode::AlwaysAsk,
+            "bob-outbound-always-ask",
+            &mut ms,
+        );
+        ms += 10;
+        let held_wrong_yes = match dev_call(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-held-wrong-owner-yes",
+            secret_verbs::LEND,
+            &mk_lend(LendBasis::OwnerYes(test_id("fabricated-yes"))),
+            at(ms),
+        ) {
+            CallAnswer::Held { held, .. } => held,
+            other => panic!("expected Held under AlwaysAsk, got {other:?}"),
+        };
+        let (held_row, held_ver) =
+            read_held(&gate.store.snapshot(), &held_wrong_yes).expect("held row exists");
+        let ask_id = held_row.ask;
+
+        // Build a real Flight/Judged for Bob to verify every resumed AskRow condition directly.
+        ms += 10;
+        let probe_req = dev_req(
+            &gate,
+            &bob_keys,
+            &bob_key,
+            "bob-probe-basis",
+            secret_verbs::LEND,
+            &mk_lend(LendBasis::OwnerYes(ask_id.0)),
+            at(ms),
+        );
+        let mut probe_flight = admit(
+            &gate,
+            probe_req,
+            Origin::Host,
+            FirstProof::default(),
+            at(ms),
+        )
+        .unwrap_or_else(|a| panic!("admit failed: {a:?}"));
+        probe_flight.resumed = Some((held_row.clone(), held_ver));
+        let read_open = gate.read_state(at(ms));
+        let probe_judged = judge_flight(&gate, &read_open, &probe_flight, false).expect("judged");
+
+        // Open (unsettled) AskRow must be rejected for OwnerYes(ask_id).
+        assert_eq!(
+            verify_lend_basis(
+                &read_open,
+                &probe_judged,
+                &probe_flight,
+                Some(LendBasis::OwnerYes(ask_id.0)),
+            )
+            .unwrap_err()
+            .word,
+            core_secret::words::LEND_WITHOUT_BASIS
+        );
+        assert_eq!(
+            verify_reveal_basis(
+                &read_open,
+                &probe_judged,
+                &probe_flight,
+                Some(RevealBasis::OwnerYes(ask_id.0)),
+            )
+            .unwrap_err()
+            .word,
+            core_secret::words::REVEAL_WITHOUT_BASIS
+        );
+
+        // Now Owner genuinely approves the held ask; check that:
+        // 1) matching yes_id == held.ask.0 passes verify_lend_basis / verify_reveal_basis,
+        // 2) mismatched yes_id != held.ask.0 still fails, and
+        // 3) resuming the held act (which named fabricated-yes) via tick refuses with LEND_WITHOUT_BASIS.
+        ms += 10;
+        let ans_args = checkin_verbs::AnswerArgs {
+            ask: ask_id,
+            reply: Reply::ApproveOnce,
+            proof: AnswerProof::ConfirmByHand,
+            effect: held_row.effect,
+        };
+        owner_done(
+            &mut gate,
+            "owner-approve-bob-lend",
+            checkin_verbs::ANSWER,
+            &ans_args,
+            &mut ms,
+        );
+        let read_answered = gate.read_state(at(ms));
+        assert!(
+            verify_lend_basis(
+                &read_answered,
+                &probe_judged,
+                &probe_flight,
+                Some(LendBasis::OwnerYes(ask_id.0)),
+            )
+            .is_ok(),
+            "settled Owner Check-in for this resumed act must verify LendBasis::OwnerYes"
+        );
+        assert!(
+            verify_reveal_basis(
+                &read_answered,
+                &probe_judged,
+                &probe_flight,
+                Some(RevealBasis::OwnerYes(ask_id.0)),
+            )
+            .is_ok(),
+            "settled Owner Check-in for this resumed act must verify RevealBasis::OwnerYes"
+        );
+        assert_eq!(
+            verify_lend_basis(
+                &read_answered,
+                &probe_judged,
+                &probe_flight,
+                Some(LendBasis::OwnerYes(test_id("other-ask-id"))),
+            )
+            .unwrap_err()
+            .word,
+            core_secret::words::LEND_WITHOUT_BASIS
+        );
+
+        // End-to-end resume of the held act carrying fabricated OwnerYes must refuse and hand over 0 bytes.
+        ms += 10;
+        let tick_report = gate.tick(at(ms), crate::tick::TickBudget::default());
+        assert!(
+            tick_report.receipts.iter().any(|r| {
+                r.verb == secret_verbs::LEND
+                    && r.end == ReceiptEnd::Refused
+                    && r.word == Some(core_secret::words::LEND_WITHOUT_BASIS)
+            }),
+            "resumed lend with fabricated OwnerYes must be refused: {:?}",
+            tick_report.receipts
+        );
+        assert!(
+            sandbox.bytes().is_empty(),
+            "no secret bytes handed to sandbox on fabricated OwnerYes"
+        );
+
+        // Also verify AskRow settlement rejections (Window, Silence, Deny, non-Owner, empty `by`).
+        let base_ask: AskRow = gate
+            .store
+            .snapshot()
+            .get(&RowKey::by_id(TABLE_ASK, ask_id.0))
+            .and_then(|r| r.read())
+            .expect("ask row present");
+        let bad_settlements = [
+            (
+                AskState::Answered,
+                Settlement {
+                    reply: Reply::ApproveOnce,
+                    by: vec![bob],
+                    proof: Some(AnswerProof::ConfirmByHand),
+                    how: SettledBy::Answer,
+                    effect: held_row.effect,
+                    at: Moment(ms),
+                },
+            ),
+            (
+                AskState::Answered,
+                Settlement {
+                    reply: Reply::ApproveOnce,
+                    by: Vec::new(),
+                    proof: None,
+                    how: SettledBy::Answer,
+                    effect: held_row.effect,
+                    at: Moment(ms),
+                },
+            ),
+            (
+                AskState::Answered,
+                Settlement {
+                    reply: Reply::ApproveOnce,
+                    by: vec![owner],
+                    proof: None,
+                    how: SettledBy::Window,
+                    effect: held_row.effect,
+                    at: Moment(ms),
+                },
+            ),
+            (
+                AskState::Answered,
+                Settlement {
+                    reply: Reply::ApproveOnce,
+                    by: vec![owner],
+                    proof: None,
+                    how: SettledBy::Silence,
+                    effect: held_row.effect,
+                    at: Moment(ms),
+                },
+            ),
+            (
+                AskState::Answered,
+                Settlement {
+                    reply: Reply::Deny,
+                    by: vec![owner],
+                    proof: Some(AnswerProof::ConfirmByHand),
+                    how: SettledBy::Answer,
+                    effect: held_row.effect,
+                    at: Moment(ms),
+                },
+            ),
+        ];
+        for (idx, (state, settlement)) in bad_settlements.into_iter().enumerate() {
+            let mut tampered = base_ask.clone();
+            tampered.state = state;
+            tampered.settlement = Some(settlement);
+            let ask_key = RowKey::by_id(TABLE_ASK, ask_id.0);
+            let draft = Draft::of(ask_key, core_checkin::KIND_ASK, vault_place(), &tampered);
+            ms += 1;
+            let stamp = Stamp {
+                who: owner.0,
+                when: Moment(ms),
+                basis: test_id(&format!("tamper-ask-{idx}")),
+                machine: gate.machine,
+            };
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(Batch::new().put(draft), &stamp))
+                .expect("tampered ask applied");
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
+            let read_bad = gate.read_state(at(ms));
+            assert_eq!(
+                verify_lend_basis(
+                    &read_bad,
+                    &probe_judged,
+                    &probe_flight,
+                    Some(LendBasis::OwnerYes(ask_id.0)),
+                )
+                .unwrap_err()
+                .word,
+                core_secret::words::LEND_WITHOUT_BASIS,
+                "bad settlement case {idx} must be rejected for lend"
+            );
+            assert_eq!(
+                verify_reveal_basis(
+                    &read_bad,
+                    &probe_judged,
+                    &probe_flight,
+                    Some(RevealBasis::OwnerYes(ask_id.0)),
+                )
+                .unwrap_err()
+                .word,
+                core_secret::words::REVEAL_WITHOUT_BASIS,
+                "bad settlement case {idx} must be rejected for reveal"
+            );
+        }
+
+        // --- B. Direct non-Owner calls under NeverAsk: fabricated vs legitimate basis ---
+        set_outbound_mode(
+            &mut gate,
+            owner,
+            bob,
+            Mode::NeverAsk,
+            "bob-outbound-never-ask",
+            &mut ms,
+        );
+
+        for (tag, basis) in [
+            (
+                "lend-bogus-grant",
+                LendBasis::FurtherGrant(test_id("bogus-grant")),
+            ),
+            (
+                "lend-unrelated-grant",
+                LendBasis::FurtherGrant(grant_unrelated),
+            ),
+            (
+                "lend-bogus-owner-yes",
+                LendBasis::OwnerYes(test_id("bogus-yes")),
+            ),
+        ] {
+            ms += 10;
+            match dev_call(
+                &mut gate,
+                &bob_keys,
+                &bob_key,
+                tag,
+                secret_verbs::LEND,
+                &mk_lend(basis),
+                at(ms),
+            ) {
+                CallAnswer::Refused { refusal, .. } => {
+                    assert_eq!(
+                        refusal.word,
+                        core_secret::words::LEND_WITHOUT_BASIS,
+                        "{tag}: {refusal:?}"
+                    );
+                }
+                other => panic!("{tag} must be refused, got {other:?}"),
+            }
+        }
+        assert!(
+            sandbox.bytes().is_empty(),
+            "fabricated lend bases must never hand over bytes"
+        );
+
+        for (tag, basis) in [
+            (
+                "reveal-bogus-grant",
+                RevealBasis::CoveringGrant(test_id("bogus-grant")),
+            ),
+            (
+                "reveal-unrelated-grant",
+                RevealBasis::CoveringGrant(grant_unrelated),
+            ),
+            (
+                "reveal-bogus-owner-yes",
+                RevealBasis::OwnerYes(test_id("bogus-yes")),
+            ),
+        ] {
+            ms += 10;
+            match dev_call(
+                &mut gate,
+                &bob_keys,
+                &bob_key,
+                tag,
+                secret_verbs::REVEAL,
+                &mk_reveal(basis),
+                at(ms),
+            ) {
+                CallAnswer::Refused { refusal, .. } => {
+                    assert_eq!(
+                        refusal.word,
+                        core_secret::words::REVEAL_WITHOUT_BASIS,
+                        "{tag}: {refusal:?}"
+                    );
+                }
+                other => panic!("{tag} must be refused, got {other:?}"),
+            }
+        }
+        assert!(
+            recipient.bytes().is_empty(),
+            "fabricated reveal bases must never hand over bytes"
+        );
+
+        // Legitimate non-Owner lend & reveal using the real Grant in `judged.under()`.
+        ms += 10;
+        match dev_call(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-legit-lend",
+            secret_verbs::LEND,
+            &mk_lend(LendBasis::FurtherGrant(grant_lend_reveal)),
+            at(ms),
+        ) {
+            CallAnswer::Done { .. } => {}
+            other => panic!("legitimate FurtherGrant lend must succeed: {other:?}"),
+        }
+        assert_eq!(sandbox.bytes(), [TEST_SECRET.to_vec()]);
+
+        ms += 10;
+        match dev_call(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-legit-reveal",
+            secret_verbs::REVEAL,
+            &mk_reveal(RevealBasis::CoveringGrant(grant_lend_reveal)),
+            at(ms),
+        ) {
+            CallAnswer::Done { .. } => {}
+            other => panic!("legitimate CoveringGrant reveal must succeed: {other:?}"),
+        }
+        assert_eq!(recipient.bytes(), [TEST_SECRET.to_vec()]);
+
+        // Legitimate direct proved Owner lend & reveal with OwnerYes still succeed.
+        owner_done(
+            &mut gate,
+            "owner-legit-lend",
+            secret_verbs::LEND,
+            &mk_lend(LendBasis::OwnerYes(test_id("owner-direct-lend-yes"))),
+            &mut ms,
+        );
+        assert_eq!(sandbox.bytes().len(), 2);
+
+        owner_done(
+            &mut gate,
+            "owner-legit-reveal",
+            secret_verbs::REVEAL,
+            &mk_reveal(RevealBasis::OwnerYes(test_id("owner-direct-reveal-yes"))),
+            &mut ms,
+        );
+        assert_eq!(recipient.bytes().len(), 2);
     }
 }

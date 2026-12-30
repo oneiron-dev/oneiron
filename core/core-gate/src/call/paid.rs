@@ -62,9 +62,16 @@ impl Paid {
         verb: &core_pack_api::VerbDecl,
         output: &[u8],
         allowed: Option<&Name>,
+        gate: &crate::Gate,
     ) -> bool {
         match self.read {
-            true => core_secret::scan::first_pattern_in_stored(output, allowed).is_none(),
+            true => {
+                core_secret::scan::first_pattern_in_stored(output, allowed).is_none()
+                    && gate
+                        .renewed
+                        .released(&gate.keystore, None, output)
+                        .is_ok_and(|clean| clean == output)
+            }
             false => !verb.answer_not_kept,
         }
     }
