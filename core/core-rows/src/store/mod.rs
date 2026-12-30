@@ -405,9 +405,25 @@ pub enum StagedEntry {
     Delete,
 }
 
-/// Staged overlay state laid over a base [`View`] for [`View::document_admitted_over`] and
-/// [`View::row_admitted_for_all_holders_over`], preserving tombstones across arbitrary nested
-/// overlays.
+/// True only for memory search-index tables that may be probed non-recordingly through
+/// [`View::probe_search_index_get`] / [`View::probe_search_index_scan_in_time`] (and `*_over`).
+/// Content tables, side tables (`TABLE_LINEAGE`, `TABLE_MARK`, `TABLE_ARCHIVED`, `TABLE_HOLDERS`),
+/// `TABLE_COUNT`, and all non-index tables strictly fail closed.
+pub fn is_search_index_table(table: &Name) -> bool {
+    *table == crate::words::TABLE_LIST
+        || *table == crate::words::TABLE_POSTING
+        || *table == crate::words::TABLE_DOCUMENT
+        || table.as_str() == "memory.index.graph.edge"
+        || table.as_str() == "memory.index.vector.text"
+        || table.as_str() == "memory.index.vector.entry"
+        || table.as_str() == "memory.index.vector.node"
+        || table.as_str() == "memory.index.order"
+        || table.as_str() == "memory.index.order.row"
+}
+
+/// Staged overlay state laid over a base [`View`] for [`View::document_admitted_over`],
+/// [`View::row_admitted_for_all_holders_over`], and [`View::probe_search_index_get_over`],
+/// preserving tombstones across arbitrary nested overlays.
 pub trait StagedView {
     /// `Some(StagedEntry::Put(row))` if staged present, `Some(StagedEntry::Delete)` if staged
     /// deleted (suppressing lower layers), or `None` if untouched by this staged layer.
@@ -545,6 +561,104 @@ pub trait View {
         _staged: &dyn StagedView,
         _key: &RowKey,
     ) -> Option<bool> {
+        None
+    }
+    /// Non-recording probe of a single row from an allowlisted memory search-index table
+    /// ([`is_search_index_table`]). Fails closed (`None`) on every non-index table.
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        is_search_index_table(&key.table)
+            .then(|| self.get(key))
+            .flatten()
+    }
+    /// [`View::probe_search_index_get`] with tombstone-aware `staged` changes laid over this view.
+    /// Returns `Some(None)` immediately on any non-index table; `None` on an index table means
+    /// this view has no narrowed probe below (e.g., plain `Snapshot`) so the overlay should
+    /// merge `staged` directly over [`View::probe_search_index_get`].
+    fn probe_search_index_get_over(
+        &self,
+        _staged: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        if !is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        None
+    }
+    /// Non-recording prefix scan of an allowlisted memory search-index table
+    /// ([`is_search_index_table`]). Fails closed (empty) on every non-index table.
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) {
+            return Vec::new();
+        }
+        self.scan(table, prefix)
+    }
+    /// [`View::probe_search_index_scan`] with tombstone-aware `staged` changes laid over this view.
+    fn probe_search_index_scan_over(
+        &self,
+        _staged: &dyn StagedView,
+        table: &Name,
+        _prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        None
+    }
+    /// Non-recording deadline-aware prefix scan of an allowlisted memory search-index table
+    /// ([`is_search_index_table`]). Fails closed (returns `true`, emitting zero rows) on every
+    /// non-index table.
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !is_search_index_table(table) {
+            return true;
+        }
+        self.scan_in_time(table, prefix, each)
+    }
+    /// [`View::probe_search_index_scan_in_time`] with tombstone-aware `staged` changes laid over
+    /// this view.
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        _staged: &dyn StagedView,
+        table: &Name,
+        _prefix: &[u8],
+        _each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        if !is_search_index_table(table) {
+            return Some(true);
+        }
+        None
+    }
+    /// Non-recording range scan of an allowlisted memory search-index table
+    /// ([`is_search_index_table`]). Fails closed (empty) on every non-index table.
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        self.scan_range(table, from, to, limit)
+    }
+    /// [`View::probe_search_index_scan_range`] with tombstone-aware `staged` changes laid over
+    /// this view.
+    fn probe_search_index_scan_range_over(
+        &self,
+        _staged: &dyn StagedView,
+        table: &Name,
+        _from: &[u8],
+        _to: Option<&[u8]>,
+        _limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
         None
     }
     /// A sum over this view's rows that was computed before and handed to [`View::keep`] under the same `what`

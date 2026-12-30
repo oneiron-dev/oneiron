@@ -22,7 +22,9 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::document::{CharId, CharSpan, DocumentId, DocumentOp, DocumentRead, OpId, TextChange, TextCursor, Version};
 use core_rows::scope::Moment;
-use core_rows::store::{Row, RowKey, StagedEntry, StagedView, View};
+use core_rows::store::{
+    ROWS_A_LOOK, Row, RowKey, StagedEntry, StagedView, View, is_search_index_table,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -1467,6 +1469,88 @@ impl View for ScannedOnce<'_> {
     ) -> Option<bool> {
         self.view.row_admitted_for_all_holders_over(staged, key)
     }
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        is_search_index_table(&key.table)
+            .then(|| self.view.probe_search_index_get(key))
+            .flatten()
+    }
+    fn probe_search_index_get_over(
+        &self,
+        staged: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        if !is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        self.view.probe_search_index_get_over(staged, key)
+    }
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) {
+            return Vec::new();
+        }
+        self.view.probe_search_index_scan(table, prefix)
+    }
+    fn probe_search_index_scan_over(
+        &self,
+        staged: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        self.view.probe_search_index_scan_over(staged, table, prefix)
+    }
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !is_search_index_table(table) {
+            return true;
+        }
+        self.view.probe_search_index_scan_in_time(table, prefix, each)
+    }
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        staged: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        if !is_search_index_table(table) {
+            return Some(true);
+        }
+        self.view
+            .probe_search_index_scan_in_time_over(staged, table, prefix, each)
+    }
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        self.view.probe_search_index_scan_range(table, from, to, limit)
+    }
+    fn probe_search_index_scan_range_over(
+        &self,
+        staged: &dyn StagedView,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        self.view
+            .probe_search_index_scan_range_over(staged, table, from, to, limit)
+    }
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         self.view.kept(what)
     }
@@ -1568,6 +1652,27 @@ impl View for Written<'_> {
     fn seq(&self) -> u64 {
         self.view.seq()
     }
+    fn ahead(&self, keys: &[RowKey]) {
+        self.view.ahead(keys);
+    }
+    fn past_deadline(&self) -> bool {
+        self.view.past_deadline()
+    }
+    fn has_time_for(&self, looked: usize) -> bool {
+        self.view.has_time_for(looked)
+    }
+    fn weighs(&self, begins: bool) -> bool {
+        self.view.weighs(begins)
+    }
+    fn returns(&self, key: &RowKey) {
+        self.view.returns(key);
+    }
+    fn fault(&self) -> Option<Refusal> {
+        self.view.fault()
+    }
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.view.kind_of(kind)
+    }
     fn document_admitted(&self, entity: EntityId) -> bool {
         let staged = StagedPuts {
             rows: &self.rows,
@@ -1601,7 +1706,8 @@ impl View for Written<'_> {
         }
         match self.rows.get(key) {
             Some(None) => Some(false),
-            _ => self.view.row_admitted_for_all_holders(key),
+            Some(Some(_)) => None,
+            None => self.view.row_admitted_for_all_holders(key),
         }
     }
     fn row_admitted_for_all_holders_over(
@@ -1618,8 +1724,234 @@ impl View for Written<'_> {
         }
         match combined.staged_get(key) {
             Some(StagedEntry::Delete) => Some(false),
-            _ => None,
+            Some(StagedEntry::Put(_)) | None => None,
         }
+    }
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        if !is_search_index_table(&key.table) {
+            return None;
+        }
+        let staged = StagedPuts {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(res) = self.view.probe_search_index_get_over(&staged, key) {
+            return res;
+        }
+        match self.rows.get(key) {
+            Some(row) => row.clone(),
+            None => self.view.probe_search_index_get(key),
+        }
+    }
+    fn probe_search_index_get_over(
+        &self,
+        above: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        if !is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        let combined = StagedPuts {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.view.probe_search_index_get_over(&combined, key)
+    }
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) {
+            return Vec::new();
+        }
+        let staged = StagedPuts {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(rows) = self.view.probe_search_index_scan_over(&staged, table, prefix) {
+            return rows;
+        }
+        let mut merged: BTreeMap<Vec<u8>, Row> = self
+            .view
+            .probe_search_index_scan(table, prefix)
+            .into_iter()
+            .collect();
+        let from = RowKey::new(table.clone(), prefix);
+        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
+        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
+            match row {
+                Some(row) => merged.insert(at.key.clone(), row.clone()),
+                None => merged.remove(&at.key),
+            };
+        }
+        merged.into_iter().collect()
+    }
+    fn probe_search_index_scan_over(
+        &self,
+        above: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        let combined = StagedPuts {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.view
+            .probe_search_index_scan_over(&combined, table, prefix)
+    }
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !is_search_index_table(table) {
+            return true;
+        }
+        let staged = StagedPuts {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(whole) = self
+            .view
+            .probe_search_index_scan_in_time_over(&staged, table, prefix, each)
+        {
+            return whole;
+        }
+        for (at, (_, row)) in self
+            .probe_search_index_scan(table, prefix)
+            .into_iter()
+            .enumerate()
+        {
+            if at.is_multiple_of(ROWS_A_LOOK) && self.past_deadline() {
+                return false;
+            }
+            each(row);
+        }
+        true
+    }
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        above: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        if !is_search_index_table(table) {
+            return Some(true);
+        }
+        let combined = StagedPuts {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.view
+            .probe_search_index_scan_in_time_over(&combined, table, prefix, each)
+    }
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        let staged = StagedPuts {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(rows) = self
+            .view
+            .probe_search_index_scan_range_over(&staged, table, from, to, limit)
+        {
+            return rows;
+        }
+        let start = RowKey::new(table.clone(), from);
+        let staged_in_range: BTreeMap<Vec<u8>, Option<Row>> = self
+            .rows
+            .range(start..)
+            .take_while(|(at, _)| {
+                at.table == *table && to.is_none_or(|hi| at.key.as_slice() < hi)
+            })
+            .map(|(at, row)| (at.key.clone(), row.clone()))
+            .collect();
+        let mut staged_puts = staged_in_range
+            .iter()
+            .filter_map(|(k, r)| r.as_ref().map(|row| (k.clone(), row.clone())))
+            .peekable();
+        let mut out = Vec::new();
+        let mut cursor = from.to_vec();
+        let mut window = limit;
+        while out.len() < limit {
+            let take = window.min(ROWS_A_LOOK);
+            let rows = self
+                .view
+                .probe_search_index_scan_range(table, &cursor, to, take);
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            if last < &cursor {
+                break;
+            }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
+            for (bk, brow) in rows {
+                while let Some((sk, _)) = staged_puts.peek() {
+                    if sk.as_slice() < bk.as_slice() {
+                        out.push(staged_puts.next().unwrap());
+                        if out.len() == limit {
+                            return out;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if staged_in_range.contains_key(&bk) {
+                    if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
+                        out.push(staged_puts.next().unwrap());
+                        if out.len() == limit {
+                            return out;
+                        }
+                    }
+                } else {
+                    out.push((bk, brow));
+                    if out.len() == limit {
+                        return out;
+                    }
+                }
+            }
+            if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        for item in staged_puts {
+            if out.len() == limit {
+                break;
+            }
+            out.push(item);
+        }
+        out
+    }
+    fn probe_search_index_scan_range_over(
+        &self,
+        above: &dyn StagedView,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        let combined = StagedPuts {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.view
+            .probe_search_index_scan_range_over(&combined, table, from, to, limit)
     }
 }
 
@@ -2459,6 +2791,109 @@ mod tests {
             e_base,
         );
         assert!(!outer_put.document_admitted(e_base));
+    }
+
+    #[test]
+    fn search_served_hold_meso_nested_written_put_over_delete_on_snapshot() {
+        let (store, mut write) = Store::open_in_memory();
+        let w = Place::whole_world(test_id("meso-written-world"));
+        let stamp = core_rows::store::Stamp {
+            who: test_id("alice"),
+            when: Moment(10),
+            basis: test_id("meso-written-basis"),
+            machine: test_id("meso-written-machine"),
+        };
+        let mut kind = KindDecl::new(
+            crate::shapes::KIND_RECORD,
+            core_rows::memory::TABLE_RECORD,
+            core_rows::store::Shape::Record,
+        );
+        kind.indexed.words = true;
+        let cx = WriteContext {
+            writer: Writer {
+                id: test_id("alice"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let (rid, batch) = crate::put_record(
+            &store.snapshot(),
+            &kind,
+            &cx,
+            crate::NewRecord {
+                place: w,
+                text: "onyx nested written put over delete".into(),
+                fields: BTreeMap::new(),
+                source: Source::Observed,
+                level: level::PUBLIC,
+                written_from: Vec::new(),
+                origin: b"meso-written-origin".to_vec(),
+                occurred: None,
+            },
+        )
+        .expect("put_record succeeds");
+        let rk = crate::record_key(rid);
+        write
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("base record lands");
+
+        let snap = store.snapshot();
+        let base_row = snap.get(&rk).expect("base row");
+
+        // Inner Written stages Delete(rk) over bare Snapshot.
+        let inner = Written::stamped(
+            &snap,
+            &Batch::new().delete(rk.clone()),
+            test_id("alice"),
+            Moment(11),
+        );
+        assert_eq!(inner.row_admitted_for_all_holders(&rk), Some(false));
+
+        // Outer Written stages Put(rk) over inner Delete(rk).
+        let outer = Written::stamped(
+            &inner,
+            &Batch::new().put(core_rows::store::Draft::new(
+                rk.clone(),
+                base_row.kind,
+                base_row.place,
+                base_row.body,
+            )),
+            test_id("alice"),
+            Moment(12),
+        );
+        assert_ne!(
+            outer.row_admitted_for_all_holders(&rk),
+            Some(false),
+            "outer Written Put over inner Delete on bare Snapshot must not shadow with Some(false)"
+        );
+        assert_eq!(outer.row_admitted_for_all_holders(&rk), None);
+
+        // 3-deep nested Written untouched at top layer still sees outer Put.
+        let outer_top = Written::stamped(&outer, &Batch::new(), test_id("alice"), Moment(13));
+        assert_eq!(outer_top.row_admitted_for_all_holders(&rk), None);
+
+        let scope = core_rows::scope::ScopeValue {
+            reader: test_id("alice"),
+            at: Moment(20),
+            sights: vec![core_rows::scope::Sight {
+                place: w,
+                window: core_rows::scope::Window::ALWAYS,
+                floor: level::PUBLIC,
+            }],
+        };
+        assert!(
+            crate::read_row(&outer, &scope, &rk).is_some(),
+            "read_row sees live re-put row through nested Written"
+        );
+        assert!(
+            crate::read_row(&outer_top, &scope, &rk).is_some(),
+            "read_row sees live re-put row through 3-deep nested Written"
+        );
+        assert_eq!(
+            outer.probe_search_index_get(&rk),
+            None,
+            "Written::probe_search_index_get must fail closed on content table"
+        );
     }
 }
 

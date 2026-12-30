@@ -10,7 +10,8 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::Moment;
 use core_rows::store::{
-    Batch, Op, ReaderRule, Row, RowIndex, RowKey, StagedEntry, StagedView, Stamp, View, Want,
+    Batch, Op, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, StagedEntry, StagedView, Stamp,
+    View, Want, is_search_index_table,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,6 +149,9 @@ impl View for Overlay<'_> {
     fn seq(&self) -> u64 {
         self.base.seq()
     }
+    fn fault(&self) -> Option<core_base::register::Refusal> {
+        self.base.fault()
+    }
     /// The kinds are the base's: a batch declares none.
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
         self.base.kind_of(kind)
@@ -189,7 +193,8 @@ impl View for Overlay<'_> {
         }
         match self.rows.get(key) {
             Some(None) => Some(false),
-            _ => self.base.row_admitted_for_all_holders(key),
+            Some(Some(_)) => None,
+            None => self.base.row_admitted_for_all_holders(key),
         }
     }
     fn row_admitted_for_all_holders_over(
@@ -206,8 +211,235 @@ impl View for Overlay<'_> {
         }
         match combined.staged_get(key) {
             Some(StagedEntry::Delete) => Some(false),
-            _ => None,
+            Some(StagedEntry::Put(_)) | None => None,
         }
+    }
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        if !is_search_index_table(&key.table) {
+            return None;
+        }
+        let staged = StagedRows {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(res) = self.base.probe_search_index_get_over(&staged, key) {
+            return res;
+        }
+        match self.rows.get(key) {
+            Some(row) => row.clone(),
+            None => self.base.probe_search_index_get(key),
+        }
+    }
+    fn probe_search_index_get_over(
+        &self,
+        above: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        if !is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        let combined = StagedRows {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.base.probe_search_index_get_over(&combined, key)
+    }
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) {
+            return Vec::new();
+        }
+        let staged = StagedRows {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(rows) = self
+            .base
+            .probe_search_index_scan_over(&staged, table, prefix)
+        {
+            return rows;
+        }
+        let mut merged: BTreeMap<Vec<u8>, Row> = self
+            .base
+            .probe_search_index_scan(table, prefix)
+            .into_iter()
+            .collect();
+        let from = RowKey::new(table.clone(), prefix);
+        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
+        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
+            match row {
+                Some(row) => merged.insert(at.key.clone(), row.clone()),
+                None => merged.remove(&at.key),
+            };
+        }
+        merged.into_iter().collect()
+    }
+    fn probe_search_index_scan_over(
+        &self,
+        above: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        let combined = StagedRows {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.base
+            .probe_search_index_scan_over(&combined, table, prefix)
+    }
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !is_search_index_table(table) {
+            return true;
+        }
+        let staged = StagedRows {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(whole) = self
+            .base
+            .probe_search_index_scan_in_time_over(&staged, table, prefix, each)
+        {
+            return whole;
+        }
+        for (at, (_, row)) in self
+            .probe_search_index_scan(table, prefix)
+            .into_iter()
+            .enumerate()
+        {
+            if at.is_multiple_of(ROWS_A_LOOK) && self.past_deadline() {
+                return false;
+            }
+            each(row);
+        }
+        true
+    }
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        above: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        if !is_search_index_table(table) {
+            return Some(true);
+        }
+        let combined = StagedRows {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.base
+            .probe_search_index_scan_in_time_over(&combined, table, prefix, each)
+    }
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        let staged = StagedRows {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(rows) = self
+            .base
+            .probe_search_index_scan_range_over(&staged, table, from, to, limit)
+        {
+            return rows;
+        }
+        let start = RowKey::new(table.clone(), from);
+        let staged_in_range: BTreeMap<Vec<u8>, Option<Row>> = self
+            .rows
+            .range(start..)
+            .take_while(|(at, _)| at.table == *table && to.is_none_or(|hi| at.key.as_slice() < hi))
+            .map(|(at, row)| (at.key.clone(), row.clone()))
+            .collect();
+        let mut staged_puts = staged_in_range
+            .iter()
+            .filter_map(|(k, r)| r.as_ref().map(|row| (k.clone(), row.clone())))
+            .peekable();
+        let mut out = Vec::new();
+        let mut cursor = from.to_vec();
+        let mut window = limit;
+        while out.len() < limit {
+            let take = window.min(ROWS_A_LOOK);
+            let rows = self
+                .base
+                .probe_search_index_scan_range(table, &cursor, to, take);
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            if last < &cursor {
+                break;
+            }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
+            for (bk, brow) in rows {
+                while let Some((sk, _)) = staged_puts.peek() {
+                    if sk.as_slice() < bk.as_slice() {
+                        out.push(staged_puts.next().unwrap());
+                        if out.len() == limit {
+                            return out;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if staged_in_range.contains_key(&bk) {
+                    if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
+                        out.push(staged_puts.next().unwrap());
+                        if out.len() == limit {
+                            return out;
+                        }
+                    }
+                } else {
+                    out.push((bk, brow));
+                    if out.len() == limit {
+                        return out;
+                    }
+                }
+            }
+            if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        for item in staged_puts {
+            if out.len() == limit {
+                break;
+            }
+            out.push(item);
+        }
+        out
+    }
+    fn probe_search_index_scan_range_over(
+        &self,
+        above: &dyn StagedView,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        let combined = StagedRows {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.base
+            .probe_search_index_scan_range_over(&combined, table, from, to, limit)
     }
     /// Of the one index kept here ([`Overlay::keeping`]): what the base files under the key and what was filed as it was
     /// laid, each row as it stands in this view.

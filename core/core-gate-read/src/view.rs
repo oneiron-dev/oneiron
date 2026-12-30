@@ -725,6 +725,13 @@ fn is_filtered_index_table(table: &Name) -> bool {
         && *table != core_memory::index::TABLE_VECTOR_NODE
 }
 
+fn is_keyed_by_row_index(table: &Name) -> bool {
+    *table == core_memory::index::TABLE_ROW
+        || *table == core_memory::index::TABLE_TEXT
+        || *table == core_memory::index::TABLE_VECTOR
+        || *table == core_memory::index::TABLE_ORDER_ROW
+}
+
 /// Pure read-only view for `BodyOf::Core` word-index walks: evaluates admission directly against
 /// `base` without recording candidate or index rows into [`NarrowedView::served`].
 struct AllHoldersWordView<'a> {
@@ -754,28 +761,50 @@ impl<'a> AllHoldersWordView<'a> {
         self.admitted.borrow_mut().insert(key.clone(), ok);
         ok
     }
+
+    fn admits_index_row(&self, key: &RowKey, row: &Row) -> bool {
+        let Some(of) = core_memory::index::entry_of(key, row) else {
+            return false;
+        };
+        if !self.view.gives_in(self.base, self.base, key, row) {
+            return false;
+        }
+        !self.all_holders || self.admits(&of.row)
+    }
 }
 
 impl View for AllHoldersWordView<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
         let row = self.base.get(key)?;
         if is_filtered_index_table(&key.table) {
-            let of = core_memory::index::entry_of(key, &row)?;
-            if self.all_holders {
-                return (self.admits(&of.row)
-                    && self.view.gives_in(self.base, self.base, key, &row))
-                .then_some(row);
-            }
-            return self
-                .view
-                .gives_in(self.base, self.base, key, &row)
-                .then_some(row);
+            return self.admits_index_row(key, &row).then_some(row);
         }
         Some(row)
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.base.scan(table, prefix)
+        let rows = self.base.scan(table, prefix);
+        if !is_filtered_index_table(table) {
+            return rows;
+        }
+        rows.into_iter()
+            .filter(|(k, row)| {
+                self.admits_index_row(&RowKey::new(table.clone(), k.clone()), row)
+            })
+            .collect()
+    }
+
+    fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        if !is_filtered_index_table(table) {
+            return self.base.scan_in_time(table, prefix, each);
+        }
+        for (at, (_, row)) in self.scan(table, prefix).into_iter().enumerate() {
+            if at.is_multiple_of(ROWS_A_LOOK) && self.past_deadline() {
+                return false;
+            }
+            each(row);
+        }
+        true
     }
 
     fn seq(&self) -> u64 {
@@ -1198,7 +1227,7 @@ impl NarrowedView {
                 let excl = self.effective_case_exclusion(&base);
                 state
                     .sight
-                    .admits_row(&base, &self.tables, body, key, row, excl.as_deref())
+                    .admits_row(&*base, &self.tables, body, key, row, excl.as_deref())
             })
     }
 
@@ -1629,14 +1658,9 @@ impl NarrowedView {
         row: &Row,
         extra: Option<&crate::types::HeardRow>,
     ) -> bool {
-        let weighing_multi_index = matches!(body, BodyOf::Core)
-            && self.weighing.get() > 0
-            && self.has_multiple_judging_holders()
-            && is_filtered_index_table(&key.table);
         let cache = extra.is_none()
             && std::ptr::eq(body, &self.body)
-            && self.summing.borrow().is_none()
-            && !weighing_multi_index;
+            && self.summing.borrow().is_none();
         if cache && let Some(&given) = self.row_judgements.borrow().get(key) {
             return given;
         }
@@ -1659,7 +1683,7 @@ impl NarrowedView {
         }
         match body {
             BodyOf::Core => {
-                let base_ok = (!self.core_rows_seen_by_every_reader
+                (!self.core_rows_seen_by_every_reader
                     || (self.core_field_admits(key, row)
                         && self.sees_reading(
                             &row.place,
@@ -1667,20 +1691,7 @@ impl NarrowedView {
                             level_of(&self.base.borrow(), key, row),
                         )
                         && self.core_memory_admits(key, row)))
-                    && self.core_narrowed_admits(key, row);
-                if !base_ok {
-                    return false;
-                }
-                if self.weighing.get() > 0
-                    && self.has_multiple_judging_holders()
-                    && is_filtered_index_table(&key.table)
-                {
-                    return core_memory::index::entry_of(key, row).is_some_and(|of| {
-                        let base = self.base.borrow();
-                        self.row_admitted_for_all_holders_in(&*base, &base, &of.row)
-                    });
-                }
-                true
+                    && self.core_narrowed_admits(key, row)
             }
             // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
             // Own-job access to held rows belongs only to the act's own pack, never to a borrowed pack's reader rules.
@@ -2451,7 +2462,7 @@ impl NarrowedView {
         if self
             .run_sight
             .as_deref()
-            .is_some_and(|s| !s.sight.admits_reading(&base, place, at, band))
+            .is_some_and(|s| !s.sight.admits_reading(&*base, place, at, band))
         {
             return false;
         }
@@ -2658,39 +2669,14 @@ impl NarrowedView {
             return true;
         };
         let excl = self.effective_case_exclusion(raw_base);
-        let staged_new_or_restored = raw_base.get(key).is_none()
-            || (core_memory::shapes::is_content_table(&key.table)
-                && ((raw_base.get(&core_memory::archive_key_of(key)).is_some()
-                    && view.get(&core_memory::archive_key_of(key)).is_none())
-                    || (raw_base.get(&core_memory::mark_key_of(key)).is_some()
-                        && view.get(&core_memory::mark_key_of(key)).is_none())));
-        if !staged_new_or_restored {
-            return state
-                .sight
-                .admits_row(raw_base, &self.tables, body, key, row, excl.as_deref());
-        }
-        if excl
-            .as_deref()
-            .is_some_and(|e| e.blocks_row(body, key, Some(row)))
-        {
-            return false;
-        }
-        if !state.sight.admits_place(&row.place) {
-            return false;
-        }
-        if key.table.is_under(&MEMORY) {
-            return state.sight.frozen_readers.iter().all(|fr| {
-                let scope = fr.as_reader().value_for_row_in(view, key, row);
-                core_memory::read_row_by_one_reader(view, &scope, key).is_some()
-            });
-        }
-        true
+        state
+            .sight
+            .admits_row(view, &self.tables, body, key, row, excl.as_deref())
     }
 
     fn sees_reading_in(
         &self,
         view: &dyn View,
-        raw_base: &Snapshot,
         place: &Place,
         at: Moment,
         band: u8,
@@ -2698,7 +2684,7 @@ impl NarrowedView {
         if self
             .run_sight
             .as_deref()
-            .is_some_and(|s| !s.sight.admits_reading(raw_base, place, at, band))
+            .is_some_and(|s| !s.sight.admits_reading(view, place, at, band))
         {
             return false;
         }
@@ -3118,7 +3104,6 @@ impl NarrowedView {
                     || (self.core_field_admits_in(view, key, row)
                         && self.sees_reading_in(
                             view,
-                            raw_base,
                             &row.place,
                             row.stamp.when,
                             level_of_in(view, key, row),
@@ -3352,6 +3337,406 @@ impl NarrowedView {
             return false;
         };
         !checked.sights.is_empty() && core_memory::read_row(view, &checked, key).is_some()
+    }
+
+    fn probe_target_row(key: &RowKey, row: &Row) -> Option<RowKey> {
+        core_memory::index::entry_of(key, row)
+            .map(|of| of.row)
+            .or_else(|| {
+                is_keyed_by_row_index(&key.table)
+                    .then(|| core_memory::index::decode_row_key(&key.key))
+                    .flatten()
+            })
+    }
+
+    fn shared_index_allows_row(view: &dyn View, target: &RowKey) -> bool {
+        let held = core_memory::lineage_held(view, target);
+        if matches!(held, core_memory::Held::Unreadable)
+            || core_memory::is_held(view, target)
+            || view.get(target).is_some_and(|r| r.readers.is_some())
+        {
+            return false;
+        }
+        if let core_memory::Held::Lineage(ref lin) = held
+            && lin
+                .sources
+                .keys()
+                .any(|src| view.get(src).is_some_and(|r| r.readers.is_some()))
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Evaluates one candidate search-index row strictly read-only against `view` without mutating
+    /// `self.served`, `self.served_again`, `self.served_at`, or `self.weighed`.
+    fn probe_admits_in(
+        &self,
+        view: &dyn View,
+        raw_base: &Snapshot,
+        key: &RowKey,
+        row: &Row,
+        cache: &RefCell<HashMap<RowKey, bool>>,
+    ) -> bool {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return false;
+        }
+        if key.table == core_memory::index::TABLE_VECTOR_NODE {
+            return matches!(self.body, BodyOf::Core) && self.gives_in(view, raw_base, key, row);
+        }
+        if !is_filtered_index_table(&key.table) {
+            return false;
+        }
+        if !self.gives_in(view, raw_base, key, row) {
+            return false;
+        }
+        let Some(target) = Self::probe_target_row(key, row) else {
+            return false;
+        };
+        if let Some(&ok) = cache.borrow().get(&target) {
+            return ok;
+        }
+        let is_order = key.table == core_memory::index::TABLE_ORDER
+            || key.table == core_memory::index::TABLE_ORDER_ROW;
+        let ok = self.row_admitted_for_all_holders_in(view, raw_base, &target)
+            && (is_order || Self::shared_index_allows_row(view, &target));
+        cache.borrow_mut().insert(target, ok);
+        ok
+    }
+
+    fn probe_search_index_get_in(
+        &self,
+        staged: Option<&dyn StagedView>,
+        key: &RowKey,
+    ) -> Option<Row> {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return None;
+        }
+        if key.key.is_empty() && is_keyed_by_row_index(&key.table) {
+            return None;
+        }
+        let base = self.base.borrow();
+        let cache = RefCell::new(HashMap::new());
+        match staged {
+            Some(staged) => {
+                let merged = StagedOverBase {
+                    staged,
+                    base: &base,
+                    tables: &self.tables,
+                };
+                let row = merged.get(key)?;
+                self.probe_admits_in(&merged, &base, key, &row, &cache)
+                    .then_some(row)
+            }
+            None => {
+                let row = base.get(key)?;
+                self.probe_admits_in(&*base, &base, key, &row, &cache)
+                    .then_some(row)
+            }
+        }
+    }
+
+    fn emit_probe_batch(
+        &self,
+        staged: Option<&dyn StagedView>,
+        table: &Name,
+        rows: Vec<(Vec<u8>, Row)>,
+        cache: &RefCell<HashMap<RowKey, bool>>,
+        on_row: &mut dyn FnMut(Vec<u8>, Row),
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        if *table == core_memory::index::TABLE_VECTOR_NODE {
+            let base = self.base.borrow();
+            match staged {
+                Some(staged) => {
+                    let merged = StagedOverBase {
+                        staged,
+                        base: &base,
+                        tables: &self.tables,
+                    };
+                    for (k, row) in rows {
+                        let key = RowKey::new(table.clone(), k);
+                        if self.probe_admits_in(&merged, &base, &key, &row, cache) {
+                            on_row(key.key, row);
+                        }
+                    }
+                }
+                None => {
+                    for (k, row) in rows {
+                        let key = RowKey::new(table.clone(), k);
+                        if self.probe_admits_in(&*base, &base, &key, &row, cache) {
+                            on_row(key.key, row);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let read_by = |(k, row): &(Vec<u8>, Row)| {
+            let key = RowKey::new(table.clone(), k.clone());
+            let target = Self::probe_target_row(&key, row)?;
+            (!cache.borrow().contains_key(&target)).then_some(target)
+        };
+        read_back(self, HowFar::Whole, 0, in_order(rows), read_by, |(k, row)| {
+            let key = RowKey::new(table.clone(), k);
+            let base = self.base.borrow();
+            let ok = match staged {
+                Some(staged) => {
+                    let merged = StagedOverBase {
+                        staged,
+                        base: &base,
+                        tables: &self.tables,
+                    };
+                    self.probe_admits_in(&merged, &base, &key, &row, cache)
+                }
+                None => self.probe_admits_in(&*base, &base, &key, &row, cache),
+            };
+            if ok {
+                on_row(key.key, row);
+                HitRead::Kept
+            } else {
+                HitRead::Dropped
+            }
+        });
+    }
+
+    fn probe_search_index_scan_in_time_in(
+        &self,
+        staged: Option<&dyn StagedView>,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !core_rows::store::is_search_index_table(table) {
+            return true;
+        }
+        let staged_map: BTreeMap<Vec<u8>, StagedEntry> = match staged {
+            Some(s) => s.staged_scan(table, prefix).into_iter().collect(),
+            None => BTreeMap::new(),
+        };
+        let mut staged_puts = staged_map
+            .iter()
+            .filter_map(|(k, e)| match e {
+                StagedEntry::Put(r) => Some((k.clone(), r.clone())),
+                StagedEntry::Delete => None,
+            })
+            .peekable();
+        let cache = RefCell::new(HashMap::new());
+        let mut on_row = |_, row: Row| each(row);
+
+        if self.ends.borrow().is_none() {
+            let base_rows = self.base.borrow().scan(table, prefix);
+            let merged = if staged_map.is_empty() {
+                base_rows
+            } else {
+                let mut out = Vec::with_capacity(base_rows.len() + staged_map.len());
+                for (bk, brow) in base_rows {
+                    while let Some((sk, _)) = staged_puts.peek() {
+                        if sk.as_slice() < bk.as_slice() {
+                            out.push(staged_puts.next().unwrap());
+                        } else {
+                            break;
+                        }
+                    }
+                    if staged_map.contains_key(&bk) {
+                        if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
+                            out.push(staged_puts.next().unwrap());
+                        }
+                    } else {
+                        out.push((bk, brow));
+                    }
+                }
+                out.extend(staged_puts);
+                out
+            };
+            self.emit_probe_batch(staged, table, merged, &cache, &mut on_row);
+            return true;
+        }
+
+        let whole = self.scan_pages_in_time(table, prefix, |base_rows| {
+            let batch = if staged_map.is_empty() {
+                base_rows
+            } else {
+                let mut out = Vec::with_capacity(base_rows.len());
+                for (bk, brow) in base_rows {
+                    while let Some((sk, _)) = staged_puts.peek() {
+                        if sk.as_slice() < bk.as_slice() {
+                            out.push(staged_puts.next().unwrap());
+                        } else {
+                            break;
+                        }
+                    }
+                    if staged_map.contains_key(&bk) {
+                        if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
+                            out.push(staged_puts.next().unwrap());
+                        }
+                    } else {
+                        out.push((bk, brow));
+                    }
+                }
+                out
+            };
+            self.emit_probe_batch(staged, table, batch, &cache, &mut on_row);
+        });
+        if !whole {
+            return false;
+        }
+        let remaining: Vec<(Vec<u8>, Row)> = staged_puts.collect();
+        for chunk in remaining.chunks(ROWS_A_LOOK) {
+            if self.past_deadline() {
+                return false;
+            }
+            self.emit_probe_batch(staged, table, chunk.to_vec(), &cache, &mut on_row);
+        }
+        true
+    }
+
+    fn probe_search_index_scan_in(
+        &self,
+        staged: Option<&dyn StagedView>,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Vec::new();
+        }
+        let staged_map: BTreeMap<Vec<u8>, StagedEntry> = match staged {
+            Some(s) => s.staged_scan(table, prefix).into_iter().collect(),
+            None => BTreeMap::new(),
+        };
+        let base_rows = self.base.borrow().scan(table, prefix);
+        let merged = if staged_map.is_empty() {
+            base_rows
+        } else {
+            let mut staged_puts = staged_map
+                .iter()
+                .filter_map(|(k, e)| match e {
+                    StagedEntry::Put(r) => Some((k.clone(), r.clone())),
+                    StagedEntry::Delete => None,
+                })
+                .peekable();
+            let mut out = Vec::with_capacity(base_rows.len() + staged_map.len());
+            for (bk, brow) in base_rows {
+                while let Some((sk, _)) = staged_puts.peek() {
+                    if sk.as_slice() < bk.as_slice() {
+                        out.push(staged_puts.next().unwrap());
+                    } else {
+                        break;
+                    }
+                }
+                if staged_map.contains_key(&bk) {
+                    if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
+                        out.push(staged_puts.next().unwrap());
+                    }
+                } else {
+                    out.push((bk, brow));
+                }
+            }
+            out.extend(staged_puts);
+            out
+        };
+        let cache = RefCell::new(HashMap::new());
+        let mut out = Vec::new();
+        let mut on_row = |k: Vec<u8>, row: Row| out.push((k, row));
+        self.emit_probe_batch(staged, table, merged, &cache, &mut on_row);
+        out
+    }
+
+    fn probe_search_index_scan_range_in(
+        &self,
+        staged: Option<&dyn StagedView>,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        let staged_map: BTreeMap<Vec<u8>, StagedEntry> = match staged {
+            Some(s) => {
+                let shared = match to {
+                    Some(hi) => from.iter().zip(hi).take_while(|(a, b)| a == b).count(),
+                    None => 0,
+                };
+                s.staged_scan(table, &from[..shared])
+                    .into_iter()
+                    .filter(|(k, _)| {
+                        k.as_slice() >= from && to.is_none_or(|hi| k.as_slice() < hi)
+                    })
+                    .collect()
+            }
+            None => BTreeMap::new(),
+        };
+        let mut staged_puts = staged_map
+            .iter()
+            .filter_map(|(k, e)| match e {
+                StagedEntry::Put(r) => Some((k.clone(), r.clone())),
+                StagedEntry::Delete => None,
+            })
+            .peekable();
+        let cache = RefCell::new(HashMap::new());
+        let mut out = Vec::new();
+        let mut cursor = from.to_vec();
+        let mut window = limit;
+        while out.len() < limit {
+            let take = window.min(ROWS_AT_ONCE);
+            let rows = self.base.borrow().scan_range(table, &cursor, to, take);
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            if last < &cursor {
+                break;
+            }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
+            let batch = if staged_map.is_empty() {
+                rows
+            } else {
+                let mut merged = Vec::with_capacity(rows.len());
+                for (bk, brow) in rows {
+                    while let Some((sk, _)) = staged_puts.peek() {
+                        if sk.as_slice() < bk.as_slice() {
+                            merged.push(staged_puts.next().unwrap());
+                        } else {
+                            break;
+                        }
+                    }
+                    if staged_map.contains_key(&bk) {
+                        if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
+                            merged.push(staged_puts.next().unwrap());
+                        }
+                    } else {
+                        merged.push((bk, brow));
+                    }
+                }
+                merged
+            };
+            let mut on_row = |k: Vec<u8>, row: Row| {
+                if out.len() < limit {
+                    out.push((k, row));
+                }
+            };
+            self.emit_probe_batch(staged, table, batch, &cache, &mut on_row);
+            if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        if out.len() < limit {
+            let remaining: Vec<(Vec<u8>, Row)> = staged_puts.collect();
+            let mut on_row = |k: Vec<u8>, row: Row| {
+                if out.len() < limit {
+                    out.push((k, row));
+                }
+            };
+            self.emit_probe_batch(staged, table, remaining, &cache, &mut on_row);
+        }
+        out.truncate(limit);
+        out
     }
 
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
@@ -4056,11 +4441,8 @@ impl NarrowedView {
         if !index {
             return None;
         }
-        let core_reads_row = matches!(self.body, BodyOf::Core)
-            && (self.core_rows_seen_by_every_reader
-                || (self.weighing.get() > 0
-                    && self.has_multiple_judging_holders()
-                    && is_filtered_index_table(table)));
+        let core_reads_row =
+            matches!(self.body, BodyOf::Core) && self.core_rows_seen_by_every_reader;
         if !matches!(self.body, BodyOf::Pack(_)) && !core_reads_row {
             return None;
         }
@@ -4264,6 +4646,71 @@ impl View for NarrowedView {
             tables: &self.tables,
         };
         Some(self.row_admitted_for_all_holders_in(&merged, &base, key))
+    }
+
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        self.probe_search_index_get_in(None, key)
+    }
+
+    fn probe_search_index_get_over(
+        &self,
+        staged: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        Some(self.probe_search_index_get_in(Some(staged), key))
+    }
+
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.probe_search_index_scan_in(None, table, prefix)
+    }
+
+    fn probe_search_index_scan_over(
+        &self,
+        staged: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        Some(self.probe_search_index_scan_in(Some(staged), table, prefix))
+    }
+
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        self.probe_search_index_scan_in_time_in(None, table, prefix, each)
+    }
+
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        staged: &dyn StagedView,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        Some(self.probe_search_index_scan_in_time_in(Some(staged), table, prefix, each))
+    }
+
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        self.probe_search_index_scan_range_in(None, table, from, to, limit)
+    }
+
+    fn probe_search_index_scan_range_over(
+        &self,
+        staged: &dyn StagedView,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        Some(self.probe_search_index_scan_range_in(Some(staged), table, from, to, limit))
     }
 
     fn counted(
@@ -10867,5 +11314,420 @@ mod tests {
             "InputsOnly still blocks preexisting unlisted row"
         );
         assert!(io_view.served().is_empty());
+    }
+
+    #[test]
+    fn search_served_hold_meso_word_view_enforces_f_t1_09_on_non_whole_facets() {
+        use core_rows::memory::{Holder, Holders, KIND_HOLDERS};
+        use core_rows::readers::Readers;
+        use core_rows::scope::{ScopeValue, Sight};
+
+        let mut v = vault();
+        let w_a = world("a");
+        let stamp = |at: u64, tag: &str| Stamp {
+            who: id("owner"),
+            when: Moment(at),
+            basis: id(tag),
+            machine: id("m"),
+        };
+
+        let rk_readers = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "beryl readers named both",
+            "meso-f4-readers",
+        )
+        .expect("readers row");
+        let rk_held = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "beryl holders named both",
+            "meso-f4-held",
+        )
+        .expect("held row");
+        let rk_plain = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "beryl plain control",
+            "meso-f4-plain",
+        )
+        .expect("plain row");
+        let rk_sealed_readers = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::SEALED,
+            "beryl sealed readers named both",
+            "meso-f4-sealed-r",
+        )
+        .expect("sealed readers row");
+        let rk_sealed_held = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::SEALED,
+            "beryl sealed holders named both",
+            "meso-f4-sealed-h",
+        )
+        .expect("sealed held row");
+
+        // Keep existing shared index rows while attaching row.readers and TABLE_HOLDERS that
+        // explicitly name BOTH owner and bob.
+        let snap0 = v.store.snapshot();
+        let r_row = snap0.get(&rk_readers).expect("readers row");
+        let sr_row = snap0.get(&rk_sealed_readers).expect("sealed readers row");
+        let mut both_holders = vec![Holder::Person(id("owner")), Holder::Person(id("bob"))];
+        both_holders.sort();
+        let holders_body = Holders {
+            named: both_holders,
+        };
+        let both_readers = Readers::named([id("owner"), id("bob")]);
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(
+                        Draft::new(rk_readers.clone(), r_row.kind, r_row.place, r_row.body)
+                            .with_readers(Some(both_readers.clone())),
+                    )
+                    .put(core_memory::stored::draft(
+                        core_memory::holders::holders_key(&rk_held),
+                        KIND_HOLDERS,
+                        w_a,
+                        &holders_body,
+                    ))
+                    .put(
+                        Draft::new(
+                            rk_sealed_readers.clone(),
+                            sr_row.kind,
+                            sr_row.place,
+                            sr_row.body,
+                        )
+                        .with_readers(Some(both_readers)),
+                    )
+                    .put(core_memory::stored::draft(
+                        core_memory::holders::holders_key(&rk_sealed_held),
+                        KIND_HOLDERS,
+                        w_a,
+                        &holders_body,
+                    )),
+                &stamp(60, "meso-f4-restrict"),
+            ))
+            .expect("restrictions apply");
+
+        let posting_of =
+            |rk: &RowKey| ix::posting_key(&ix::term_id("beryl"), &ix::encode_row_key(rk));
+        let row_list_of = |rk: &RowKey| RowKey::new(ix::TABLE_ROW, ix::encode_row_key(rk));
+
+        let windowed_bob = Reader::Value(ScopeValue {
+            reader: id("bob"),
+            at: Moment(100),
+            sights: vec![Sight {
+                place: w_a,
+                window: Window {
+                    from: Some(Moment(1)),
+                    until: Some(Moment(200)),
+                },
+                floor: level::PUBLIC,
+            }],
+        });
+        let plain_bob = person("bob", &[w_a], level::PUBLIC);
+        let run_sight = run_sight::RunSight {
+            places: None,
+            frozen_readers: vec![run_sight::FrozenReader::from_reader(&plain_bob, Vec::new())],
+            incarnation: id("meso-f4-inc"),
+            case_sources: None,
+        };
+        let inputs = inputs::InputsOnly::default().given([
+            rk_readers.clone(),
+            rk_held.clone(),
+            rk_plain.clone(),
+        ]);
+
+        let scenarios: [(&str, NarrowedView, &[RowKey], &[RowKey]); 4] = [
+            (
+                "time-windowed",
+                NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![windowed_bob])
+                    .judging_writes_by(&[true, true])
+                    .core_rows_seen_by_every_reader(),
+                &[rk_readers.clone(), rk_held.clone()],
+                &[rk_plain.clone()],
+            ),
+            (
+                "run_sight",
+                NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![plain_bob.clone()])
+                    .judging_writes_by(&[true, true])
+                    .with_run_sight(run_sight)
+                    .core_rows_seen_by_every_reader(),
+                &[rk_readers.clone(), rk_held.clone()],
+                &[rk_plain.clone()],
+            ),
+            (
+                "inputs_only",
+                NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![plain_bob])
+                    .judging_writes_by(&[true, true])
+                    .with_inputs_only(inputs)
+                    .core_rows_seen_by_every_reader(),
+                &[rk_readers.clone(), rk_held.clone()],
+                &[rk_plain.clone()],
+            ),
+            (
+                "sealed_owner_only",
+                NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new())
+                    .core_rows_seen_by_every_reader(),
+                &[
+                    rk_readers.clone(),
+                    rk_held.clone(),
+                    rk_sealed_readers.clone(),
+                    rk_sealed_held.clone(),
+                ],
+                &[rk_plain.clone()],
+            ),
+        ];
+
+        for (label, nv, denied_rows, allowed_rows) in scenarios {
+            let base = nv.whole();
+            for all_holders in [false, true] {
+                let word_view = AllHoldersWordView::new(&base, &nv, all_holders);
+                let scanned_postings: BTreeSet<Vec<u8>> = word_view
+                    .scan(&ix::TABLE_POSTING, &ix::term_id("beryl").to_stored())
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect();
+                let scanned_lists: BTreeSet<Vec<u8>> = word_view
+                    .scan(&ix::TABLE_ROW, b"")
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect();
+
+                for rk in denied_rows {
+                    let pk = posting_of(rk);
+                    let lk = row_list_of(rk);
+                    assert_eq!(
+                        word_view.get(&pk),
+                        None,
+                        "{label} (all_holders={all_holders}): AllHoldersWordView::get must deny TABLE_POSTING for F-T1-09 row {rk:?}"
+                    );
+                    assert_eq!(
+                        word_view.get(&lk),
+                        None,
+                        "{label} (all_holders={all_holders}): AllHoldersWordView::get must deny TABLE_ROW for F-T1-09 row {rk:?}"
+                    );
+                    assert!(
+                        !scanned_postings.contains(&pk.key),
+                        "{label} (all_holders={all_holders}): AllHoldersWordView::scan must omit TABLE_POSTING for {rk:?}"
+                    );
+                    assert!(
+                        !scanned_lists.contains(&lk.key),
+                        "{label} (all_holders={all_holders}): AllHoldersWordView::scan must omit TABLE_ROW for {rk:?}"
+                    );
+                }
+                for rk in allowed_rows {
+                    let pk = posting_of(rk);
+                    let lk = row_list_of(rk);
+                    assert!(
+                        word_view.get(&pk).is_some(),
+                        "{label} (all_holders={all_holders}): control plain row TABLE_POSTING must be admitted"
+                    );
+                    assert!(
+                        word_view.get(&lk).is_some(),
+                        "{label} (all_holders={all_holders}): control plain row TABLE_ROW must be admitted"
+                    );
+                }
+            }
+            assert!(
+                nv.served().is_empty(),
+                "{label}: AllHoldersWordView probes must leave served() empty"
+            );
+            // Cross-check parity with NarrowedView::get and NarrowedView::scan.
+            for rk in denied_rows {
+                assert_eq!(nv.get(&posting_of(rk)), None, "{label}: NarrowedView::get parity");
+                assert_eq!(nv.get(&row_list_of(rk)), None, "{label}: NarrowedView::get parity");
+            }
+        }
+    }
+
+    #[test]
+    fn search_served_hold_meso_run_sight_evaluates_staged_narrowing_and_widening() {
+        use core_rows::memory::{Holder, Holders, KIND_HOLDERS};
+        use core_rows::readers::Readers;
+
+        let mut v = vault();
+        let w_a = world("a");
+        let stamp = |at: u64, tag: &str| Stamp {
+            who: id("owner"),
+            when: Moment(at),
+            basis: id(tag),
+            machine: id("m"),
+        };
+
+        let rk_open = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "garnet open row",
+            "meso-f5-open",
+        )
+        .expect("open row");
+        let rk_restricted = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "garnet base readers restricted",
+            "meso-f5-restricted",
+        )
+        .expect("restricted row");
+        let rk_held = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "garnet base holders restricted",
+            "meso-f5-held",
+        )
+        .expect("held row");
+
+        let snap0 = v.store.snapshot();
+        let open_row = snap0.get(&rk_open).expect("open row");
+        let restricted_row = snap0.get(&rk_restricted).expect("restricted row");
+        let hk_open = core_memory::holders::holders_key(&rk_open);
+        let hk_held = core_memory::holders::holders_key(&rk_held);
+
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(
+                        Draft::new(
+                            rk_restricted.clone(),
+                            restricted_row.kind.clone(),
+                            restricted_row.place,
+                            restricted_row.body.clone(),
+                        )
+                        .with_readers(Some(Readers::named([id("owner")]))),
+                    )
+                    .put(core_memory::stored::draft(
+                        hk_held.clone(),
+                        KIND_HOLDERS,
+                        w_a,
+                        &Holders::of_writer(id("owner")),
+                    )),
+                &stamp(60, "meso-f5-prep"),
+            ))
+            .expect("base restrictions land");
+
+        // RunSight carries frozen_reader `carol` who is NOT in self.readers (`[owner()]`).
+        let carol = person("carol", &[w_a], level::PUBLIC);
+        let run_sight = run_sight::RunSight {
+            places: None,
+            frozen_readers: vec![run_sight::FrozenReader::from_reader(&carol, Vec::new())],
+            incarnation: id("meso-f5-inc"),
+            case_sources: None,
+        };
+        let nv = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new())
+            .with_run_sight(run_sight);
+
+        // Baseline checks against unstaged snapshot.
+        assert_eq!(nv.row_admitted_for_all_holders(&rk_open), Some(true));
+        assert_eq!(nv.row_admitted_for_all_holders(&rk_restricted), Some(false));
+        assert_eq!(nv.row_admitted_for_all_holders(&rk_held), Some(false));
+
+        // 1. Staged narrowing via row.readers excluding frozen_reader carol -> fail closed!
+        let mut ov_narrow_readers = crate::overlay::Overlay::new(&nv);
+        ov_narrow_readers.take_in(Batch::new().put(
+            Draft::new(
+                rk_open.clone(),
+                open_row.kind.clone(),
+                open_row.place,
+                open_row.body.clone(),
+            )
+            .with_readers(Some(Readers::named([id("owner")]))),
+        ));
+        assert_eq!(
+            ov_narrow_readers.row_admitted_for_all_holders(&rk_open),
+            Some(false),
+            "staged row.readers excluding RunSight frozen_reader carol must fail closed"
+        );
+
+        // 2. Staged narrowing via TABLE_HOLDERS excluding frozen_reader carol -> fail closed!
+        let mut ov_narrow_holders = crate::overlay::Overlay::new(&nv);
+        ov_narrow_holders.take_in(Batch::new().put(core_memory::stored::draft(
+            hk_open,
+            KIND_HOLDERS,
+            w_a,
+            &Holders::of_writer(id("owner")),
+        )));
+        assert_eq!(
+            ov_narrow_holders.row_admitted_for_all_holders(&rk_open),
+            Some(false),
+            "staged TABLE_HOLDERS excluding RunSight frozen_reader carol must fail closed"
+        );
+
+        // 3. Staged widening via row.readers naming owner + carol (and None) -> admitted!
+        let mut ov_widen_named = crate::overlay::Overlay::new(&nv);
+        ov_widen_named.take_in(Batch::new().put(
+            Draft::new(
+                rk_restricted.clone(),
+                restricted_row.kind.clone(),
+                restricted_row.place,
+                restricted_row.body.clone(),
+            )
+            .with_readers(Some(Readers::named([id("owner"), id("carol")]))),
+        ));
+        assert_eq!(
+            ov_widen_named.row_admitted_for_all_holders(&rk_restricted),
+            Some(true),
+            "staged widened row.readers naming frozen_reader carol must admit"
+        );
+
+        let mut ov_widen_none = crate::overlay::Overlay::new(&nv);
+        ov_widen_none.take_in(Batch::new().put(Draft::new(
+            rk_restricted.clone(),
+            restricted_row.kind,
+            restricted_row.place,
+            restricted_row.body,
+        )));
+        assert_eq!(
+            ov_widen_none.row_admitted_for_all_holders(&rk_restricted),
+            Some(true),
+            "staged row.readers cleared to None must admit"
+        );
+
+        // 4. Staged widening via deleting TABLE_HOLDERS (and via adding carol to TABLE_HOLDERS) -> admitted!
+        let mut ov_del_holders = crate::overlay::Overlay::new(&nv);
+        ov_del_holders.take_in(Batch::new().delete(hk_held.clone()));
+        assert_eq!(
+            ov_del_holders.row_admitted_for_all_holders(&rk_held),
+            Some(true),
+            "staged Delete(TABLE_HOLDERS) must admit frozen_reader carol"
+        );
+
+        let mut both_holders = vec![Holder::Person(id("owner")), Holder::Person(id("carol"))];
+        both_holders.sort();
+        let mut ov_add_holder = crate::overlay::Overlay::new(&nv);
+        ov_add_holder.take_in(Batch::new().put(core_memory::stored::draft(
+            hk_held,
+            KIND_HOLDERS,
+            w_a,
+            &Holders {
+                named: both_holders,
+            },
+        )));
+        assert_eq!(
+            ov_add_holder.row_admitted_for_all_holders(&rk_held),
+            Some(true),
+            "staged TABLE_HOLDERS adding frozen_reader carol must admit"
+        );
+
+        assert!(
+            nv.served().is_empty(),
+            "RunSight staged narrowing/widening checks must leave served() empty"
+        );
     }
 }

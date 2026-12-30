@@ -1078,6 +1078,91 @@ impl View for ClaimsShownToCaller<'_> {
     ) -> Option<bool> {
         self.view.row_admitted_for_all_holders_over(staged, key)
     }
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        core_rows::store::is_search_index_table(&key.table)
+            .then(|| self.view.probe_search_index_get(key))
+            .flatten()
+    }
+    fn probe_search_index_get_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        self.view.probe_search_index_get_over(staged, key)
+    }
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Vec::new();
+        }
+        self.view.probe_search_index_scan(table, prefix)
+    }
+    fn probe_search_index_scan_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        self.view
+            .probe_search_index_scan_over(staged, table, prefix)
+    }
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !core_rows::store::is_search_index_table(table) {
+            return true;
+        }
+        self.view
+            .probe_search_index_scan_in_time(table, prefix, each)
+    }
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(true);
+        }
+        self.view
+            .probe_search_index_scan_in_time_over(staged, table, prefix, each)
+    }
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        self.view
+            .probe_search_index_scan_range(table, from, to, limit)
+    }
+    fn probe_search_index_scan_range_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        self.view
+            .probe_search_index_scan_range_over(staged, table, from, to, limit)
+    }
 }
 
 /// [`row_inside`]; with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too
@@ -1747,17 +1832,38 @@ fn search(
     search_by_meaning(cx, view, input, |_| None)
 }
 
+struct EmptyStagedView;
+
+impl core_rows::store::StagedView for EmptyStagedView {
+    fn staged_get(&self, _key: &RowKey) -> Option<core_rows::store::StagedEntry> {
+        None
+    }
+    fn staged_scan(
+        &self,
+        _table: &Name,
+        _prefix: &[u8],
+    ) -> Vec<(Vec<u8>, core_rows::store::StagedEntry)> {
+        Vec::new()
+    }
+}
+
 struct AllHoldersSearchView<'a> {
     inner: &'a dyn View,
     cx: &'a ActContext,
+    has_narrowed_probe: bool,
     admitted: std::cell::RefCell<std::collections::HashMap<RowKey, bool>>,
 }
 
 impl<'a> AllHoldersSearchView<'a> {
     fn new(inner: &'a dyn View, cx: &'a ActContext) -> Self {
+        let sentinel = RowKey::new(core_memory::index::TABLE_ROW, Vec::new());
+        let has_narrowed_probe = inner
+            .probe_search_index_get_over(&EmptyStagedView, &sentinel)
+            .is_some();
         Self {
             inner,
             cx,
+            has_narrowed_probe,
             admitted: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
@@ -1777,6 +1883,42 @@ impl<'a> AllHoldersSearchView<'a> {
 
     fn filters_table(table: &Name) -> bool {
         Self::is_filtered_index_table(table) || core_memory::shapes::is_content_table(table)
+    }
+
+    fn admits_probed_indexed_for(
+        &self,
+        scope: &core_rows::scope::ScopeValue,
+        of: &core_memory::index::IndexedRow,
+    ) -> bool {
+        if self.has_narrowed_probe {
+            return of.admitted(scope)
+                && secondary_read_scope(self.cx).is_none_or(|other| of.admitted(&other));
+        }
+        self.admits_indexed(of)
+    }
+
+    fn admits_probed_indexed(&self, of: &core_memory::index::IndexedRow) -> bool {
+        self.admits_probed_indexed_for(&self.cx.scope, of)
+    }
+
+    fn admits_probed_row_for(
+        &self,
+        scope: &core_rows::scope::ScopeValue,
+        key: &RowKey,
+        row: &Row,
+    ) -> bool {
+        if key.table == core_memory::index::TABLE_VECTOR_NODE {
+            return true;
+        }
+        if !Self::is_filtered_index_table(&key.table) {
+            return false;
+        }
+        core_memory::index::entry_of(key, row)
+            .is_some_and(|of| self.admits_probed_indexed_for(scope, &of))
+    }
+
+    fn admits_probed_row(&self, key: &RowKey, row: &Row) -> bool {
+        self.admits_probed_row_for(&self.cx.scope, key, row)
     }
 
     fn admits_content(&self, key: &RowKey) -> bool {
@@ -1834,50 +1976,73 @@ impl View for AllHoldersSearchView<'_> {
         scope: Option<&core_rows::scope::ScopeValue>,
         each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
     ) -> Option<()> {
-        let mut guarded = |hit: core_rows::memory::Hit| {
-            if !self.admits_content(&hit.row) {
-                return true;
+        if query.words.is_some() && query.vector.is_none() {
+            let mut guarded = |hit: core_rows::memory::Hit| {
+                if !self.admits_content(&hit.row) {
+                    return true;
+                }
+                each(hit)
+            };
+            if self.inner.find_words(query, scope, &mut guarded).is_some() {
+                return Some(());
             }
-            each(hit)
-        };
-        if self.inner.find_words(query, scope, &mut guarded).is_some() {
-            return Some(());
+            if self.inner.fault().is_some() {
+                return None;
+            }
+            if let Some(index) = self.inner.word_index()
+                && let Some(scope_val) = scope
+            {
+                let secondary = secondary_read_scope(self.cx);
+                let reach = core_memory::index::sights_reach(scope_val);
+                let possible = |place: &core_rows::scope::Place| {
+                    reach(place)
+                        && secondary
+                            .as_ref()
+                            .is_none_or(|other| core_memory::index::sights_reach(other)(place))
+                };
+                let whole = |facet: &core_rows::words::Facet| {
+                    core_memory::index::whole_sight(scope_val, facet)
+                        && secondary.as_ref().is_none_or(|other| {
+                            facet.ground.2 < core_rows::scope::level::SEALED
+                                && core_memory::index::whole_sight(other, facet)
+                        })
+                        && index
+                            .kinds_at(&facet.ground.0, facet.ground.1)
+                            .into_iter()
+                            .all(|kind| {
+                                self.inner.kind_of(kind)
+                                    != Some(core_rows::store::ReaderRule::Holders)
+                            })
+                };
+                if core_memory::index::walk_words(
+                    self.inner,
+                    self,
+                    query,
+                    scope,
+                    &possible,
+                    &whole,
+                    &mut guarded,
+                )
+                .is_some()
+                {
+                    return Some(());
+                }
+            }
         }
         if self.inner.fault().is_some() {
             return None;
         }
-        let index = self.inner.word_index()?;
-        let scope_val = scope?;
-        let secondary = secondary_read_scope(self.cx);
-        let reach = core_memory::index::sights_reach(scope_val);
-        let possible = |place: &core_rows::scope::Place| {
-            reach(place)
-                && secondary
-                    .as_ref()
-                    .is_none_or(|other| core_memory::index::sights_reach(other)(place))
-        };
-        let whole = |facet: &core_rows::words::Facet| {
-            core_memory::index::whole_sight(scope_val, facet)
-                && secondary.as_ref().is_none_or(|other| {
-                    facet.ground.2 < core_rows::scope::level::SEALED
-                        && core_memory::index::whole_sight(other, facet)
-                })
-                && index
-                    .kinds_at(&facet.ground.0, facet.ground.1)
-                    .into_iter()
-                    .all(|kind| {
-                        self.inner.kind_of(kind) != Some(core_rows::store::ReaderRule::Holders)
-                    })
-        };
-        core_memory::index::walk_words(
-            self.inner,
-            self,
-            query,
-            scope,
-            &possible,
-            &whole,
-            &mut guarded,
-        )
+        if self.has_narrowed_probe
+            && let Some(scope_val) = scope
+        {
+            for hit in search_hits_over_probe(self, scope_val, query) {
+                if !each(hit) {
+                    break;
+                }
+            }
+            return Some(());
+        }
+        None
     }
 
     fn ahead(&self, keys: &[RowKey]) {
@@ -1904,10 +2069,24 @@ impl View for AllHoldersSearchView<'_> {
         if self.inner.fault().is_some() {
             return false;
         }
-        if !Self::filters_table(table) {
-            return self.inner.scan_in_time(table, prefix, each);
-        }
-        if Self::is_filtered_index_table(table) {
+        if core_rows::store::is_search_index_table(table) {
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                return self
+                    .inner
+                    .probe_search_index_scan_in_time(table, prefix, each);
+            }
+            if self.has_narrowed_probe {
+                let probe = RowKey::new(table.clone(), Vec::new());
+                return self
+                    .inner
+                    .probe_search_index_scan_in_time(table, prefix, &mut |row| {
+                        if let Some(of) = core_memory::index::entry_of(&probe, &row)
+                            && self.admits_probed_indexed(&of)
+                        {
+                            each(row);
+                        }
+                    });
+            }
             let probe = RowKey::new(table.clone(), Vec::new());
             let mut whole = true;
             let mut cut = false;
@@ -1919,11 +2098,13 @@ impl View for AllHoldersSearchView<'_> {
                 core_memory::read::HowFar::Whole,
                 0,
                 |take| {
-                    whole = self.inner.scan_in_time(table, prefix, &mut |row| {
-                        if let Some(of) = core_memory::index::entry_of(&probe, &row) {
-                            take((row, of));
-                        }
-                    });
+                    whole = self
+                        .inner
+                        .probe_search_index_scan_in_time(table, prefix, &mut |row| {
+                            if let Some(of) = core_memory::index::entry_of(&probe, &row) {
+                                take((row, of));
+                            }
+                        });
                 },
                 row_of,
                 |(row, of)| {
@@ -1941,6 +2122,9 @@ impl View for AllHoldersSearchView<'_> {
             );
             return whole && !cut;
         }
+        if !Self::filters_table(table) {
+            return self.inner.scan_in_time(table, prefix, each);
+        }
         for (at, (_, row)) in self.scan(table, prefix).into_iter().enumerate() {
             if at.is_multiple_of(core_rows::store::ROWS_A_LOOK) && self.past_deadline() {
                 return false;
@@ -1957,11 +2141,21 @@ impl View for AllHoldersSearchView<'_> {
                 .then(|| self.inner.get(key))
                 .flatten();
         }
-        if Self::is_keyed_by_row(&key.table)
-            && let Some(target) = core_memory::index::decode_row_key(&key.key)
-            && !self.admits_content(&target)
-        {
-            return None;
+        if core_rows::store::is_search_index_table(&key.table) {
+            if key.table == core_memory::index::TABLE_VECTOR_NODE {
+                return self.inner.probe_search_index_get(key);
+            }
+            if !self.has_narrowed_probe
+                && Self::is_keyed_by_row(&key.table)
+                && let Some(target) = core_memory::index::decode_row_key(&key.key)
+                && !self.admits_content(&target)
+            {
+                return None;
+            }
+            return self
+                .inner
+                .probe_search_index_get(key)
+                .filter(|row| self.admits_probed_row(key, row));
         }
         self.inner.get(key).filter(|row| self.admits(key, row))
     }
@@ -1970,11 +2164,19 @@ impl View for AllHoldersSearchView<'_> {
         if self.inner.fault().is_some() {
             return Vec::new();
         }
-        let rows = self.inner.scan(table, prefix);
-        if !Self::filters_table(table) {
-            return rows;
-        }
-        if Self::is_filtered_index_table(table) {
+        if core_rows::store::is_search_index_table(table) {
+            let rows = self.inner.probe_search_index_scan(table, prefix);
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                return rows;
+            }
+            if self.has_narrowed_probe {
+                return rows
+                    .into_iter()
+                    .filter(|(k, row)| {
+                        self.admits_probed_row(&RowKey::new(table.clone(), k.clone()), row)
+                    })
+                    .collect();
+            }
             let mut out = Vec::new();
             let row_of = |(k, row): &(Vec<u8>, Row)| {
                 let of = core_memory::index::entry_of(&RowKey::new(table.clone(), k.clone()), row)?;
@@ -1997,6 +2199,10 @@ impl View for AllHoldersSearchView<'_> {
                 },
             );
             return out;
+        }
+        let rows = self.inner.scan(table, prefix);
+        if !Self::filters_table(table) {
+            return rows;
         }
         rows.into_iter()
             .filter_map(|(k, row)| {
@@ -2046,6 +2252,129 @@ impl View for AllHoldersSearchView<'_> {
         self.inner.row_admitted_for_all_holders_over(staged, key)
     }
 
+    fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return None;
+        }
+        self.get(key)
+    }
+
+    fn probe_search_index_get_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        key: &RowKey,
+    ) -> Option<Option<Row>> {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        self.inner
+            .probe_search_index_get_over(staged, key)
+            .map(|opt| opt.filter(|row| self.admits_probed_row(key, row)))
+    }
+
+    fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Vec::new();
+        }
+        self.scan(table, prefix)
+    }
+
+    fn probe_search_index_scan_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        self.inner
+            .probe_search_index_scan_over(staged, table, prefix)
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|(k, row)| {
+                        self.admits_probed_row(&RowKey::new(table.clone(), k.clone()), row)
+                    })
+                    .collect()
+            })
+    }
+
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> bool {
+        if !core_rows::store::is_search_index_table(table) {
+            return true;
+        }
+        self.scan_in_time(table, prefix, each)
+    }
+
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(Row),
+    ) -> Option<bool> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(true);
+        }
+        if *table == core_memory::index::TABLE_VECTOR_NODE {
+            return self
+                .inner
+                .probe_search_index_scan_in_time_over(staged, table, prefix, each);
+        }
+        let probe = RowKey::new(table.clone(), Vec::new());
+        self.inner
+            .probe_search_index_scan_in_time_over(staged, table, prefix, &mut |row| {
+                if let Some(of) = core_memory::index::entry_of(&probe, &row)
+                    && self.admits_probed_indexed(&of)
+                {
+                    each(row);
+                }
+            })
+    }
+
+    fn probe_search_index_scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if !core_rows::store::is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        self.scan_range(table, from, to, limit)
+    }
+
+    fn probe_search_index_scan_range_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        if limit == 0 {
+            return Some(Vec::new());
+        }
+        self.inner
+            .probe_search_index_scan_range_over(staged, table, from, to, limit)
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|(k, row)| {
+                        self.admits_probed_row(&RowKey::new(table.clone(), k.clone()), row)
+                    })
+                    .collect()
+            })
+    }
+
     fn kept(&self, _what: &[u8]) -> Option<Vec<u8>> {
         None
     }
@@ -2079,6 +2408,45 @@ impl View for AllHoldersSearchView<'_> {
     ) -> Vec<(Vec<u8>, Row)> {
         if limit == 0 || self.inner.fault().is_some() {
             return Vec::new();
+        }
+        if core_rows::store::is_search_index_table(table) {
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                return self
+                    .inner
+                    .probe_search_index_scan_range(table, from, to, limit);
+            }
+            let mut out = Vec::new();
+            let mut cursor = from.to_vec();
+            let mut window = limit;
+            while out.len() < limit {
+                let take = window.min(core_rows::store::ROWS_A_LOOK);
+                let rows = self
+                    .inner
+                    .probe_search_index_scan_range(table, &cursor, to, take);
+                let Some((last, _)) = rows.last() else {
+                    break;
+                };
+                if last < &cursor {
+                    break;
+                }
+                cursor.clone_from(last);
+                cursor.push(0);
+                let ended = rows.len() < take;
+                for (k, row) in rows {
+                    let key = RowKey::new(table.clone(), k);
+                    if self.admits_probed_row(&key, &row) {
+                        out.push((key.key, row));
+                        if out.len() == limit {
+                            break;
+                        }
+                    }
+                }
+                if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
+                    break;
+                }
+                window = window.saturating_mul(2);
+            }
+            return out;
         }
         if !Self::filters_table(table) {
             return self.inner.scan_range(table, from, to, limit);
@@ -2114,6 +2482,211 @@ impl View for AllHoldersSearchView<'_> {
         }
         out
     }
+}
+
+/// Phase-1 search-index-only view used when a `NarrowedView` below implements the non-recording
+/// search-index probe seam (`has_narrowed_probe`). Serves allowlisted search-index tables through
+/// `probe_search_index_*` and returns empty/`None` for content/side tables so candidate scoring
+/// (including fallback scans and HNSW graph walks) never records unreturned rows into `served()`.
+struct SearchIndexProbeView<'a> {
+    inner: &'a AllHoldersSearchView<'a>,
+    scope: &'a core_rows::scope::ScopeValue,
+}
+
+impl View for SearchIndexProbeView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if core_rows::store::is_search_index_table(&key.table) {
+            if key.table == core_memory::index::TABLE_VECTOR_NODE {
+                return self.inner.inner.probe_search_index_get(key);
+            }
+            return self
+                .inner
+                .inner
+                .probe_search_index_get(key)
+                .filter(|row| self.inner.admits_probed_row_for(self.scope, key, row));
+        }
+        None
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if core_rows::store::is_search_index_table(table) {
+            let rows = self.inner.inner.probe_search_index_scan(table, prefix);
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                return rows;
+            }
+            return rows
+                .into_iter()
+                .filter(|(k, row)| {
+                    self.inner.admits_probed_row_for(
+                        self.scope,
+                        &RowKey::new(table.clone(), k.clone()),
+                        row,
+                    )
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
+    fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        if core_rows::store::is_search_index_table(table) {
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                return self
+                    .inner
+                    .inner
+                    .probe_search_index_scan_in_time(table, prefix, each);
+            }
+            let probe = RowKey::new(table.clone(), Vec::new());
+            return self
+                .inner
+                .inner
+                .probe_search_index_scan_in_time(table, prefix, &mut |row| {
+                    if let Some(of) = core_memory::index::entry_of(&probe, &row)
+                        && self.inner.admits_probed_indexed_for(self.scope, &of)
+                    {
+                        each(row);
+                    }
+                });
+        }
+        true
+    }
+
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if core_rows::store::is_search_index_table(table) {
+            if limit == 0 || self.inner.inner.fault().is_some() {
+                return Vec::new();
+            }
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                return self
+                    .inner
+                    .inner
+                    .probe_search_index_scan_range(table, from, to, limit);
+            }
+            let mut out = Vec::new();
+            let mut cursor = from.to_vec();
+            let mut window = limit;
+            while out.len() < limit {
+                let take = window.min(core_rows::store::ROWS_A_LOOK);
+                let rows = self
+                    .inner
+                    .inner
+                    .probe_search_index_scan_range(table, &cursor, to, take);
+                let Some((last, _)) = rows.last() else {
+                    break;
+                };
+                if last < &cursor {
+                    break;
+                }
+                cursor.clone_from(last);
+                cursor.push(0);
+                let ended = rows.len() < take;
+                for (k, row) in rows {
+                    let key = RowKey::new(table.clone(), k);
+                    if self.inner.admits_probed_row_for(self.scope, &key, &row) {
+                        out.push((key.key, row));
+                        if out.len() == limit {
+                            break;
+                        }
+                    }
+                }
+                if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
+                    break;
+                }
+                window = window.saturating_mul(2);
+            }
+            return out;
+        }
+        Vec::new()
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+
+    fn fault(&self) -> Option<Refusal> {
+        self.inner.fault()
+    }
+
+    fn ahead(&self, keys: &[RowKey]) {
+        self.inner.ahead(keys);
+    }
+
+    fn past_deadline(&self) -> bool {
+        self.inner.past_deadline()
+    }
+
+    fn has_time_for(&self, looked: usize) -> bool {
+        self.inner.has_time_for(looked)
+    }
+
+    fn weighs(&self, begins: bool) -> bool {
+        self.inner.weighs(begins)
+    }
+
+    fn returns(&self, key: &RowKey) {
+        self.inner.returns(key);
+    }
+
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.inner.kind_of(kind)
+    }
+}
+
+fn vector_space_prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < u8::MAX {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
+}
+
+fn search_hits_over_probe(
+    filtered: &AllHoldersSearchView<'_>,
+    scope: &core_rows::scope::ScopeValue,
+    cut: &Query,
+) -> Vec<core_rows::memory::Hit> {
+    if cut.limit == 0 {
+        return Vec::new();
+    }
+    let probe_view = SearchIndexProbeView {
+        inner: filtered,
+        scope,
+    };
+    let may_use_hnsw = cut.vector.is_some()
+        && cut.inside.is_empty()
+        && cut.limit <= 128
+        && !cut
+            .tables
+            .iter()
+            .any(|t| core_rows::conversation::KEPT_TABLES.contains(t));
+    if may_use_hnsw {
+        let space = cut
+            .vector_space
+            .unwrap_or_else(core_memory::index::unnamed_space);
+        let prefix = space.to_stored();
+        let end = vector_space_prefix_end(&prefix);
+        if !probe_view
+            .scan_range(
+                &core_memory::index::TABLE_VECTOR_NODE,
+                &prefix,
+                end.as_deref(),
+                1,
+            )
+            .is_empty()
+        {
+            return core_memory::index::search(&probe_view, scope, cut);
+        }
+    }
+    core_memory::index::search_narrowed(&probe_view, cut)
 }
 
 /// `memory.search`, given what embeds a question in the space of the bound embedder: words that come with no vector of

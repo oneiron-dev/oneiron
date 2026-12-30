@@ -174,7 +174,7 @@ impl RunSight {
     /// and transitive originals of derived content).
     pub(crate) fn admits_row(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         key: &RowKey,
@@ -310,7 +310,7 @@ impl RunSight {
     /// Negative filter for `NarrowedView::sees_reading`.
     pub(crate) fn admits_reading(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         place: &Place,
         at: Moment,
         band: u8,
@@ -407,7 +407,7 @@ impl RunSight {
 
     fn admits_side_row(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         key: &RowKey,
@@ -433,7 +433,7 @@ impl RunSight {
 
     fn admits_index_row(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         key: &RowKey,
@@ -453,7 +453,7 @@ impl RunSight {
 
     fn admits_index_entry(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         of: &IndexedRow,
@@ -569,7 +569,7 @@ impl RunSight {
 
     fn admits_row_for_frozen_readers(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         key: &RowKey,

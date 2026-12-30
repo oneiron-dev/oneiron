@@ -174,6 +174,181 @@ impl core_rows::store::View for WithinReach<'_> {
     ) -> Option<bool> {
         self.view.row_admitted_for_all_holders_over(staged, key)
     }
+    fn probe_search_index_get(
+        &self,
+        key: &core_rows::store::RowKey,
+    ) -> Option<core_rows::store::Row> {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return None;
+        }
+        self.view
+            .probe_search_index_get(key)
+            .filter(|row| self.covers(&row.place))
+    }
+    fn probe_search_index_get_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        key: &core_rows::store::RowKey,
+    ) -> Option<Option<core_rows::store::Row>> {
+        if !core_rows::store::is_search_index_table(&key.table) {
+            return Some(None);
+        }
+        self.view
+            .probe_search_index_get_over(staged, key)
+            .map(|opt| opt.filter(|row| self.covers(&row.place)))
+    }
+    fn probe_search_index_scan(
+        &self,
+        table: &core_base::register::Name,
+        prefix: &[u8],
+    ) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Vec::new();
+        }
+        self.view
+            .probe_search_index_scan(table, prefix)
+            .into_iter()
+            .filter(|(_, row)| self.covers(&row.place))
+            .collect()
+    }
+    fn probe_search_index_scan_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &core_base::register::Name,
+        prefix: &[u8],
+    ) -> Option<Vec<(Vec<u8>, core_rows::store::Row)>> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        self.view
+            .probe_search_index_scan_over(staged, table, prefix)
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|(_, row)| self.covers(&row.place))
+                    .collect()
+            })
+    }
+    fn probe_search_index_scan_in_time(
+        &self,
+        table: &core_base::register::Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(core_rows::store::Row),
+    ) -> bool {
+        if !core_rows::store::is_search_index_table(table) {
+            return true;
+        }
+        self.view
+            .probe_search_index_scan_in_time(table, prefix, &mut |row| {
+                if self.covers(&row.place) {
+                    each(row);
+                }
+            })
+    }
+    fn probe_search_index_scan_in_time_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &core_base::register::Name,
+        prefix: &[u8],
+        each: &mut dyn FnMut(core_rows::store::Row),
+    ) -> Option<bool> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(true);
+        }
+        self.view
+            .probe_search_index_scan_in_time_over(staged, table, prefix, &mut |row| {
+                if self.covers(&row.place) {
+                    each(row);
+                }
+            })
+    }
+    fn probe_search_index_scan_range(
+        &self,
+        table: &core_base::register::Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        if !core_rows::store::is_search_index_table(table) || limit == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut cursor = from.to_vec();
+        let mut window = limit;
+        while out.len() < limit {
+            let take = window.min(core_rows::store::ROWS_A_LOOK);
+            let rows = self
+                .view
+                .probe_search_index_scan_range(table, &cursor, to, take);
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            if last < &cursor {
+                break;
+            }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
+            for (k, row) in rows {
+                if self.covers(&row.place) {
+                    out.push((k, row));
+                    if out.len() == limit {
+                        return out;
+                    }
+                }
+            }
+            if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        out
+    }
+    fn probe_search_index_scan_range_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        table: &core_base::register::Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, core_rows::store::Row)>> {
+        if !core_rows::store::is_search_index_table(table) {
+            return Some(Vec::new());
+        }
+        if limit == 0 {
+            return Some(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut cursor = from.to_vec();
+        let mut window = limit;
+        while out.len() < limit {
+            let take = window.min(core_rows::store::ROWS_A_LOOK);
+            let rows = self
+                .view
+                .probe_search_index_scan_range_over(staged, table, &cursor, to, take)?;
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            if last < &cursor {
+                break;
+            }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
+            for (k, row) in rows {
+                if self.covers(&row.place) {
+                    out.push((k, row));
+                    if out.len() == limit {
+                        return Some(out);
+                    }
+                }
+            }
+            if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        Some(out)
+    }
 }
 
 #[cfg(test)]
@@ -878,6 +1053,824 @@ mod memory {
             assert!(
                 !served.contains(&rdr_vec_key),
                 "uncached withheld PUBLIC row.readers TABLE_VECTOR row must never appear in served()"
+            );
+        }
+
+        #[test]
+        fn search_served_hold_meso_overlay_fallback_and_vector_hnsw_never_pollute_served() {
+            let mut b = Bench::new();
+            let alice = b.person("alice", PersonKind::Human);
+            let bob = b.person("bob", PersonKind::Human);
+            b.owner(alice);
+
+            let proj_a = Place {
+                project: Axis::One(id("meso-proj-a")),
+                ..world()
+            };
+            let proj_b = Place {
+                project: Axis::One(id("meso-proj-b")),
+                ..world()
+            };
+
+            let (store, mut write) = core_store::Store::open_in_memory();
+            write.set_kinds(&b.tables.kinds).expect("kinds set");
+            let put_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == PUT_RECORD)
+                .expect("memory.put_record exists");
+            let search_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == SEARCH)
+                .expect("memory.search exists");
+
+            let find_origin = |prefix: &str, pred: fn(u8) -> bool| -> Vec<u8> {
+                for i in 0u64..10_000 {
+                    let origin = format!("{prefix}-{i}").into_bytes();
+                    let rid =
+                        core_memory::shapes::record_id(&core_memory::shapes::KIND_RECORD, &origin);
+                    if pred(rid.0.to_stored()[1]) {
+                        return origin;
+                    }
+                }
+                panic!("could not find origin for {prefix}");
+            };
+
+            let seq = std::cell::Cell::new(1u64);
+            let mut put_rec =
+                |place: Place, origin: Vec<u8>, text: &str| -> (RowKey, Moment) {
+                    let n = seq.get() + 1;
+                    seq.set(n);
+                    let mut input = record_input(text, Source::Observed);
+                    input.level = level::PUBLIC;
+                    input.origin = origin;
+                    let (frame, cx) = b.framed(
+                        &put_verb,
+                        alice,
+                        place,
+                        postcard::to_allocvec(&input).unwrap(),
+                    );
+                    let snap = store.snapshot();
+                    let facts = b.facts();
+                    let ans = (put_verb.run)(&cx, &snap, &frame, &facts).unwrap();
+                    let key: RowKey = output(&ans);
+                    let when = Moment(n);
+                    let stamp = Stamp {
+                        who: alice.id,
+                        when,
+                        basis: id(&format!("meso-f1-{n}")),
+                        machine: b.machine,
+                    };
+                    write
+                        .apply(Change::from_batch(ans.batch, &stamp))
+                        .expect("put_record applies");
+                    (key, when)
+                };
+
+            let (rk_hit, m_hit) = put_rec(
+                proj_a,
+                find_origin("meso-hit", |b1| b1 < 0x40),
+                "basalt basalt basalt primary match",
+            );
+            let (rk_unrelated, m_unrel) = put_rec(
+                proj_a,
+                find_origin("meso-unrel", |b1| b1 >= 0x80),
+                "completely unrelated marigold petal",
+            );
+            let (rk_outside, m_out) = put_rec(
+                proj_b,
+                find_origin("meso-out", |b1| b1 >= 0x80),
+                "basalt basalt basalt basalt outside proj_b",
+            );
+            let (rk_below, m_below) = put_rec(
+                proj_a,
+                find_origin("meso-below", |b1| b1 >= 0x80),
+                "basalt secondary lower score filler words one two three four five",
+            );
+            let (rk_unlinked, m_unlinked) = put_rec(
+                proj_a,
+                find_origin("meso-unlinked", |b1| b1 >= 0x80),
+                "unlinked hnsw control",
+            );
+
+            let enc_hit = encode_row_key(&rk_hit);
+            let enc_unrel = encode_row_key(&rk_unrelated);
+            let enc_out = encode_row_key(&rk_outside);
+            let enc_below = encode_row_key(&rk_below);
+            assert!(enc_hit < enc_unrel && enc_hit < enc_out && enc_hit < enc_below);
+
+            let space = unnamed_space();
+            let make_vec = |key: &RowKey,
+                            place: Place,
+                            written: Moment,
+                            vec: Vec<f32>,
+                            text: &str| {
+                let entry = VectorEntry {
+                    of: IndexedRow {
+                        row: key.clone(),
+                        place,
+                        written,
+                        level: level::PUBLIC,
+                        sources: Vec::new(),
+                    },
+                    vector: vec,
+                    text: text_fingerprint(text),
+                    space,
+                };
+                core_memory::stored::draft(
+                    vector_key(&encode_row_key(key)),
+                    TABLE_VECTOR,
+                    place,
+                    &entry,
+                )
+            };
+            let n_vec = seq.get() + 1;
+            seq.set(n_vec);
+            write
+                .apply(Change::from_batch(
+                    Batch::new()
+                        .put(make_vec(&rk_hit, proj_a, m_hit, vec![0.99, 0.01], "hit"))
+                        .put(make_vec(
+                            &rk_unrelated,
+                            proj_a,
+                            m_unrel,
+                            vec![0.0, 1.0],
+                            "unrel",
+                        ))
+                        .put(make_vec(
+                            &rk_outside,
+                            proj_b,
+                            m_out,
+                            vec![0.95, 0.05],
+                            "out",
+                        ))
+                        .put(make_vec(
+                            &rk_below,
+                            proj_a,
+                            m_below,
+                            vec![0.70, 0.30],
+                            "below",
+                        ))
+                        .put(make_vec(
+                            &rk_unlinked,
+                            proj_a,
+                            m_unlinked,
+                            vec![1.0, 0.0],
+                            "unlinked",
+                        )),
+                    &Stamp {
+                        who: alice.id,
+                        when: Moment(n_vec),
+                        basis: id("meso-f1-vecs"),
+                        machine: b.machine,
+                    },
+                ))
+                .expect("vectors apply");
+
+            let build_multi_view = |now: Moment| -> NarrowedView {
+                let bob_scope = ScopeValue {
+                    reader: bob.id,
+                    at: now,
+                    sights: vec![Sight {
+                        place: world(),
+                        window: Window::ALWAYS,
+                        floor: level::PUBLIC,
+                    }],
+                };
+                let read = ReadState {
+                    snapshot: store.snapshot(),
+                    folded: Arc::new(b.folded.clone()),
+                    tables: Arc::new(b.tables.clone()),
+                    verbs: Arc::new(VerbTable::default()),
+                    copy: core_rows::replica::CopyState {
+                        storage: b.copy,
+                        joined: true,
+                    },
+                    machine: b.machine,
+                    times: Times {
+                        recording: now,
+                        authority: now,
+                    },
+                };
+                NarrowedView::new(
+                    &read,
+                    BodyOf::Core,
+                    Reader::Everything {
+                        reader: alice.id,
+                        at: now,
+                    },
+                    vec![Reader::Value(bob_scope)],
+                )
+                .judging_writes_by(&[true, true])
+            };
+
+            let assert_served_only_hit_and_clamp_ok =
+                |label: &str, narrowed: &NarrowedView, now: Moment, cx_scope: &ScopeValue| {
+                    let served: BTreeSet<RowKey> =
+                        narrowed.served().into_iter().map(|s| s.key).collect();
+                    assert_eq!(
+                        served,
+                        BTreeSet::from([rk_hit.clone()]),
+                        "{label}: narrowed.served() must contain ONLY rk_hit, got {served:?}"
+                    );
+                    let snap = store.snapshot();
+                    let viewer_bob = ScopeValue {
+                        reader: bob.id,
+                        at: now,
+                        sights: vec![Sight {
+                            place: proj_a,
+                            window: Window::ALWAYS,
+                            floor: level::PUBLIC,
+                        }],
+                    };
+                    let clamp = Clamp::with_profile(
+                        cx_scope,
+                        Some(cx_scope),
+                        std::slice::from_ref(&viewer_bob),
+                        DisclosureProfile::MeetAllReaders,
+                    );
+                    for key in &served {
+                        let row = snap.get(key).expect("served row exists");
+                        let row_level = viewer_row_level(&snap, key, &row);
+                        let tier = if row.readers.is_some() {
+                            Tier::A
+                        } else {
+                            effective_tier(Tier::B, row_level)
+                        };
+                        let verdict = clamp.admits_row(
+                            DisclosureSurface::ViewerRead,
+                            tier,
+                            &row.place,
+                            row.stamp.when,
+                            row_level,
+                        );
+                        assert!(
+                            verdict.admitted,
+                            "{label}: viewer-read Clamp scoped to proj_a must admit {key:?} with zero audience_wider"
+                        );
+                    }
+                };
+
+            // 1. Word fallback scan through Overlay::new(&narrowed) (forces find_words == None).
+            let now = Moment(seq.get() + 1);
+            let q_word = SearchQuery {
+                words: Some("basalt".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 1,
+                inside: vec![proj_a],
+            };
+            let (frame_word, mut cx_word) = b.framed(
+                &search_verb,
+                alice,
+                proj_a,
+                postcard::to_allocvec(&q_word).unwrap(),
+            );
+            cx_word.at = now;
+            cx_word.scope.at = now;
+            let nv_word = build_multi_view(now);
+            let ov_word = Overlay::new(&nv_word);
+            let word_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_word, &ov_word, &frame_word, |_| None).unwrap());
+            assert_eq!(
+                word_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_hit]
+            );
+            assert_served_only_hit_and_clamp_ok(
+                "overlay word fallback",
+                &nv_word,
+                now,
+                &cx_word.scope,
+            );
+
+            // 2. Vector scan (direct and through Overlay) with query.inside == [proj_a], limit == 1.
+            let q_vec_scan = SearchQuery {
+                words: None,
+                vector: Some(vec![0.99, 0.01]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 1,
+                inside: vec![proj_a],
+            };
+            let (frame_vscan, mut cx_vscan) = b.framed(
+                &search_verb,
+                alice,
+                proj_a,
+                postcard::to_allocvec(&q_vec_scan).unwrap(),
+            );
+            cx_vscan.at = now;
+            cx_vscan.scope.at = now;
+            let nv_vscan = build_multi_view(now);
+            let vscan_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_vscan, &nv_vscan, &frame_vscan, |_| None).unwrap());
+            assert_eq!(
+                vscan_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_hit]
+            );
+            assert_served_only_hit_and_clamp_ok(
+                "vector scan direct",
+                &nv_vscan,
+                now,
+                &cx_vscan.scope,
+            );
+
+            let nv_vscan_ov = build_multi_view(now);
+            let ov_vscan = Overlay::new(&nv_vscan_ov);
+            let vscan_ov_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_vscan, &ov_vscan, &frame_vscan, |_| None).unwrap());
+            assert_eq!(
+                vscan_ov_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_hit]
+            );
+            assert_served_only_hit_and_clamp_ok(
+                "vector scan overlay",
+                &nv_vscan_ov,
+                now,
+                &cx_vscan.scope,
+            );
+
+            // 3. Add GRAPH_FROM HNSW nodes and verify HNSW search (direct + Overlay) never pollutes served().
+            let mut node_batch = Batch::new()
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_hit),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_out.clone(), enc_below.clone(), enc_unrel.clone()],
+                    },
+                ))
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_out),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_hit.clone()],
+                    },
+                ))
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_below),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_hit.clone()],
+                    },
+                ))
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_unrel),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_hit.clone()],
+                    },
+                ));
+            for i in 0..(GRAPH_FROM - 4) {
+                let stub = format!("z_meso_stub_{i:05}").into_bytes();
+                node_batch = node_batch.put(core_memory::stored::draft(
+                    node_key(&space, &stub),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: Vec::new(),
+                    },
+                ));
+            }
+            let n_graph = seq.get() + 1;
+            seq.set(n_graph);
+            write
+                .apply(Change::from_batch(
+                    node_batch,
+                    &Stamp {
+                        who: alice.id,
+                        when: Moment(n_graph),
+                        basis: id("meso-f1-hnsw"),
+                        machine: b.machine,
+                    },
+                ))
+                .expect("HNSW nodes apply");
+
+            let now_hnsw = Moment(seq.get() + 1);
+            let q_hnsw = SearchQuery {
+                words: None,
+                vector: Some(vec![1.0, 0.0]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 1,
+                inside: Vec::new(),
+            };
+            let (frame_hnsw, mut cx_hnsw) = b.framed(
+                &search_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&q_hnsw).unwrap(),
+            );
+            cx_hnsw.at = now_hnsw;
+            cx_hnsw.scope.at = now_hnsw;
+            let nv_hnsw = build_multi_view(now_hnsw);
+            let hnsw_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_hnsw, &nv_hnsw, &frame_hnsw, |_| None).unwrap());
+            assert_eq!(
+                hnsw_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_hit],
+                "HNSW must return rk_hit (not rk_unlinked with cosine 1.0, proving HNSW ran)"
+            );
+            assert_served_only_hit_and_clamp_ok("HNSW direct", &nv_hnsw, now_hnsw, &cx_hnsw.scope);
+
+            let nv_hnsw_ov = build_multi_view(now_hnsw);
+            let ov_hnsw = Overlay::new(&nv_hnsw_ov);
+            let hnsw_ov_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_hnsw, &ov_hnsw, &frame_hnsw, |_| None).unwrap());
+            assert_eq!(
+                hnsw_ov_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_hit]
+            );
+            assert_served_only_hit_and_clamp_ok(
+                "HNSW overlay",
+                &nv_hnsw_ov,
+                now_hnsw,
+                &cx_hnsw.scope,
+            );
+
+            // 4. Strict table allowlist guardrail: probe seam fails closed on content & side tables.
+            let nv_guard = build_multi_view(now_hnsw);
+            let ov_guard = Overlay::new(&nv_guard);
+            let forbidden_keys = [
+                rk_hit.clone(),
+                RowKey::by_id(core_rows::memory::TABLE_ENTITY, id("fake-entity")),
+                core_memory::lineage_key(&rk_hit),
+                core_memory::holders::holders_key(&rk_hit),
+                RowKey::new(core_memory::shapes::TABLE_DOCUMENT, b"fake-doc".to_vec()),
+            ];
+            for fk in &forbidden_keys {
+                assert_eq!(
+                    nv_guard.probe_search_index_get(fk),
+                    None,
+                    "NarrowedView::probe_search_index_get must fail closed on {fk:?}"
+                );
+                assert_eq!(
+                    ov_guard.probe_search_index_get(fk),
+                    None,
+                    "Overlay::probe_search_index_get must fail closed on {fk:?}"
+                );
+            }
+            for table in [
+                core_rows::memory::TABLE_RECORD,
+                core_rows::memory::TABLE_ENTITY,
+                core_memory::shapes::TABLE_LINEAGE,
+                core_memory::shapes::TABLE_DOCUMENT,
+                core_rows::memory::TABLE_HOLDERS,
+            ] {
+                let mut nv_rows = Vec::new();
+                assert!(nv_guard.probe_search_index_scan_in_time(&table, b"", &mut |r| {
+                    nv_rows.push(r)
+                }));
+                assert!(
+                    nv_rows.is_empty(),
+                    "NarrowedView::probe_search_index_scan_in_time must emit 0 rows on {table}"
+                );
+                let mut ov_rows = Vec::new();
+                assert!(ov_guard.probe_search_index_scan_in_time(&table, b"", &mut |r| {
+                    ov_rows.push(r)
+                }));
+                assert!(
+                    ov_rows.is_empty(),
+                    "Overlay::probe_search_index_scan_in_time must emit 0 rows on {table}"
+                );
+            }
+            assert!(
+                nv_guard.served().is_empty(),
+                "content-table fail-closed probes must leave served() empty"
+            );
+        }
+
+        #[test]
+        fn search_served_hold_meso_overlay_staged_restore_widen_tombstone_and_narrow() {
+            let mut b = Bench::new();
+            let alice = b.person("alice", PersonKind::Human);
+            let bob = b.person("bob", PersonKind::Human);
+            b.owner(alice);
+
+            let (store, mut write) = core_store::Store::open_in_memory();
+            write.set_kinds(&b.tables.kinds).expect("kinds set");
+            let put_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == PUT_RECORD)
+                .expect("memory.put_record exists");
+            let search_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == SEARCH)
+                .expect("memory.search exists");
+
+            let seq = std::cell::Cell::new(1u64);
+            let mut put_rec = |text: &str| -> (RowKey, Moment) {
+                let n = seq.get() + 1;
+                seq.set(n);
+                let mut input = record_input(text, Source::Observed);
+                input.level = level::PUBLIC;
+                let (frame, cx) = b.framed(
+                    &put_verb,
+                    alice,
+                    world(),
+                    postcard::to_allocvec(&input).unwrap(),
+                );
+                let snap = store.snapshot();
+                let facts = b.facts();
+                let ans = (put_verb.run)(&cx, &snap, &frame, &facts).unwrap();
+                let key: RowKey = output(&ans);
+                let when = Moment(n);
+                let stamp = Stamp {
+                    who: alice.id,
+                    when,
+                    basis: id(&format!("meso-f2-{n}")),
+                    machine: b.machine,
+                };
+                write
+                    .apply(Change::from_batch(ans.batch, &stamp))
+                    .expect("put_record applies");
+                (key, when)
+            };
+
+            let (rk_arch, _) = put_rec("topaz restored archived record");
+            let (rk_mark, _) = put_rec("topaz restored marked record");
+            let (rk_widen, _) = put_rec("topaz widened readers record");
+            let (rk_tomb, _) = put_rec("topaz tombstoned live record");
+            let (rk_narrow, _) = put_rec("topaz narrowed live record");
+            let (rk_control, _) = put_rec("topaz live control record");
+
+            // Base state: archive rk_arch, mark-delete rk_mark, restrict rk_widen with row.readers = [alice].
+            let arch_key = core_memory::archive_key_of(&rk_arch);
+            let mark_key = core_memory::mark_key_of(&rk_mark);
+            let snap0 = store.snapshot();
+            let widen_row = snap0.get(&rk_widen).expect("widen row");
+            let narrow_row = snap0.get(&rk_narrow).expect("narrow row");
+            let n_prep = seq.get() + 1;
+            seq.set(n_prep);
+            write
+                .apply(Change::from_batch(
+                    Batch::new()
+                        .put(Draft::of(
+                            arch_key.clone(),
+                            core_memory::shapes::KIND_ARCHIVE_MARK,
+                            world(),
+                            &core_memory::marks::ArchiveMark {
+                                at: Moment(n_prep),
+                            },
+                        ))
+                        .put(Draft::of(
+                            mark_key.clone(),
+                            core_memory::shapes::KIND_DELETE_MARK,
+                            world(),
+                            &core_memory::Mark::Deleted {
+                                at: Moment(n_prep),
+                                by_retention: false,
+                                parts: Vec::new(),
+                                kind: Some(core_memory::shapes::KIND_RECORD),
+                            },
+                        ))
+                        .put(
+                            Draft::new(
+                                rk_widen.clone(),
+                                widen_row.kind.clone(),
+                                widen_row.place,
+                                widen_row.body.clone(),
+                            )
+                            .with_readers(Some(Readers::named([alice.id]))),
+                        ),
+                    &Stamp {
+                        who: alice.id,
+                        when: Moment(n_prep),
+                        basis: id("meso-f2-prep"),
+                        machine: b.machine,
+                    },
+                ))
+                .expect("base prep applies");
+
+            let build_multi_view = |now: Moment| -> NarrowedView {
+                let bob_scope = ScopeValue {
+                    reader: bob.id,
+                    at: now,
+                    sights: vec![Sight {
+                        place: world(),
+                        window: Window::ALWAYS,
+                        floor: level::PUBLIC,
+                    }],
+                };
+                let read = ReadState {
+                    snapshot: store.snapshot(),
+                    folded: Arc::new(b.folded.clone()),
+                    tables: Arc::new(b.tables.clone()),
+                    verbs: Arc::new(VerbTable::default()),
+                    copy: core_rows::replica::CopyState {
+                        storage: b.copy,
+                        joined: true,
+                    },
+                    machine: b.machine,
+                    times: Times {
+                        recording: now,
+                        authority: now,
+                    },
+                };
+                NarrowedView::new(
+                    &read,
+                    BodyOf::Core,
+                    Reader::Everything {
+                        reader: alice.id,
+                        at: now,
+                    },
+                    vec![Reader::Value(bob_scope)],
+                )
+                .judging_writes_by(&[true, true])
+            };
+
+            let now = Moment(seq.get() + 1);
+            let q = SearchQuery {
+                words: Some("topaz".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 20,
+                inside: Vec::new(),
+            };
+            let (frame, mut cx) = b.framed(
+                &search_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&q).unwrap(),
+            );
+            cx.at = now;
+            cx.scope.at = now;
+
+            // Baseline without staged edits: only rk_tomb, rk_narrow, rk_control are live & open.
+            let nv_base = build_multi_view(now);
+            let base_hits: BTreeSet<RowKey> =
+                output::<Vec<SearchHit>>(&search_by_meaning(&cx, &nv_base, &frame, |_| None).unwrap())
+                    .into_iter()
+                    .map(|h| h.key)
+                    .collect();
+            assert_eq!(
+                base_hits,
+                BTreeSet::from([rk_tomb.clone(), rk_narrow.clone(), rk_control.clone()])
+            );
+
+            // Overlay staging:
+            // - restore rk_arch (Delete(TABLE_ARCHIVED)) and rk_mark (Delete(TABLE_MARK))
+            // - widen rk_widen (Put with readers = None)
+            // - tombstone rk_tomb (Delete(rk_tomb))
+            // - narrow rk_narrow (Put with readers = Some([alice]))
+            let nv_ov = build_multi_view(now);
+            let mut ov = Overlay::new(&nv_ov);
+            ov.take_in(
+                Batch::new()
+                    .delete(arch_key)
+                    .delete(mark_key)
+                    .put(Draft::new(
+                        rk_widen.clone(),
+                        widen_row.kind,
+                        widen_row.place,
+                        widen_row.body,
+                    ))
+                    .delete(rk_tomb.clone())
+                    .put(
+                        Draft::new(
+                            rk_narrow.clone(),
+                            narrow_row.kind,
+                            narrow_row.place,
+                            narrow_row.body,
+                        )
+                        .with_readers(Some(Readers::named([alice.id]))),
+                    ),
+            );
+
+            let ov_hits: BTreeSet<RowKey> =
+                output::<Vec<SearchHit>>(&search_by_meaning(&cx, &ov, &frame, |_| None).unwrap())
+                    .into_iter()
+                    .map(|h| h.key)
+                    .collect();
+            assert_eq!(
+                ov_hits,
+                BTreeSet::from([
+                    rk_arch.clone(),
+                    rk_mark.clone(),
+                    rk_widen.clone(),
+                    rk_control.clone(),
+                ]),
+                "staged restore + widening must appear in hits; staged tombstone + narrowing must be omitted"
+            );
+
+            let served: BTreeSet<RowKey> = nv_ov.served().into_iter().map(|s| s.key).collect();
+            let enc_tomb = encode_row_key(&rk_tomb);
+            let enc_narrow = encode_row_key(&rk_narrow);
+            assert!(!served.contains(&rk_tomb));
+            assert!(!served.contains(&rk_narrow));
+            assert!(
+                !served.iter().any(|k| k.key.ends_with(&enc_tomb)),
+                "tombstoned row's base index rows must NOT enter narrowed.served(): {served:?}"
+            );
+            assert!(
+                !served.iter().any(|k| k.key.ends_with(&enc_narrow)),
+                "narrowed row's base index rows must NOT enter narrowed.served(): {served:?}"
+            );
+            assert!(
+                !served
+                    .iter()
+                    .any(|k| core_rows::store::is_search_index_table(&k.table)),
+                "zero search-index rows may enter narrowed.served(): {served:?}"
+            );
+        }
+
+        #[test]
+        fn search_served_hold_meso_nested_overlay_and_written_put_over_delete_on_snapshot() {
+            let mut b = Bench::new();
+            let alice = b.person("alice", PersonKind::Human);
+            b.owner(alice);
+
+            let (store, mut write) = core_store::Store::open_in_memory();
+            write.set_kinds(&b.tables.kinds).expect("kinds set");
+            let put_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == PUT_RECORD)
+                .expect("memory.put_record exists");
+            let search_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == SEARCH)
+                .expect("memory.search exists");
+
+            let mut input = record_input("jasper nested overlay put over delete", Source::Observed);
+            input.level = level::PUBLIC;
+            let (frame_put, cx_put) = b.framed(
+                &put_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&input).unwrap(),
+            );
+            let ans = (put_verb.run)(&cx_put, &store.snapshot(), &frame_put, &b.facts()).unwrap();
+            let rk: RowKey = output(&ans);
+            write
+                .apply(Change::from_batch(
+                    ans.batch,
+                    &Stamp {
+                        who: alice.id,
+                        when: Moment(10),
+                        basis: id("meso-f3-put"),
+                        machine: b.machine,
+                    },
+                ))
+                .expect("put lands");
+
+            let snap = store.snapshot();
+            let base_row = snap.get(&rk).expect("base row exists");
+
+            // inner Overlay deletes rk over bare Snapshot; outer Overlay re-puts rk.
+            let mut inner = Overlay::new(&snap);
+            inner.take_in(Batch::new().delete(rk.clone()));
+            assert_eq!(inner.row_admitted_for_all_holders(&rk), Some(false));
+
+            let mut outer = Overlay::new(&inner);
+            outer.take_in(Batch::new().put(Draft::new(
+                rk.clone(),
+                base_row.kind,
+                base_row.place,
+                base_row.body,
+            )));
+            assert_ne!(
+                outer.row_admitted_for_all_holders(&rk),
+                Some(false),
+                "outer Put over inner Delete on bare Snapshot must not shadow with Some(false)"
+            );
+            assert_eq!(outer.row_admitted_for_all_holders(&rk), None);
+
+            // 3-deep nested Overlay (untouched top layer over outer Put over inner Delete).
+            let outer_top = Overlay::new(&outer);
+            assert_eq!(outer_top.row_admitted_for_all_holders(&rk), None);
+
+            let q = SearchQuery {
+                words: Some("jasper".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 10,
+                inside: Vec::new(),
+            };
+            let (frame_s, mut cx_s) = b.framed(
+                &search_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&q).unwrap(),
+            );
+            cx_s.at = Moment(20);
+            cx_s.scope.at = Moment(20);
+
+            assert!(
+                core_memory::read_row(&outer, &cx_s.scope, &rk).is_some(),
+                "read_row sees live re-put row through nested Overlay"
+            );
+            let outer_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_s, &outer, &frame_s, |_| None).unwrap());
+            assert_eq!(
+                outer_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk],
+                "search_by_meaning sees live re-put row through nested Overlay"
+            );
+            let top_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_s, &outer_top, &frame_s, |_| None).unwrap());
+            assert_eq!(
+                top_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk],
+                "search_by_meaning sees live re-put row through 3-deep nested Overlay"
             );
         }
     }
