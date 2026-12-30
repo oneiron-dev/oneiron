@@ -75,6 +75,7 @@ pack-seat-endpoint = { path = "../../packs/pack-seat-endpoint" }
 pack-skills = { path = "../../packs/pack-skills" }
 pack-source-import = { path = "../../packs/pack-source-import" }
 pack-storage-tiers = { path = "../../packs/pack-storage-tiers" }
+pack-tagging = { path = "../../packs/pack-tagging" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 pack-timers = { path = "../../packs/pack-timers" }

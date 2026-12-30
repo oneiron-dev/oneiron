@@ -211,10 +211,7 @@ pub fn linked() -> Linked {
 /// The hook enqueues `budget.tell` internally. Its payload has no standalone caller form.
 fn budget_forms(_: &mut host_node::forms::Forms) {}
 
-/// The rest of the packs of the tree, by their crates' names, then the wires not linked above. One pack is not here,
-/// `pack-tagging` (`tag`): its `declaration` hears `talk.turn` and `talk.message`, kinds `talk` does not declare, and
-/// the core refuses such a build at every open (`pack.unknown_reference`). Its `declaration_beside_keeper` hears
-/// neither, and no program links it yet.
+/// The rest of the packs of the tree, by their crates' names, then the wires not linked above.
 fn rest_of_the_tree() -> Linked {
     let rest = Linked::default()
         .pack(
@@ -301,6 +298,11 @@ fn rest_of_the_tree() -> Linked {
             pack_source_import::declaration(),
             pack_source_import::body(),
             pack_source_import::forms,
+        )
+        .pack(
+            pack_tagging::declaration(),
+            pack_tagging::body(),
+            pack_tagging::forms,
         )
         .pack(
             pack_typed_judgments::declaration(),

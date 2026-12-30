@@ -2879,6 +2879,7 @@ dependencies = [
  "pack-skills",
  "pack-source-import",
  "pack-storage-tiers",
+ "pack-tagging",
  "pack-talk",
  "pack-tasks",
  "pack-themes",
