@@ -117,8 +117,9 @@ pub fn read(
 ) -> Option<TurnSeen> {
     let row = view.get(key).filter(|row| row.kind == TABLE_TURN)?;
     let body: TurnBody = row.read_in_form().ok()?;
+    let stated = stated(&body);
     // The Gate proves the writer's class, not the side of someone they quote.
-    let side = if row.stamp.who == body.author {
+    let side = if stated.is_none() && row.stamp.who == body.author {
         match core.row_writer_class(view, key) {
             Some(WriterClass::Human) => Some("A".to_string()),
             Some(WriterClass::Agent) => Some("B".to_string()),
@@ -144,7 +145,6 @@ pub fn read(
         said: Said::Plain(body.text.clone()),
         level: body.level,
     };
-    let stated = stated(&body);
     let texts: Vec<Text> = std::iter::once(own)
         .chain(messages(view, key).into_iter().flat_map(texts_of))
         .filter(|text| !matches!(&text.said, Said::Plain(plain) if plain.is_empty()))

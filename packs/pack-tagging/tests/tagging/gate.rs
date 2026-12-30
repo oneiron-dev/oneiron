@@ -227,6 +227,58 @@ fn keeper_turn_emits_side_a_for_human_side_b_for_agent_and_none_for_unproved() {
 }
 
 #[test]
+fn imported_session_ingest_turns_omit_speaker_side() {
+    use core_pack_api::rows::conversation::ConversationId;
+    use pack_tagging::talk::to_hex;
+    use pack_talk::session::{IngestSession, Ingested};
+    use serde_json::json;
+
+    let build = Build::default().with_pack(pack_talk::declaration(), pack_talk::body());
+    let mut vault = Vault::open(with_tagging(build));
+    install(&mut vault);
+    vault.never_ask_for_reversible_work();
+
+    let parts = json!([{"kind": "text", "text": WORDS}]);
+    let messages = vec![
+        json!({"messageId": "one", "role": "user", "parts": parts}),
+        json!({"messageId": "two", "role": "assistant", "speakerId": "bot", "parts": parts}),
+        json!({"messageId": "three", "parts": parts}),
+    ];
+    let session = IngestSession {
+        source: "local:tagging".into(),
+        native_session: "chat".into(),
+        raw: serde_json::to_vec(&messages).unwrap(),
+        messages,
+        ..IngestSession::default()
+    };
+    let kept: Ingested = asked(
+        &mut vault,
+        None,
+        pack_talk::verbs::SESSION_INGEST,
+        &session,
+        home(),
+    );
+    let mut expected = std::collections::BTreeMap::new();
+    for (association, message) in kept.associations.iter().zip(&session.messages) {
+        let (turn, _) = association.keys(ConversationId(kept.conversation));
+        assert_eq!(tag_now(&mut vault, &turn).outcome, Outcome::Saved);
+        expected.insert(to_hex(&turn.key), message);
+    }
+    assert_eq!(expected.len(), session.messages.len());
+
+    for (_, sent) in vault.rows_of::<(Id, String)>(&tagger::CALLS) {
+        let request: serde_json::Value = serde_json::from_str(&sent).expect("tag request");
+        let turn = request["turn"].as_str().expect("turn id");
+        let message = expected.remove(turn).expect("an imported turn");
+        assert!(request.get("speaker").is_none(), "turn {turn}");
+        assert_eq!(request["imported"], true);
+        assert_eq!(request.get("role"), message.get("role"));
+        assert_eq!(request.get("speaker_id"), message.get("speakerId"));
+    }
+    assert!(expected.is_empty(), "the tagger received every imported turn");
+}
+
+#[test]
 fn shipped_labels_and_relations_defaults_are_non_empty_and_map_person_to_people_person() {
     use core_gate::core_body::part_a::setting::READ;
     use core_pack_api::decls::setting::{Source, ValueInForce};
