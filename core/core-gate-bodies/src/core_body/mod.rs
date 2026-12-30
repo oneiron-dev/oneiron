@@ -142,7 +142,7 @@ impl core_rows::store::View for WithinReach<'_> {
     }
     fn document_admitted_over(
         &self,
-        staged: &dyn core_rows::store::View,
+        staged: &dyn core_rows::store::StagedView,
         entity: core_rows::memory::EntityId,
     ) -> Option<bool> {
         self.view.document_admitted_over(staged, entity)

@@ -22,7 +22,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::document::{CharId, CharSpan, DocumentId, DocumentOp, DocumentRead, OpId, TextChange, TextCursor, Version};
 use core_rows::scope::Moment;
-use core_rows::store::{Row, RowKey, View};
+use core_rows::store::{Row, RowKey, StagedEntry, StagedView, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -1454,7 +1454,7 @@ impl View for ScannedOnce<'_> {
     fn document_admitted(&self, entity: EntityId) -> bool {
         self.view.document_admitted(entity)
     }
-    fn document_admitted_over(&self, staged: &dyn View, entity: EntityId) -> Option<bool> {
+    fn document_admitted_over(&self, staged: &dyn StagedView, entity: EntityId) -> Option<bool> {
         self.view.document_admitted_over(staged, entity)
     }
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
@@ -1485,83 +1485,136 @@ pub fn read_written(view: &dyn View, batch: &core_rows::store::Batch, entity: En
     read_at(&written, DocumentId::head(entity), Some(&version))
 }
 
-/// A view with the rows a batch puts written over it, each stamped alike (the fold reads no stamp).
+/// A view with the rows a batch puts or deletes written over it, each put stamped alike (the fold reads no stamp).
 pub(crate) struct Written<'a> {
     view: &'a dyn View,
-    puts: BTreeMap<RowKey, Row>,
+    rows: BTreeMap<RowKey, Option<Row>>,
 }
 
 impl<'a> Written<'a> {
-    pub(crate) fn over(view: &'a dyn View, batch: &core_rows::store::Batch, entity: EntityId) -> Written<'a> {
+    pub(crate) fn over(
+        view: &'a dyn View,
+        batch: &core_rows::store::Batch,
+        entity: EntityId,
+    ) -> Written<'a> {
         Written::stamped(view, batch, entity.0, Moment::default())
     }
 
     /// [`Written::over`], each row stamped by the writer and at the moment the act will stamp it with: for a move that
     /// reads an entity it puts itself as that entity will stand.
-    pub(crate) fn stamped(view: &'a dyn View, batch: &core_rows::store::Batch, who: Id, when: Moment) -> Written<'a> {
-        let stamp = core_rows::store::Stamp { who, when, basis: who, machine: who };
-        let puts = batch.wants.iter().filter_map(|want| match want {
-            core_rows::store::Want::Put(draft) => Some(draft.clone().stamped(&stamp)),
-            _ => None,
-        });
-        Written { view, puts: puts.collect() }
+    pub(crate) fn stamped(
+        view: &'a dyn View,
+        batch: &core_rows::store::Batch,
+        who: Id,
+        when: Moment,
+    ) -> Written<'a> {
+        let stamp = core_rows::store::Stamp {
+            who,
+            when,
+            basis: who,
+            machine: who,
+        };
+        let mut rows = BTreeMap::new();
+        for want in &batch.wants {
+            match want {
+                core_rows::store::Want::Put(draft) => {
+                    let (key, row) = draft.clone().stamped(&stamp);
+                    rows.insert(key, Some(row));
+                }
+                core_rows::store::Want::Delete(key) => {
+                    rows.insert(key.clone(), None);
+                }
+                core_rows::store::Want::Owe { .. } => {}
+            }
+        }
+        Written { view, rows }
     }
 }
 
 impl View for Written<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        self.puts.get(key).cloned().or_else(|| self.view.get(key))
+        match self.rows.get(key) {
+            Some(row) => row.clone(),
+            None => self.view.get(key),
+        }
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut rows: BTreeMap<Vec<u8>, Row> = self.view.scan(table, prefix).into_iter().collect();
-        rows.extend(self.puts.iter().filter(|(key, _)| key.table == *table && key.key.starts_with(prefix)).map(|(key, row)| (key.key.clone(), row.clone())));
-        rows.into_iter().collect()
+        let mut merged: BTreeMap<Vec<u8>, Row> =
+            self.view.scan(table, prefix).into_iter().collect();
+        let from = RowKey::new(table.clone(), prefix);
+        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
+        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
+            match row {
+                Some(row) => {
+                    merged.insert(at.key.clone(), row.clone());
+                }
+                None => {
+                    merged.remove(&at.key);
+                }
+            }
+        }
+        merged.into_iter().collect()
     }
     fn seq(&self) -> u64 {
         self.view.seq()
     }
     fn document_admitted(&self, entity: EntityId) -> bool {
-        let staged = StagedPuts { puts: &self.puts, above: None };
-        self.view.document_admitted_over(&staged, entity).unwrap_or_else(|| {
-            let ekey = crate::entity_key(entity);
-            if self.puts.contains_key(&ekey) && self.view.get(&ekey).is_none() {
-                true
-            } else {
-                self.view.document_admitted(entity)
-            }
-        })
+        let staged = StagedPuts {
+            rows: &self.rows,
+            above: None,
+        };
+        self.view
+            .document_admitted_over(&staged, entity)
+            .unwrap_or_else(|| {
+                let ekey = crate::entity_key(entity);
+                match self.rows.get(&ekey) {
+                    Some(None) => false,
+                    Some(Some(_)) if self.view.get(&ekey).is_none() => true,
+                    _ => self.view.document_admitted(entity),
+                }
+            })
     }
-    fn document_admitted_over(&self, above: &dyn View, entity: EntityId) -> Option<bool> {
-        let combined = StagedPuts { puts: &self.puts, above: Some(above) };
+    fn document_admitted_over(&self, above: &dyn StagedView, entity: EntityId) -> Option<bool> {
+        let combined = StagedPuts {
+            rows: &self.rows,
+            above: Some(above),
+        };
         self.view.document_admitted_over(&combined, entity)
     }
 }
 
 struct StagedPuts<'a> {
-    puts: &'a BTreeMap<RowKey, Row>,
-    above: Option<&'a dyn View>,
+    rows: &'a BTreeMap<RowKey, Option<Row>>,
+    above: Option<&'a dyn StagedView>,
 }
 
-impl View for StagedPuts<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.above
-            .and_then(|above| above.get(key))
-            .or_else(|| self.puts.get(key).cloned())
+impl StagedView for StagedPuts<'_> {
+    fn staged_get(&self, key: &RowKey) -> Option<StagedEntry> {
+        if let Some(above) = self.above
+            && let Some(entry) = above.staged_get(key)
+        {
+            return Some(entry);
+        }
+        self.rows.get(key).map(|row| match row {
+            Some(row) => StagedEntry::Put(row.clone()),
+            None => StagedEntry::Delete,
+        })
     }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut merged: BTreeMap<Vec<u8>, Row> = self
-            .puts
-            .iter()
-            .filter(|(key, _)| key.table == *table && key.key.starts_with(prefix))
-            .map(|(key, row)| (key.key.clone(), row.clone()))
-            .collect();
+    fn staged_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, StagedEntry)> {
+        let mut merged: BTreeMap<Vec<u8>, StagedEntry> = BTreeMap::new();
+        let from = RowKey::new(table.clone(), prefix);
+        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
+        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
+            let entry = match row {
+                Some(row) => StagedEntry::Put(row.clone()),
+                None => StagedEntry::Delete,
+            };
+            merged.insert(at.key.clone(), entry);
+        }
         if let Some(above) = self.above {
-            merged.extend(above.scan(table, prefix));
+            merged.extend(above.staged_scan(table, prefix));
         }
         merged.into_iter().collect()
-    }
-    fn seq(&self) -> u64 {
-        0
     }
 }
 
@@ -2097,9 +2150,17 @@ mod tests {
                 .get(&crate::entity_key(entity))
                 .is_some_and(|row| !row.place.is_inside(&self.excluded))
         }
-        fn document_admitted_over(&self, staged: &dyn View, entity: EntityId) -> Option<bool> {
+        fn document_admitted_over(
+            &self,
+            staged: &dyn StagedView,
+            entity: EntityId,
+        ) -> Option<bool> {
             let ekey = crate::entity_key(entity);
-            let erow = staged.get(&ekey).or_else(|| self.inner.get(&ekey));
+            let erow = match staged.staged_get(&ekey) {
+                Some(StagedEntry::Put(row)) => Some(row),
+                Some(StagedEntry::Delete) => None,
+                None => self.inner.get(&ekey),
+            };
             Some(erow.is_some_and(|row| !row.place.is_inside(&self.excluded)))
         }
     }
@@ -2250,6 +2311,114 @@ mod tests {
         let written_excl = Written::over(&aware, &b_excl, e_excl);
         assert!(!written_excl.document_admitted(e_excl));
         assert_eq!(crate::read_document(&written_excl, &scope, e_excl), None);
+    }
+
+    #[test]
+    fn written_tombstone_delete_does_not_resurrect_from_base_or_inner() {
+        let w_a = Place::whole_world(test_id("tomb-world-a"));
+        let proj_a = Place {
+            project: Axis::One(test_id("tomb-proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(test_id("tomb-proj-b")),
+            ..w_a
+        };
+        let kind = KindDecl::new(
+            Name::new("notes.page"),
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity {
+                document: Some(DocumentForm::Text),
+            },
+        );
+        let cx = WriteContext {
+            writer: Writer {
+                id: test_id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = Stamp {
+            who: test_id("owner"),
+            when: Moment(10),
+            basis: test_id("receipt"),
+            machine: test_id("machine"),
+        };
+
+        let (store, mut write) = Store::open_in_memory();
+        let (e_base, b_base) = crate::put_entity_with_document(
+            &store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-base".to_vec(),
+                place: proj_a,
+                label: "base".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("base doc".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("base entity");
+        write
+            .apply(Change::from_batch(b_base, &stamp))
+            .expect("base entity lands");
+        let snap = store.snapshot();
+        let aware = OverlayAwarePlaceView {
+            inner: &snap,
+            excluded: proj_b,
+        };
+
+        let ekey = crate::entity_key(e_base);
+        let del_batch = Batch::new().delete(ekey.clone());
+        let deleted = Written::over(&aware, &del_batch, e_base);
+        assert!(deleted.get(&ekey).is_none());
+        assert!(!deleted.document_admitted(e_base));
+
+        // Nested Written: inner puts a new entity, outer deletes it -> denied.
+        let (e_new, b_new) = crate::put_entity_with_document(
+            &snap,
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-nested".to_vec(),
+                place: proj_a,
+                label: "nested".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("nested doc".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("new entity");
+        let inner = Written::over(&aware, &b_new, e_new);
+        assert!(inner.document_admitted(e_new));
+        let outer_del = Written::over(
+            &inner,
+            &Batch::new().delete(crate::entity_key(e_new)),
+            e_new,
+        );
+        assert!(!outer_del.document_admitted(e_new));
+
+        // Nested Written: inner deletes base entity, outer re-puts it at excluded place -> denied.
+        let mut repl_row = snap.get(&ekey).expect("base row");
+        repl_row.place = proj_b;
+        let outer_put = Written::over(
+            &deleted,
+            &Batch::new().put(core_rows::store::Draft::new(
+                ekey,
+                repl_row.kind,
+                repl_row.place,
+                repl_row.body,
+            )),
+            e_base,
+        );
+        assert!(!outer_put.document_admitted(e_base));
     }
 }
 

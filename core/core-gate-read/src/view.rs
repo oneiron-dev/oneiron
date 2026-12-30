@@ -36,7 +36,8 @@ use core_rows::memory::{EntityBody, EntityId, RecordBody};
 use core_rows::scope::level;
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{
-    Batch, Draft, Expectation, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, View, Want,
+    Batch, Draft, Expectation, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, StagedEntry,
+    StagedView, View, Want,
 };
 use core_rows::time::StepClock;
 use core_scope::audience::Shown;
@@ -718,22 +719,36 @@ impl NarrowedView {
     }
 }
 
-/// Effective view combining staged rows from an overlay/batch over the raw base snapshot for
-/// document admission checks without re-entering [`NarrowedView::get`] / [`NarrowedView::scan`].
+/// Effective view combining staged changes (puts and tombstones) from an overlay/batch over the
+/// raw base snapshot for document admission checks without re-entering [`NarrowedView::get`] /
+/// [`NarrowedView::scan`].
 struct StagedOverBase<'a> {
-    staged: &'a dyn View,
+    staged: &'a dyn StagedView,
     base: &'a Snapshot,
     tables: &'a Tables,
 }
 
 impl View for StagedOverBase<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        self.staged.get(key).or_else(|| self.base.get(key))
+        match self.staged.staged_get(key) {
+            Some(StagedEntry::Put(row)) => Some(row),
+            Some(StagedEntry::Delete) => None,
+            None => self.base.get(key),
+        }
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let mut merged: BTreeMap<Vec<u8>, Row> =
             self.base.scan(table, prefix).into_iter().collect();
-        merged.extend(self.staged.scan(table, prefix));
+        for (key, entry) in self.staged.staged_scan(table, prefix) {
+            match entry {
+                StagedEntry::Put(row) => {
+                    merged.insert(key, row);
+                }
+                StagedEntry::Delete => {
+                    merged.remove(&key);
+                }
+            }
+        }
         merged.into_iter().collect()
     }
     fn seq(&self) -> u64 {
@@ -2422,7 +2437,11 @@ impl NarrowedView {
         entity: EntityId,
     ) -> bool {
         let ekey = core_memory::entity_key(entity);
-        if !self.inputs.names(&ekey) {
+        if view.get(&ekey).is_none() {
+            return false;
+        }
+        let newly_staged = !self.inputs.is_empty() && raw_base.get(&ekey).is_none();
+        if !newly_staged && !self.inputs.names(&ekey) {
             return false;
         }
         if let Some(state) = self.run_sight.as_deref() {
@@ -3376,7 +3395,11 @@ impl View for NarrowedView {
         self.document_admitted_in(&*base, &base, entity)
     }
 
-    fn document_admitted_over(&self, staged: &dyn View, entity: EntityId) -> Option<bool> {
+    fn document_admitted_over(&self, staged: &dyn StagedView, entity: EntityId) -> Option<bool> {
+        let ekey = core_memory::entity_key(entity);
+        if matches!(staged.staged_get(&ekey), Some(StagedEntry::Delete)) {
+            return Some(false);
+        }
         if !self.needs_document_admission_check() {
             return Some(true);
         }
@@ -8853,5 +8876,883 @@ mod tests {
         over_rs_excl.take_in(b_excl);
         assert!(!over_rs_excl.document_admitted(e_excl));
         assert_eq!(core_memory::read_document(&over_rs_excl, &owner_scope, e_excl), None);
+    }
+
+    #[test]
+    fn overlay_tombstone_hold_inputs_only_admits_newly_staged_entity_and_still_blocks_preexisting_or_excluded() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let (e_in_inputs, b_in_inputs) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-io-1".to_vec(),
+                place: proj_a,
+                label: "in-inputs".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("allowed existing".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_in_inputs");
+        v.write
+            .apply(Change::from_batch(b_in_inputs, &stamp(10)))
+            .expect("e_in_inputs lands");
+
+        let (e_old, b_old) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-io-2".to_vec(),
+                place: proj_a,
+                label: "old-hidden".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("hidden existing".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_old");
+        v.write
+            .apply(Change::from_batch(b_old, &stamp(11)))
+            .expect("e_old lands");
+
+        let (e_new, b_new) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-io-3".to_vec(),
+                place: proj_a,
+                label: "staged-new".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("staged under inputs-only".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_new");
+
+        let (e_excl, b_excl) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-io-4".to_vec(),
+                place: proj_b,
+                label: "staged-excl".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("secret staged at b".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_excl");
+
+        let b_edit_old = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_old,
+            core_memory::DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "extra ".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit on e_old");
+
+        let inputs = inputs::InputsOnly::default().given([core_memory::entity_key(e_in_inputs)]);
+        let owner_scope = owner().value_over(&BTreeSet::from([w_a.world]));
+        let owner_view = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new())
+            .with_inputs_only(inputs.clone());
+
+        let bob_narrowed = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let bob_scope = bob_narrowed.value_for_core_context(&w_a);
+        let narrowed_view =
+            NarrowedView::new(&read(&v), BodyOf::Core, bob_narrowed, Vec::new())
+                .with_inputs_only(inputs);
+
+        for (label, cv, scope) in [
+            ("owner", &owner_view, &owner_scope),
+            ("narrowed", &narrowed_view, &bob_scope),
+        ] {
+            assert!(
+                cv.document_admitted(e_in_inputs),
+                "{label}: named input stays admitted"
+            );
+            assert!(
+                !cv.document_admitted(e_old),
+                "{label}: unnamed pre-existing entity stays denied"
+            );
+            assert!(
+                !cv.document_admitted(e_new),
+                "{label}: absent entity stays denied on direct view"
+            );
+
+            // Newly staged entity at admitted Project A reads through Overlay and Written.
+            let mut over_new = crate::overlay::Overlay::new(cv);
+            over_new.take_in(b_new.clone());
+            assert!(
+                over_new.document_admitted(e_new),
+                "{label}: newly staged entity admitted under InputsOnly"
+            );
+            assert_eq!(
+                core_memory::read_document(&over_new, scope, e_new).as_deref(),
+                Some("staged under inputs-only"),
+                "{label}: read_document reads newly staged entity under InputsOnly"
+            );
+            assert_eq!(
+                core_memory::read_document_at(&over_new, scope, DocumentId::head(e_new), None)
+                    .map(|d| d.text)
+                    .as_deref(),
+                Some("staged under inputs-only"),
+                "{label}: read_document_at reads newly staged entity under InputsOnly"
+            );
+            assert_eq!(
+                core_memory::text_ops::read_written(cv, &b_new, e_new)
+                    .map(|d| d.text)
+                    .as_deref(),
+                Some("staged under inputs-only"),
+                "{label}: read_written reads newly staged entity under InputsOnly"
+            );
+
+            // Pre-existing entity NOT in inputs remains denied even with a staged edit.
+            let mut over_old = crate::overlay::Overlay::new(cv);
+            over_old.take_in(b_edit_old.clone());
+            assert!(
+                !over_old.document_admitted(e_old),
+                "{label}: pre-existing unnamed entity remains denied with staged edit"
+            );
+            assert_eq!(
+                core_memory::read_document(&over_old, scope, e_old),
+                None,
+                "{label}: read_document denies pre-existing unnamed entity"
+            );
+            assert_eq!(
+                core_memory::read_document_at(&over_old, scope, DocumentId::head(e_old), None),
+                None,
+                "{label}: read_document_at denies pre-existing unnamed entity"
+            );
+
+            // Pre-existing entity IN inputs deleted in Overlay returns false.
+            let mut over_del = crate::overlay::Overlay::new(cv);
+            over_del.take_in(Batch::new().delete(core_memory::entity_key(e_in_inputs)));
+            assert!(
+                !over_del.document_admitted(e_in_inputs),
+                "{label}: deleted named entity returns false"
+            );
+            assert_eq!(
+                core_memory::read_document(&over_del, scope, e_in_inputs),
+                None,
+                "{label}: read_document returns None for deleted named entity"
+            );
+        }
+
+        // Brand-new entity staged at excluded Project B under Reader::Narrowed + InputsOnly stays denied.
+        let mut over_excl = crate::overlay::Overlay::new(&narrowed_view);
+        over_excl.take_in(b_excl);
+        assert!(!over_excl.document_admitted(e_excl));
+        assert_eq!(
+            core_memory::read_document(&over_excl, &bob_scope, e_excl),
+            None
+        );
+        assert_eq!(
+            core_memory::read_document_at(&over_excl, &bob_scope, DocumentId::head(e_excl), None),
+            None
+        );
+    }
+
+    #[test]
+    fn overlay_tombstone_hold_staged_restore_deleting_archive_and_mark_admits_under_run_sight_and_all_readers() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+        use core_rows::store::Op;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let (e, b_ent) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-restore-ent".to_vec(),
+                place: proj_a,
+                label: "archived-doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("restored document body".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e");
+        v.write
+            .apply(Change::from_batch(b_ent, &stamp(10)))
+            .expect("entity lands");
+
+        let ekey = core_memory::entity_key(e);
+        let pre_snap = v.store.snapshot();
+        let erow = pre_snap.get(&ekey).expect("entity row");
+        let mut carried: Vec<Op> = vec![Op::Put {
+            key: ekey.clone(),
+            row: erow,
+        }];
+        for (k, row) in pre_snap.scan(&core_memory::shapes::TABLE_DOCUMENT, &e.0.to_stored()) {
+            carried.push(Op::Put {
+                key: RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k),
+                row,
+            });
+        }
+
+        let arch_batch = core_memory::archive(&pre_snap, &cx, &ekey).expect("archive e");
+        v.write
+            .apply(Change::from_batch(arch_batch, &stamp(20)))
+            .expect("archive lands");
+
+        let arch_key = core_memory::archive_key_of(&ekey);
+        let mark_key = core_memory::mark_key_of(&ekey);
+        let deleted_mark = core_memory::Mark::Deleted {
+            at: Moment(21),
+            by_retention: false,
+            parts: Vec::new(),
+            kind: Some(PAGE),
+        };
+        let mark_batch = Batch::new().put(Draft::of(
+            mark_key.clone(),
+            core_memory::shapes::KIND_DELETE_MARK,
+            w_a,
+            &deleted_mark,
+        ));
+        v.write
+            .apply(Change::from_batch(mark_batch, &stamp(21)))
+            .expect("mark lands");
+
+        assert!(v.store.snapshot().get(&arch_key).is_some());
+        assert!(v.store.snapshot().get(&mark_key).is_some());
+
+        let owner_scope = owner().value_over(&BTreeSet::from([w_a.world]));
+        let view_run_sight = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new())
+            .with_run_sight(run_sight::RunSight {
+                places: Some(BTreeSet::from([proj_a])),
+                frozen_readers: vec![run_sight::FrozenReader::from_reader(&owner(), Vec::new())],
+                incarnation: id("inc-tomb-restore"),
+                case_sources: None,
+            });
+        let bob = person("bob", &[w_a], level::RESTRICTED);
+        let view_all_readers = NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![bob])
+            .core_rows_seen_by_every_reader();
+
+        for (label, cv) in [
+            ("run_sight", &view_run_sight),
+            ("all_readers", &view_all_readers),
+        ] {
+            assert!(
+                !cv.document_admitted(e),
+                "{label}: archived/marked entity denied before restore"
+            );
+            assert_eq!(core_memory::read_document(cv, &owner_scope, e), None);
+
+            // Pure Want::Delete tombstones admit in StagedOverBase without resurrecting marks.
+            let mut over_del_only = crate::overlay::Overlay::new(cv);
+            over_del_only.take_in(
+                Batch::new()
+                    .delete(arch_key.clone())
+                    .delete(mark_key.clone()),
+            );
+            assert!(
+                over_del_only.document_admitted(e),
+                "{label}: pure delete overlay must honor TABLE_ARCHIVED and TABLE_MARK tombstones"
+            );
+
+            // Deleting only one of the two marks still withholds the document.
+            let mut over_arch_only = crate::overlay::Overlay::new(cv);
+            over_arch_only.lay(&carried);
+            over_arch_only.take_in(Batch::new().delete(arch_key.clone()));
+            assert!(
+                !over_arch_only.document_admitted(e),
+                "{label}: remaining TABLE_MARK still denies"
+            );
+            assert_eq!(
+                core_memory::read_document(&over_arch_only, &owner_scope, e),
+                None
+            );
+
+            let mut over_mark_only = crate::overlay::Overlay::new(cv);
+            over_mark_only.lay(&carried);
+            over_mark_only.take_in(Batch::new().delete(mark_key.clone()));
+            assert!(
+                !over_mark_only.document_admitted(e),
+                "{label}: remaining TABLE_ARCHIVED still denies"
+            );
+            assert_eq!(
+                core_memory::read_document(&over_mark_only, &owner_scope, e),
+                None
+            );
+
+            // Deleting both marks restores admission and document reads.
+            let mut over_restored = crate::overlay::Overlay::new(cv);
+            over_restored.lay(&carried);
+            over_restored.take_in(
+                Batch::new()
+                    .delete(arch_key.clone())
+                    .delete(mark_key.clone()),
+            );
+            assert!(
+                over_restored.document_admitted(e),
+                "{label}: restored overlay must admit document"
+            );
+            assert_eq!(
+                core_memory::read_document(&over_restored, &owner_scope, e).as_deref(),
+                Some("restored document body"),
+                "{label}: read_document must return restored text"
+            );
+            assert_eq!(
+                core_memory::read_document_at(
+                    &over_restored,
+                    &owner_scope,
+                    DocumentId::head(e),
+                    None,
+                )
+                .map(|d| d.text)
+                .as_deref(),
+                Some("restored document body"),
+                "{label}: read_document_at must return restored text"
+            );
+        }
+    }
+
+    #[test]
+    fn overlay_tombstone_hold_staged_delete_of_excluded_document_or_lineage_row_does_not_resurrect() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+        use core_rows::store::Op;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let src_b = put(&mut v, owner(), proj_b, level::PUBLIC, "secret b", "tomb-src-b")
+            .expect("proj_b source");
+
+        // Case 1: entity at Project A with an excluded TABLE_DOCUMENT edit placed at Project B.
+        let (e1, b1) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-del-doc-ent".to_vec(),
+                place: proj_a,
+                label: "del-doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("alpha".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e1");
+        v.write
+            .apply(Change::from_batch(b1, &stamp(10)))
+            .expect("e1 lands");
+        let e1_init_docs: Vec<Op> = v
+            .store
+            .snapshot()
+            .scan(&core_memory::shapes::TABLE_DOCUMENT, &e1.0.to_stored())
+            .into_iter()
+            .map(|(k, row)| Op::Put {
+                key: RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k),
+                row,
+            })
+            .collect();
+
+        let mut edit_b = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e1,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " + secret".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit_b");
+        let mut excl_doc_key = None;
+        for want in &mut edit_b.wants {
+            if let Want::Put(draft) = want
+                && draft.key.table == core_memory::shapes::TABLE_DOCUMENT
+            {
+                draft.place = proj_b;
+                excl_doc_key = Some(draft.key.clone());
+            }
+        }
+        let excl_doc_key = excl_doc_key.expect("excluded TABLE_DOCUMENT key");
+        v.write
+            .apply(Change::from_batch(edit_b, &stamp(20)))
+            .expect("edit_b lands");
+
+        // Case 2: entity at Project A with an excluded TABLE_LINEAGE row citing src_b.
+        let (e2, b2) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-del-lin-ent".to_vec(),
+                place: proj_a,
+                label: "del-lin".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("clean".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e2");
+        v.write
+            .apply(Change::from_batch(b2, &stamp(30)))
+            .expect("e2 lands");
+
+        let edit_lin = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e2,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " + cited".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b],
+            },
+        )
+        .expect("edit_lin");
+        let excl_lin_keys: Vec<RowKey> = edit_lin
+            .wants
+            .iter()
+            .filter_map(|want| match want {
+                Want::Put(draft) if draft.key.table == core_memory::shapes::TABLE_LINEAGE => {
+                    Some(draft.key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!excl_lin_keys.is_empty(), "edit_lin wrote TABLE_LINEAGE");
+        v.write
+            .apply(Change::from_batch(edit_lin, &stamp(40)))
+            .expect("edit_lin lands");
+        let e2_docs: Vec<Op> = v
+            .store
+            .snapshot()
+            .scan(&core_memory::shapes::TABLE_DOCUMENT, &e2.0.to_stored())
+            .into_iter()
+            .map(|(k, row)| Op::Put {
+                key: RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k),
+                row,
+            })
+            .collect();
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_scope = reader.value_for_core_context(&w_a);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+
+        // Case 1 assertions.
+        assert!(!core_view.document_admitted(e1));
+        assert_eq!(core_memory::read_document(&core_view, &core_scope, e1), None);
+
+        let mut over1_del = crate::overlay::Overlay::new(&core_view);
+        over1_del.take_in(Batch::new().delete(excl_doc_key.clone()));
+        assert!(over1_del.document_admitted(e1));
+        assert!(core_memory::read_document(&over1_del, &core_scope, e1).is_some());
+
+        let mut over1_full = crate::overlay::Overlay::new(&core_view);
+        over1_full.lay(&e1_init_docs);
+        over1_full.take_in(Batch::new().delete(excl_doc_key));
+        assert!(over1_full.document_admitted(e1));
+        assert_eq!(
+            core_memory::read_document(&over1_full, &core_scope, e1).as_deref(),
+            Some("alpha")
+        );
+        assert_eq!(
+            core_memory::read_document_at(&over1_full, &core_scope, DocumentId::head(e1), None)
+                .map(|d| d.text)
+                .as_deref(),
+            Some("alpha")
+        );
+
+        // Case 2 assertions.
+        assert!(!core_view.document_admitted(e2));
+        assert_eq!(core_memory::read_document(&core_view, &core_scope, e2), None);
+
+        let mut del_lin_batch = Batch::new();
+        for key in &excl_lin_keys {
+            del_lin_batch = del_lin_batch.delete(key.clone());
+        }
+        let mut over2_del = crate::overlay::Overlay::new(&core_view);
+        over2_del.take_in(del_lin_batch.clone());
+        assert!(over2_del.document_admitted(e2));
+        assert!(core_memory::read_document(&over2_del, &core_scope, e2).is_some());
+
+        let mut over2_full = crate::overlay::Overlay::new(&core_view);
+        over2_full.lay(&e2_docs);
+        over2_full.take_in(del_lin_batch);
+        assert!(over2_full.document_admitted(e2));
+        assert_eq!(
+            core_memory::read_document(&over2_full, &core_scope, e2).as_deref(),
+            Some("clean + cited")
+        );
+        assert_eq!(
+            core_memory::read_document_at(&over2_full, &core_scope, DocumentId::head(e2), None)
+                .map(|d| d.text)
+                .as_deref(),
+            Some("clean + cited")
+        );
+    }
+
+    #[test]
+    fn overlay_tombstone_hold_nested_overlay_tombstones_and_puts_compose_cleanly() {
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+        use core_rows::store::Op;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        // 1. Live entity at Project A.
+        let (e_live, b_live) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-nest-1".to_vec(),
+                place: proj_a,
+                label: "live".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("base text".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_live");
+        v.write
+            .apply(Change::from_batch(b_live, &stamp(10)))
+            .expect("e_live lands");
+
+        // 2. Archived entity at Project A.
+        let (e_arch, b_arch) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-nest-2".to_vec(),
+                place: proj_a,
+                label: "arch".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("archived text".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_arch");
+        v.write
+            .apply(Change::from_batch(b_arch, &stamp(11)))
+            .expect("e_arch lands");
+        let e_arch_key = core_memory::entity_key(e_arch);
+        let pre_arch = v.store.snapshot();
+        let mut arch_carried = vec![Op::Put {
+            key: e_arch_key.clone(),
+            row: pre_arch.get(&e_arch_key).expect("e_arch row"),
+        }];
+        for (k, row) in pre_arch.scan(&core_memory::shapes::TABLE_DOCUMENT, &e_arch.0.to_stored()) {
+            arch_carried.push(Op::Put {
+                key: RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k),
+                row,
+            });
+        }
+        let b_do_arch = core_memory::archive(&pre_arch, &cx, &e_arch_key).expect("archive e_arch");
+        v.write
+            .apply(Change::from_batch(b_do_arch, &stamp(12)))
+            .expect("archive lands");
+        let e_arch_mark_key = core_memory::archive_key_of(&e_arch_key);
+
+        // 3. Entity at Project A with an excluded TABLE_DOCUMENT edit in base.
+        let (e_with_edit, b_we) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-nest-3".to_vec(),
+                place: proj_a,
+                label: "with-edit".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("clean".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_with_edit");
+        v.write
+            .apply(Change::from_batch(b_we, &stamp(13)))
+            .expect("e_with_edit lands");
+        let mut b_base_excl = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_with_edit,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " + secret".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("base excl edit");
+        let mut base_excl_draft = None;
+        for want in &mut b_base_excl.wants {
+            if let Want::Put(draft) = want
+                && draft.key.table == core_memory::shapes::TABLE_DOCUMENT
+            {
+                draft.place = proj_b;
+                base_excl_draft = Some(draft.clone());
+            }
+        }
+        let base_excl_draft = base_excl_draft.expect("excluded TABLE_DOCUMENT draft");
+        let base_excl_key = base_excl_draft.key.clone();
+        v.write
+            .apply(Change::from_batch(b_base_excl, &stamp(14)))
+            .expect("base excl edit lands");
+
+        // Staged excluded edit on e_live (for sub-case 1).
+        let mut b_live_bad = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_live,
+            core_memory::DocumentChange {
+                offset: 9,
+                remove: 0,
+                insert: " + bad".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("staged bad edit");
+        let mut live_bad_key = None;
+        for want in &mut b_live_bad.wants {
+            if let Want::Put(draft) = want
+                && draft.key.table == core_memory::shapes::TABLE_DOCUMENT
+            {
+                draft.place = proj_b;
+                live_bad_key = Some(draft.key.clone());
+            }
+        }
+        let live_bad_key = live_bad_key.expect("staged bad edit key");
+
+        // Staged new entity (for sub-case 3).
+        let (e_new, b_new) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"tomb-nest-4".to_vec(),
+                place: proj_a,
+                label: "nested-new".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("nested new body".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_new");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_scope = reader.value_for_core_context(&w_a);
+        let owner_scope = owner().value_over(&BTreeSet::from([w_a.world]));
+        let narrowed_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+        let plain_owner_view = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new());
+        let rs_view = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new())
+            .with_run_sight(run_sight::RunSight {
+                places: Some(BTreeSet::from([proj_a])),
+                frozen_readers: vec![run_sight::FrozenReader::from_reader(&owner(), Vec::new())],
+                incarnation: id("inc-nested-arch"),
+                case_sources: None,
+            });
+
+        // Sub-case 1: inner puts excluded TABLE_DOCUMENT edit, outer deletes it -> admitted!
+        let mut inner1 = crate::overlay::Overlay::new(&narrowed_view);
+        inner1.take_in(b_live_bad);
+        assert!(!inner1.document_admitted(e_live));
+        assert_eq!(core_memory::read_document(&inner1, &core_scope, e_live), None);
+        let mut outer1 = crate::overlay::Overlay::new(&inner1);
+        outer1.take_in(Batch::new().delete(live_bad_key));
+        assert!(outer1.document_admitted(e_live));
+        assert_eq!(
+            core_memory::read_document(&outer1, &core_scope, e_live).as_deref(),
+            Some("base text")
+        );
+
+        // Sub-case 2: inner deletes TABLE_ARCHIVED, outer leaves it untouched -> still admitted!
+        let mut inner2_del = crate::overlay::Overlay::new(&rs_view);
+        inner2_del.take_in(Batch::new().delete(e_arch_mark_key.clone()));
+        let outer2_del = crate::overlay::Overlay::new(&inner2_del);
+        assert!(outer2_del.document_admitted(e_arch));
+
+        let mut inner2 = crate::overlay::Overlay::new(&rs_view);
+        inner2.lay(&arch_carried);
+        inner2.take_in(Batch::new().delete(e_arch_mark_key));
+        let outer2 = crate::overlay::Overlay::new(&inner2);
+        assert!(inner2.document_admitted(e_arch));
+        assert!(outer2.document_admitted(e_arch));
+        assert_eq!(
+            core_memory::read_document(&outer2, &owner_scope, e_arch).as_deref(),
+            Some("archived text")
+        );
+
+        // Sub-case 3: inner puts new entity, outer deletes its TABLE_ENTITY -> denied (false)!
+        for (label, cv, scope) in [
+            ("narrowed", &narrowed_view, &core_scope),
+            ("plain_owner", &plain_owner_view, &owner_scope),
+        ] {
+            let mut inner3 = crate::overlay::Overlay::new(cv);
+            inner3.take_in(b_new.clone());
+            assert!(inner3.document_admitted(e_new), "{label}: inner admits new entity");
+            let mut outer3 = crate::overlay::Overlay::new(&inner3);
+            outer3.take_in(Batch::new().delete(core_memory::entity_key(e_new)));
+            assert!(
+                !outer3.document_admitted(e_new),
+                "{label}: outer delete of TABLE_ENTITY denies"
+            );
+            assert_eq!(core_memory::read_document(&outer3, scope, e_new), None);
+        }
+
+        // Sub-case 4: inner deletes excluded TABLE_DOCUMENT edit, outer puts excluded edit at same key -> denied!
+        let mut inner4 = crate::overlay::Overlay::new(&narrowed_view);
+        inner4.take_in(Batch::new().delete(base_excl_key));
+        assert!(inner4.document_admitted(e_with_edit));
+        let mut outer4 = crate::overlay::Overlay::new(&inner4);
+        outer4.take_in(Batch::new().put(base_excl_draft));
+        assert!(!outer4.document_admitted(e_with_edit));
+        assert_eq!(
+            core_memory::read_document(&outer4, &core_scope, e_with_edit),
+            None
+        );
     }
 }

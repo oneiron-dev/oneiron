@@ -289,6 +289,7 @@ impl Draft {
 }
 
 /// One thing a body wants changed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Want {
     Put(Draft),
@@ -396,6 +397,25 @@ pub const ROWS_A_LOOK: usize = 128;
 /// How many of the rows it found a read looks at whatever the time ([`View::has_time_for`]).
 pub const LOOKED_AT_PAST_DEADLINE: usize = 20;
 
+/// One staged change over a base [`View`]: either a staged row or a tombstone deleting any row below.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StagedEntry {
+    Put(Row),
+    Delete,
+}
+
+/// Staged overlay state laid over a base [`View`] for [`View::document_admitted_over`], preserving
+/// tombstones across arbitrary nested overlays.
+pub trait StagedView {
+    /// `Some(StagedEntry::Put(row))` if staged present, `Some(StagedEntry::Delete)` if staged
+    /// deleted (suppressing lower layers), or `None` if untouched by this staged layer.
+    fn staged_get(&self, key: &RowKey) -> Option<StagedEntry>;
+
+    /// Every staged key (puts AND tombstones) in `table` starting with `prefix`, in key order.
+    fn staged_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, StagedEntry)>;
+}
+
 /// One moment of the vault, for reading. A reader keeps one moment (ST-5).
 ///
 /// The Gate hands a body a view that is already narrowed to what the caller may see; such a
@@ -501,12 +521,12 @@ pub trait View {
     fn document_admitted(&self, _entity: crate::memory::EntityId) -> bool {
         true
     }
-    /// True when this view does not withhold `entity`'s whole document once `staged` rows are laid
-    /// over it (`None`: this view does not evaluate against a staged overlay; the overlay falls
-    /// back to [`View::document_admitted`]).
+    /// True when this view does not withhold `entity`'s whole document once `staged` changes (puts
+    /// and tombstones) are laid over it (`None`: this view does not evaluate against a staged
+    /// overlay; the overlay falls back to [`View::document_admitted`]).
     fn document_admitted_over(
         &self,
-        _staged: &dyn View,
+        _staged: &dyn StagedView,
         _entity: crate::memory::EntityId,
     ) -> Option<bool> {
         None
@@ -567,6 +587,7 @@ pub trait View {
     /// entry given, so a page that ends inside a run of one filed key passes over none of the rest. `None`: this view
     /// keeps no such index, and the caller reads the table. A view that narrows another narrows what it gives here as
     /// it narrows a scan.
+    #[allow(clippy::type_complexity)]
     fn indexed_entries(
         &self,
         _index: &RowIndex,
@@ -658,6 +679,7 @@ impl BlobHash {
 /// a cursor of the feed and the count of a blob's uses change only inside a commit, so they are
 /// steps of a change like any row.
 // TRIAL[store-11]: four variants added to the fixed enum; a `match` on Op outside this crate needs them or a `_` arm.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
     Put { key: RowKey, row: Row },

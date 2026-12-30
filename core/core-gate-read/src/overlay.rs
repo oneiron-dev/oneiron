@@ -9,7 +9,9 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Op, ReaderRule, Row, RowIndex, RowKey, Stamp, View, Want};
+use core_rows::store::{
+    Batch, Op, ReaderRule, Row, RowIndex, RowKey, StagedEntry, StagedView, Stamp, View, Want,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose of the id of no one that stamps an overlay's rows.
@@ -136,10 +138,6 @@ impl View for Overlay<'_> {
         self.base.kind_of(kind)
     }
     fn document_admitted(&self, entity: core_rows::memory::EntityId) -> bool {
-        let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
-        if matches!(self.rows.get(&ekey), Some(None)) {
-            return false;
-        }
         let staged = StagedRows {
             rows: &self.rows,
             above: None,
@@ -147,24 +145,19 @@ impl View for Overlay<'_> {
         self.base
             .document_admitted_over(&staged, entity)
             .unwrap_or_else(|| {
-                if self.rows.get(&ekey).is_some_and(Option::is_some)
-                    && self.base.get(&ekey).is_none()
-                {
-                    true
-                } else {
-                    self.base.document_admitted(entity)
+                let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
+                match self.rows.get(&ekey) {
+                    Some(None) => false,
+                    Some(Some(_)) if self.base.get(&ekey).is_none() => true,
+                    _ => self.base.document_admitted(entity),
                 }
             })
     }
     fn document_admitted_over(
         &self,
-        above: &dyn View,
+        above: &dyn StagedView,
         entity: core_rows::memory::EntityId,
     ) -> Option<bool> {
-        let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
-        if above.get(&ekey).is_none() && matches!(self.rows.get(&ekey), Some(None)) {
-            return Some(false);
-        }
         let combined = StagedRows {
             rows: &self.rows,
             above: Some(above),
@@ -191,34 +184,36 @@ impl View for Overlay<'_> {
 
 struct StagedRows<'a> {
     rows: &'a BTreeMap<RowKey, Option<Row>>,
-    above: Option<&'a dyn View>,
+    above: Option<&'a dyn StagedView>,
 }
 
-impl View for StagedRows<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
+impl StagedView for StagedRows<'_> {
+    fn staged_get(&self, key: &RowKey) -> Option<StagedEntry> {
         if let Some(above) = self.above
-            && let Some(row) = above.get(key)
+            && let Some(entry) = above.staged_get(key)
         {
-            return Some(row);
+            return Some(entry);
         }
-        self.rows.get(key).and_then(Option::as_ref).cloned()
+        self.rows.get(key).map(|row| match row {
+            Some(row) => StagedEntry::Put(row.clone()),
+            None => StagedEntry::Delete,
+        })
     }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut merged: BTreeMap<Vec<u8>, Row> = BTreeMap::new();
+    fn staged_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, StagedEntry)> {
+        let mut merged: BTreeMap<Vec<u8>, StagedEntry> = BTreeMap::new();
         let from = RowKey::new(table.clone(), prefix);
         let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
         for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
-            if let Some(row) = row {
-                merged.insert(at.key.clone(), row.clone());
-            }
+            let entry = match row {
+                Some(row) => StagedEntry::Put(row.clone()),
+                None => StagedEntry::Delete,
+            };
+            merged.insert(at.key.clone(), entry);
         }
         if let Some(above) = self.above {
-            merged.extend(above.scan(table, prefix));
+            merged.extend(above.staged_scan(table, prefix));
         }
         merged.into_iter().collect()
-    }
-    fn seq(&self) -> u64 {
-        0
     }
 }
 
