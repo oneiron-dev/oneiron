@@ -6,6 +6,7 @@
 //! 2. scoped conflicts: the same full identity with values that differ, against siblings and the head;
 //! 3. likeness nominations: inside one subject and place, a pair of other keys that are alike enough is a
 //!    QUESTION for a verdict, never a merge.
+//!
 //! And when a lone candidate replaces its head with no verdict: a single-valued predicate, or a head the
 //! extractor bound it to, when the head's source is not trusted more than the candidate's evidence.
 

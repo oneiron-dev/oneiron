@@ -54,9 +54,11 @@ pub(crate) fn on_the_way(
 ) -> Vec<Holders> {
     let subject = core_rows::memory::claim_of_key(key).map(|(entity, _)| crate::entity_key(entity));
     let sources = match lineage {
-        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
-        Held::Ground | Held::Unreadable => Vec::new(),
-    };
+        Held::Lineage(lineage) => Some(lineage.sources.keys().cloned()),
+        Held::Ground | Held::Unreadable => None,
+    }
+    .into_iter()
+    .flatten();
     // A row of a kind that declares `Holders` with no list stands held by no member (the Owner alone), never open.
     let held_by_its_kind = |on: &RowKey| {
         let rule = match known {
@@ -80,6 +82,9 @@ pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &He
 /// the row's place against `scope` (`core_scope::reader::held_row_readable_as`): a pack's own Grant on the way of a
 /// person's act. With `caller` the reader itself it is [`held_admits`].
 pub(crate) fn held_admits_as(scope: &ScopeValue, caller: &ScopeValue, row: &Row, level: u8, lineage: &Held, on_the_way: &[Holders]) -> bool {
+    if on_the_way.is_empty() {
+        return true;
+    }
     let (level, sources) = band_and_sources(level, lineage);
     let asked = Asked { row: shown(row.place, row.stamp.when, level), sources, body: () };
     on_the_way.iter().all(|holders| core_scope::reader::held_row_readable_as(scope, caller, holders, &asked))

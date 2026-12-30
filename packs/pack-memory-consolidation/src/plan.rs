@@ -222,7 +222,7 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
     let contested: BTreeMap<ConflictIdentity, crate::lanes::ConflictSet> = detect_conflicts(&live, &priors)?.into_iter().map(|set| (set.identity.clone(), set)).collect();
 
     // Identity by identity, in identity order; inside one, the groups in value order.
-    let mut by_identity: BTreeMap<ConflictIdentity, Vec<(Vec<u8>, Vec<usize>)>> = BTreeMap::new();
+    let mut by_identity: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for ((identity, value), group) in groups {
         by_identity.entry(identity).or_default().push((value, group));
     }

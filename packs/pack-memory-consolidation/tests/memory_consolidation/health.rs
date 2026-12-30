@@ -101,6 +101,31 @@ fn consolidate_health_write_invalidates_kept_count_and_recomputes() {
 }
 
 #[test]
+fn invalidating_health_does_not_use_an_unrelated_claims_lineage() {
+    let mut vault = vault();
+    let a = home();
+    let ana = entity(&mut vault, "ana", a);
+    let sam = entity(&mut vault, "sam", a);
+    let note = vault.keep_record("tea at lunch", a);
+    let tea = claim(
+        &mut vault,
+        ana,
+        "tea",
+        Source::UserStated,
+        &[note],
+        "one",
+        a,
+    );
+    let side = lineage_key(&tea);
+    let written = vault.last_use_of(&side).expect("standing lineage");
+    vault.machine.later(DAY + 1);
+
+    // Isolate the write between samples: no health read has run yet.
+    claim(&mut vault, sam, "water", Source::UserStated, &[], "two", a);
+    assert_eq!(vault.last_use_of(&side), Some(written));
+}
+
+#[test]
 fn consolidate_health_50k_store_runs_under_20ms() {
     #[cfg(not(debug_assertions))]
     const LIMIT_MS: f64 = 20.0;

@@ -12,12 +12,12 @@ use crate::keys::{
 use crate::lineage::{Held, Lineage, SealCause, SourceMark, lineage_held, lineage_key};
 use crate::marks::{Mark, mark_key};
 use crate::shapes::{
-    ClaimBody, DocumentEdit, EdgeBody, KIND_DELETE_MARK, KIND_LINEAGE, KIND_REDACTION_MARK, MEMORY,
-    RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_RECORD, entity_key,
+    DocumentEdit, KIND_DELETE_MARK, KIND_LINEAGE, KIND_REDACTION_MARK, MEMORY, TABLE_CLAIM,
+    TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_RECORD, content_body_level, entity_key,
     is_content_table, is_taken_by_key,
 };
 use crate::stored::Body;
-use crate::{EntityBody, EntityId, TABLE_ENTITY, words};
+use crate::{EntityId, TABLE_ENTITY, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_rows::conversation::{
@@ -27,7 +27,8 @@ use core_rows::conversation::{
 use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{Batch, Draft, Row, RowKey, Stamp, View, Want};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// The fingerprint purpose binding a Gate-written word band to its owning plain row.
 pub const PURPOSE_WORD_BAND: Purpose = Purpose::new("memory.word_band");
@@ -132,12 +133,173 @@ pub(crate) fn encode_lineage_with_word_band(lineage: &Lineage, wb: &WordBand) ->
     out
 }
 
+struct MatchSlice<'a> {
+    expected: &'a [u8],
+    pos: usize,
+}
+
+impl postcard::ser_flavors::Flavor for MatchSlice<'_> {
+    type Output = bool;
+
+    #[inline]
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        let end = self
+            .pos
+            .checked_add(data.len())
+            .ok_or(postcard::Error::SerializeBufferFull)?;
+        if self.expected.get(self.pos..end) != Some(data) {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        self.pos = end;
+        Ok(())
+    }
+
+    #[inline]
+    fn try_push(&mut self, data: u8) -> postcard::Result<()> {
+        if self.expected.get(self.pos) != Some(&data) {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        self.pos += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn finalize(self) -> postcard::Result<bool> {
+        Ok(self.pos == self.expected.len())
+    }
+}
+
+fn matches_canonical<T: Serialize>(value: &T, expected: &[u8]) -> bool {
+    postcard::serialize_with_flavor(value, MatchSlice { expected, pos: 0 }) == Ok(true)
+}
+
+struct RawBytes<'a>(&'a [u8]);
+
+impl Serialize for RawBytes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
+struct RawRowKeySer<'a>(&'a RowKey);
+
+impl Serialize for RawRowKeySer<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("RowKey", 2)?;
+        s.serialize_field("table", self.0.table.as_str())?;
+        s.serialize_field("key", &RawBytes(&self.0.key))?;
+        s.end()
+    }
+}
+
+struct RawKeySetSer<'a>(&'a BTreeSet<RowKey>);
+
+impl Serialize for RawKeySetSer<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(RawRowKeySer))
+    }
+}
+
+struct RawMapSer<'a, V>(&'a BTreeMap<RowKey, V>);
+
+impl<V: Serialize> Serialize for RawMapSer<'_, V> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(k, v)| (RawRowKeySer(k), v)))
+    }
+}
+
+fn parse_table_name(s: &str) -> Result<Name, core_base::register::NotAName> {
+    Ok(match s {
+        "memory.record" => TABLE_RECORD,
+        "memory.entity" => TABLE_ENTITY,
+        "memory.claim" => TABLE_CLAIM,
+        "memory.edge" => TABLE_EDGE,
+        "memory.document" => TABLE_DOCUMENT,
+        "memory.conversation" => TABLE_CONVERSATION,
+        "memory.session" => TABLE_SESSION,
+        "memory.turn" => TABLE_TURN,
+        "memory.message" => TABLE_MESSAGE,
+        _ => Name::parse(s)?,
+    })
+}
+
+struct RawRowKeyDe(RowKey);
+
+impl<'de> Deserialize<'de> for RawRowKeyDe {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Parts<'a> {
+            #[serde(borrow)]
+            table: &'a str,
+            #[serde(with = "core_rows::form::bytes")]
+            key: Vec<u8>,
+        }
+        let parts = Parts::deserialize(deserializer)?;
+        let table = parse_table_name(parts.table).map_err(serde::de::Error::custom)?;
+        Ok(RawRowKeyDe(RowKey {
+            table,
+            key: parts.key,
+        }))
+    }
+}
+
+struct KeySetDe(BTreeSet<RowKey>);
+
+impl<'de> Deserialize<'de> for KeySetDe {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = KeySetDe;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a set of row keys")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut set = BTreeSet::new();
+                while let Some(RawRowKeyDe(k)) = seq.next_element()? {
+                    set.insert(k);
+                }
+                Ok(KeySetDe(set))
+            }
+        }
+        deserializer.deserialize_seq(V)
+    }
+}
+
+struct RowMapDe<Val>(BTreeMap<RowKey, Val>);
+
+impl<'de, Val: Deserialize<'de>> Deserialize<'de> for RowMapDe<Val> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V<Val>(std::marker::PhantomData<Val>);
+        impl<'de, Val: Deserialize<'de>> serde::de::Visitor<'de> for V<Val> {
+            type Value = RowMapDe<Val>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map keyed by row keys")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = BTreeMap::new();
+                while let Some((RawRowKeyDe(k), v)) = map.next_entry()? {
+                    out.insert(k, v);
+                }
+                Ok(RowMapDe(out))
+            }
+        }
+        deserializer.deserialize_map(V(std::marker::PhantomData))
+    }
+}
+
 /// Explicitly decodes old 3-field, old 4-field, or new tagged-extension `KIND_LINEAGE` bytes.
 pub(crate) fn decode_lineage_raw(bytes: &[u8]) -> DecodedLineage {
-    let Ok((written_from, rest)) = postcard::take_from_bytes::<BTreeSet<RowKey>>(bytes) else {
+    let Ok((KeySetDe(written_from), rest)) = postcard::take_from_bytes::<KeySetDe>(bytes) else {
         return DecodedLineage::MalformedBase;
     };
-    let Ok((sources, rest)) = postcard::take_from_bytes::<BTreeMap<RowKey, SourceMark>>(rest)
+    let Ok((RowMapDe(sources), rest)) = postcard::take_from_bytes::<RowMapDe<SourceMark>>(rest)
     else {
         return DecodedLineage::MalformedBase;
     };
@@ -145,8 +307,10 @@ pub(crate) fn decode_lineage_raw(bytes: &[u8]) -> DecodedLineage {
         return DecodedLineage::MalformedBase;
     };
     if rest.is_empty() {
-        let canonical = postcard::to_allocvec(&(&written_from, &sources, &sealed)).ok();
-        return if canonical.as_deref() == Some(bytes) {
+        return if matches_canonical(
+            &(RawKeySetSer(&written_from), RawMapSer(&sources), &sealed),
+            bytes,
+        ) {
             DecodedLineage::Plain(Lineage {
                 written_from,
                 sources,
@@ -167,13 +331,20 @@ fn decode_with_kept_or_extension(
     sealed: Option<SealCause>,
     rest: &[u8],
 ) -> DecodedLineage {
-    let Ok((kept_levels, after_kept)) = postcard::take_from_bytes::<BTreeMap<RowKey, u8>>(rest)
+    let Ok((RowMapDe(kept_levels), after_kept)) = postcard::take_from_bytes::<RowMapDe<u8>>(rest)
     else {
         return DecodedLineage::MalformedExtension;
     };
     let prefix_len = bytes.len() - after_kept.len();
-    let canonical = postcard::to_allocvec(&(&written_from, &sources, &sealed, &kept_levels)).ok();
-    if canonical.as_deref() != Some(&bytes[..prefix_len]) {
+    if !matches_canonical(
+        &(
+            RawKeySetSer(&written_from),
+            RawMapSer(&sources),
+            &sealed,
+            RawMapSer(&kept_levels),
+        ),
+        &bytes[..prefix_len],
+    ) {
         return DecodedLineage::MalformedExtension;
     }
     let lineage = Lineage {
@@ -192,7 +363,7 @@ fn decode_with_kept_or_extension(
         return DecodedLineage::MalformedExtension;
     };
     if !tail.is_empty()
-        || postcard::to_allocvec(&wb).ok().as_deref() != Some(ext_bytes)
+        || !matches_canonical(&wb, ext_bytes)
         || !is_valid_band(wb.band)
         || wb.ext_check
             != compute_ext_check(
@@ -209,13 +380,121 @@ fn decode_with_kept_or_extension(
     DecodedLineage::WithWordBand(lineage, wb)
 }
 
+const LINEAGE_CACHE_SETS: usize = 4096;
+const LINEAGE_CACHE_MAX_ENTRY_BYTES: usize = 4096;
+const LINEAGE_CACHE_MAX_TOTAL_BYTES: usize = 4 << 20;
+
+struct CachedLineage {
+    hash: u64,
+    bytes: Vec<u8>,
+    lineage: Rc<Lineage>,
+    word_band: Option<WordBand>,
+}
+
+#[derive(Default)]
+struct LineageCache {
+    sets: Vec<[Option<CachedLineage>; 2]>,
+    total_bytes: usize,
+}
+
+#[inline]
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64 ^ (bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in chunks.by_ref() {
+        let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+        h = (h ^ word).wrapping_mul(0x9e3779b97f4a7c15);
+    }
+    for &b in chunks.remainder() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    h ^ (h >> 33)
+}
+
+impl LineageCache {
+    fn get(&mut self, hash: u64, bytes: &[u8]) -> Option<(Rc<Lineage>, Option<WordBand>)> {
+        if self.sets.is_empty() {
+            return None;
+        }
+        let set = &mut self.sets[(hash as usize) & (LINEAGE_CACHE_SETS - 1)];
+        if let Some(entry) = &set[0]
+            && entry.hash == hash
+            && entry.bytes.as_slice() == bytes
+        {
+            return Some((Rc::clone(&entry.lineage), entry.word_band));
+        }
+        if let Some(entry) = &set[1]
+            && entry.hash == hash
+            && entry.bytes.as_slice() == bytes
+        {
+            let hit = (Rc::clone(&entry.lineage), entry.word_band);
+            set.swap(0, 1);
+            return Some(hit);
+        }
+        None
+    }
+
+    fn insert(
+        &mut self,
+        hash: u64,
+        bytes: &[u8],
+        lineage: Rc<Lineage>,
+        word_band: Option<WordBand>,
+    ) {
+        if self.sets.is_empty() {
+            self.sets = (0..LINEAGE_CACHE_SETS).map(|_| [None, None]).collect();
+        } else if self.total_bytes + bytes.len() > LINEAGE_CACHE_MAX_TOTAL_BYTES {
+            for set in &mut self.sets {
+                set[0] = None;
+                set[1] = None;
+            }
+            self.total_bytes = 0;
+        }
+        let set = &mut self.sets[(hash as usize) & (LINEAGE_CACHE_SETS - 1)];
+        if let Some(evicted) = set[1].take() {
+            self.total_bytes -= evicted.bytes.len();
+        }
+        set[1] = set[0].take();
+        self.total_bytes += bytes.len();
+        set[0] = Some(CachedLineage {
+            hash,
+            bytes: bytes.to_vec(),
+            lineage,
+            word_band,
+        });
+    }
+}
+
+// Checking derived rows re-decodes identical lineage bytes across readers,
+// floor walks, and proof collection. Reuse only the pure decode of identical
+// bytes, never resolved sources, live bands, or a reader's decision.
+thread_local! {
+    static RECENT: std::cell::RefCell<LineageCache> =
+        const { std::cell::RefCell::new(LineageCache { sets: Vec::new(), total_bytes: 0 }) };
+}
+
+fn decode_lineage_rc(bytes: &[u8]) -> Option<(Rc<Lineage>, Option<WordBand>)> {
+    let cacheable = bytes.len() <= LINEAGE_CACHE_MAX_ENTRY_BYTES;
+    let hash = if cacheable { hash_bytes(bytes) } else { 0 };
+    if cacheable && let Some(hit) = RECENT.with_borrow_mut(|cache| cache.get(hash, bytes)) {
+        return Some(hit);
+    }
+    let (lineage, word_band) = match decode_lineage_raw(bytes) {
+        DecodedLineage::Plain(lineage) => (Rc::new(lineage), None),
+        DecodedLineage::WithWordBand(lineage, wb) => (Rc::new(lineage), Some(wb)),
+        DecodedLineage::MalformedExtension | DecodedLineage::MalformedBase => return None,
+    };
+    if cacheable {
+        RECENT.with_borrow_mut(|cache| {
+            cache.insert(hash, bytes, Rc::clone(&lineage), word_band);
+        });
+    }
+    Some((lineage, word_band))
+}
+
 /// Strict decode of a `KIND_LINEAGE` row body into its base `Lineage` and optional `WordBand`.
 pub(crate) fn decode_lineage(bytes: &[u8]) -> Option<(Lineage, Option<WordBand>)> {
-    match decode_lineage_raw(bytes) {
-        DecodedLineage::Plain(lineage) => Some((lineage, None)),
-        DecodedLineage::WithWordBand(lineage, wb) => Some((lineage, Some(wb))),
-        DecodedLineage::MalformedExtension | DecodedLineage::MalformedBase => None,
-    }
+    decode_lineage_rc(bytes).map(|(lineage, wb)| ((*lineage).clone(), wb))
 }
 
 /// True when a caller-supplied lineage draft carries a word-band extension or malformed tail.
@@ -334,20 +613,15 @@ pub fn checked_document_entity(key: &RowKey, row: &Row) -> Option<EntityId> {
 
 /// Strict band decode of a Memory content row or conversation kept row; `None` if malformed.
 pub fn strict_content_level(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
-    let t = &key.table;
-    let level = if *t == TABLE_ENTITY {
-        row.body::<EntityBody>().map(|b| b.level)
-    } else if *t == TABLE_RECORD {
-        row.body::<RecordBody>().map(|b| b.level)
-    } else if *t == TABLE_CLAIM {
-        row.body::<ClaimBody>().map(|b| b.level)
-    } else if *t == TABLE_EDGE {
-        row.body::<EdgeBody>().map(|b| b.level)
-    } else if *t == TABLE_DOCUMENT {
-        let entity = view.get(&entity_key(checked_document_entity(key, row)?))?;
-        entity.body::<EntityBody>().map(|b| b.level)
-    } else {
-        decode_kept_level(t, &row.body)
+    let level = match key.table.as_str() {
+        "memory.entity" | "memory.record" | "memory.claim" | "memory.edge" => {
+            content_body_level(&key.table, &row.body)
+        }
+        "memory.document" => {
+            let entity = view.get(&entity_key(checked_document_entity(key, row)?))?;
+            content_body_level(&TABLE_ENTITY, &entity.body)
+        }
+        _ => decode_kept_level(&key.table, &row.body),
     };
     level.filter(|&b| is_valid_band(b))
 }
@@ -388,12 +662,159 @@ pub(crate) fn plain_band_level(band: PlainBand) -> Option<u8> {
     }
 }
 
+enum SourceMemo {
+    Small {
+        entries: [Option<(RowKey, SourceFloor)>; 4],
+        len: usize,
+    },
+    Large(HashMap<RowKey, SourceFloor>),
+}
+
+impl Default for SourceMemo {
+    fn default() -> Self {
+        Self::Small {
+            entries: [None, None, None, None],
+            len: 0,
+        }
+    }
+}
+
+impl SourceMemo {
+    fn get(&self, key: &RowKey) -> Option<SourceFloor> {
+        match self {
+            Self::Small { entries, len } => entries[..*len]
+                .iter()
+                .flatten()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| *v),
+            Self::Large(map) => map.get(key).copied(),
+        }
+    }
+
+    fn insert(&mut self, key: RowKey, value: SourceFloor) {
+        match self {
+            Self::Small { entries, len } => {
+                for entry in entries[..*len].iter_mut().flatten() {
+                    if entry.0 == key {
+                        entry.1 = value;
+                        return;
+                    }
+                }
+                if *len < entries.len() {
+                    entries[*len] = Some((key, value));
+                    *len += 1;
+                    return;
+                }
+                let mut map = HashMap::with_capacity(8);
+                for slot in entries.iter_mut() {
+                    if let Some((k, v)) = slot.take() {
+                        map.insert(k, v);
+                    }
+                }
+                map.insert(key, value);
+                *self = Self::Large(map);
+            }
+            Self::Large(map) => {
+                map.insert(key, value);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct KeyStack {
+    inline: [Option<RowKey>; 4],
+    inline_len: usize,
+    overflow: Vec<RowKey>,
+}
+
+impl KeyStack {
+    fn contains(&self, key: &RowKey) -> bool {
+        self.inline[..self.inline_len]
+            .iter()
+            .flatten()
+            .any(|k| k == key)
+            || self.overflow.contains(key)
+    }
+
+    fn push(&mut self, key: RowKey) {
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = Some(key);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(key);
+        }
+    }
+
+    fn pop(&mut self) -> Option<RowKey> {
+        if let Some(key) = self.overflow.pop() {
+            return Some(key);
+        }
+        if self.inline_len > 0 {
+            self.inline_len -= 1;
+            return self.inline[self.inline_len].take();
+        }
+        None
+    }
+
+    fn extend_into(&self, out: &mut Vec<RowKey>) {
+        for key in self.inline[..self.inline_len]
+            .iter()
+            .flatten()
+            .chain(&self.overflow)
+        {
+            if !out.contains(key) {
+                out.push(key.clone());
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct FloorWalk {
-    lineage_stack: BTreeSet<RowKey>,
-    doc_roots: BTreeSet<RowKey>,
-    doc_entities: BTreeSet<EntityId>,
-    memo: BTreeMap<RowKey, SourceFloor>,
+    lineage_stack: KeyStack,
+    doc_roots: Vec<RowKey>,
+    doc_entities: Vec<EntityId>,
+    memo: SourceMemo,
+}
+
+impl FloorWalk {
+    fn push_stack(&mut self, key: &RowKey) -> bool {
+        if self.lineage_stack.contains(key) {
+            return false;
+        }
+        self.lineage_stack.push(key.clone());
+        true
+    }
+
+    fn pop_stack(&mut self, inserted: bool) {
+        if inserted {
+            self.lineage_stack.pop();
+        }
+    }
+}
+
+enum HeldRc {
+    Ground,
+    Unreadable,
+    Lineage(Rc<Lineage>),
+}
+
+fn lineage_held_rc(view: &dyn View, row: &RowKey) -> HeldRc {
+    let Some(stored) = view.get(&lineage_key(row)) else {
+        return HeldRc::Ground;
+    };
+    let Some((lineage, _)) = decode_lineage_rc(&stored.body) else {
+        return HeldRc::Unreadable;
+    };
+    if lineage.sealed.is_none() && lineage.sources.values().any(|m| *m == SourceMark::Unknown) {
+        return match lineage_held(view, row) {
+            Held::Ground => HeldRc::Ground,
+            Held::Unreadable => HeldRc::Unreadable,
+            Held::Lineage(resolved) => HeldRc::Lineage(Rc::new(resolved)),
+        };
+    }
+    HeldRc::Lineage(lineage)
 }
 
 /// Evaluates the effective word band of a plain row on a committed view.
@@ -423,14 +844,12 @@ fn plain_band_and_floor_checked(
             (PlainBand::Unstamped, 0)
         };
     };
-    let Some((lineage, maybe_wb)) = decode_lineage(&lrow.body) else {
+    let Some((lineage, maybe_wb)) = decode_lineage_rc(&lrow.body) else {
         return (PlainBand::Unproved, level::SEALED);
     };
-    let inserted = walk.lineage_stack.insert(key.clone());
+    let inserted = walk.push_stack(key);
     let floors = check_lineage_floors(view, key, &lineage, walk);
-    if inserted {
-        walk.lineage_stack.remove(key);
-    }
+    walk.pop_stack(inserted);
     let Some((stored_max, live_max, lin_redacted)) = floors else {
         return (PlainBand::Unproved, level::SEALED);
     };
@@ -569,14 +988,17 @@ fn live_source_floor(view: &dyn View, src: &RowKey, walk: &mut FloorWalk) -> Sou
     if walk.doc_roots.contains(src) {
         return SourceFloor::Absent;
     }
-    if let Some(&cached) = walk.memo.get(src) {
+    if let Some(cached) = walk.memo.get(src) {
         return cached;
     }
-    walk.lineage_stack.insert(src.clone());
+    walk.lineage_stack.push(src.clone());
     let result = compute_live_source_floor(view, src, walk);
-    walk.lineage_stack.remove(src);
-    if walk.doc_roots.is_empty() && walk.doc_entities.is_empty() {
-        walk.memo.insert(src.clone(), result);
+    let popped = walk.lineage_stack.pop();
+    if walk.doc_roots.is_empty()
+        && walk.doc_entities.is_empty()
+        && let Some(key) = popped
+    {
+        walk.memo.insert(key, result);
     }
     result
 }
@@ -636,10 +1058,10 @@ fn absent_source_floor(
             }
         }
     }
-    match lineage_held(view, src) {
-        Held::Unreadable => return SourceFloor::Unproved,
-        Held::Ground => {}
-        Held::Lineage(lin) => {
+    match lineage_held_rc(view, src) {
+        HeldRc::Unreadable => return SourceFloor::Unproved,
+        HeldRc::Ground => {}
+        HeldRc::Lineage(lin) => {
             let Some((smax, lmax, lin_redacted)) = check_lineage_floors(view, src, &lin, walk)
             else {
                 return SourceFloor::Unproved;
@@ -670,10 +1092,10 @@ fn content_source_floor(
     let Some(mut floor) = strict_content_level(view, src, row) else {
         return SourceFloor::Unproved;
     };
-    match lineage_held(view, src) {
-        Held::Unreadable => return SourceFloor::Unproved,
-        Held::Ground => {}
-        Held::Lineage(lin) => {
+    match lineage_held_rc(view, src) {
+        HeldRc::Unreadable => return SourceFloor::Unproved,
+        HeldRc::Ground => {}
+        HeldRc::Lineage(lin) => {
             let Some((smax, lmax, lin_redacted)) = check_lineage_floors(view, src, &lin, walk)
             else {
                 return SourceFloor::Unproved;
@@ -687,15 +1109,15 @@ fn content_source_floor(
             return SourceFloor::Unproved;
         };
         if !walk.doc_entities.contains(&id) {
+            let mut doc_roots = walk.doc_roots.clone();
+            walk.lineage_stack.extend_into(&mut doc_roots);
+            let mut doc_entities = walk.doc_entities.clone();
+            doc_entities.push(id);
             let mut child = FloorWalk {
-                lineage_stack: BTreeSet::new(),
-                doc_roots: walk.doc_roots.union(&walk.lineage_stack).cloned().collect(),
-                doc_entities: {
-                    let mut entities = walk.doc_entities.clone();
-                    entities.insert(id);
-                    entities
-                },
-                memo: BTreeMap::new(),
+                lineage_stack: KeyStack::default(),
+                doc_roots,
+                doc_entities,
+                memo: SourceMemo::default(),
             };
             let Some((dmax, doc_redacted)) = entity_document_floor(view, id, &mut child) else {
                 return SourceFloor::Unproved;
@@ -764,11 +1186,9 @@ fn entity_document_floor(
                     }
                 }
                 lin.written_from.remove(&owner);
-                let inserted = walk.lineage_stack.insert(edit_key.clone());
+                let inserted = walk.push_stack(&edit_key);
                 let res = check_lineage_floors(view, &edit_key, &lin, walk);
-                if inserted {
-                    walk.lineage_stack.remove(&edit_key);
-                }
+                walk.pop_stack(inserted);
                 let (smax, lmax, lin_redacted) = res?;
                 floor = floor.max(smax).max(lmax);
                 redacted |= lin_redacted;
@@ -1075,7 +1495,7 @@ fn check_seal_inputs(
     band: u8,
 ) -> Result<(), Refusal> {
     let mut walk = FloorWalk::default();
-    walk.lineage_stack.insert(row.clone());
+    walk.lineage_stack.push(row.clone());
     let (stored_max, live_max, redacted) =
         check_lineage_floors(batch_view, row, lineage, &mut walk).ok_or_else(|| {
             Refusal::new(
@@ -1481,5 +1901,101 @@ mod tests {
             junk_ext.extend_from_slice(&extra);
             prop_assert_eq!(decode_lineage(&junk_ext), None);
         }
+    }
+
+    #[test]
+    fn fast_key_bytes_and_content_body_level_match_postcard_reference() {
+        use crate::shapes::{ClaimBody, EdgeBody, RecordBody, content_body_level, key_bytes};
+        use crate::{EntityBody, Source, Writer, WriterClass};
+        use core_rows::memory::{ApprovalState, BeliefState};
+        use core_rows::scope::Window;
+
+        for len in [0usize, 1, 32, 127, 128, 300] {
+            let key = RowKey::new(TABLE_CLAIM, vec![0xab; len]);
+            assert_eq!(key_bytes(&key), postcard::to_allocvec(&key).unwrap());
+        }
+
+        let writer = Writer {
+            id: test_id(b"writer"),
+            class: WriterClass::Human,
+        };
+        let mut entity = EntityBody::new(Name::new("people.person"), "Ada");
+        entity.level = level::SENSITIVE;
+        entity = entity.with("city", "London");
+        let entity_bytes = postcard::to_allocvec(&entity).unwrap();
+        assert_eq!(
+            content_body_level(&TABLE_ENTITY, &entity_bytes),
+            Some(level::SENSITIVE)
+        );
+        assert_eq!(
+            content_body_level(&TABLE_ENTITY, &entity_bytes[..entity_bytes.len() - 2]),
+            None
+        );
+
+        let record = RecordBody {
+            text: "tea at noon".into(),
+            fields: BTreeMap::from([("k".into(), "v".into())]),
+            writer,
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            occurred: Some(Moment(42)),
+        };
+        let record_bytes = postcard::to_allocvec(&record).unwrap();
+        assert_eq!(
+            content_body_level(&TABLE_RECORD, &record_bytes),
+            Some(level::PRIVATE)
+        );
+        let mut trailing_record = record_bytes.clone();
+        trailing_record.push(0);
+        assert_eq!(
+            content_body_level(&TABLE_RECORD, &trailing_record),
+            postcard::from_bytes::<RecordBody>(&trailing_record)
+                .ok()
+                .map(|b| b.level)
+        );
+        assert_eq!(content_body_level(&TABLE_RECORD, &record_bytes[..5]), None);
+        let bad_name_entity = postcard::to_allocvec(&(
+            "Not A Name",
+            "Ada",
+            BTreeMap::<String, String>::new(),
+            level::PRIVATE,
+        ))
+        .unwrap();
+        assert_eq!(content_body_level(&TABLE_ENTITY, &bad_name_entity), None);
+
+        let claim = ClaimBody {
+            subject: EntityId(test_id(b"subj")),
+            predicate: Name::new("fact.drinks"),
+            value: "tea".into(),
+            holds: Window::ALWAYS,
+            believed: Window::ALWAYS,
+            writer,
+            source: Source::UserStated,
+            level: level::RESTRICTED,
+            belief: BeliefState::Believed,
+            approval: ApprovalState::Approved,
+            supersedes: None,
+            replaced_by: None,
+        };
+        let claim_bytes = postcard::to_allocvec(&claim).unwrap();
+        assert_eq!(
+            content_body_level(&TABLE_CLAIM, &claim_bytes),
+            Some(level::RESTRICTED)
+        );
+        assert_eq!(content_body_level(&TABLE_CLAIM, &claim_bytes[..5]), None);
+
+        let edge = EdgeBody {
+            from: EntityId(test_id(b"a")),
+            to: EntityId(test_id(b"b")),
+            relation: Name::new("knows"),
+            weight: 1.0,
+            level: level::PUBLIC,
+            writer,
+        };
+        let edge_bytes = postcard::to_allocvec(&edge).unwrap();
+        assert_eq!(
+            content_body_level(&TABLE_EDGE, &edge_bytes),
+            Some(level::PUBLIC)
+        );
     }
 }

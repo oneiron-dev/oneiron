@@ -18,6 +18,7 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::words::TABLE_LINEAGE;
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -58,7 +59,28 @@ fn scales(quiet_ms: u64) -> StrengthScales {
 
 /// The key of the strength row of the claim at `claim`: the claim's stored key, then `/strength`.
 pub fn strength_key(claim: &RowKey) -> RowKey {
-    RowKey::new(kinds::TABLE_STRENGTH, [claim.key.as_slice(), b"/strength"].concat())
+    let mut key = Vec::with_capacity(claim.key.len() + 9);
+    key.extend_from_slice(&claim.key);
+    key.extend_from_slice(b"/strength");
+    RowKey::new(kinds::TABLE_STRENGTH, key)
+}
+
+fn push_varint(out: &mut Vec<u8>, mut value: usize) {
+    while value >= 0x80 {
+        out.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+fn lineage_key_for(key: &RowKey) -> RowKey {
+    let table = key.table.as_str().as_bytes();
+    let mut out = Vec::with_capacity(table.len() + key.key.len() + 2);
+    push_varint(&mut out, table.len());
+    out.extend_from_slice(table);
+    push_varint(&mut out, key.key.len());
+    out.extend_from_slice(&key.key);
+    RowKey::new(TABLE_LINEAGE, out)
 }
 
 /// The key of the mark that a claim was restored: the claim's stored key, then `/restored`.
@@ -901,7 +923,7 @@ impl ConsolidateBody {
         }
         let mut health = Health::default();
         let mut claims = Vec::with_capacity(seen.len());
-        let mut written = Vec::new();
+        let mut written = Vec::with_capacity(seen.len());
         // Cache the windows, not their current truth: the count can outlive this clock tick.
         let has_markers = seen.iter().any(|s| s.row.kind == kinds::CONFLICT_OPEN);
         let mut windows = HashMap::new();
@@ -934,11 +956,18 @@ impl ConsolidateBody {
             .into_iter()
             .filter_map(|key| self.marker_windows(view, core, &key, &windows).map(|(_, w)| w))
             .collect();
-        // The claim read already applied the place and visibility checks. Probe just
-        // its strength, but still require every source to be visible *now*.
+        // The claim scan already read its lineage. Bring in each strength with
+        // the lineage needed to judge it. These are hints only: Memory still
+        // checks and serves the claim's current sources through the act's view.
+        let mut keys = Vec::with_capacity(256);
+        let mut sides = Vec::with_capacity(256);
         for chunk in claims.chunks(256) {
-            let keys: Vec<_> = chunk.iter().map(strength_key).collect();
+            keys.clear();
+            keys.extend(chunk.iter().map(strength_key));
+            sides.clear();
+            sides.extend(keys.iter().map(lineage_key_for));
             view.ahead(&keys);
+            view.ahead(&sides);
             for (claim, key) in chunk.iter().zip(&keys) {
                 if view.get(key).is_some_and(|row| {
                     row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place)

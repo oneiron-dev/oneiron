@@ -7,7 +7,6 @@
 //! no default, so a write that omits one cannot be expressed; what it came from is the row's
 //! [`crate::Lineage`], kept beside the row (ARCH-0099 1.3: "In the side table, not in the row's body").
 
-use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
@@ -170,9 +169,35 @@ pub(crate) fn check_entity_id(kind: &KindDecl, id: EntityId, body: &EntityBody) 
     Ok(())
 }
 
+#[inline]
+fn push_varint(out: &mut Vec<u8>, mut value: usize) {
+    while value >= 0x80 {
+        out.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
 /// The stored form of a row key, used as the key of the row's lineage and of its marks.
 pub(crate) fn key_bytes(key: &RowKey) -> Vec<u8> {
-    postcard::to_allocvec(key).expect("a row key always encodes")
+    let table = key.table.as_str().as_bytes();
+    let klen = key.key.len();
+    // Matches `postcard::to_allocvec(key)`: varint-prefixed table name (always <= 96 bytes), then varint-prefixed key bytes.
+    let extra = if klen < 0x80 { 2 } else { 11 };
+    let mut out = Vec::with_capacity(table.len() + klen + extra);
+    if table.len() < 0x80 {
+        out.push(table.len() as u8);
+    } else {
+        push_varint(&mut out, table.len());
+    }
+    out.extend_from_slice(table);
+    if klen < 0x80 {
+        out.push(klen as u8);
+    } else {
+        push_varint(&mut out, klen);
+    }
+    out.extend_from_slice(&key.key);
+    out
 }
 
 pub(crate) fn key_from_bytes(bytes: &[u8]) -> Option<RowKey> {
@@ -184,7 +209,18 @@ pub(crate) fn key_from_bytes(bytes: &[u8]) -> Option<RowKey> {
 /// them as its sources at their bands, a read judges them as it judges a record, and they go with an erase. Being
 /// content lets no pack write one: the Gate admits only their keeper's birth of a row (`core_gate` commit check).
 pub fn is_content_table(table: &Name) -> bool {
-    [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table) || core_rows::conversation::KEPT_TABLES.contains(table)
+    matches!(
+        table.as_str(),
+        "memory.record"
+            | "memory.entity"
+            | "memory.claim"
+            | "memory.edge"
+            | "memory.document"
+            | "memory.conversation"
+            | "memory.session"
+            | "memory.turn"
+            | "memory.message"
+    )
 }
 
 /// The tables of Memory's that hold no content: lineage, marks, archive marks, the records of a sweep, the index.
@@ -200,6 +236,137 @@ pub(crate) fn is_taken_by_key(table: &Name) -> bool {
     !is_side_table(table) && core_rows::store::core_only_table(table).is_none()
 }
 
+fn name_is_valid(b: &[u8]) -> bool {
+    if b.is_empty() || b.len() > 96 {
+        return false;
+    }
+    let mut segment_len = 0usize;
+    for &c in b {
+        if c == b'.' {
+            if segment_len == 0 {
+                return false;
+            }
+            segment_len = 0;
+        } else if c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-' {
+            segment_len += 1;
+        } else {
+            return false;
+        }
+    }
+    segment_len > 0
+}
+
+struct ValidName;
+
+impl<'de> Deserialize<'de> for ValidName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = <&'de str>::deserialize(deserializer)?;
+        if name_is_valid(s.as_bytes()) {
+            Ok(ValidName)
+        } else {
+            Err(serde::de::Error::custom("not a name"))
+        }
+    }
+}
+
+struct ValidStr;
+
+impl<'de> Deserialize<'de> for ValidStr {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _ = <&'de str>::deserialize(deserializer)?;
+        Ok(ValidStr)
+    }
+}
+
+struct ValidStrMap;
+
+impl<'de> Deserialize<'de> for ValidStrMap {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor;
+        impl<'de> serde::de::Visitor<'de> for MapVisitor {
+            type Value = ValidStrMap;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of strings")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<&'de str, &'de str>()?.is_some() {}
+                Ok(ValidStrMap)
+            }
+        }
+        deserializer.deserialize_map(MapVisitor)
+    }
+}
+
+fn text_if_named<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<core_rows::document::Version>, D::Error> {
+    Ok(Option::<core_rows::document::Version>::deserialize(reader).unwrap_or_default())
+}
+
+fn moment_if_said<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<core_rows::scope::Moment>, D::Error> {
+    Ok(Option::<core_rows::scope::Moment>::deserialize(reader).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct EntityLevel {
+    _kind: ValidName,
+    _label: ValidStr,
+    _fields: ValidStrMap,
+    level: u8,
+    #[serde(default, deserialize_with = "text_if_named")]
+    _text_version: Option<core_rows::document::Version>,
+}
+
+#[derive(Deserialize)]
+struct RecordLevel {
+    _text: ValidStr,
+    _fields: ValidStrMap,
+    _writer: Writer,
+    _source: Source,
+    level: u8,
+    #[serde(default, deserialize_with = "moment_if_said")]
+    _occurred: Option<core_rows::scope::Moment>,
+}
+
+#[derive(Deserialize)]
+struct ClaimLevel {
+    _subject: EntityId,
+    _predicate: ValidName,
+    _value: ValidStr,
+    _holds: core_rows::scope::Window,
+    _believed: core_rows::scope::Window,
+    _writer: Writer,
+    _source: Source,
+    level: u8,
+    _belief: core_rows::memory::BeliefState,
+    _approval: core_rows::memory::ApprovalState,
+    _supersedes: Option<ClaimId>,
+    _replaced_by: Option<ClaimId>,
+}
+
+#[derive(Deserialize)]
+struct EdgeLevel {
+    _from: EntityId,
+    _to: EntityId,
+    _relation: ValidName,
+    _weight: f32,
+    level: u8,
+    _writer: Writer,
+}
+
+/// Validates a content body identically to `Row::read::<T>()` and returns its `level` without heap allocations.
+pub(crate) fn content_body_level(table: &Name, body: &[u8]) -> Option<u8> {
+    match table.as_str() {
+        "memory.claim" => postcard::from_bytes::<ClaimLevel>(body).ok().map(|b| b.level),
+        "memory.record" => postcard::from_bytes::<RecordLevel>(body).ok().map(|b| b.level),
+        "memory.entity" => postcard::from_bytes::<EntityLevel>(body).ok().map(|b| b.level),
+        "memory.edge" => postcard::from_bytes::<EdgeLevel>(body).ok().map(|b| b.level),
+        _ => None,
+    }
+}
+
 /// The sensitivity level of a row of any of Memory's tables (third pass, gate-g3-3: the Gate had
 /// to copy this). A content row's level is in its body, and an edit of a document has its
 /// entity's. A side row (lineage, a mark, an archive mark, the record of a sweep) has the level of
@@ -212,6 +379,17 @@ pub(crate) fn is_taken_by_key(table: &Name) -> bool {
 /// document key, and for a row of a table that is not Memory's.
 pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     let t = &key.table;
+    match t.as_str() {
+        "memory.claim" | "memory.record" | "memory.entity" | "memory.edge" => {
+            return content_body_level(t, &row.body);
+        }
+        "memory.document" => {
+            // An edit, a text operation (need G37) and a layout operation (need G48) have the level of their entity.
+            let entity = view.get(&entity_key(crate::keys::entity_of_document_row(key, row)?))?;
+            return content_body_level(&TABLE_ENTITY, &entity.body);
+        }
+        _ => {}
+    }
     if let Some(about) = crate::keys::row_of_side_key(key) {
         let about_row = view.get(&about)?;
         return is_content_table(&about.table).then(|| level_of(view, &about, &about_row)).flatten();
@@ -219,19 +397,5 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     if t.is_under(&crate::index::INDEX_PREFIX) {
         return crate::index::level_of_entry(key, row);
     }
-    if *t == TABLE_ENTITY {
-        row.body::<EntityBody>().map(|b| b.level)
-    } else if *t == TABLE_RECORD {
-        row.body::<RecordBody>().map(|b| b.level)
-    } else if *t == TABLE_CLAIM {
-        row.body::<ClaimBody>().map(|b| b.level)
-    } else if *t == TABLE_EDGE {
-        row.body::<EdgeBody>().map(|b| b.level)
-    } else if *t == TABLE_DOCUMENT {
-        // An edit, a text operation (need G37) and a layout operation (need G48) have the level of their entity.
-        let entity = view.get(&entity_key(crate::keys::entity_of_document_row(key, row)?))?;
-        entity.body::<EntityBody>().map(|b| b.level)
-    } else {
-        core_rows::conversation::stamped_level(t, &row.body)
-    }
+    core_rows::conversation::stamped_level(t, &row.body)
 }

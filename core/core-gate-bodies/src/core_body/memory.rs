@@ -1036,6 +1036,19 @@ impl View for ClaimsShownToCaller<'_> {
     fn seq(&self) -> u64 {
         self.view.seq()
     }
+    // Reindex only the rows waiting on this claim. Falling back to a scan hands
+    // every unrelated lineage to the act, recording it as a use. Claim scans
+    // still need the caller check above; lineage has no additional filter here.
+    fn indexed(
+        &self,
+        index: &core_rows::store::RowIndex,
+        under: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        if index.table != core_memory::shapes::TABLE_LINEAGE {
+            return None;
+        }
+        self.view.indexed(index, under)
+    }
     fn ahead(&self, keys: &[RowKey]) {
         self.view.ahead(keys)
     }

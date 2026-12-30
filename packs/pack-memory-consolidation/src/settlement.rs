@@ -58,11 +58,13 @@ enum Landed {
     Resolved(RowKey, RowKey, Vec<RowKey>, bool),
 }
 
+type ItemResult = Result<Landed, (u32, Name)>;
+
 #[derive(Serialize, Deserialize)]
 struct Round {
     record: Id,
     count: u32,
-    items: Vec<(Vec<u32>, Result<Landed, (u32, Name)>)>,
+    items: Vec<(Vec<u32>, ItemResult)>,
 }
 
 type Heads = BTreeMap<ClaimId, (RowKey, Id)>;
@@ -280,7 +282,7 @@ fn refused(word: &Name) -> RefusedWhy {
     }
 }
 
-fn outcome(result: &Result<Landed, (u32, Name)>, candidate: u32) -> Result<ItemOutcome, Refusal> {
+fn outcome(result: &ItemResult, candidate: u32) -> Result<ItemOutcome, Refusal> {
     use ItemOutcome::*;
     Ok(match result {
         Err((bad, word)) => Refused {

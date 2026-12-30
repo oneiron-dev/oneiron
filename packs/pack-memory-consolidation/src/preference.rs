@@ -106,7 +106,8 @@ pub fn preference_pair_moot(marker_predicate: &str, observed: Option<&PairClaim>
     {
         return false;
     }
-    let stands = |c: &PairClaim| c.active && !c.refused && !c.holds_until_ms.is_some_and(|end| end <= now_ms);
+    let stands =
+        |c: &PairClaim| c.active && !c.refused && c.holds_until_ms.is_none_or(|end| end > now_ms);
     !stands(observed) || !stands(stated)
 }
 
