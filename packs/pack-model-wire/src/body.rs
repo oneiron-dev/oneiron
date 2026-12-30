@@ -482,9 +482,9 @@ impl WireBody {
 
     /// Sends one request of this call through the wire's own port and answers the far side's answer, or the act's
     /// answer when the request is not answered inside the act.
-    /// MW-1: a send this wire awaits ([`crate::awaits_answer`]) that the Gate refuses proves that no byte left (the
-    /// failure `not_sent`, with the Gate's word, which hands on), but for `gate.send_not_confirmed`, an end nobody can
-    /// tell after the first byte (`cut_after_send`).
+    /// MW-1: a Gate refusal of an awaited send means `not_sent` except for `gate.send_not_confirmed`.
+    /// An intermediate fill can also refuse when the send completed but its answer is not at hand.
+    /// Both an unconfirmed send and a missing answer mean `cut_after_send`.
     fn send_via(
         &self,
         op: &str,
@@ -495,7 +495,14 @@ impl WireBody {
     ) -> Result<FarAnswer, Result<Answer, Refusal>> {
         match self.call_out(&request.route, host, op, built, request.deadline, core) {
             PortAnswer::Refused(refusal) if crate::awaits_answer(self.wire) => {
-                Err(Ok(send_refused(&refusal.word)))
+                let word = refusal.word;
+                if Some(op) == intermediate(self.wire)
+                    && word == self.wire.name(words::ANSWER_NOT_AT_HAND)
+                {
+                    let failure = failed(FailureClass::CutAfterSend, word.as_str());
+                    return Err(Ok(answered(&failure)));
+                }
+                Err(Ok(send_refused(&word)))
             }
             answer => self.far_answer(answer),
         }

@@ -445,6 +445,32 @@ fn comfyui_submits_the_filled_workflow_and_polls_only_the_returned_job_within_bo
 }
 
 #[test]
+fn intermediate_step_answer_not_at_hand_classifies_as_cut_after_send() {
+    let wire = Wire::ImageComfyui;
+    let filler = body(wire);
+    let request = comfyui_request();
+    let cx = call_of_a_person(Place::whole_world(id("home")), 1, Default::default());
+    let missing = wire.name(crate::words::ANSWER_NOT_AT_HAND);
+    let unconfirmed = Name::new("gate.send_not_confirmed");
+    for (word, expected) in [
+        (missing, FailureClass::CutAfterSend),
+        (unconfirmed, FailureClass::CutAfterSend),
+        (Name::new("gate.no_room"), FailureClass::NotSent),
+    ] {
+        let answers = [PortAnswer::Refused(Refusal::new(word.clone(), "refused"))];
+        let core = BodyAlone::new(&filler, cx.clone(), Rows::default(), answers);
+        let answer = core.call(&wire.serve(), encode(&request)).unwrap();
+        let [(call, ..)]: [_; 1] = core.ports.take().try_into().unwrap();
+        assert_eq!(call.operation, wire.name("provider.upload"));
+        let SlotAnswer::Failed(failure) = decode(&answer.output) else {
+            panic!("expected an upload failure for {word}")
+        };
+        assert_eq!(failure.class, expected, "{word}");
+        assert_eq!(failure.detail, word.as_str());
+    }
+}
+
+#[test]
 fn intermediate_step_classifies_gate_refusals_and_preserves_deadline() {
     let settings = [(keys::RERANK_BATCH_DOCUMENTS, Value::Int(1))].into();
     let cx = call_of_a_person(Place::whole_world(id("home")), 1, settings);
