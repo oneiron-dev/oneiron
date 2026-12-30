@@ -42,20 +42,30 @@ fn stands_alone(c: char) -> bool {
     )
 }
 
-/// The words of a text in their order, each with the byte it starts at: its runs of letters and
-/// digits, cut where a script without spaces begins or ends, and nowhere inside it.
-fn words_in(text: &str) -> Vec<(usize, &str)> {
-    let mut words = Vec::new();
+/// Streams the words of a text in order with their starting byte offset without allocating a `Vec`.
+fn for_each_word<'a>(text: &'a str, mut visit: impl FnMut(usize, &'a str)) {
     let mut run = None;
     for (at, c) in text.char_indices() {
         let alone = c.is_alphanumeric().then(|| stands_alone(c));
         if run.is_some_and(|(_, so_far)| alone == Some(so_far)) {
             continue;
         }
-        words.extend(run.map(|(from, _)| (from, &text[from..at])));
+        if let Some((from, _)) = run {
+            visit(from, &text[from..at]);
+        }
         run = alone.map(|alone| (at, alone));
     }
-    words.extend(run.map(|(from, _)| (from, &text[from..])));
+    if let Some((from, _)) = run {
+        visit(from, &text[from..]);
+    }
+}
+
+/// The words of a text in their order, each with the byte it starts at: its runs of letters and
+/// digits, cut where a script without spaces begins or ends, and nowhere inside it.
+#[cfg(test)]
+fn words_in(text: &str) -> Vec<(usize, &str)> {
+    let mut words = Vec::new();
+    for_each_word(text, |from, word| words.push((from, word)));
     words
 }
 
@@ -109,27 +119,62 @@ fn stem(word: &str) -> String {
 /// How much of the word `asked` for stands where `word` begins: of the word itself, every
 /// character and one more, each counted as [`ITSELF`]; of another form of it (one with the same
 /// [`stem`]), the characters the two begin with; else nothing. Both in lower case.
-fn gives(asked: &str, word: &str) -> usize {
+fn gives_precomputed(
+    asked: &str,
+    asked_chars: usize,
+    asked_stem: &str,
+    word: &str,
+    word_stem: &mut Option<String>,
+) -> usize {
     let itself = if word.starts_with(stands_alone) {
         word.starts_with(asked)
     } else {
         word == asked
     };
     if itself {
-        return (asked.chars().count() + 1) * ITSELF;
+        return (asked_chars + 1) * ITSELF;
     }
     let both = asked.chars().zip(word.chars());
     let shared = both.take_while(|(a, b)| a == b).count().min(ITSELF);
-    if shared >= ALIKE_AT_LEAST && stem(asked) == stem(word) {
-        shared
-    } else {
-        0
+    if shared >= ALIKE_AT_LEAST {
+        let ws = word_stem.get_or_insert_with(|| stem(word));
+        if asked_stem == ws.as_str() {
+            return shared;
+        }
     }
+    0
+}
+
+#[cfg(test)]
+fn gives(asked: &str, word: &str) -> usize {
+    let mut word_stem = None;
+    gives_precomputed(
+        asked,
+        asked.chars().count(),
+        &stem(asked),
+        word,
+        &mut word_stem,
+    )
 }
 
 /// The words asked for that `word` may give something of: itself, and those that begin as it does
-/// (in a script without spaces, with its first character). They stand together in the set, so a
+/// (in a script without spaces, with its first character). They stand together in the map, so a
 /// find by many words does not ask each of them of each word.
+fn near_map<'a, V>(
+    asked: &'a BTreeMap<String, V>,
+    word: &str,
+) -> impl Iterator<Item = (&'a str, &'a V)> {
+    let alone = word.starts_with(stands_alone);
+    let end = word
+        .char_indices()
+        .nth(if alone { 1 } else { ALIKE_AT_LEAST });
+    let begins = end.map_or(word, |(at, _)| &word[..at]);
+    asked
+        .range::<str, _>((Bound::Included(begins), Bound::Unbounded))
+        .map(|(k, v)| (k.as_str(), v))
+        .take_while(move |(asked, _)| asked.starts_with(begins))
+}
+
 fn near<'a>(asked: &'a BTreeSet<String>, word: &str) -> impl Iterator<Item = &'a str> {
     let alone = word.starts_with(stands_alone);
     let end = word
@@ -142,32 +187,61 @@ fn near<'a>(asked: &'a BTreeSet<String>, word: &str) -> impl Iterator<Item = &'a
         .take_while(move |asked| asked.starts_with(begins))
 }
 
-/// What a find asks for, in lower case.
+/// What a find asks for, in lower case, with precomputed char counts, stems, and ASCII first-byte filter.
 struct Asked {
-    words: BTreeSet<String>,
+    words: BTreeMap<String, (usize, String)>,
     /// The characters side by side in each word of a script without spaces, two and two: the other
     /// form the index files such a word under. One character alone is no form of a longer word.
     pairs: BTreeSet<String>,
+    first_ascii: [bool; 128],
 }
 
 impl Asked {
     fn of(asked: &str) -> Self {
-        let words = words_in(asked).into_iter();
-        let words: BTreeSet<String> = words.map(|(_, word)| word.to_lowercase()).collect();
-        let runs = words.iter().filter(|word| word.starts_with(stands_alone));
-        let pairs = runs
+        let mut words: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        let mut first_ascii = [false; 128];
+        for_each_word(asked, |_, raw| {
+            let lower = raw.to_lowercase();
+            if let Some(&b) = lower.as_bytes().first()
+                && b < 128
+            {
+                first_ascii[b as usize] = true;
+            }
+            words
+                .entry(lower)
+                .or_insert_with_key(|w| (w.chars().count(), stem(w)));
+        });
+        let pairs: BTreeSet<String> = words
+            .keys()
+            .filter(|word| word.starts_with(stands_alone))
             .flat_map(|run| run.chars().zip(run.chars().skip(1)))
             .map(|(one, next)| String::from_iter([one, next]))
             .collect();
-        Self { words, pairs }
+        Self {
+            words,
+            pairs,
+            first_ascii,
+        }
     }
 
     /// The word asked for, or the pair of one, that stands where `word` begins and gives the most.
     fn best_at(&self, word: &str) -> Option<(usize, &str)> {
-        let words = near(&self.words, word).map(|asked| (gives(asked, word), asked));
-        let pairs = near(&self.pairs, word).filter(|pair| word.starts_with(pair));
-        let best = words.chain(pairs.map(|pair| (2, pair))).max();
-        best.filter(|(gives, _)| *gives > 0)
+        let mut word_stem: Option<String> = None;
+        let mut best: Option<(usize, &str)> = None;
+        for (asked, (chars, asked_stem)) in near_map(&self.words, word) {
+            let g = gives_precomputed(asked, *chars, asked_stem, word, &mut word_stem);
+            if g > 0 && best.is_none_or(|b| (g, asked) > b) {
+                best = Some((g, asked));
+            }
+        }
+        if !self.pairs.is_empty() {
+            for pair in near(&self.pairs, word).filter(|pair| word.starts_with(pair)) {
+                if best.is_none_or(|b| (2, pair) > b) {
+                    best = Some((2, pair));
+                }
+            }
+        }
+        best
     }
 }
 
@@ -181,10 +255,33 @@ struct Stand<'a> {
 /// Each place of `text` where a word asked for stands, itself or in another form, in their order.
 fn stands_in<'a>(text: &str, asked: &'a Asked) -> Vec<Stand<'a>> {
     let mut stands = Vec::new();
-    for (from, word) in words_in(text) {
+    if asked.words.is_empty() && asked.pairs.is_empty() {
+        return stands;
+    }
+    let mut lower = String::new();
+    for_each_word(text, |from, word| {
+        if let Some(&b) = word.as_bytes().first()
+            && b < 128
+            && !asked.first_ascii[b.to_ascii_lowercase() as usize]
+        {
+            return;
+        }
         // In a run without spaces a word may begin at each character; its lower case is the run.
         let alone = word.starts_with(stands_alone);
-        let lower = word.to_lowercase();
+        lower.clear();
+        if word.is_ascii() {
+            lower.push_str(word);
+            lower.make_ascii_lowercase();
+        } else if word.contains('Σ') {
+            // Final sigma depends on the surrounding letters, not just this character.
+            lower.push_str(&word.to_lowercase());
+        } else {
+            for ch in word.chars() {
+                for lc in ch.to_lowercase() {
+                    lower.push(lc);
+                }
+            }
+        }
         let begins = lower
             .char_indices()
             .take(if alone { usize::MAX } else { 1 });
@@ -200,7 +297,7 @@ fn stands_in<'a>(text: &str, asked: &'a Asked) -> Vec<Stand<'a>> {
                 });
             }
         }
-    }
+    });
     stands
 }
 
@@ -209,10 +306,11 @@ fn stands_in<'a>(text: &str, asked: &'a Asked) -> Vec<Stand<'a>> {
 fn best_place(text: &str, asked: &Asked) -> Option<(usize, Range<usize>)> {
     let stands = stands_in(text, asked);
     let mut best: Option<((usize, Reverse<usize>), Range<usize>)> = None;
+    let mut given: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, first) in stands.iter().enumerate() {
         let mut place = first.place.clone();
         // A word asked for counts once in one place, for the most that a word there gives of it.
-        let mut given: BTreeMap<&str, usize> = BTreeMap::new();
+        given.clear();
         for stand in &stands[i..] {
             if stand.place.end - place.start > EXCERPT_BYTES {
                 break;

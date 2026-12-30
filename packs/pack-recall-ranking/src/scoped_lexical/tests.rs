@@ -16,6 +16,12 @@ fn step() -> BlockStep {
 }
 
 #[test]
+fn lexical_query_terms_share_one_spelling_for_uppercase_and_final_sigma() {
+    let config = super::ScopedLexical::of(&step()).unwrap();
+    assert_eq!(config.query_terms("ΦΩΣ φως"), ["φως"]);
+}
+
+#[test]
 fn scoped_lexical_v1_plan_holds_and_checks_values() {
     let step = step();
     assert_eq!(step.name, SCOPED_LEXICAL);

@@ -467,16 +467,30 @@ impl ActMemory<'_> {
         ))
     }
 
+    /// Need G37: [`Self::document_given`], returning the `memory.document` rows scanned during the check when the
+    /// judgement ran here rather than hitting the per-act cache (`None`: withheld; `Some(None)`: given from cache;
+    /// `Some(Some(rows))`: given and already scanned through `self.0`).
+    fn document_given_rows(&self, entity: EntityId) -> Option<Option<Vec<(Vec<u8>, Row)>>> {
+        let rows_of = entity.0.to_stored();
+        let mut scanned = None;
+        let given = self.0.document_given_once(entity, || {
+            if !self.shown(&core_memory::entity_key(entity)) {
+                return false;
+            }
+            let whole = self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len();
+            let rows = self.0.scan(&TABLE_DOCUMENT, &rows_of);
+            let given = whole == rows.len();
+            scanned = Some(rows);
+            given
+        });
+        given.then_some(scanned)
+    }
+
     /// Need G37: true when the act's own view gives the entity and EVERY row of its document (each old-door edit and
     /// each text operation, of every line). The view gives a document's rows all or none (`view::memory_admits`), so
     /// a count against the whole view tells; one row withheld answers false, never a shorter document.
     fn document_given(&self, entity: EntityId) -> bool {
-        let rows_of = entity.0.to_stored();
-        self.0.document_given_once(entity, || {
-            self.shown(&core_memory::entity_key(entity))
-                && self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len()
-                    == self.0.scan(&TABLE_DOCUMENT, &rows_of).len()
-        })
+        self.document_given_rows(entity).is_some()
     }
 
     /// Need G37: [`Self::document_given`] for a write, with the one word; and every source the write names is a row
@@ -489,6 +503,37 @@ impl ActMemory<'_> {
             words::NOT_SHOWN,
             "no document this reader is given whole, or a source this reader is not shown",
         ))
+    }
+}
+
+/// Archiving uses the act's view for the row and its marks. A row with `readers` can still have
+/// an index list and a vector in the store, though neither is given even to its readers. Only
+/// removal of this admitted row needs their actual versions, not an expectation of absence.
+struct ArchiveView<'a> {
+    act: &'a NarrowedView,
+    restricted: &'a RowKey,
+}
+
+impl View for ArchiveView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        use core_memory::index::{TABLE_ROW, TABLE_VECTOR, encode_row_key, entry_of};
+        self.act.get(key).or_else(|| {
+            if (key.table != TABLE_ROW && key.table != TABLE_VECTOR)
+                || key.key != encode_row_key(self.restricted)
+            {
+                return None;
+            }
+            let entry = self.act.base_ref().get(key)?;
+            (entry_of(key, &entry)?.row == *self.restricted).then_some(entry)
+        })
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.act.scan(table, prefix)
+    }
+
+    fn seq(&self) -> u64 {
+        self.act.seq()
     }
 }
 
@@ -513,13 +558,18 @@ impl MemoryCalls for ActMemory<'_> {
         cx: &WriteContext,
         key: &RowKey,
     ) -> Result<Batch, Refusal> {
-        if self.shown(key) {
+        let shown = self.0.get(key);
+        if shown.is_some() {
             self.owner_text_row_writable(key)?;
         }
-        self.kept(
-            core_memory::archive(self.0, &self.proved(cx), key),
-            |batch| batch,
-        )
+        let cx = self.proved(cx);
+        let result = if shown.is_some_and(|row| row.readers.is_some()) {
+            let view = ArchiveView { act: self.0, restricted: key };
+            core_memory::archive(&view, &cx, key)
+        } else {
+            core_memory::archive(self.0, &cx, key)
+        };
+        self.kept(result, |batch| batch)
     }
     fn put_entity(
         &self,
@@ -807,9 +857,8 @@ impl MemoryCalls for ActMemory<'_> {
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
     /// document with an edit its readers are not shown is answered `None`, not as an empty text.
     fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
-        self.document_given(entity)
-            .then(|| narrowed::read_document(self.0, entity))
-            .flatten()
+        let scanned = self.document_given_rows(entity)?;
+        narrowed::read_document_scanned(self.0, entity, scanned)
     }
     /// Over the act's own view, and for a kind the calling pack declared. Memory's rule "a person accepts" reads a
     /// class no body can raise to a person's ([`Self::proved`]): an agent's act accepts nothing, whatever its body wrote.
@@ -981,9 +1030,8 @@ impl MemoryCalls for ActMemory<'_> {
         document: DocumentId,
         at: Option<&Version>,
     ) -> Option<DocumentRead> {
-        self.document_given(document.entity)
-            .then(|| narrowed::NarrowedMemory.read_at(self.0, document, at))
-            .flatten()
+        let scanned = self.document_given_rows(document.entity)?;
+        narrowed::read_at_scanned(self.0, document, at, scanned)
     }
     /// Row hole-list-by-edit: over the act's own view, only where it gives the document whole, as [`Self::read_at`]
     /// is (no fold: a list asks it of every note).
@@ -992,9 +1040,8 @@ impl MemoryCalls for ActMemory<'_> {
         _handed: &dyn View,
         entity: EntityId,
     ) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
-        self.document_given(entity)
-            .then(|| core_memory::moves::document_edited(self.0, entity))
-            .flatten()
+        let scanned = self.document_given_rows(entity)?;
+        core_memory::text_ops::document_edited_scanned(self.0, entity, scanned)
     }
     /// Row m3-notes-reads-flat-in-old-vault (q111): [`Self::read_at`]'s version of the head and
     /// [`Self::document_edited`], judged as they are and over one scan of the document's rows.
@@ -1006,23 +1053,9 @@ impl MemoryCalls for ActMemory<'_> {
         Option<Version>,
         Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>,
     ) {
-        // The judge of `document_given` scans the document's rows through the act's view; those same rows serve the
-        // read (each row served once, as before), where the judgement is made here and not kept from earlier.
-        let rows_of = entity.0.to_stored();
-        let mut scanned = None;
-        let given = self.0.document_given_once(entity, || {
-            if !self.shown(&core_memory::entity_key(entity)) {
-                return false;
-            }
-            let whole = self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len();
-            let rows = self.0.scan(&TABLE_DOCUMENT, &rows_of);
-            let given = whole == rows.len();
-            scanned = Some(rows);
-            given
-        });
-        if !given {
+        let Some(scanned) = self.document_given_rows(entity) else {
             return (None, None);
-        }
+        };
         let (version, edited) = core_memory::text_ops::head_edited_scanned(self.0, entity, scanned);
         (
             version.filter(|_| core_memory::narrowed::read_entity_seen(self.0, entity).is_some()),
@@ -1608,6 +1641,15 @@ impl MemoryCalls for ActMemory<'_> {
         let _span = profile
             .as_ref()
             .and_then(|profile| profile.read_span_of(ReadKind::Walk));
+        if std::ptr::addr_eq(view, self.0 as &dyn View) {
+            return core_memory::index::graph_walk_narrowed_by(
+                view,
+                inside,
+                seeds,
+                steps,
+                &|node, each| self.0.walk_edges(node, inside, each),
+            );
+        }
         narrowed::graph_walk_inside(view, inside, seeds, steps)
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {

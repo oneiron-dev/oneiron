@@ -18,6 +18,15 @@ pub enum VectorEncoding {
     F32,
 }
 
+impl VectorEncoding {
+    pub(super) fn width(self) -> usize {
+        match self {
+            VectorEncoding::F16 => 2,
+            VectorEncoding::F32 => 4,
+        }
+    }
+}
+
 /// Little-endian IEEE components. Keep the payload opaque until the search knows
 /// how many components it needs. In particular, reading an owner expands none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,11 +52,12 @@ impl StoredVector {
         self.encoding
     }
 
+    pub(super) fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     fn width(&self) -> usize {
-        match self.encoding {
-            VectorEncoding::F16 => 2,
-            VectorEncoding::F32 => 4,
-        }
+        self.encoding.width()
     }
 
     pub fn dimensions(&self) -> usize {
@@ -116,6 +126,247 @@ fn from_half(bits: u16) -> f32 {
     f32::from_bits(sign | magnitude)
 }
 
+/// Precomputed query vector and L2 norm for zero-allocation cosine scoring directly over packed vector bytes.
+#[derive(Clone, Copy)]
+pub(super) struct PreparedQuery<'a> {
+    query: &'a [f32],
+    norm: f64,
+}
+
+impl<'a> PreparedQuery<'a> {
+    pub(super) fn new(query: &'a [f32]) -> Self {
+        let mut norm_sq = 0.0f64;
+        for &q in query {
+            let q = f64::from(q);
+            norm_sq += q * q;
+        }
+        Self {
+            query,
+            norm: norm_sq.sqrt(),
+        }
+    }
+
+    /// Cosine similarity between `self.query` and the first `self.query.len()` components encoded in `data`.
+    pub(super) fn cosine_bytes(&self, encoding: VectorEncoding, data: &[u8]) -> f32 {
+        let dims = self.query.len();
+        if dims == 0 || !self.norm.is_finite() || self.norm == 0.0 {
+            return 0.0;
+        }
+        let Some(need) = dims.checked_mul(encoding.width()) else {
+            return 0.0;
+        };
+        if data.len() < need {
+            return 0.0;
+        }
+        let bytes = &data[..need];
+        let (dot, norm_b_sq) = match encoding {
+            VectorEncoding::F16 => dot_norm_f16(self.query, bytes),
+            VectorEncoding::F32 => dot_norm_f32(self.query, bytes),
+        };
+        finish_cosine(dot, self.norm, norm_b_sq)
+    }
+
+    /// Exact-length cosine similarity directly over packed bytes (`0.0` on dimension mismatch).
+    pub(super) fn cosine_exact(&self, encoding: VectorEncoding, data: &[u8]) -> f32 {
+        if data.len() != self.query.len().saturating_mul(encoding.width()) {
+            return 0.0;
+        }
+        self.cosine_bytes(encoding, data)
+    }
+
+    /// Exact-length cosine similarity over a decoded `f32` slice using the identical reduction order.
+    pub(super) fn cosine_f32(&self, other: &[f32]) -> f32 {
+        if self.query.is_empty()
+            || self.query.len() != other.len()
+            || !self.norm.is_finite()
+            || self.norm == 0.0
+        {
+            return 0.0;
+        }
+        let (dot, norm_b_sq) = dot_norm_slice(self.query, other);
+        finish_cosine(dot, self.norm, norm_b_sq)
+    }
+}
+
+#[inline]
+fn finish_cosine(dot: f64, norm_a: f64, norm_b_sq: f64) -> f32 {
+    let denom = norm_a * norm_b_sq.sqrt();
+    if !dot.is_finite() || !denom.is_finite() || denom == 0.0 {
+        return 0.0;
+    }
+    ((dot / denom) as f32).clamp(-1.0, 1.0)
+}
+
+#[inline]
+fn dot_norm_f16(query: &[f32], bytes: &[u8]) -> (f64, f64) {
+    let chunks = bytes.as_chunks::<2>().0;
+    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let q_quads = query.chunks_exact(4);
+    let b_quads = chunks.chunks_exact(4);
+    let q_rem = q_quads.remainder();
+    let b_rem = b_quads.remainder();
+    for (q, b) in q_quads.zip(b_quads) {
+        let v0 = f64::from(from_half(u16::from_le_bytes(b[0])));
+        let v1 = f64::from(from_half(u16::from_le_bytes(b[1])));
+        let v2 = f64::from(from_half(u16::from_le_bytes(b[2])));
+        let v3 = f64::from(from_half(u16::from_le_bytes(b[3])));
+        d0 += f64::from(q[0]) * v0;
+        d1 += f64::from(q[1]) * v1;
+        d2 += f64::from(q[2]) * v2;
+        d3 += f64::from(q[3]) * v3;
+        n0 += v0 * v0;
+        n1 += v1 * v1;
+        n2 += v2 * v2;
+        n3 += v3 * v3;
+    }
+    for (&q, &b) in q_rem.iter().zip(b_rem.iter()) {
+        let v = f64::from(from_half(u16::from_le_bytes(b)));
+        d0 += f64::from(q) * v;
+        n0 += v * v;
+    }
+    ((d0 + d1) + (d2 + d3), (n0 + n1) + (n2 + n3))
+}
+
+#[inline]
+fn dot_norm_f32(query: &[f32], bytes: &[u8]) -> (f64, f64) {
+    let chunks = bytes.as_chunks::<4>().0;
+    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let q_quads = query.chunks_exact(4);
+    let b_quads = chunks.chunks_exact(4);
+    let q_rem = q_quads.remainder();
+    let b_rem = b_quads.remainder();
+    for (q, b) in q_quads.zip(b_quads) {
+        let v0 = f64::from(f32::from_le_bytes(b[0]));
+        let v1 = f64::from(f32::from_le_bytes(b[1]));
+        let v2 = f64::from(f32::from_le_bytes(b[2]));
+        let v3 = f64::from(f32::from_le_bytes(b[3]));
+        d0 += f64::from(q[0]) * v0;
+        d1 += f64::from(q[1]) * v1;
+        d2 += f64::from(q[2]) * v2;
+        d3 += f64::from(q[3]) * v3;
+        n0 += v0 * v0;
+        n1 += v1 * v1;
+        n2 += v2 * v2;
+        n3 += v3 * v3;
+    }
+    for (&q, &b) in q_rem.iter().zip(b_rem.iter()) {
+        let v = f64::from(f32::from_le_bytes(b));
+        d0 += f64::from(q) * v;
+        n0 += v * v;
+    }
+    ((d0 + d1) + (d2 + d3), (n0 + n1) + (n2 + n3))
+}
+
+#[inline]
+fn dot_norm_slice(query: &[f32], other: &[f32]) -> (f64, f64) {
+    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let q_quads = query.chunks_exact(4);
+    let o_quads = other.chunks_exact(4);
+    let q_rem = q_quads.remainder();
+    let o_rem = o_quads.remainder();
+    for (q, o) in q_quads.zip(o_quads) {
+        let v0 = f64::from(o[0]);
+        let v1 = f64::from(o[1]);
+        let v2 = f64::from(o[2]);
+        let v3 = f64::from(o[3]);
+        d0 += f64::from(q[0]) * v0;
+        d1 += f64::from(q[1]) * v1;
+        d2 += f64::from(q[2]) * v2;
+        d3 += f64::from(q[3]) * v3;
+        n0 += v0 * v0;
+        n1 += v1 * v1;
+        n2 += v2 * v2;
+        n3 += v3 * v3;
+    }
+    for (&q, &o) in q_rem.iter().zip(o_rem.iter()) {
+        let v = f64::from(o);
+        d0 += f64::from(q) * v;
+        n0 += v * v;
+    }
+    ((d0 + d1) + (d2 + d3), (n0 + n1) + (n2 + n3))
+}
+
+/// Zero-copy borrowed view of a stored v1 or v2 vector row body. Validates the variable-length
+/// header fields canonically without copying or re-serializing the raw component payload bytes.
+pub(super) struct VectorRowRef<'a> {
+    pub of: IndexedRow,
+    pub text: Id,
+    pub space: Id,
+    pub encoding: VectorEncoding,
+    pub data: &'a [u8],
+    legacy: bool,
+}
+
+impl<'a> VectorRowRef<'a> {
+    pub(super) fn parse(body: &'a [u8]) -> Option<Self> {
+        if body.first() == Some(&TAG) {
+            // v2 wire layout: (TAG, VERSION, of, text, space, encoding, varint(data.len()), data[..]).
+            // Validate only the header canonically and verify the trailing payload byte length directly.
+            let (head, rest) =
+                postcard::take_from_bytes::<(u8, u8, IndexedRow, Id, Id, VectorEncoding, usize)>(
+                    body,
+                )
+                .ok()?;
+            if head.0 != TAG || head.1 != VERSION {
+                return None;
+            }
+            let data_len = head.6;
+            if rest.len() != data_len || !data_len.is_multiple_of(head.5.width()) {
+                return None;
+            }
+            if body[..body.len() - rest.len()] != stored::bytes(&head) {
+                return None;
+            }
+            let (_, _, of, text, space, encoding, _) = head;
+            return Some(Self {
+                of,
+                text,
+                space,
+                encoding,
+                data: rest,
+                legacy: false,
+            });
+        }
+        // v1: of, Vec<f32>, text, space. Check the two variable-length parts
+        // canonically, leaving the fixed-width f32 bits between them untouched.
+        let (head, rest) = postcard::take_from_bytes::<(IndexedRow, usize)>(body).ok()?;
+        if body[..body.len() - rest.len()] != stored::bytes(&head) {
+            return None;
+        }
+        let (of, dims) = head;
+        let (data, tail) = rest.split_at_checked(dims.checked_mul(4)?)?;
+        let (text, space) = stored::read_whole(tail)?;
+        Some(Self {
+            of,
+            text,
+            space,
+            encoding: VectorEncoding::F32,
+            data,
+            legacy: true,
+        })
+    }
+
+    pub(super) fn dimensions(&self) -> usize {
+        self.data.len() / self.encoding.width()
+    }
+
+    pub(super) fn to_owned_row(self) -> VectorRow {
+        VectorRow {
+            of: self.of,
+            text: self.text,
+            space: self.space,
+            vector: StoredVector {
+                encoding: self.encoding,
+                data: self.data.to_vec(),
+            },
+            legacy: self.legacy,
+        }
+    }
+}
+
 /// In-memory view of either layout, including how to write it back on a metadata edit.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct VectorRow {
@@ -147,32 +398,7 @@ impl VectorRow {
     }
 
     fn parse(body: &[u8]) -> Option<Self> {
-        if body.first() == Some(&TAG) {
-            let (TAG, VERSION, row): (u8, u8, Self) = stored::read_whole(body)? else {
-                return None;
-            };
-            return row.valid().then_some(row);
-        }
-        // v1: of, Vec<f32>, text, space. Check the two variable-length parts
-        // canonically, leaving the fixed-width f32 bits between them untouched.
-        let (head, rest) = postcard::take_from_bytes::<(IndexedRow, usize)>(body).ok()?;
-        if body[..body.len() - rest.len()] != stored::bytes(&head) {
-            return None;
-        }
-        let (of, dims) = head;
-        let (data, tail) = rest.split_at_checked(dims.checked_mul(4)?)?;
-        let (text, space) = stored::read_whole(tail)?;
-        let vector = StoredVector {
-            encoding: VectorEncoding::F32,
-            data: data.to_vec(),
-        };
-        Some(Self {
-            of,
-            text,
-            space,
-            vector,
-            legacy: true,
-        })
+        VectorRowRef::parse(body).map(VectorRowRef::to_owned_row)
     }
 
     pub fn draft(&self) -> Draft {
@@ -196,9 +422,9 @@ impl VectorRow {
     }
 }
 
-/// The owner of a complete vector draft in either format, without decoding its floats.
+/// The owner of a complete vector draft in either format, without copying or decoding its floats.
 pub fn vector_entry_owner(body: &[u8]) -> Option<IndexedRow> {
-    Some(VectorRow::parse(body)?.of)
+    Some(VectorRowRef::parse(body)?.of)
 }
 
 /// Read a complete tagged or legacy vector body.
@@ -327,6 +553,23 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn packed_prefix_scores_use_only_the_requested_components(
+            pairs in prop::collection::vec((-1.0f32..1.0, -1.0f32..1.0), 1..65),
+        ) {
+            let (query, mut values): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+            let prepared = PreparedQuery::new(&query);
+            values.push(f32::NAN);
+            for encoding in [VectorEncoding::F16, VectorEncoding::F32] {
+                let stored = StoredVector::encode(&values, encoding);
+                let prefix = stored.prefix(query.len());
+                let score = prepared.cosine_bytes(encoding, stored.data());
+                prop_assert_eq!(score, prepared.cosine_f32(&prefix));
+                prop_assert!((score - cosine_similarity(&query, &prefix)).abs() < 1e-6);
+                prop_assert_eq!(prepared.cosine_exact(encoding, stored.data()), 0.0);
+            }
+        }
+
         #[test]
         fn half_cosines_track_full_precision(
             a in prop::collection::vec(-1.0f32..1.0, 32),

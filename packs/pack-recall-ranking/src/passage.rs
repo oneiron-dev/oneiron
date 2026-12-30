@@ -133,6 +133,16 @@ fn plain_word(word: &str) -> String {
     word.chars().map(plain).collect()
 }
 
+fn plain_word_into(word: &str, out: &mut String) {
+    out.clear();
+    if word.is_ascii() {
+        out.push_str(word);
+        out.make_ascii_lowercase();
+    } else {
+        out.extend(word.chars().map(plain));
+    }
+}
+
 /// The first characters of a word, plain, as a number under [`BEGINNINGS`].
 fn beginning(word: &str) -> usize {
     let mut chars = word.chars();
@@ -281,21 +291,27 @@ impl Words {
     /// Each place of `text` where one of these words stands, itself or in another form, in their
     /// order.
     fn stands_in(&self, text: &str) -> Vec<Stand<'_>> {
-        let stemmer = Stemmer::create(Algorithm::English);
         let mut stands = Vec::new();
         if self.words.is_empty() {
             return stands;
         }
+        let stemmer = (!self.stems.is_empty()).then(|| Stemmer::create(Algorithm::English));
+        let mut buf = String::new();
         for (from, run, script) in runs_in(text) {
             if script == Script::Spaced {
-                stands.extend(self.stand_of(run, from, &stemmer));
+                stands.extend(self.stand_of(run, from, stemmer.as_ref(), &mut buf));
                 continue;
             }
             for (at, c) in run.char_indices() {
                 let one = at + c.len_utf8();
                 let two = run[one..].chars().next().map(|c| one + c.len_utf8());
-                let found = |to| self.stand_of(&run[at..to], from + at, &stemmer);
-                stands.extend(two.and_then(found).or_else(|| found(one)));
+                let found = |to, buf: &mut String| {
+                    self.stand_of(&run[at..to], from + at, stemmer.as_ref(), buf)
+                };
+                let hit = two
+                    .and_then(|to| found(to, &mut buf))
+                    .or_else(|| found(one, &mut buf));
+                stands.extend(hit);
             }
         }
         stands
@@ -303,20 +319,27 @@ impl Words {
 
     /// The stand of the word at byte `from` of a text; `None`: it is none of these, nor another form
     /// of one.
-    fn stand_of(&self, word: &str, from: usize, stemmer: &Stemmer) -> Option<Stand<'_>> {
+    fn stand_of(
+        &self,
+        word: &str,
+        from: usize,
+        stemmer: Option<&Stemmer>,
+        buf: &mut String,
+    ) -> Option<Stand<'_>> {
         if !self.beginnings[beginning(word)] {
             return None;
         }
         let at = from..from + word.len();
-        let word = plain_word(word);
-        if let Some(word) = self.words.get(&word) {
+        plain_word_into(word, buf);
+        if let Some(word) = self.words.get(buf.as_str()) {
             return Some(Stand {
                 at,
                 word,
                 worth: ITSELF,
             });
         }
-        let word = self.stems.get(&*stemmer.stem(&word))?;
+        let stemmer = stemmer?;
+        let word = self.stems.get(&*stemmer.stem(buf.as_str()))?;
         Some(Stand {
             at,
             word,
@@ -394,9 +417,24 @@ pub fn make_the_token_table() {
 /// longer is not read to its end for it.
 pub fn tokens_within(text: &str, most: usize) -> Option<usize> {
     let tokenizer = o200k_base_singleton();
-    let (head, rest) = text.split_at(last_sure_edge(text, most.saturating_mul(TOKEN_BYTES)));
-    let head = Some(tokenizer.count_ordinary(head)).filter(|head| *head <= most)?;
-    Some(head + tokenizer.count_ordinary(rest)).filter(|all| *all <= most)
+    let mut total = 0_usize;
+    let mut rem = text;
+    while !rem.is_empty() {
+        let left = most - total;
+        let within = left.max(1).saturating_mul(TOKEN_BYTES);
+        let split = last_sure_edge(rem, within);
+        if split == 0 {
+            total = total.saturating_add(tokenizer.count_ordinary(rem));
+            return (total <= most).then_some(total);
+        }
+        let (head, tail) = rem.split_at(split);
+        total = total.saturating_add(tokenizer.count_ordinary(head));
+        if total > most {
+            return None;
+        }
+        rem = tail;
+    }
+    Some(total)
 }
 
 /// The last byte among the first `within` of a text where one token surely ends and another begins,

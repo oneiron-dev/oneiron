@@ -642,16 +642,44 @@ pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> O
 /// and text operation, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
 /// admitted withholds the document whole.
 fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<String> {
-    document_admitted(view, entity, given, admitted)?;
+    let (body, raw) = document_admitted_rows(view, entity, given, admitted)?;
     // An erased operation leaves the head missing: the old door answers that too, never an empty text.
-    crate::text_ops::read_at(view, core_rows::document::DocumentId::head(entity), None).map(|read| read.text)
+    crate::text_ops::read_text_at_with_entity(
+        view,
+        core_rows::document::DocumentId::head(entity),
+        None,
+        &body,
+        Some(raw),
+    )
+}
+
+/// The judgement of [`document_where`] alone, with no fold: `Some` where the entity is given and every edit and
+/// text operation of its document admits the reader, returning the decoded entity body and raw `memory.document` scan
+/// so callers reuse the single scan without re-scanning `TABLE_DOCUMENT`.
+fn document_admitted_rows(
+    view: &dyn View,
+    entity: EntityId,
+    given: Option<Row>,
+    admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool,
+) -> Option<(EntityBody, Vec<(Vec<u8>, Row)>)> {
+    let body = given?.body::<EntityBody>()?;
+    let level = body.level;
+    let raw = view.scan(&TABLE_DOCUMENT, &entity.0.to_stored());
+    let ok = raw.iter().all(|(k, row)| {
+        let key = RowKey::new(TABLE_DOCUMENT, k.clone());
+        let is_doc_row = crate::text_ops::op_of_key(&key).is_some()
+            || crate::layout_ops::layout_op_of_key(&key).is_some()
+            || (crate::keys::document_key_parts(&key).is_some()
+                && row.body::<crate::shapes::DocumentEdit>().is_some());
+        !is_doc_row || admitted(row, level, &lineage_held(view, &key))
+    });
+    ok.then_some((body, raw))
 }
 
 /// The judgement of [`document_where`] alone, with no fold: `Some` where the entity is given and every edit and
 /// text operation of its document admits the reader.
 fn document_admitted(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<()> {
-    let level = given?.body::<EntityBody>()?.level;
-    crate::moves::document_rows(view, entity).into_iter().all(|(key, row)| admitted(&row, level, &lineage_held(view, &key))).then_some(())
+    document_admitted_rows(view, entity, given, admitted).map(|_| ())
 }
 
 /// Need G37: the document `document` at `at` (`None`: its line as it stands), through the reader's scope: given
@@ -662,10 +690,10 @@ pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows
     let rosters = Rosters::of(view, scope.reader);
     let key = crate::entity_key(document.entity);
     let given = row_with_rosters(view, &rosters, scope, &key, false);
-    document_admitted(view, document.entity, given, &|edit, level, lineage| {
+    let (body, raw) = document_admitted_rows(view, document.entity, given, &|edit, level, lineage| {
         edit_admits(&rosters, scope, edit, level, lineage)
     })?;
-    crate::text_ops::read_at(view, document, at)
+    crate::text_ops::read_at_with_entity(view, document, at, &body, Some(raw))
 }
 
 /// [`read_document`] with the archive mark ignored, as [`read_row_ignoring_archive`] is to [`read_row`]: the
@@ -737,7 +765,7 @@ pub fn read_named_text_by_each_reader(
         return None;
     }
     let head = core_rows::document::DocumentId::head(entity);
-    crate::text_ops::read_at(view, head, Some(&named)).map(|read| read.text)
+    crate::text_ops::read_text_at(view, head, Some(&named))
 }
 
 /// True where [`read_document_by_one_reader`]'s rule gives this ONE reader the document whole, judged with no fold: also

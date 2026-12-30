@@ -4,6 +4,7 @@ use super::*;
 use crate::plan::{DerivedItem, Planned, RoundPlan};
 use core_pack_api::rows::memory::ClaimId;
 use serde::Deserialize;
+use std::cell::RefCell;
 
 const DERIVE: Name = Name::new("memory.derive_batch");
 const REVERT: Name = Name::new("memory.revert_claim");
@@ -120,6 +121,7 @@ struct Planner<'a> {
     core: &'a dyn CoreCalls,
     asked: &'a SettleAsked,
     heads: &'a Heads,
+    entity_versions: RefCell<HashMap<RowKey, Option<Id>>>,
 }
 
 impl Planner<'_> {
@@ -148,12 +150,17 @@ impl Planner<'_> {
         let Subject::Entity { entity } = &candidate.subject else {
             return Err(absent());
         };
-        let version = self
-            .core
-            .memory()
-            .read_row(self.view, entity)
-            .ok_or_else(absent)?
-            .version();
+        let version = (*self
+            .entity_versions
+            .borrow_mut()
+            .entry(entity.clone())
+            .or_insert_with(|| {
+                self.core
+                    .memory()
+                    .read_row(self.view, entity)
+                    .map(|r| r.version())
+            }))
+        .ok_or_else(absent)?;
         Ok(Fact {
             subject: At {
                 key: entity.clone(),
@@ -301,6 +308,7 @@ impl ConsolidateBody {
             core,
             asked: &asked,
             heads: &heads,
+            entity_versions: RefCell::new(HashMap::new()),
         };
         // A repeated source can count on the first support only if that
         // support lands. Keep its dependents on the same item in the journal.

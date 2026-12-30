@@ -18,11 +18,11 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::store::{Batch, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::rc::Rc;
 
-use super::vector_codec::VectorRow;
+use super::vector_codec::{PreparedQuery, VectorRow, VectorRowRef};
 use super::{Embedder, GraphVectorIndex, MrlFunnel, VectorEncoding, VectorIndex, read_vector_entry};
 
 /// The purpose of a text's fingerprint: which text a vector was made from.
@@ -90,8 +90,8 @@ pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
 /// nothing to embed and is none of them.
 pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
     let stands = |key: &[u8]| {
-        let have = view.get(&vector_key(key)).as_ref().and_then(VectorRow::read);
-        have.is_some_and(|have| have.space == space)
+        view.get(&vector_key(key))
+            .is_some_and(|row| VectorRowRef::parse(&row.body).is_some_and(|have| have.space == space))
     };
     let blank = |row: &Row| row.body::<TextEntry>().is_some_and(|entry| entry.is_blank());
     let texts = view.scan(&TABLE_TEXT, b"").into_iter();
@@ -101,7 +101,7 @@ pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
 /// How many vectors of `space` stand: what a question of that space is compared with.
 pub fn vectors_standing_in(view: &dyn View, space: Id) -> usize {
     view.scan(&TABLE_VECTOR, b"").into_iter()
-        .filter(|(_, row)| VectorRow::read(row).is_some_and(|have| have.space == space))
+        .filter(|(_, row)| VectorRowRef::parse(&row.body).is_some_and(|have| have.space == space))
         .count()
 }
 
@@ -282,19 +282,27 @@ pub(super) fn score(
         || graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM && graph.usable_entry().is_some();
     if limit <= BEAM_SEARCH && matches!(narrowing, Narrowing::Scope(_)) && has_graph() {
         score_by_graph(view, narrowing, tables, wanted, space, scores);
+    } else if scores.is_empty() && limit < usize::MAX {
+        score_by_scan_limit(view, narrowing, tables, wanted, space, Some(limit), scores);
     } else {
         score_by_scan(view, narrowing, tables, wanted, space, scores);
     }
 }
 
-/// The similarity of one admitted vector entry of `space` and `tables` to `wanted`; `None` when it
-/// is not of them, not admitted, or not above zero. The one cosine of the workspace
-/// (`leaf_analyzer::distance`): a vector of another length is as far as can be.
-fn similarity(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, entry: &VectorEntry) -> Option<f64> {
+/// The similarity of one admitted vector entry of `space` and `tables` to `prepared`; `None` when it
+/// is not of them, not admitted, or not above zero.
+fn similarity(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    prepared: &PreparedQuery<'_>,
+    space: Id,
+    entry: &VectorEntry,
+) -> Option<f64> {
     if !asked_of(tables, space, entry) || !super::admitted_now(view, narrowing, &entry.of) {
         return None;
     }
-    cosine(wanted, entry)
+    cosine(prepared, entry)
 }
 
 /// Whether `entry` is of `space` and of one of `tables` (empty: of any).
@@ -302,9 +310,9 @@ fn asked_of(tables: &BTreeSet<Name>, space: Id, entry: &VectorEntry) -> bool {
     entry.space == space && (tables.is_empty() || tables.contains(&entry.of.row.table))
 }
 
-/// The cosine of `entry`'s vector and `wanted` (`leaf_analyzer::distance`); `None` where it is not above zero.
-fn cosine(wanted: &[f32], entry: &VectorEntry) -> Option<f64> {
-    Some(f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector))).filter(|s| *s > 0.0)
+/// The cosine of `entry`'s vector and `prepared`; `None` where it is not above zero.
+fn cosine(prepared: &PreparedQuery<'_>, entry: &VectorEntry) -> Option<f64> {
+    Some(f64::from(prepared.cosine_f32(&entry.vector))).filter(|s| *s > 0.0)
 }
 
 impl super::JudgedEntry for VectorRow {
@@ -328,16 +336,16 @@ fn scan_vectors(
     view: &dyn View,
     narrowing: Narrowing<'_>,
     tables: &BTreeSet<Name>,
-    matches: impl Fn(&VectorRow) -> bool,
+    matches: impl Fn(&VectorRowRef<'_>) -> bool,
     mut visit: impl FnMut(VectorRow),
 ) {
     let entries = |take: &mut dyn FnMut(VectorRow) -> bool| {
         scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
-            if let Some(entry) = VectorRow::read(&row)
+            if let Some(entry) = VectorRowRef::parse(&row.body)
                 && (tables.is_empty() || tables.contains(&entry.of.row.table))
                 && matches(&entry)
             {
-                take(entry);
+                take(entry.to_owned_row());
             }
         });
     };
@@ -348,12 +356,35 @@ fn scan_vectors(
     });
 }
 
-fn add_similarity(wanted: &[f32], entry: VectorRow, scores: &mut BTreeMap<RowKey, f64>) {
-    let entry = entry.decoded();
-    if let Some(similarity) = cosine(wanted, &entry) {
-        *scores.entry(entry.of.row).or_default() += similarity;
+fn add_similarity(prepared: &PreparedQuery<'_>, entry: &VectorRow, scores: &mut BTreeMap<RowKey, f64>) {
+    let sim = prepared.cosine_exact(entry.vector.encoding(), entry.vector.data());
+    if sim > 0.0 {
+        *scores.entry(entry.of.row.clone()).or_default() += f64::from(sim);
     }
 }
+
+/// Worst hit first in the bounded top-K heap; preserves `rank_hits`'s exact f32 score & row-key tie-break.
+struct TopHit(f32, f64, RowKey);
+
+impl Ord for TopHit {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.0.total_cmp(&self.0).then_with(|| self.2.cmp(&other.2))
+    }
+}
+
+impl PartialOrd for TopHit {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for TopHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for TopHit {}
 
 /// The exact scan. A query in an explicitly projected space compares only
 /// prefixes. Its rank is shifted above zero: even an opposite or empty prefix
@@ -366,23 +397,96 @@ pub(super) fn score_by_scan(
     space: Id,
     scores: &mut BTreeMap<RowKey, f64>,
 ) {
-    let matches = |entry: &VectorRow| {
-        let dims = entry.vector.dimensions();
-        entry.space == space || (!wanted.is_empty() && dims > wanted.len()
-            && mrl_prefix_space(entry.space, dims, wanted.len()) == space)
-    };
-    scan_vectors(view, narrowing, tables, matches, |entry| {
-        if entry.space == space {
-            add_similarity(wanted, entry, scores);
-        } else {
-            let similarity = prefix_score(wanted, &entry);
-            *scores.entry(entry.of.row).or_default() += 2.0 + f64::from(similarity);
-        }
-    });
+    score_by_scan_limit(view, narrowing, tables, wanted, space, None, scores);
 }
 
-fn prefix_score(prefix: &[f32], entry: &VectorRow) -> f32 {
-    leaf_analyzer::distance::cosine_similarity(prefix, &entry.vector.prefix(prefix.len()))
+fn score_by_scan_limit(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    wanted: &[f32],
+    space: Id,
+    bounded_limit: Option<usize>,
+    scores: &mut BTreeMap<RowKey, f64>,
+) {
+    if bounded_limit == Some(0) {
+        return;
+    }
+    let prepared = PreparedQuery::new(wanted);
+    let prefix_cache: Cell<Option<(Id, usize, bool)>> = Cell::new(None);
+    let matches_space = |entry_space: Id, dims: usize| -> bool {
+        if entry_space == space {
+            return true;
+        }
+        if wanted.is_empty() || dims <= wanted.len() {
+            return false;
+        }
+        if let Some((cached_space, cached_dims, ok)) = prefix_cache.get()
+            && cached_space == entry_space
+            && cached_dims == dims
+        {
+            return ok;
+        }
+        let ok = mrl_prefix_space(entry_space, dims, wanted.len()) == space;
+        prefix_cache.set(Some((entry_space, dims, ok)));
+        ok
+    };
+    let mut top: BinaryHeap<TopHit> = bounded_limit
+        .map(|l| BinaryHeap::with_capacity(l.min(1024)))
+        .unwrap_or_default();
+    let mut record = |row: RowKey, raw: f64| {
+        if !(raw > 0.0 && raw.is_finite()) {
+            return;
+        }
+        if let Some(limit) = bounded_limit {
+            let cand = TopHit(raw as f32, raw, row);
+            if top.len() < limit {
+                top.push(cand);
+            } else if let Some(mut worst) = top.peek_mut()
+                && cand < *worst
+            {
+                *worst = cand;
+            }
+        } else {
+            *scores.entry(row).or_default() += raw;
+        }
+    };
+    if !narrowing.reads_any() {
+        // Behind a Gate-narrowed view, score directly from borrowed bytes with zero vector payload copies.
+        scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
+            let Some(entry) = VectorRowRef::parse(&row.body) else { return };
+            if !(tables.is_empty() || tables.contains(&entry.of.row.table)) {
+                return;
+            }
+            if !matches_space(entry.space, entry.dimensions()) {
+                return;
+            }
+            if !super::admitted_now(view, narrowing, &entry.of) {
+                return;
+            }
+            let raw = if entry.space == space {
+                f64::from(prepared.cosine_exact(entry.encoding, entry.data))
+            } else {
+                2.0 + f64::from(prepared.cosine_bytes(entry.encoding, entry.data))
+            };
+            record(entry.of.row, raw);
+        });
+    } else {
+        let matches = |entry: &VectorRowRef<'_>| matches_space(entry.space, entry.dimensions());
+        scan_vectors(view, narrowing, tables, matches, |entry| {
+            let raw = if entry.space == space {
+                f64::from(prepared.cosine_exact(entry.vector.encoding(), entry.vector.data()))
+            } else {
+                2.0 + f64::from(prepared.cosine_bytes(entry.vector.encoding(), entry.vector.data()))
+            };
+            record(entry.of.row, raw);
+        });
+    }
+    if bounded_limit.is_some() {
+        for TopHit(_, raw, row) in top {
+            *scores.entry(row).or_default() += raw;
+        }
+    }
 }
 
 /// Worst prefix first in the bounded heap; on equal scores keep the smaller row key.
@@ -417,23 +521,53 @@ fn score_by_funnel(
     funnel: MrlFunnel,
     scores: &mut BTreeMap<RowKey, f64>,
 ) {
-    let prefix = &wanted[..funnel.fast_dims];
-    let mut shortlist = std::collections::BinaryHeap::new();
-    let matches = |entry: &VectorRow| {
-        entry.space == space && entry.vector.dimensions() == wanted.len()
-    };
-    scan_vectors(view, narrowing, tables, matches, |entry| {
-        let candidate = Candidate(prefix_score(prefix, &entry), entry);
-        if shortlist.len() < funnel.shortlist_k {
-            shortlist.push(candidate);
-        } else if let Some(mut worst) = shortlist.peek_mut()
-            && candidate < *worst
-        {
-            *worst = candidate;
-        }
-    });
+    let prepared_prefix = PreparedQuery::new(&wanted[..funnel.fast_dims]);
+    let prepared_full = PreparedQuery::new(wanted);
+    let mut shortlist: BinaryHeap<Candidate> =
+        BinaryHeap::with_capacity(funnel.shortlist_k.min(1024));
+    if !narrowing.reads_any() {
+        scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
+            let Some(entry) = VectorRowRef::parse(&row.body) else { return };
+            if !(tables.is_empty() || tables.contains(&entry.of.row.table)) {
+                return;
+            }
+            if entry.space != space || entry.dimensions() != wanted.len() {
+                return;
+            }
+            if !super::admitted_now(view, narrowing, &entry.of) {
+                return;
+            }
+            let sim = prepared_prefix.cosine_bytes(entry.encoding, entry.data);
+            if shortlist.len() < funnel.shortlist_k {
+                shortlist.push(Candidate(sim, entry.to_owned_row()));
+            } else if let Some(mut worst) = shortlist.peek_mut() {
+                let better = sim
+                    .total_cmp(&worst.0)
+                    .then_with(|| worst.1.of.row.cmp(&entry.of.row))
+                    .is_gt();
+                if better {
+                    *worst = Candidate(sim, entry.to_owned_row());
+                }
+            }
+        });
+    } else {
+        let matches = |entry: &VectorRowRef<'_>| {
+            entry.space == space && entry.dimensions() == wanted.len()
+        };
+        scan_vectors(view, narrowing, tables, matches, |entry| {
+            let sim = prepared_prefix.cosine_bytes(entry.vector.encoding(), entry.vector.data());
+            let candidate = Candidate(sim, entry);
+            if shortlist.len() < funnel.shortlist_k {
+                shortlist.push(candidate);
+            } else if let Some(mut worst) = shortlist.peek_mut()
+                && candidate < *worst
+            {
+                *worst = candidate;
+            }
+        });
+    }
     for Candidate(_, entry) in shortlist {
-        add_similarity(wanted, entry, scores);
+        add_similarity(&prepared_full, &entry, scores);
     }
 }
 
@@ -444,7 +578,7 @@ struct SearchedGraph<'v> {
     graph: SpaceGraph<'v>,
     view: &'v dyn View,
     space: Id,
-    entries: RefCell<BTreeMap<Node, Option<Rc<VectorEntry>>>>,
+    entries: RefCell<HashMap<Node, Option<Rc<VectorEntry>>>>,
 }
 
 impl SearchedGraph<'_> {
@@ -471,6 +605,9 @@ impl GraphRead for SearchedGraph<'_> {
     fn vector(&self, node: &[u8]) -> Option<Vec<f32>> {
         self.vector_entry(node).map(|entry| entry.vector.clone())
     }
+    fn distance(&self, node: &[u8], prepared: &leaf_analyzer::distance::PreparedCosine) -> Option<f32> {
+        self.vector_entry(node).map(|entry| prepared.distance(&entry.vector))
+    }
     fn entry(&self) -> Option<Node> {
         self.graph.entry()
     }
@@ -482,18 +619,34 @@ impl GraphRead for SearchedGraph<'_> {
 /// The graph's path: the nearest admitted vectors the beam reaches, and the own vector of every row
 /// the words scored.
 pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
-    let graph = SearchedGraph { graph: SpaceGraph::new(view, space), view, space, entries: RefCell::new(BTreeMap::new()) };
+    let prepared = PreparedQuery::new(wanted);
+    let graph = SearchedGraph {
+        graph: SpaceGraph::new(view, space),
+        view,
+        space,
+        entries: RefCell::new(HashMap::new()),
+    };
+    let mut admitted_scores: HashMap<Node, (RowKey, f64)> = HashMap::new();
     // The admission only says yes or no; the scores are taken from the nodes the beam gives, so a
-    // node the beam let go of scores nothing.
+    // node the beam let go of scores nothing. Cache the admitted score so `given` does not re-judge
+    // admission or recompute cosine.
     let given = super::vector_graph::search(&graph, wanted, BEAM_SEARCH, &mut |node| {
-        graph.vector_entry(node).is_some_and(|entry| similarity(view, narrowing, tables, wanted, space, &entry).is_some())
+        if let Some(entry) = graph.vector_entry(node)
+            && let Some(sim) = similarity(view, narrowing, tables, &prepared, space, &entry)
+        {
+            admitted_scores.insert(node.to_vec(), (entry.of.row.clone(), sim));
+            return true;
+        }
+        false
     });
     let mut near: BTreeMap<RowKey, f64> = BTreeMap::new();
     for (node, _) in given {
-        if let Some(entry) = graph.vector_entry(&node)
-            && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
+        if let Some((row, sim)) = admitted_scores.remove(&node) {
+            near.insert(row, sim);
+        } else if let Some(entry) = graph.vector_entry(&node)
+            && let Some(sim) = similarity(view, narrowing, tables, &prepared, space, &entry)
         {
-            near.insert(entry.of.row.clone(), similarity);
+            near.insert(entry.of.row.clone(), sim);
         }
     }
     for row in scores.keys() {
@@ -504,9 +657,9 @@ pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: 
             break;
         }
         if let Some(entry) = graph.vector_entry(&encode_row_key(row))
-            && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
+            && let Some(sim) = similarity(view, narrowing, tables, &prepared, space, &entry)
         {
-            near.insert(row.clone(), similarity);
+            near.insert(row.clone(), sim);
         }
     }
     for (row, similarity) in near {

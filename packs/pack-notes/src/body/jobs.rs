@@ -130,14 +130,22 @@ impl Act<'_> {
 }
 
 fn note_is_due_with_aged(act: &Act, note: &Note, own: bool, aged: Option<&Row>) -> bool {
-    if !own && act.note(note.id).is_err() {
+    if !own
+        && (!note.row.place.is_inside(&act.cx.place)
+            || act.try_opens_anothers_lock(note).unwrap_or(true))
+    {
+        return false;
+    }
+    // A restore can only move the start of the retention window later.
+    let defaults = act.defaults_of(note);
+    let now = secs(act.cx.at);
+    if !note_past_its_time(&defaults, secs(note.row.stamp.when), now) {
         return false;
     }
     let restored = aged
         .and_then(|row| row.read_in_form::<AgedRow>().ok())
         .and_then(|aged| aged.restored_at);
-    let born = note.row.stamp.when.max(restored.unwrap_or(Moment(0)));
-    note_past_its_time(&act.defaults_of(note), secs(born), secs(act.cx.at))
+    restored.is_none_or(|at| note_past_its_time(&defaults, secs(at), now))
 }
 
 fn note_is_due(act: &Act, note: &Note, own: bool) -> bool {
@@ -321,6 +329,23 @@ fn review_one_aged_row(
     if aged.proposed_at.is_some() {
         return Ok(None);
     }
+    let read_since_archive = match (unkeyed_reads, fallback_reads) {
+        (Some(unkeyed), _) => {
+            let mut reads = unkeyed.clone();
+            if let Some(note_reads) = indexed_rows(act.view, &READ_RECORD_BY_NOTE, &id.to_stored())
+            {
+                for (_, r) in &note_reads {
+                    reads.count(r);
+                }
+            }
+            reads.read_since(id, aged.archived_at)
+        }
+        (None, Some(latest)) => latest.read_since(id, aged.archived_at),
+        (None, None) => false,
+    };
+    if read_since_archive {
+        return Ok(None);
+    }
     // The note as it stands archived; one that was restored, deleted or erased is not proposed.
     let Some(archived) = act.core.memory().read_archived_row(act.view, &note_key(id)) else {
         return Ok(None);
@@ -332,6 +357,17 @@ fn review_one_aged_row(
         id,
         row: archived,
         body,
+    };
+    let seen = ArchivedNote {
+        archived_by_age: true,
+        archived_at: secs(aged.archived_at),
+        defaults: act.defaults_of(&note),
+        linked: false,
+        read_since_archive,
+        asked_in_this_archive: false,
+    };
+    let Some(days) = tombstone_proposal_days(&seen, secs(act.cx.at), propose_after) else {
+        return Ok(None);
     };
     // Linked: another row of this pack's was written from it (a note made from it).
     // What hangs on the note itself is no link.
@@ -350,31 +386,9 @@ fn review_one_aged_row(
         .rows_written_from(act.view, &note_key(id))
         .iter()
         .any(|from| !own_tables.contains(&from.table));
-    let read_since_archive = match (unkeyed_reads, fallback_reads) {
-        (Some(unkeyed), _) => {
-            let mut reads = unkeyed.clone();
-            if let Some(note_reads) = indexed_rows(act.view, &READ_RECORD_BY_NOTE, &id.to_stored())
-            {
-                for (_, r) in &note_reads {
-                    reads.count(r);
-                }
-            }
-            reads.read_since(id, aged.archived_at)
-        }
-        (None, Some(latest)) => latest.read_since(id, aged.archived_at),
-        (None, None) => false,
-    };
-    let seen = ArchivedNote {
-        archived_by_age: true,
-        archived_at: secs(aged.archived_at),
-        defaults: act.defaults_of(&note),
-        linked,
-        read_since_archive,
-        asked_in_this_archive: aged.proposed_at.is_some(),
-    };
-    let Some(days) = tombstone_proposal_days(&seen, secs(act.cx.at), propose_after) else {
+    if linked {
         return Ok(None);
-    };
+    }
     Ok(Some(act.aged_draft(
         &note,
         &AgedRow {

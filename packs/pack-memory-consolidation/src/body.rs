@@ -12,13 +12,16 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE, TABLE_TURN, TurnBody};
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityId, Filter, NewClaim, RecordBody, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, claim_of_key};
+use core_pack_api::rows::memory::{
+    ApprovalState, BeliefState, ClaimBody, EntityId, Filter, NewClaim, RecordBody, Source, SourcesOf,
+    Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, claim_of_key,
+};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[path = "settlement.rs"]
 mod settlement;
@@ -108,6 +111,45 @@ fn unreadable(what: &str) -> Refusal {
 /// The claims one call may name a head among: believed and approved, of no kind of this pack.
 fn is_head(row: &Row, claim: &ClaimBody) -> bool {
     !row.kind.is_under(&PACK) && claim.belief == BeliefState::Believed && claim.approval == ApprovalState::Approved
+}
+
+fn cached_row<'c>(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    row_cache: &'c mut HashMap<RowKey, Option<Row>>,
+    key: &RowKey,
+) -> Option<&'c Row> {
+    row_cache
+        .entry(key.clone())
+        .or_insert_with(|| core.memory().read_row(view, key))
+        .as_ref()
+}
+
+fn cached_text<'c>(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    row_cache: &mut HashMap<RowKey, Option<Row>>,
+    text_cache: &'c mut HashMap<RowKey, Option<String>>,
+    key: &RowKey,
+) -> Option<&'c str> {
+    let shown_row =
+        cached_row(view, core, row_cache, key).filter(|row| row.place.is_inside(&cx.place))?;
+    if !text_cache.contains_key(key) {
+        let text = if key.table == TABLE_RECORD {
+            shown_row.read::<RecordBody>().map(|body| body.text)
+        } else if key.table == TABLE_TURN {
+            shown_row.read_in_form::<TurnBody>().ok().map(|body| body.text)
+        } else if key.table == TABLE_MESSAGE {
+            shown_row.read_in_form::<MessageBody>().ok().map(|body| body.text)
+        } else if key.table == TABLE_ENTITY {
+            Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id)))
+        } else {
+            None
+        };
+        text_cache.insert(key.clone(), text);
+    }
+    text_cache.get(key).and_then(|t| t.as_deref())
 }
 
 /// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source.
@@ -235,6 +277,10 @@ impl ConsolidateBody {
         }
         let mut planned = Vec::with_capacity(asked.candidates.len());
         let mut subjects = BTreeSet::new();
+        // Round-local caches over the immutable view: avoids N+1 `read_row` and CRDT `read_document`
+        // folds when multiple citations or candidates in the same round reference the same row/note.
+        let mut row_cache: HashMap<RowKey, Option<Row>> = HashMap::new();
+        let mut text_cache: HashMap<RowKey, Option<String>> = HashMap::new();
         for candidate in &asked.candidates {
             let subject = match &candidate.subject {
                 Subject::Entity { entity } if entity.table == TABLE_ENTITY => Id::from_stored(&entity.key).map(EntityId),
@@ -242,14 +288,27 @@ impl ConsolidateBody {
             };
             subjects.extend(subject);
             // A round is at ONE place, the call's: a candidate that names another is refused by name, alone.
-            let (read, age_ms) = if candidate.place == cx.place { self.source_read(cx, view, core, candidate) } else { (SourceRead::NotOnePlace, 0) };
+            let (read, age_ms) = if candidate.place == cx.place {
+                self.source_read(cx, view, core, candidate, &mut row_cache, &mut text_cache)
+            } else {
+                (SourceRead::NotOnePlace, 0)
+            };
             // The speaker is the caller's word; the label of EVERY record the candidate cites bounds it: the pinned
             // source, the text row and each cited row (a document carries no label until the core's read of a
             // row's trust, need G131).
             let labels: Vec<Source> = [&candidate.source.key, &candidate.text_row]
                 .into_iter()
                 .chain(candidate.evidence.iter().map(|cited| &cited.text.key))
-                .filter_map(|key| core.memory().read_row(view, key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read::<RecordBody>()).map(|body| body.source))
+                .filter_map(|key| {
+                    let row = row_cache
+                        .entry(key.clone())
+                        .or_insert_with(|| core.memory().read_row(view, key))
+                        .as_ref()?;
+                    row.place
+                        .is_inside(&cx.place)
+                        .then(|| row.read::<RecordBody>().map(|body| body.source))
+                        .flatten()
+                })
                 .collect();
             let evidence = candidate_evidence(candidate.speaker, candidate.imported, &labels);
             planned.push(PlanCandidate { subject, predicate: candidate.predicate.clone(), value: candidate.value.clone(), place: candidate.place, source: candidate.source.key.clone(), evidence, read, age_ms });
@@ -301,9 +360,20 @@ impl ConsolidateBody {
     }
 
     /// What reading a candidate's pinned source and text row through the caller's view gives, and the source's age.
-    fn source_read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, candidate: &Candidate) -> (SourceRead, u64) {
-        let shown = |key: &RowKey| core.memory().read_row(view, key).filter(|row| row.place.is_inside(&cx.place));
-        let Some(source) = shown(&candidate.source.key) else { return (SourceRead::NotShown, 0) };
+    fn source_read(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        candidate: &Candidate,
+        row_cache: &mut HashMap<RowKey, Option<Row>>,
+        text_cache: &mut HashMap<RowKey, Option<String>>,
+    ) -> (SourceRead, u64) {
+        let Some(source) = cached_row(view, core, row_cache, &candidate.source.key)
+            .filter(|row| row.place.is_inside(&cx.place))
+        else {
+            return (SourceRead::NotShown, 0);
+        };
         let age_ms = cx.at.0.saturating_sub(source.stamp.when.0);
         if source.place != candidate.place {
             return (SourceRead::NotOnePlace, age_ms);
@@ -314,7 +384,9 @@ impl ConsolidateBody {
         // Every cited row stands at the version named and at the candidate's one place; the first citation is the
         // text row and its quote.
         for cited in &candidate.evidence {
-            match shown(&cited.text.key) {
+            match cached_row(view, core, row_cache, &cited.text.key)
+                .filter(|row| row.place.is_inside(&cx.place))
+            {
                 None => return (SourceRead::NotShown, age_ms),
                 Some(row) if row.version() != cited.text.version => return (SourceRead::Moved, age_ms),
                 Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
@@ -324,7 +396,7 @@ impl ConsolidateBody {
         // Every witness is shown to the caller at the version named (a witness of the subject, such as its entity,
         // may stand at a wider place than the round's: the caller's view alone decides it).
         for witness in &candidate.witnesses {
-            match core.memory().read_row(view, &witness.key) {
+            match cached_row(view, core, row_cache, &witness.key) {
                 None => return (SourceRead::NotShown, age_ms),
                 Some(row) if row.version() != witness.version => return (SourceRead::Moved, age_ms),
                 Some(_) => {}
@@ -334,35 +406,25 @@ impl ConsolidateBody {
         if candidate.text_row != candidate.source.key && !candidate.evidence.iter().any(|cited| cited.text.key == candidate.text_row) {
             return (SourceRead::Moved, age_ms);
         }
-        let text_of = |key: &RowKey| match shown(key) {
-            Some(row) if key.table == TABLE_RECORD => row.read::<RecordBody>().map(|body| body.text),
-            Some(row) if key.table == TABLE_TURN => {
-                row.read_in_form::<TurnBody>().ok().map(|body| body.text)
-            }
-            Some(row) if key.table == TABLE_MESSAGE => {
-                row.read_in_form::<MessageBody>().ok().map(|body| body.text)
-            }
-            Some(_) if key.table == TABLE_ENTITY => Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))),
-            _ => None,
-        };
         // Every cited quote is a non-empty stretch of its row's text, on character boundaries. Each row's text is read
-        // once, however many quotes cite it.
-        let mut texts: BTreeMap<&RowKey, Option<String>> = BTreeMap::new();
+        // once across the whole round, however many quotes or candidates cite it.
         for cited in &candidate.evidence {
             let (start, end) = (cited.quote.start as usize, cited.quote.end as usize);
-            let text = texts.entry(&cited.text.key).or_insert_with(|| text_of(&cited.text.key));
-            if !text.as_ref().is_some_and(|text| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)) {
+            let text = cached_text(cx, view, core, row_cache, text_cache, &cited.text.key);
+            if !text.is_some_and(|text| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)) {
                 return (SourceRead::QuoteMissing, age_ms);
             }
         }
-        let text = match shown(&candidate.text_row) {
+        match cached_row(view, core, row_cache, &candidate.text_row)
+            .filter(|row| row.place.is_inside(&cx.place))
+        {
             Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
-            Some(_) => text_of(&candidate.text_row),
-            None => None,
-        };
-        match text {
+            Some(_) => {}
+            None => return (SourceRead::NotShown, age_ms),
+        }
+        match cached_text(cx, view, core, row_cache, text_cache, &candidate.text_row) {
             None => (SourceRead::NotShown, age_ms),
-            Some(text) if quote_at_span(&text, candidate.passage, candidate.quote) => (SourceRead::QuoteAtSpan, age_ms),
+            Some(text) if quote_at_span(text, candidate.passage, candidate.quote) => (SourceRead::QuoteAtSpan, age_ms),
             Some(_) => (SourceRead::QuoteMissing, age_ms),
         }
     }
@@ -375,8 +437,19 @@ impl ConsolidateBody {
     /// all of them is given the row, and an erase of any of them takes it. `None` when the act's view does not give
     /// every source (a row over sources its writer cannot name would be read by people who may not read them).
     /// Memory's refusal of the row is the caller's to tell: it is never swallowed.
-    fn strength_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody, quiet_until: Option<u64>) -> Result<Option<Batch>, Refusal> {
-        let mut sources = core.memory().sources_of(view, key).unwrap_or_default();
+    #[allow(clippy::too_many_arguments)]
+    fn strength_put(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        wcx: &WriteContext,
+        key: &RowKey,
+        row: &Row,
+        claim: &ClaimBody,
+        mut sources: SourcesOf,
+        quiet_until: Option<u64>,
+        source_meta: &mut HashMap<RowKey, Option<(Id, u64)>>,
+    ) -> Result<Option<Batch>, Refusal> {
         if sources.not_shown > 0 {
             return Ok(None);
         }
@@ -386,20 +459,32 @@ impl ConsolidateBody {
         if let Some(old) = claim.supersedes {
             sources.shown.retain(|k| claim_of_key(k) != Some((claim.subject, old)));
         }
-        let seen: Vec<Row> = sources.shown.iter().filter_map(|source| core.memory().read_row(view, source)).collect();
+        let mut writers: HashSet<Id> = HashSet::new();
+        let mut last_activity = row.stamp.when.0;
+        for source in &sources.shown {
+            let meta = *source_meta.entry(source.clone()).or_insert_with(|| {
+                core.memory()
+                    .read_row(view, source)
+                    .map(|r| (r.stamp.who, r.stamp.when.0))
+            });
+            if let Some((who, when)) = meta {
+                writers.insert(who);
+                last_activity = last_activity.max(when);
+            }
+        }
         let kept: Option<StrengthRow> = view.get(&strength_key(key)).and_then(|row| row.read_in_form().ok());
         let strength = StrengthRow {
             distinct_sources: sources.shown.len() as u32,
             // NAMES[talk]: a sitting and its speaker are a turn's own fields; until `talk` names them the variety is
             // the count of distinct proved writers of the sources.
-            sittings_and_speakers: seen.iter().map(|row| row.stamp.who).collect::<BTreeSet<_>>().len() as u32,
-            last_activity: seen.iter().map(|row| row.stamp.when.0).fold(row.stamp.when.0, u64::max),
+            sittings_and_speakers: writers.len() as u32,
+            last_activity,
             quiet_until: quiet_until.or(kept.and_then(|kept| kept.quiet_until)),
             generated: claim.source == Source::Generated,
         };
         let draft = Draft::in_form(strength_key(key), kinds::STRENGTH, row.place, &strength).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("a strength row does not encode: {e}")))?;
         let from: Vec<RowKey> = [key.clone()].into_iter().chain(sources.shown.iter().cloned()).collect();
-        core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), &self.write_context(cx, core), draft, &from).map(Some)
+        core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), wcx, draft, &from).map(Some)
     }
 
     /// `consolidate.upkeep`: counts the claims written since the job's cursor and the sources they name, keeps a
@@ -412,15 +497,31 @@ impl ConsolidateBody {
         let job = cx.is_own_act_of(&PACK);
         let cursor: CursorRow = if job { view.get(&job_cursor_key()).and_then(|row| row.read_in_form().ok()).unwrap_or_default() } else { CursorRow::default() };
         let quiet_ms = self.archive_policy(cx)?.quiet_ms;
+        let wcx = self.write_context(cx, core);
         // A manual act's pass has no cutoff: it counts every claim its caller is shown, up to its own moment.
         let window = if job { pass_window(&cursor, cx.at.0) } else { Window::ALWAYS };
         let filter = Filter { inside: self.cut(cx), written: window, ..Filter::default() };
         let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], cursor.after.as_deref(), CLAIMS_PER_RUN_AT_MOST);
+        // Scan TABLE_RESTORED once up front rather than doing up to 4,096 point `view.get` lookups in the loop.
+        let mut restored_marks: Vec<(RowKey, RowKey, Place, RestoredRow)> = Vec::new();
+        let mut restored_at: HashMap<RowKey, u64> = HashMap::new();
+        for (stored, mark) in view.scan(&kinds::TABLE_RESTORED, &[]) {
+            let (Some(claim_key), Ok(restored)) = (
+                stored.strip_suffix(b"/restored").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())),
+                mark.read_in_form::<RestoredRow>(),
+            ) else {
+                continue;
+            };
+            restored_at.insert(claim_key.clone(), restored.restored_at);
+            let mark_key = RowKey::new(kinds::TABLE_RESTORED, stored);
+            restored_marks.push((mark_key, claim_key, mark.place, restored));
+        }
         let mut run = UpkeepRun::default();
         let mut batch = Batch::new();
         let mut replaced: BTreeSet<(EntityId, Id)> = BTreeSet::new();
         // The claims whose strength row this batch writes with the fresh quiet window of their restore's mark.
-        let mut folded: BTreeSet<RowKey> = BTreeSet::new();
+        let mut folded: HashSet<RowKey> = HashSet::new();
+        let mut source_meta: HashMap<RowKey, Option<(Id, u64)>> = HashMap::new();
         let refused = |run: &mut UpkeepRun, refusal: Refusal| {
             run.refused += 1;
             run.refused_word.get_or_insert_with(|| refusal.word.as_str().to_string());
@@ -431,7 +532,8 @@ impl ConsolidateBody {
         for (i, s) in seen.iter().enumerate() {
             let Some(claim) = s.row.read::<ClaimBody>().filter(|_| !s.row.kind.is_under(&PACK)) else { continue };
             run.claims += 1;
-            run.edges += core.memory().sources_of(view, &s.key).map_or(0, |sources| sources.shown.len() as u32);
+            let sources = core.memory().sources_of(view, &s.key).unwrap_or_default();
+            run.edges += sources.shown.len() as u32;
             replaced.extend(claim.supersedes.map(|old| (claim.subject, old.0)));
             // A strength row is written only for a head: Memory builds nothing on a proposed claim, so a write for one
             // is always refused and would stop the pass before its subject until someone answers it (the twin of
@@ -441,8 +543,8 @@ impl ConsolidateBody {
             }
             // A claim restored since the last run and counted in this one starts its fresh quiet window here; the
             // mark goes only in the batch that writes it into the row.
-            let fresh = view.get(&restored_key(&s.key)).and_then(|mark| mark.read_in_form::<RestoredRow>().ok()).map(|mark| mark.restored_at.saturating_add(quiet_ms));
-            match self.strength_put(cx, view, core, &s.key, &s.row, &claim, fresh) {
+            let fresh = restored_at.get(&s.key).map(|ts| ts.saturating_add(quiet_ms));
+            match self.strength_put(view, core, &wcx, &s.key, &s.row, &claim, sources, fresh, &mut source_meta) {
                 Ok(Some(put)) => {
                     batch = batch.and(put);
                     run.strength_rows += 1;
@@ -462,19 +564,18 @@ impl ConsolidateBody {
         // A claim restored since the last run starts a fresh quiet window. A mark is deleted ONLY in the batch that
         // writes it into a strength row: the mark of a claim this act is not shown, or whose row is not written,
         // stays for the job.
-        let seen_keys: BTreeSet<&RowKey> = seen.iter().map(|s| &s.key).collect();
-        for (stored, mark) in view.scan(&kinds::TABLE_RESTORED, &[]) {
-            let (Some(claim_key), Ok(restored)) = (stored.strip_suffix(b"/restored").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), mark.read_in_form::<RestoredRow>()) else { continue };
-            let mark_key = RowKey::new(kinds::TABLE_RESTORED, stored);
+        let seen_keys: HashSet<&RowKey> = seen.iter().map(|s| &s.key).collect();
+        for (mark_key, claim_key, mark_place, restored) in restored_marks {
             if folded.contains(&claim_key) {
                 batch = batch.delete(mark_key);
                 continue;
             }
-            if !self.reaches(cx, &mark.place) || seen_keys.contains(&claim_key) {
+            if !self.reaches(cx, &mark_place) || seen_keys.contains(&claim_key) {
                 continue;
             }
             let Some((row, claim)) = core.memory().read_row(view, &claim_key).and_then(|row| row.read::<ClaimBody>().map(|claim| (row, claim))) else { continue };
-            match self.strength_put(cx, view, core, &claim_key, &row, &claim, Some(restored.restored_at.saturating_add(quiet_ms))) {
+            let sources = core.memory().sources_of(view, &claim_key).unwrap_or_default();
+            match self.strength_put(view, core, &wcx, &claim_key, &row, &claim, sources, Some(restored.restored_at.saturating_add(quiet_ms)), &mut source_meta) {
                 Ok(Some(put)) => batch = batch.and(put).delete(mark_key),
                 Ok(None) => {}
                 Err(refusal) => refused(&mut run, refusal),
@@ -605,20 +706,44 @@ impl ConsolidateBody {
     /// The score of a strength row at the act's moment, per mille, and whether the page offers it to the archive
     /// pass: weak by `consolidate.archive.below`, quiet for `consolidate.archive.quiet_ms`, past the fresh quiet
     /// window of a restore, and a GENERATED claim (a stated claim with the same score is not offered).
-    fn scored(&self, cx: &ActContext, view: &dyn View, claim: &RowKey, predicate: &str, row: &StrengthRow) -> Result<(u16, bool), Refusal> {
-        let policy = self.archive_policy(cx)?;
-        let signals = signals_from_evidence(predicate, u64::from(row.distinct_sources), row.last_activity, u64::from(row.sittings_and_speakers), cx.at.0, &scales(policy.quiet_ms));
-        let weights = self.weights(cx)?;
-        let score = signals.and_then(|s| strength_score(s, &weights)).map_err(|e| Refusal::new(words::SETTING_UNREADABLE, format!("the strength weights or scales are refused: {e:?}")))?;
+    #[allow(clippy::too_many_arguments)]
+    fn scored_with(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        claim: &RowKey,
+        predicate: &str,
+        row: &StrengthRow,
+        policy: &ArchivePolicy,
+        weights: &StrengthWeights,
+        scale: &StrengthScales,
+    ) -> Result<(u16, bool), Refusal> {
+        let signals = signals_from_evidence(
+            predicate,
+            u64::from(row.distinct_sources),
+            row.last_activity,
+            u64::from(row.sittings_and_speakers),
+            cx.at.0,
+            scale,
+        );
+        let score = signals.and_then(|s| strength_score(s, weights)).map_err(|e| {
+            Refusal::new(
+                words::SETTING_UNREADABLE,
+                format!("the strength weights or scales are refused: {e:?}"),
+            )
+        })?;
         let quiet = cx.at.0 >= quiet_from(row.last_activity, row.quiet_until, policy.quiet_ms);
         let restored_since = view.get(&restored_key(claim)).is_some();
-        Ok(((score * 1000.0).round() as u16, row.generated && quiet && !restored_since && offered_to_archive(score, &policy)))
+        Ok(((score * 1000.0).round() as u16, row.generated && quiet && !restored_since && offered_to_archive(score, policy)))
     }
 
     /// `consolidate.strength.page`: the strength rows the view gives inside the call's place (the reader rule has
     /// narrowed them to the readers of every source), each with its claim shown to the caller.
     fn strength_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: StrengthPageAsked) -> Result<Answer, Refusal> {
         let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
+        let policy = self.archive_policy(cx)?;
+        let weights = self.weights(cx)?;
+        let scale = scales(policy.quiet_ms);
         // A page goes on after the last key answered, read in bounded windows: never the rest of the table.
         let read = |after: Option<&[u8]>, window: usize| view.scan_range(&kinds::TABLE_STRENGTH, &after.map(|a| [a, &[0]].concat()).unwrap_or_default(), None, window);
         let (rows, more, _) = page_in_windows(read, asked.after.as_ref().map(|after| strength_key(after).key), limit, |stored, row: Row| -> Result<Option<StrengthSeen>, Refusal> {
@@ -633,7 +758,9 @@ impl ConsolidateBody {
             if !self.every_source_shown(view, core, &claim_key) {
                 return Ok(None);
             }
-            let (score, offered) = self.scored(cx, view, &claim_key, claim.predicate.as_str(), &strength)?;
+            let (score, offered) = self.scored_with(
+                cx, view, &claim_key, claim.predicate.as_str(), &strength, &policy, &weights, &scale,
+            )?;
             if asked.offered_to_archive && !offered {
                 return Ok(None);
             }
@@ -672,7 +799,10 @@ impl ConsolidateBody {
         row: &Row,
         claim: &ClaimBody,
     ) -> Option<Vec<RowKey>> {
-        let (members, windows) = self.marker_windows(view, core, key, row, claim)?;
+        if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed {
+            return None;
+        }
+        let (members, windows) = self.marker_windows(view, core, key, &HashMap::new())?;
         Self::open_at(&windows, cx.at).then_some(members)
     }
 
@@ -680,17 +810,18 @@ impl ConsolidateBody {
         windows.iter().filter(|w| w.contains(at)).nth(1).is_some()
     }
 
+    fn member_window(claim: &ClaimBody) -> Option<Window> {
+        (claim.belief == BeliefState::Believed && claim.approval != ApprovalState::Rejected)
+            .then_some(claim.holds)
+    }
+
     fn marker_windows(
         &self,
         view: &dyn View,
         core: &dyn CoreCalls,
         key: &RowKey,
-        row: &Row,
-        claim: &ClaimBody,
+        known: &HashMap<RowKey, Option<Window>>,
     ) -> Option<(Vec<RowKey>, Vec<Window>)> {
-        if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed {
-            return None;
-        }
         let members = core
             .memory()
             .sources_of(view, key)
@@ -699,9 +830,11 @@ impl ConsolidateBody {
         let windows = members
             .iter()
             .filter_map(|member| {
-                let c = core.memory().read_row(view, member)?.read::<ClaimBody>()?;
-                (c.belief == BeliefState::Believed && c.approval != ApprovalState::Rejected)
-                    .then_some(c.holds)
+                if let Some(window) = known.get(member) {
+                    return *window;
+                }
+                let claim = core.memory().read_row(view, member)?.read::<ClaimBody>()?;
+                Self::member_window(&claim)
             })
             .collect();
         Some((members, windows))
@@ -769,17 +902,18 @@ impl ConsolidateBody {
         let mut health = Health::default();
         let mut claims = Vec::with_capacity(seen.len());
         let mut written = Vec::new();
-        let mut markers = Vec::new();
+        // Cache the windows, not their current truth: the count can outlive this clock tick.
+        let has_markers = seen.iter().any(|s| s.row.kind == kinds::CONFLICT_OPEN);
+        let mut windows = HashMap::new();
+        let mut open_candidates = Vec::new();
         for s in seen {
             let Some(claim) = s.row.read::<ClaimBody>() else {
                 continue;
             };
             match &s.row.kind {
                 kind if *kind == kinds::CONFLICT_OPEN => {
-                    if let Some((_, windows)) =
-                        self.marker_windows(view, core, &s.key, &s.row, &claim)
-                    {
-                        markers.push(windows);
+                    if claim.belief == BeliefState::Believed {
+                        open_candidates.push(s.key.clone());
                     }
                 }
                 kind if *kind == kinds::CONFLICT_RESOLVED => health.answered_markers += 1,
@@ -790,9 +924,16 @@ impl ConsolidateBody {
                 _ => {}
             }
             if claim_of_key(&s.key).is_some() {
+                if has_markers {
+                    windows.insert(s.key.clone(), Self::member_window(&claim));
+                }
                 claims.push(s.key);
             }
         }
+        let markers: Vec<_> = open_candidates
+            .into_iter()
+            .filter_map(|key| self.marker_windows(view, core, &key, &windows).map(|(_, w)| w))
+            .collect();
         // The claim read already applied the place and visibility checks. Probe just
         // its strength, but still require every source to be visible *now*.
         for chunk in claims.chunks(256) {

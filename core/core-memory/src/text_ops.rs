@@ -24,7 +24,7 @@ use core_rows::document::{CharId, CharSpan, DocumentId, DocumentOp, DocumentRead
 use core_rows::scope::Moment;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The kind of an operation's row, in `memory.document` beside the edits of the old door.
 pub const KIND_DOCUMENT_OP: Name = Name::new("memory.document_op");
@@ -54,6 +54,9 @@ pub type OpRow = OperationRow<DocumentOp>;
 /// The id of an operation: a hash of its whole row (line, cause, place, text, deletes, writer and class, source,
 /// moment), taken with `emptied` at 0, so a row with the same id and another source or writer is no operation.
 pub fn op_id(row: &OpRow) -> OpId {
+    if row.op.emptied == 0 {
+        return OpId::of(&[&crate::stored::bytes(row)]);
+    }
     let mut whole = row.clone();
     whole.op.emptied = 0;
     OpId::of(&[&crate::stored::bytes(&whole)])
@@ -77,6 +80,22 @@ pub fn op_of_key(key: &RowKey) -> Option<(EntityId, OpId)> {
     (op_key(entity, op) == *key).then_some((entity, op))
 }
 
+/// Both the operation list and the single-pass fold must reject a body not bound to its key.
+fn bound_op(view: &dyn View, key: &RowKey, row: &Row, entity: EntityId, id: OpId) -> Option<OpRow> {
+    let body = row.body::<OpRow>()?;
+    if body.op.document.entity != entity {
+        return None;
+    }
+    if body.op.emptied == 0 && op_id(&body) == id {
+        return Some(body);
+    }
+    // Only a redaction mark authorizes replacement text under the original id.
+    let mark = crate::marks::mark_of(view, key)?;
+    let bound = matches!(mark, crate::marks::Mark::Redacted { .. })
+        || (body.op.emptied > 0 && body.op.insert.is_empty() && mark.keeps_out());
+    bound.then_some(body)
+}
+
 /// Every operation row of an entity the view gives, by id. A row whose body does not read as an operation, or
 /// whose id is not the hash of its content, is left out: a version that names it is missing. An emptied
 /// operation (no words, its length kept) can no longer prove its id, so it is taken only under a mark that
@@ -86,16 +105,7 @@ pub fn op_rows(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, (RowKey, Row
     for (k, row) in view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()) {
         let key = RowKey::new(TABLE_DOCUMENT, k);
         let Some((of, id)) = op_of_key(&key) else { continue };
-        let Some(body) = row.body::<OpRow>() else { continue };
-        let mark = crate::marks::mark_of(view, &key);
-        let bound = if matches!(mark, Some(crate::marks::Mark::Redacted { .. })) {
-            true
-        } else if body.op.emptied > 0 {
-            body.op.insert.is_empty() && mark.is_some_and(|mark| mark.keeps_out())
-        } else {
-            op_id(&body) == id
-        };
-        if of == entity && body.op.document.entity == entity && bound {
+        if of == entity && let Some(body) = bound_op(view, &key, &row, entity, id) {
             ops.insert(id, (key, row, body));
         }
     }
@@ -112,11 +122,78 @@ fn wholes_of<'a>(rows: impl IntoIterator<Item = (OpId, &'a OpRow)>) -> Wholes {
     rows.into_iter().filter_map(whole).collect()
 }
 
-/// The ops of an entity, by id, as the fold takes them, and those of a text put whole.
-fn ops_of(view: &dyn View, entity: EntityId) -> (BTreeMap<OpId, DocumentOp>, Wholes) {
-    let rows = op_rows(view, entity);
-    let wholes = wholes_of(rows.iter().map(|(id, (_, _, row))| (*id, row)));
-    (rows.into_iter().map(|(id, (_, _, row))| (id, row.op)).collect(), wholes)
+/// One pass over an entity's rows in `memory.document`: its valid text operations, whole-text metadata,
+/// old-door edits, and the newest stamp among every document row (matching `moves::document_edited`).
+struct ScannedDocument {
+    ops: BTreeMap<OpId, DocumentOp>,
+    wholes: Wholes,
+    edits: Vec<(RowKey, DocumentEdit)>,
+    newest: Option<(Moment, Id)>,
+}
+
+/// Scans `entity`'s rows of `memory.document` once (or reuses `scanned`), extracting text operations,
+/// old-door edits and the newest stamp in a single pass.
+fn scan_document(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> ScannedDocument {
+    let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
+    let mut ops = BTreeMap::new();
+    let mut wholes = BTreeMap::new();
+    let mut edits = Vec::new();
+    let mut newest: Option<(Moment, Id)> = None;
+    let mut note_newest = |row: &Row| {
+        if newest.is_none_or(|(best, _)| row.stamp.when >= best) {
+            newest = Some((row.stamp.when, row.stamp.who));
+        }
+    };
+    for (k, row) in rows {
+        let key = RowKey::new(TABLE_DOCUMENT, k);
+        if let Some((of, id)) = op_of_key(&key) {
+            note_newest(&row);
+            if of == entity && let Some(body) = bound_op(view, &key, &row, entity, id) {
+                if let Some(left) = body.whole {
+                    wholes.insert(id, (left, body.at));
+                }
+                ops.insert(id, body.op);
+            }
+        } else if crate::keys::document_key_parts(&key).is_some() {
+            if let Some(edit) = row.body::<DocumentEdit>() {
+                note_newest(&row);
+                edits.push((key, edit));
+            }
+        } else if crate::layout_ops::layout_op_of_key(&key).is_some() {
+            note_newest(&row);
+        }
+    }
+    ScannedDocument { ops, wholes, edits, newest }
+}
+
+/// Every edit key of the old door that stands for `entity`, reusing the already-scanned old-door edits
+/// instead of scanning `memory.document` again.
+fn edit_keys_from(
+    view: &dyn View,
+    entity: EntityId,
+    edits: &[(RowKey, DocumentEdit)],
+) -> BTreeSet<Vec<u8>> {
+    let probe = crate::shapes::key_bytes(&crate::shapes::document_key(entity, 0, entity.0));
+    let marked = view
+        .scan(&crate::shapes::TABLE_MARK, &probe[..probe.len() - 8 - ID_LEN])
+        .into_iter()
+        .filter(|(_, mark)| {
+            mark.body::<crate::marks::Mark>()
+                .is_some_and(|mark| mark.keeps_out())
+        })
+        .filter_map(|(k, _)| crate::shapes::key_from_bytes(&k))
+        .filter(|key| {
+            crate::keys::document_key_parts(key).is_some_and(|(of, _, _)| of == entity)
+        });
+    edits
+        .iter()
+        .map(|(key, _)| key.key.clone())
+        .chain(marked.map(|key| key.key))
+        .collect()
 }
 
 /// The id of the old door's edit at `key`: the `op` of its characters' places and of its link in the head's line
@@ -145,24 +222,52 @@ pub(crate) fn edit_keys(view: &dyn View, entity: EntityId) -> BTreeSet<Vec<u8>> 
 /// operation's cause names, and the operations stay, without the erased words. Last, the links of the edits that put
 /// the text an entity was BORN with, each a text put whole: numbered 0, over nothing.
 #[allow(clippy::type_complexity)]
-fn legacy_edits(view: &dyn View, entity: EntityId) -> (Vec<(OpId, DocumentEdit)>, Vec<(OpId, Option<OpId>)>, Vec<OpId>) {
-    let edits = document_edits(view, entity);
+fn legacy_edits_from(
+    view: &dyn View,
+    entity: EntityId,
+    edits: Vec<(RowKey, DocumentEdit)>,
+) -> (Vec<(OpId, DocumentEdit)>, Vec<(OpId, Option<OpId>)>, Vec<OpId>) {
     let number = |key: &RowKey| crate::keys::document_key_parts(key).map(|(_, number, _)| number);
     let births = edits
         .iter()
-        .filter(|(key, _, edit)| (edit.offset, edit.remove, number(key)) == (0, 0, Some(0)))
-        .map(|(key, ..)| link_id(&key.key))
+        .filter(|(key, edit)| (edit.offset, edit.remove, number(key)) == (0, 0, Some(0)))
+        .map(|(key, _)| link_id(&key.key))
         .collect();
-    let keys = edit_keys(view, entity);
-    let named: BTreeMap<&[u8], u64> = edits.iter().filter_map(|(key, _, edit)| Some((key.key.as_slice(), edit.follows?))).collect();
+    let keys = edit_keys_from(view, entity, &edits);
+    if keys.is_empty() {
+        return (Vec::new(), Vec::new(), births);
+    }
+    let named: HashMap<&[u8], u64> = edits
+        .iter()
+        .filter_map(|(key, edit)| Some((key.key.as_slice(), edit.follows?)))
+        .collect();
     let stored = |key: &[u8]| {
-        let (of, number, writer) = crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, key.to_vec()))?;
+        let (of, number, writer) =
+            crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, key.to_vec()))?;
         let before = named.get(key).filter(|n| **n < number)?;
-        Some(crate::shapes::document_key(of, *before, writer).key).filter(|k| keys.contains(k)).map(|k| link_id(&k))
+        Some(crate::shapes::document_key(of, *before, writer).key)
+            .filter(|k| keys.contains(k))
+            .map(|k| link_id(&k))
     };
-    let mut last_of_writer: BTreeMap<&[u8], OpId> = BTreeMap::new();
-    let links = keys.iter().map(|key| (link_id(key), stored(key).or(last_of_writer.insert(&key[key.len() - ID_LEN..], link_id(key))))).collect();
-    (edits.into_iter().map(|(key, _, edit)| (link_id(&key.key), edit)).collect(), links, births)
+    let mut last_of_writer: HashMap<&[u8], OpId> = HashMap::new();
+    let links = keys
+        .iter()
+        .map(|key| {
+            let id = link_id(key);
+            (
+                id,
+                stored(key).or(last_of_writer.insert(&key[key.len() - ID_LEN..], id)),
+            )
+        })
+        .collect();
+    (
+        edits
+            .into_iter()
+            .map(|(key, edit)| (link_id(&key.key), edit))
+            .collect(),
+        links,
+        births,
+    )
 }
 
 /// The characters of the old door's `edits`, folded in their order, each with a place of its own: the operation id of
@@ -404,17 +509,53 @@ pub(crate) fn depths<T: Caused>(ops: &BTreeMap<OpId, T>) -> Option<BTreeMap<OpId
     Some(depth)
 }
 
-/// THE fold of a text document: the base characters of the old door, then every operation of `set`, which must be
-/// closed under cause (see [`closure`]). A run of inserted characters goes just after its anchor, before every run
-/// anchored there by a shallower operation, and two runs of one depth go in the order of their ids, highest first:
-/// so the text is the same whatever order the operations came in. An operation that cannot be placed (its anchor is
-/// no character placed before it, or it holds more than [`MOST_CHARS_OF_ONE_OP`]) is left out whole and named in
-/// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
-/// span. `None` only when the set is not closed. With `kept` (`None`: every place), an operation every character of
-/// which is hidden (emptied, or each one deleted), on which no operation of the set anchors and that is not in `kept`
-/// (the operations a write's cursors name) is left out of `order` and of the walk: it adds no character and no run
-/// hangs on it, so the text, `places` and every kept cursor's place are the same, and a read or a write costs the
-/// characters that can still show. [`Loaded`] gives it the base of the old door's edits the set holds.
+/// Which auxiliary per-character vectors a fold caller actually uses.
+#[derive(Clone, Copy)]
+struct FoldNeed {
+    places: bool,
+    order: bool,
+}
+
+impl FoldNeed {
+    const ALL: FoldNeed = FoldNeed { places: true, order: true };
+    const READ: FoldNeed = FoldNeed { places: true, order: false };
+    const TEXT: FoldNeed = FoldNeed { places: false, order: false };
+}
+
+/// Causal depths over a hash-indexed map of operations (`None` on cycle or missing cause).
+fn depths_hash<T: Caused>(ops: &HashMap<OpId, T>) -> Option<HashMap<OpId, u64>> {
+    let mut depth: HashMap<OpId, u64> = HashMap::with_capacity(ops.len());
+    let mut open: HashSet<OpId> = HashSet::new();
+    for start in ops.keys() {
+        let mut stack = vec![(*start, false)];
+        while let Some((id, expanded)) = stack.pop() {
+            let op = ops.get(&id)?;
+            if expanded {
+                let d = 1 + op.causes().iter().map(|c| depth[c]).max().unwrap_or(0);
+                depth.insert(id, d);
+                open.remove(&id);
+                continue;
+            }
+            if depth.contains_key(&id) {
+                continue;
+            }
+            if !open.insert(id) {
+                return None;
+            }
+            stack.push((id, true));
+            for cause in op.causes() {
+                if open.contains(cause) {
+                    return None;
+                }
+                if !depth.contains_key(cause) {
+                    stack.push((*cause, false));
+                }
+            }
+        }
+    }
+    Some(depth)
+}
+
 fn run_pos_of(len: u32, split: u32, index: u32) -> u32 {
     if split == 0 {
         index
@@ -435,18 +576,48 @@ fn run_char_index(len: u32, split: u32, pos: u32) -> u32 {
     }
 }
 
+/// THE fold of a text document: the base characters of the old door, then every operation of `set`, which must be
+/// closed under cause (see [`closure`]). A run of inserted characters goes just after its anchor, before every run
+/// anchored there by a shallower operation, and two runs of one depth go in the order of their ids, highest first:
+/// so the text is the same whatever order the operations came in. An operation that cannot be placed (its anchor is
+/// no character placed before it, or it holds more than [`MOST_CHARS_OF_ONE_OP`]) is left out whole and named in
+/// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
+/// span. `None` only when the set is not closed. With `kept` (`None`: every place), an operation every character of
+/// which is hidden (emptied, or each one deleted), on which no operation of the set anchors and that is not in `kept`
+/// (the operations a write's cursors name) is left out of `order` and of the walk: it adds no character and no run
+/// hangs on it, so the text, `places` and every kept cursor's place are the same, and a read or a write costs the
+/// characters that can still show. [`Loaded`] gives it the base of the old door's edits the set holds.
 fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
-    let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
-    let depth = depths(&chosen)?;
+    fold_places_need(base, ops, set, kept, FoldNeed::ALL)
+}
+
+fn fold_places_need(
+    base: &[(CharId, Option<char>)],
+    ops: &BTreeMap<OpId, DocumentOp>,
+    set: &BTreeSet<OpId>,
+    kept: Option<&BTreeSet<OpId>>,
+    need: FoldNeed,
+) -> Option<Folded> {
+    let mut chosen: HashMap<OpId, &DocumentOp> = HashMap::with_capacity(set.len());
+    for id in set {
+        chosen.insert(*id, ops.get(id)?);
+    }
+    let depth = depths_hash(&chosen)?;
     // Row hole-long-document-edit-returns-in-time: the fold walks RUNS, an operation's characters at a time, never a
     // map entry for each character, so a long document costs a few vectors, not a tree of every character.
-    let base_places: BTreeSet<CharId> = base.iter().map(|(place, _)| *place).collect();
+    let base_places: HashSet<CharId> = if base.is_empty() {
+        HashSet::new()
+    } else {
+        base.iter().map(|(place, _)| *place).collect()
+    };
     // In causal order, so an anchor is placed before every run that hangs on it.
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
-    in_order.sort();
+    in_order.sort_unstable();
     // Which operations are placed: an anchor is a character of the base or of an operation placed before.
-    let (mut lens, mut splits, mut placed, mut skipped) =
-        (BTreeMap::new(), BTreeMap::new(), Vec::new(), Vec::new());
+    let mut splits = HashMap::new();
+    let mut lens: HashMap<OpId, u32> = HashMap::with_capacity(in_order.len());
+    let mut placed: Vec<(u64, OpId, &DocumentOp, u32)> = Vec::with_capacity(in_order.len());
+    let mut skipped: Vec<OpId> = Vec::new();
     for (d, id) in in_order {
         let op = chosen[&id];
         let insert_len = u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX);
@@ -454,7 +625,7 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
         if op.emptied > MOST_CHARS_OF_ONE_OP
             || insert_len > MOST_CHARS_OF_ONE_OP
             || op.after.is_some_and(|after| {
-                !base_places.contains(&after)
+                (base_places.is_empty() || !base_places.contains(&after))
                     && lens.get(&after.op).is_none_or(|l| after.index >= *l)
             })
         {
@@ -468,13 +639,15 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
         placed.push((d, id, op, len));
     }
     // Every span of every placed operation, merged: the characters of each operation it hides.
-    let mut spans: Vec<(OpId, u32, u32)> = placed.iter().flat_map(|(_, _, op, _)| &op.delete).map(|s| (s.op, s.from, s.to)).collect();
-    spans.sort();
-    let (mut merged, mut hidden, mut orig_hidden): (
-        Vec<(OpId, u32, u32)>,
-        BTreeMap<OpId, u32>,
-        BTreeMap<OpId, u32>,
-    ) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
+    let mut spans: Vec<(OpId, u32, u32)> = placed
+        .iter()
+        .flat_map(|(_, _, op, _)| &op.delete)
+        .map(|s| (s.op, s.from, s.to))
+        .collect();
+    spans.sort_unstable();
+    let (mut merged, mut hidden): (Vec<(OpId, u32, u32)>, HashMap<OpId, u32>) =
+        (Vec::with_capacity(spans.len()), HashMap::new());
+    let mut orig_hidden: HashMap<OpId, u32> = HashMap::new();
     let mut walked: Option<(OpId, u32)> = None;
     for (op, from, to) in spans {
         let from = match walked {
@@ -493,72 +666,106 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
             walked = Some((op, to));
         }
     }
-    let hangs: BTreeSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
-    // The runs: each placed operation's characters (`None`: hidden), with `split` non-zero for a
-    // redacted op carrying replacement text: walk positions `0..rep_len` hold the replacement at
-    // `CharId` indexes `split..len`, followed by the preserved `None` slots `0..split`, so anchors
-    // on the original slots stay valid and never split the replacement text.
-    let mut runs: Vec<(OpId, Vec<Option<char>>, u32)> = Vec::new();
-    let mut run_of: BTreeMap<OpId, usize> = BTreeMap::new();
-    let mut kids: BTreeMap<Option<CharId>, Vec<(u64, OpId, usize)>> = BTreeMap::new();
+    let hangs: HashSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
+    // Keep undeleted runs borrowed directly from `DocumentOp::insert` and only materialize
+    // `Vec<Option<char>>` when a delete span hits a run or a redaction needs hidden slots.
+    enum RunData<'a> {
+        Live(&'a str, u32),
+        Emptied(u32),
+        Sparse(Vec<Option<char>>),
+    }
+    impl RunData<'_> {
+        fn len(&self) -> usize {
+            match self {
+                RunData::Live(_, len) | RunData::Emptied(len) => *len as usize,
+                RunData::Sparse(chars) => chars.len(),
+            }
+        }
+    }
+    let mut runs: Vec<(OpId, RunData<'_>, u32)> = Vec::with_capacity(placed.len());
+    let mut run_of: HashMap<OpId, usize> = HashMap::with_capacity(placed.len());
+    let mut kids: HashMap<Option<CharId>, Vec<(u64, OpId, usize)>> = HashMap::new();
+    let mut est_bytes = base.len();
+    let mut est_live = base.len();
+    let mut est_all = base.len();
     for (d, id, op, len) in placed {
+        let hid = hidden.get(&id).copied().unwrap_or(0);
         let orig_all_deleted = splits
             .get(&id)
             .is_some_and(|&split| orig_hidden.get(&id).copied().unwrap_or(0) >= split);
         let emptied_blank = (op.emptied > 0 && op.insert.is_empty()) || orig_all_deleted;
-        let gone = emptied_blank || hidden.get(&id).is_some_and(|h| *h >= len);
+        let gone = emptied_blank || hid >= len;
         if len == 0 || (gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id))) {
             continue;
         }
-        let (chars, split) = if emptied_blank {
-            (vec![None; len as usize], 0)
-        } else if op.emptied > 0 {
+        let split = if emptied_blank { 0 } else { op.emptied };
+        let data = if emptied_blank {
+            RunData::Emptied(len)
+        } else if split > 0 {
+            // Walk the replacement before the hidden original slots. Anchors in the original
+            // text keep their indexes and cannot break up the replacement.
             let mut chars: Vec<Option<char>> = op.insert.chars().map(Some).collect();
             chars.resize(len as usize, None);
-            (chars, op.emptied)
+            RunData::Sparse(chars)
         } else {
-            (op.insert.chars().map(Some).collect(), 0)
+            est_bytes = est_bytes.saturating_add(op.insert.len());
+            est_live = est_live.saturating_add(len.saturating_sub(hid) as usize);
+            RunData::Live(&op.insert, len)
         };
+        if need.order {
+            est_all = est_all.saturating_add(len as usize);
+        }
         kids.entry(op.after).or_default().push((d, id, runs.len()));
         run_of.insert(id, runs.len());
-        runs.push((id, chars, split));
+        runs.push((id, data, split));
     }
     for k in kids.values_mut() {
-        k.sort();
+        k.sort_unstable();
     }
     // The merged spans, walked over the characters that exist: of a run, or of the base.
-    let mut base_hidden: BTreeMap<OpId, Vec<(u32, u32)>> = BTreeMap::new();
+    let mut base_hidden: HashMap<OpId, Vec<(u32, u32)>> = HashMap::new();
     for (op, from, to) in merged {
         if let Some(&r) = run_of.get(&op) {
-            let (_, chars, split) = &mut runs[r];
-            let len = chars.len() as u32;
-            let to = to.min(len);
-            if *split == 0 {
-                for c in chars.iter_mut().take(to as usize).skip(from as usize) {
-                    *c = None;
-                }
-            } else {
-                for idx in from..to {
+            let (_, data, split) = &mut runs[r];
+            if let RunData::Live(text, _) = data {
+                *data = RunData::Sparse(text.chars().map(Some).collect());
+            }
+            if let RunData::Sparse(chars) = data {
+                let len = chars.len() as u32;
+                for idx in from..to.min(len) {
                     chars[run_pos_of(len, *split, idx) as usize] = None;
                 }
             }
         }
-        base_hidden.entry(op).or_default().push((from, to));
+        if !base.is_empty() {
+            base_hidden.entry(op).or_default().push((from, to));
+        }
     }
     let base_shown = |place: &CharId, c: Option<char>| {
-        c.filter(|_| base_hidden.get(&place.op).is_none_or(|spans| !spans.iter().any(|(from, to)| *from <= place.index && place.index < *to)))
+        if base_hidden.is_empty() {
+            c
+        } else {
+            c.filter(|_| {
+                base_hidden.get(&place.op).is_none_or(|spans| {
+                    !spans
+                        .iter()
+                        .any(|(from, to)| *from <= place.index && place.index < *to)
+                })
+            })
+        }
     };
     // Where a run stops to give way to the runs that hang on one of its characters: walk positions, in order.
     let mut stops: Vec<Vec<u32>> = vec![Vec::new(); runs.len()];
-    let mut base_stops: BTreeSet<CharId> = BTreeSet::new();
+    let mut base_stops: HashSet<CharId> = HashSet::new();
     for at in kids.keys().flatten() {
         match run_of.get(&at.op) {
             Some(&r) if (at.index as usize) < runs[r].1.len() => {
                 stops[r].push(run_pos_of(runs[r].1.len() as u32, runs[r].2, at.index));
             }
-            _ => {
+            _ if !base.is_empty() => {
                 base_stops.insert(*at);
             }
+            _ => {}
         }
     }
     for s in &mut stops {
@@ -570,7 +777,12 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
         Base(usize),
         Run(usize, u32),
     }
-    let mut folded = Folded { skipped, ..Folded::default() };
+    let mut folded = Folded {
+        text: String::with_capacity(est_bytes),
+        places: if need.places { Vec::with_capacity(est_live) } else { Vec::new() },
+        order: if need.order { Vec::with_capacity(est_all) } else { Vec::new() },
+        skipped,
+    };
     let mut stack: Vec<Frame> = Vec::new();
     let push = |stack: &mut Vec<Frame>, at: Option<CharId>| {
         if let Some(k) = kids.get(&at) {
@@ -586,10 +798,14 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
             Frame::Base(mut i) => loop {
                 let (place, c) = base[i];
                 let shown = base_shown(&place, c);
-                folded.order.push((place, shown.is_some()));
+                if need.order {
+                    folded.order.push((place, shown.is_some()));
+                }
                 if let Some(c) = shown {
                     folded.text.push(c);
-                    folded.places.push(place);
+                    if need.places {
+                        folded.places.push(place);
+                    }
                 }
                 i += 1;
                 if !base_stops.is_empty() && base_stops.contains(&place) {
@@ -604,23 +820,78 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
                 }
             },
             Frame::Run(r, from) => {
-                let (id, chars, split) = (&runs[r].0, &runs[r].1, runs[r].2);
-                let len = chars.len() as u32;
+                let (id, data, split) = (&runs[r].0, &runs[r].1, runs[r].2);
+                let run_len = data.len();
+                let len = run_len as u32;
                 let stop = stops[r].get(stops[r].partition_point(|s| *s < from)).copied();
-                let to = stop.map_or(chars.len(), |s| s as usize + 1);
-                for (pos, c) in chars.iter().enumerate().take(to).skip(from as usize) {
-                    let place = CharId {
-                        op: *id,
-                        index: run_char_index(len, split, pos as u32),
-                    };
-                    folded.order.push((place, c.is_some()));
-                    if let Some(c) = c {
-                        folded.text.push(*c);
-                        folded.places.push(place);
+                let to = stop.map_or(run_len, |s| s as usize + 1);
+                let from_u = from as usize;
+                match data {
+                    RunData::Live(text, len) => {
+                        let ascii = text.len() == *len as usize;
+                        if !need.places && !need.order {
+                            if from_u == 0 && to == run_len {
+                                folded.text.push_str(text);
+                            } else if ascii {
+                                folded.text.push_str(&text[from_u..to]);
+                            } else {
+                                for c in text.chars().skip(from_u).take(to - from_u) {
+                                    folded.text.push(c);
+                                }
+                            }
+                        } else if ascii {
+                            folded.text.push_str(&text[from_u..to]);
+                            if need.places {
+                                for index in from_u..to {
+                                    folded.places.push(CharId { op: *id, index: index as u32 });
+                                }
+                            }
+                            if need.order {
+                                for index in from_u..to {
+                                    let place = CharId { op: *id, index: index as u32 };
+                                    folded.order.push((place, true));
+                                }
+                            }
+                        } else {
+                            for (offset, c) in text.chars().skip(from_u).take(to - from_u).enumerate() {
+                                let place = CharId { op: *id, index: (from_u + offset) as u32 };
+                                folded.text.push(c);
+                                if need.places {
+                                    folded.places.push(place);
+                                }
+                                if need.order {
+                                    folded.order.push((place, true));
+                                }
+                            }
+                        }
+                    }
+                    RunData::Emptied(_) => {
+                        if need.order {
+                            for index in from_u..to {
+                                folded.order.push((CharId { op: *id, index: index as u32 }, false));
+                            }
+                        }
+                    }
+                    RunData::Sparse(chars) => {
+                        for (pos, c) in chars.iter().enumerate().take(to).skip(from_u) {
+                            let place = CharId {
+                                op: *id,
+                                index: run_char_index(len, split, pos as u32),
+                            };
+                            if need.order {
+                                folded.order.push((place, c.is_some()));
+                            }
+                            if let Some(c) = c {
+                                folded.text.push(*c);
+                                if need.places {
+                                    folded.places.push(place);
+                                }
+                            }
+                        }
                     }
                 }
                 if let Some(s) = stop {
-                    if (s as usize) + 1 < chars.len() {
+                    if (s as usize) + 1 < run_len {
                         stack.push(Frame::Run(r, s + 1));
                     }
                     push(
@@ -677,8 +948,8 @@ pub fn imported_text(
     into: BTreeSet<DocumentId>,
 ) -> Result<BTreeMap<DocumentId, String>, Refusal> {
     into.into_iter().map(|line| {
-        let read = read_at(view, line, None).ok_or_else(missing)?;
-        Ok((line, read.text))
+        let text = read_text_at(view, line, None).ok_or_else(missing)?;
+        Ok((line, text))
     }).collect()
 }
 
@@ -686,8 +957,63 @@ pub fn imported_text(
 /// whether the reader is given the document whole is the caller's to judge first (`crate::read`). `None` where no
 /// entity reads at its key (an erased path is missing, never an empty text).
 pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
-    entity_of(view, document)?;
-    Loaded::of(view, document.entity).read(view, document, at)
+    let (_, body) = entity_of(view, document)?;
+    read_at_with_entity(view, document, at, &body, None)
+}
+
+/// [`read_at`] reusing an already-read entity body and an optional prior `memory.document` prefix scan.
+pub fn read_at_with_entity(
+    view: &dyn View,
+    document: DocumentId,
+    at: Option<&Version>,
+    entity_body: &EntityBody,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> Option<DocumentRead> {
+    let doc = scan_document(view, document.entity, scanned);
+    let named = entity_body.text_version.as_ref().and_then(Version::pin);
+    Loaded::from_scanned(view, document.entity, doc, Some(named)).read(view, document, at)
+}
+
+/// Text-only variant of [`read_at_with_entity`]: folds only the document text (`places` and `order` are skipped),
+/// returning `None` when the line or version is missing (preserving erased-head semantics).
+pub fn read_text_at_with_entity(
+    view: &dyn View,
+    document: DocumentId,
+    at: Option<&Version>,
+    entity_body: &EntityBody,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> Option<String> {
+    let doc = scan_document(view, document.entity, scanned);
+    let named = entity_body.text_version.as_ref().and_then(Version::pin);
+    Loaded::from_scanned(view, document.entity, doc, Some(named)).read_text(view, document, at)
+}
+
+/// Text-only variant of [`read_at`]: skips building `places` and `order`.
+pub fn read_text_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<String> {
+    let (_, body) = entity_of(view, document)?;
+    read_text_at_with_entity(view, document, at, &body, None)
+}
+
+/// [`crate::moves::document_edited`] reusing an optional prior `memory.document` prefix scan without decoding
+/// text-operation or layout-operation bodies.
+pub fn document_edited_scanned(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> Option<(Moment, Id)> {
+    let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
+    let mut newest: Option<(Moment, Id)> = None;
+    for (k, row) in rows {
+        let key = RowKey::new(TABLE_DOCUMENT, k);
+        let is_doc_row = op_of_key(&key).is_some()
+            || crate::layout_ops::layout_op_of_key(&key).is_some()
+            || (crate::keys::document_key_parts(&key).is_some()
+                && row.body::<DocumentEdit>().is_some());
+        if is_doc_row && newest.is_none_or(|(best, _)| row.stamp.when >= best) {
+            newest = Some((row.stamp.when, row.stamp.who));
+        }
+    }
+    newest
 }
 
 /// Row m3-notes-reads-flat-in-old-vault (q111): the version the head of `entity`'s document stands at, as [`read_at`]
@@ -701,10 +1027,36 @@ pub fn head_edited(view: &dyn View, entity: EntityId) -> (Option<Version>, Optio
 /// [`head_edited`] where the caller already scanned the document's rows through this same `view`
 /// (`view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())`, as a judge of whether the reader is given the document
 /// whole does): those rows serve both reads and the view is not scanned for them again (`None`: scanned here, once).
-pub fn head_edited_scanned(view: &dyn View, entity: EntityId, scanned: Option<Vec<(Vec<u8>, Row)>>) -> (Option<Version>, Option<(Moment, Id)>) {
-    let rows = scanned.map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from);
-    let once = ScannedOnce { view, prefix: entity.0.to_stored().to_vec(), rows };
-    (read_at(&once, DocumentId::head(entity), None).map(|read| read.version), crate::moves::document_edited(&once, entity))
+/// Computes only the standing head version and newest row stamp without folding document characters.
+pub fn head_edited_scanned(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> (Option<Version>, Option<(Moment, Id)>) {
+    let mut doc = scan_document(view, entity, scanned);
+    let newest = doc.newest;
+    let Some((_, body)) = crate::read_entity(view, &entity) else {
+        return (None, newest);
+    };
+    let named = body.text_version.and_then(|v| v.pin());
+    let (_edits, links, births) = legacy_edits_from(view, entity, doc.edits);
+    doc.wholes
+        .extend(births.into_iter().map(|id| (id, (0, Moment::default()))));
+    for (id, before) in links {
+        let link = DocumentOp {
+            document: DocumentId::head(entity),
+            cause: Version::of(before),
+            after: None,
+            insert: String::new(),
+            delete: Vec::new(),
+            emptied: 0,
+            opens_fork: false,
+        };
+        doc.ops.entry(id).or_insert(link);
+    }
+    let version = standing(view, &doc.ops, &doc.wholes, named, DocumentId::head(entity))
+        .map(|(version, _)| version);
+    (version, newest)
 }
 
 /// Row hole-long-document-edit-returns-in-time: `view` with the rows of `entity`'s document scanned once and that scan
@@ -833,24 +1185,38 @@ impl Loaded {
     /// edits it was read on, and a read at it folds the base of those edits alone: a pinned version's text never
     /// changes when an edit of the old door arrives after its pin (the second reading of run 2, its HALF line).
     pub fn of(view: &dyn View, entity: EntityId) -> Loaded {
-        Loaded::with_links(view, entity, ops_of(view, entity))
+        let doc = scan_document(view, entity, None);
+        Loaded::from_scanned(view, entity, doc, None)
     }
 
     /// The document of `entity` when an operation stands for it (a row [`op_rows`] reads as one, not any row at an
     /// operation's key, and not a link): then the document is the fold, and the old door writes one. `None` (and the
     /// old door's base not read) when not.
     pub fn of_if_ops(view: &dyn View, entity: EntityId) -> Option<Loaded> {
-        let ops = ops_of(view, entity);
-        (!ops.0.is_empty()).then(|| Loaded::with_links(view, entity, ops))
+        let doc = scan_document(view, entity, None);
+        (!doc.ops.is_empty()).then(|| Loaded::from_scanned(view, entity, doc, None))
     }
 
-    fn with_links(view: &dyn View, entity: EntityId, (mut ops, mut wholes): (BTreeMap<OpId, DocumentOp>, Wholes)) -> Loaded {
-        let (edits, links, births) = legacy_edits(view, entity);
+    fn from_scanned(
+        view: &dyn View,
+        entity: EntityId,
+        doc: ScannedDocument,
+        named_override: Option<Option<OpId>>,
+    ) -> Loaded {
+        let ScannedDocument { mut ops, mut wholes, edits, .. } = doc;
+        let (edits, links, births) = legacy_edits_from(view, entity, edits);
         wholes.extend(births.into_iter().map(|id| (id, (0, Moment::default()))));
-        let row = crate::read_entity(view, &entity);
-        let named = row.and_then(|(_, body)| body.text_version?.pin());
-        let anchored = anchors(&ops);
-        let base = base_of(&edits, &anchored);
+        let named = match named_override {
+            Some(named) => named,
+            None => crate::read_entity(view, &entity).and_then(|(_, body)| body.text_version?.pin()),
+        };
+        let (anchored, base) = if edits.is_empty() {
+            (BTreeSet::new(), Vec::new())
+        } else {
+            let anchored = anchors(&ops);
+            let base = base_of(&edits, &anchored);
+            (anchored, base)
+        };
         for (id, before) in links {
             let link = DocumentOp { document: DocumentId::head(entity), cause: Version::of(before), after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
             ops.entry(id).or_insert(link);
@@ -862,14 +1228,27 @@ impl Loaded {
     /// edits `set` holds (each a link), with every hidden place an operation of `ops` anchors on: an operation made
     /// on a place the loaded base dropped is placed, never skipped. `kept`: see [`fold_places`].
     fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
+        self.fold_need(ops, set, kept, FoldNeed::ALL)
+    }
+
+    fn fold_need(
+        &self,
+        ops: &BTreeMap<OpId, DocumentOp>,
+        set: &BTreeSet<OpId>,
+        kept: Option<&BTreeSet<OpId>>,
+        need: FoldNeed,
+    ) -> Option<Folded> {
+        if self.edits.is_empty() {
+            return fold_places_need(&self.base, ops, set, kept, need);
+        }
         let held = || self.edits.iter().filter(|(id, _)| set.contains(id));
         let anchored = anchors(ops);
         // A place of an old-door edit (not of an operation) that the loaded base left out.
         let dropped = |place: &CharId| self.edits.iter().any(|(id, _)| *id == place.op) && !self.base.iter().any(|(p, _)| p == place);
         if held().count() == self.edits.len() && !anchored.difference(&self.anchored).any(dropped) {
-            return fold_places(&self.base, ops, set, kept);
+            return fold_places_need(&self.base, ops, set, kept, need);
         }
-        fold_places(&base_of(held(), &anchored), ops, set, kept)
+        fold_places_need(&base_of(held(), &anchored), ops, set, kept, need)
     }
 
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
@@ -889,11 +1268,27 @@ impl Loaded {
             None => standing(view, &self.ops, &self.wholes, self.named, document)?,
         };
         let set = closure(&self.ops, &version)?;
-        let folded = self.fold(&self.ops, &set, Some(&BTreeSet::new()))?;
+        let folded = self.fold_need(&self.ops, &set, Some(&BTreeSet::new()), FoldNeed::READ)?;
         Some(DocumentRead {
             waiting,
             ..folded.into_read(version)
         })
+    }
+
+    /// Text-only variant of [`Loaded::read`]: avoids allocating `places` and `order`.
+    fn read_text(
+        &self,
+        view: &dyn View,
+        document: DocumentId,
+        at: Option<&Version>,
+    ) -> Option<String> {
+        let version = match at {
+            Some(at) => at.clone(),
+            None => standing(view, &self.ops, &self.wholes, self.named, document)?.0,
+        };
+        let set = closure(&self.ops, &version)?;
+        let folded = self.fold_need(&self.ops, &set, Some(&BTreeSet::new()), FoldNeed::TEXT)?;
+        Some(folded.text)
     }
 
     /// [`Loaded::read`], and nothing where `at` is no version of `document`'s own line: what a pin of both bodies of a
@@ -920,7 +1315,8 @@ impl Loaded {
         at: &Version,
     ) -> Option<DocumentRead> {
         let ops = self.with(made);
-        let folded = self.fold(&ops, &closure(&ops, at)?, Some(&BTreeSet::new()))?;
+        let set = closure(&ops, at)?;
+        let folded = self.fold_need(&ops, &set, Some(&BTreeSet::new()), FoldNeed::READ)?;
         Some(folded.into_read(at.clone()))
     }
 
@@ -963,10 +1359,20 @@ impl Loaded {
 
     /// The head's text once `made` is written beside the operations the view gives.
     pub fn head_text_with(&self, view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
+        let nothing = BTreeSet::new();
+        if made.is_empty() {
+            let head = standing(view, &self.ops, &self.wholes, self.named, DocumentId::head(entity))
+                .map(|(version, _)| version);
+            let folded = head.and_then(|at| {
+                self.fold_need(&self.ops, &closure(&self.ops, &at)?, Some(&nothing), FoldNeed::TEXT)
+            });
+            return folded.map(|f| f.text).unwrap_or_default();
+        }
         let ops = self.with(made);
         let head = self.line_with(view, DocumentId::head(entity), &ops, made);
-        let nothing = BTreeSet::new();
-        let folded = head.and_then(|at| self.fold(&ops, &closure(&ops, &at)?, Some(&nothing)));
+        let folded = head.and_then(|at| {
+            self.fold_need(&ops, &closure(&ops, &at)?, Some(&nothing), FoldNeed::TEXT)
+        });
         folded.map(|f| f.text).unwrap_or_default()
     }
 

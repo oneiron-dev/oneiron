@@ -4,7 +4,7 @@
 //! anything of it is done. A block (`crate::blocks`) is told the same and answers the same, and is code of this pack.
 
 use super::arms::asked_as_viewer;
-use super::ask::{fields_of, times_of, words_of};
+use super::ask::{fields_of, times_of};
 use super::plan_of::check_leg;
 use super::run_plan::{PROCESS, Run};
 use crate::plan::{
@@ -96,12 +96,7 @@ impl Run<'_> {
             } else {
                 let config = ScopedLexical::of(step).map_err(|_| words::PLAN_UNFIT)?;
                 let terms = config.query_terms(&told.question);
-                self.asked.core.memory().word_corpus_stats(
-                    self.asked.view,
-                    &[],
-                    self.asked.counts_inside,
-                    &terms,
-                )
+                self.corpus_stats_cached(terms)
             };
             blocks::decide_scoped_lexical(step, &told, &links, stats.as_ref())
         } else {
@@ -132,33 +127,37 @@ impl Run<'_> {
     /// its text (`None`: all of them) and what every leg made of it.
     fn rows_shown(&mut self, characters: Option<u32>) -> Vec<RowAsked> {
         let placed = self.take_placed();
-        let (core, view) = (self.asked.core, self.asked.view);
-        let shown = placed.iter().zip(0..).filter_map(|(placed, n)| {
-            let (key, c) = (&placed.key, self.set.get(&placed.key)?);
-            let mut text = words_of(core, view, key, &c.row);
-            let most = characters.and_then(|most| usize::try_from(most).ok());
-            if let Some((end, _)) = most.and_then(|most| text.char_indices().nth(most)) {
-                text.truncate(end);
-            }
-            let (occurred, learned) = times_of(key, &c.row);
-            let of_leg = |&(at, score): &(usize, f32)| {
-                let rank = *self.ranks.as_ref()?.get(at)?.get(key)?;
-                let span = c.spans.get(&at).copied();
-                let found = Found { rank, score, span };
-                Some((self.lists.get(at)?.name.clone(), found))
-            };
-            Some(RowAsked {
-                n,
-                kind: c.row.kind.clone(),
-                place: c.row.place,
-                text,
-                fields: fields_of(key, &c.row),
-                occurred: occurred.map(|at| at.0),
-                learned: learned.0,
-                legs: c.finds.iter().filter_map(of_leg).collect(),
+        let most = characters.and_then(|most| usize::try_from(most).ok());
+        let shown: Vec<RowAsked> = placed
+            .iter()
+            .zip(0..)
+            .filter_map(|(placed, n)| {
+                let (key, c) = (&placed.key, self.set.get(&placed.key)?);
+                let text = self.with_words_cached(key, &c.row, |full| {
+                    match most.and_then(|most| full.char_indices().nth(most)) {
+                        Some((end, _)) => full[..end].to_owned(),
+                        None => full.to_owned(),
+                    }
+                });
+                let (occurred, learned) = times_of(key, &c.row);
+                let of_leg = |&(at, score): &(usize, f32)| {
+                    let rank = *self.ranks.as_ref()?.get(at)?.get(key)?;
+                    let span = c.spans.get(&at).copied();
+                    let found = Found { rank, score, span };
+                    Some((self.lists.get(at)?.name.clone(), found))
+                };
+                Some(RowAsked {
+                    n,
+                    kind: c.row.kind.clone(),
+                    place: c.row.place,
+                    text,
+                    fields: fields_of(key, &c.row),
+                    occurred: occurred.map(|at| at.0),
+                    learned: learned.0,
+                    legs: c.finds.iter().filter_map(of_leg).collect(),
+                })
             })
-        });
-        let shown = shown.collect();
+            .collect();
         self.placed = Some(placed);
         shown
     }
@@ -207,8 +206,7 @@ impl Run<'_> {
         let mut subjects: HashMap<EntityId, Option<u32>> = HashMap::new();
         let mut next_subject = 0..;
         let links = shown.iter().take(rows).map(|&(n, key)| {
-            let sources = self.asked.core.memory().sources_of(self.asked.view, key);
-            let sources = sources.unwrap_or_default().shown;
+            let sources = self.sources_of_cached(key).shown;
             let row = self.set.get(key).filter(|_| key.table == TABLE_CLAIM);
             let claim = row.and_then(|found| found.row.read::<ClaimBody>());
             // One the asker is not given takes no number either.

@@ -70,22 +70,26 @@ impl Ground<'_> {
     }
 }
 
-/// The edges at `node` that the reader may see, in the two groups the walk normalises apart: the
-/// edges that leave the node and the edges that enter it, each neighbour with the sum of its weights.
-fn neighbours(
-    view: &dyn View,
-    narrowing: Narrowing<'_>,
-    ground: &mut Ground<'_>,
-    node: &Id,
-) -> [Vec<(Id, f64)>; 2] {
-    let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
+/// A scan supplies candidate links, not permission to cross them. `Ground` still
+/// requires the current edge row and both ends to be given by the reader's view.
+pub type ScanEdges<'a> = dyn Fn(&Id, &mut dyn FnMut(&RowKey, Id, bool, f32)) + 'a;
+
+pub(super) fn scan_edges(view: &dyn View, narrowing: Narrowing<'_>, node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)) {
     view.scan_in_time(&TABLE_EDGE, &node.to_stored(), &mut |row| {
         let Some(edge) = row.body::<EdgeEntry>() else { return };
-        if super::admitted_now(view, narrowing, &edge.of)
-            && ground.holds(|| edge.of.row.clone())
-            && ground.holds(|| crate::entity_key(EntityId(edge.other)))
-        {
-            *groups[usize::from(edge.outward)].entry(edge.other).or_default() += f64::from(edge.weight);
+        if super::admitted_now(view, narrowing, &edge.of) {
+            each(&edge.of.row, edge.other, edge.outward, edge.weight);
+        }
+    });
+}
+
+/// The edges at `node` that the reader may see, in the two groups the walk normalises apart: the
+/// edges that leave the node and the edges that enter it, each neighbour with the sum of its weights.
+fn neighbours(scan: &ScanEdges<'_>, ground: &mut Ground<'_>, node: &Id) -> [Vec<(Id, f64)>; 2] {
+    let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    scan(node, &mut |key, other, outward, weight| {
+        if ground.holds(|| key.clone()) && ground.holds(|| crate::entity_key(EntityId(other))) {
+            *groups[usize::from(outward)].entry(other).or_default() += f64::from(weight);
         }
     });
     groups.map(|group| group.into_iter().collect())
@@ -109,7 +113,7 @@ fn neighbours(
 /// answer, each with the mass that had reached it.
 pub(super) fn walk(
     view: &dyn View,
-    narrowing: Narrowing<'_>,
+    scan: &ScanEdges<'_>,
     given: Option<&dyn Fn(&RowKey) -> bool>,
     seeds: &[Id],
     steps: u32,
@@ -134,7 +138,7 @@ pub(super) fn walk(
                 break;
             }
             walked += 1;
-            let around = || neighbours(view, narrowing, &mut ground, node);
+            let around = || neighbours(scan, &mut ground, node);
             for group in adjacency.entry(*node).or_insert_with(around).iter() {
                 let strength: f64 = group.iter().map(|(_, w)| w).sum();
                 if strength > 0.0 && strength.is_finite() {

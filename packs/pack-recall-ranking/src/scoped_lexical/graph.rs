@@ -3,7 +3,7 @@
 
 use super::{Document, Links};
 use core_pack_api::rows::scope::Place;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(super) struct Graph {
     pub(super) recip: Vec<BTreeSet<usize>>,
@@ -177,16 +177,95 @@ impl Graph {
     }
 
     fn mentions(&mut self, docs: &[Document]) {
-        let named: Vec<_> = docs
+        let joined = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+        let named: Vec<(usize, String, &str)> = docs
             .iter()
             .enumerate()
             .filter(|(_, doc)| doc.id.chars().nth(2).is_some())
-            .map(|(i, doc)| (i, doc.id.to_lowercase(), doc.row.text.to_lowercase()))
+            .map(|(i, doc)| (i, doc.id.to_lowercase(), doc.row.text.as_str()))
             .collect();
-        for (at, (i, id, text)) in named.iter().enumerate() {
-            for (j, other, body) in &named[..at] {
-                if mentions(text, other) && mentions(body, id) {
-                    self.pair(*i, *j);
+        if named.len() < 2 {
+            return;
+        }
+        // Any lowercased ID composed solely of `joined` characters matches `mentions(lower_text, id)`
+        // if and only if it equals a maximal contiguous `joined` run in `lower_text` — reducing
+        // O(N^2 * L) substring scans to one O(N * L) linear pass with exact fallback for non-pure IDs.
+        let mut pure_ids: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut non_pure: Vec<(usize, &str)> = Vec::new();
+        for (slot, (_, id, _)) in named.iter().enumerate() {
+            if id.chars().all(joined) {
+                pure_ids.entry(id.as_str()).or_default().push(slot);
+            } else {
+                non_pure.push((slot, id.as_str()));
+            }
+        }
+        let mut edges: Vec<HashSet<usize>> = vec![HashSet::new(); named.len()];
+        let mut tok_buf = String::new();
+        for (slot, (_, _, raw_text)) in named.iter().enumerate() {
+            let need_lower = !non_pure.is_empty() || !raw_text.is_ascii();
+            let owned_lower = need_lower.then(|| raw_text.to_lowercase());
+            if !pure_ids.is_empty() {
+                if let Some(lower) = owned_lower.as_deref() {
+                    let mut chars = lower.char_indices();
+                    while let Some((from, _)) = chars.find(|(_, c)| joined(*c)) {
+                        let stop = chars.find(|(_, c)| !joined(*c));
+                        let to = stop.map_or(lower.len(), |(at, _)| at);
+                        if let Some(targets) = pure_ids.get(&lower[from..to]) {
+                            for &target in targets {
+                                if target != slot {
+                                    edges[slot].insert(target);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Pure ASCII text: ASCII lowercasing preserves `joined` boundaries identically.
+                    let bytes = raw_text.as_bytes();
+                    let mut pos = 0;
+                    while pos < bytes.len() {
+                        while pos < bytes.len()
+                            && !(bytes[pos].is_ascii_alphanumeric()
+                                || matches!(bytes[pos], b'-' | b'_'))
+                        {
+                            pos += 1;
+                        }
+                        let from = pos;
+                        while pos < bytes.len()
+                            && (bytes[pos].is_ascii_alphanumeric()
+                                || matches!(bytes[pos], b'-' | b'_'))
+                        {
+                            pos += 1;
+                        }
+                        if from < pos {
+                            tok_buf.clear();
+                            tok_buf.push_str(&raw_text[from..pos]);
+                            tok_buf.make_ascii_lowercase();
+                            if let Some(targets) = pure_ids.get(tok_buf.as_str()) {
+                                for &target in targets {
+                                    if target != slot {
+                                        edges[slot].insert(target);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !non_pure.is_empty() {
+                let lower = owned_lower
+                    .as_deref()
+                    .expect("owned_lower is always built when non_pure is non-empty");
+                for &(target, other) in &non_pure {
+                    if target != slot && mentions(lower, other) {
+                        edges[slot].insert(target);
+                    }
+                }
+            }
+        }
+        for (a, targets) in edges.iter().enumerate() {
+            for &b in targets {
+                if b > a && edges[b].contains(&a) {
+                    self.pair(named[a].0, named[b].0);
                 }
             }
         }

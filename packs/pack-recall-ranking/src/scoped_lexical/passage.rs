@@ -48,13 +48,47 @@ impl Scorer<'_> {
         (best.score, span)
     }
 
-    fn passage_score(&self, words: &[Option<usize>], idf: &[f64]) -> f64 {
-        let hits = self.query.hits(words);
-        let mut score = hits.weight(idf);
-        if hits.terms.len() > 1 {
-            score += self.config.passage_pair_weight * hits.phrases(idf);
+    fn passage_score_scratch(
+        &self,
+        words: &[Option<usize>],
+        idf: &[f64],
+        hit_terms: &mut Vec<usize>,
+        hit_pairs: &mut Vec<[usize; 2]>,
+    ) -> f64 {
+        hit_terms.clear();
+        hit_pairs.clear();
+        let mut prev: Option<usize> = None;
+        for &w in words {
+            if let Some(t) = w {
+                hit_terms.push(t);
+                if let Some(a) = prev {
+                    let pair = [a, t];
+                    if self.query.pairs.contains(&pair) {
+                        hit_pairs.push(pair);
+                    }
+                }
+            }
+            prev = w;
+        }
+        if hit_terms.is_empty() {
+            return 0.0;
+        }
+        hit_terms.sort_unstable();
+        hit_terms.dedup();
+        let mut score: f64 = hit_terms.iter().map(|&i| idf[i]).sum();
+        if hit_terms.len() > 1 && !hit_pairs.is_empty() {
+            hit_pairs.sort_unstable();
+            hit_pairs.dedup();
+            score += self.config.passage_pair_weight
+                * hit_pairs.iter().map(|&[a, b]| idf[a] + idf[b]).sum::<f64>();
         }
         score
+    }
+
+    fn passage_score(&self, words: &[Option<usize>], idf: &[f64]) -> f64 {
+        let mut hit_terms = Vec::new();
+        let mut hit_pairs = Vec::new();
+        self.passage_score_scratch(words, idf, &mut hit_terms, &mut hit_pairs)
     }
 
     /// Keep the window or all its matches if possible. Otherwise retain the strongest stretch.
@@ -122,16 +156,22 @@ impl Scorer<'_> {
 
     fn section(&self, text: &str, offset: usize, best: &mut Best) {
         let c = self.config;
-        let tokens: Vec<_> = c
-            .tokens(text)
-            .map(|(from, word, to)| Token {
-                term: self.query.terms.get(&word).copied(),
+        let mut tokens: Vec<Token> = Vec::new();
+        let mut any_hit = false;
+        c.for_each_token(text, |from, word, to| {
+            let term = self.query.terms.get(word).copied();
+            any_hit |= term.is_some();
+            tokens.push(Token {
+                term,
                 from: offset + from,
                 to: offset + to,
-            })
-            .collect();
+            });
+        });
         if tokens.is_empty() && best.range.is_empty() {
             best.range = offset..offset + text.len();
+        }
+        if !any_hit && !best.range.is_empty() {
+            return;
         }
         let codes = if self.query.codes.is_empty() || c.part == 0 || text.len() <= c.part {
             Vec::new()
@@ -144,27 +184,36 @@ impl Scorer<'_> {
         };
         let title = text.lines().next().filter(|line| heading(line).is_some());
         let title_end = offset + title.map_or(0, str::len);
-        let context = tokens
+        let context: Vec<Option<usize>> = tokens
             .iter()
             .take(c.heading_terms)
-            .take_while(|t| t.to <= title_end);
-        let mut words = Vec::new();
+            .take_while(|t| t.to <= title_end)
+            .map(|t| t.term)
+            .collect();
+        let mut words = Vec::with_capacity(context.len() + c.window_terms);
+        let mut hit_terms = Vec::new();
+        let mut hit_pairs = Vec::new();
         for i in (0..tokens.len()).step_by(c.window_stride) {
             let end = (i + c.window_terms).min(tokens.len());
             let window = &tokens[i..end];
             words.clear();
             if i > 0 {
-                words.extend(context.clone().map(|t| t.term));
+                words.extend_from_slice(&context);
             }
             let context_len = words.len();
             words.extend(window.iter().map(|t| t.term));
-            let score = self.passage_score(&words, &self.corpus.passage_idf);
+            let score = self.passage_score_scratch(
+                &words,
+                &self.corpus.passage_idf,
+                &mut hit_terms,
+                &mut hit_pairs,
+            );
             if score > best.score || best.range.is_empty() {
                 let start = if i == 0 { offset } else { window[0].from };
                 best.range = self.bounds(start, window, &words[context_len..], &codes);
                 best.score = score;
             }
-            if end == tokens.len() {
+            if !any_hit || end == tokens.len() {
                 break;
             }
         }

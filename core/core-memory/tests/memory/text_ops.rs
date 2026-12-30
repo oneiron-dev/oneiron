@@ -66,6 +66,25 @@ pub(super) fn empty_the_operation(v: &mut Vault, document: DocumentId, version: 
 }
 
 #[test]
+fn siblings_at_one_anchor_read_deepest_then_highest_id_first_on_both_copies() {
+    let (mut a, mut b, doc) = two_machines("甲乙");
+    let base = read(&a, doc, None);
+    let left = vec![replace(&base, 1, 1, "a")];
+    let right = vec![replace(&base, 1, 1, "b")];
+    let (x, here) = edit(&mut a, 20, doc, &base.version, left);
+    let (y, there) = edit(&mut b, 21, doc, &base.version, right);
+    let deeper = vec![replace(&read(&a, doc, None), 1, 1, "山")];
+    let (_, later) = edit(&mut a, 22, doc, &x, deeper);
+    a.apply(&human(21), op_rows_of(&there));
+    b.apply(&human(20), op_rows_of(&here));
+    b.apply(&human(22), op_rows_of(&later));
+    let expected = if x.heads[0] > y.heads[0] { "甲山ab乙" } else { "甲山ba乙" };
+    assert_eq!(read(&a, doc, None).text, expected);
+    let text = read_document(&b.view(), &everyone(), doc.entity);
+    assert_eq!(text.as_deref(), Some(expected));
+}
+
+#[test]
 fn an_old_version_a_fork_or_a_cursor_never_shows_an_erased_word() {
     let mut v = Vault::new();
     let head = a_page(&mut v, "act-1/page", "meet at noon");

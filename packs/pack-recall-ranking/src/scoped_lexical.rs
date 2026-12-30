@@ -17,7 +17,7 @@ use codes::{codes, referenced_codes, required_keys};
 use core_pack_api::rows::memory::WordCorpusStats;
 use graph::{Graph, LinkIndex, split_link_tokens};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) struct ScopedLexical {
     bm25_k1: f64,
@@ -41,9 +41,9 @@ pub(crate) struct ScopedLexical {
     link_boost: f64,
     superseded_factor: f64,
     pending_factor: f64,
-    pending_kinds: BTreeSet<String>,
+    pending_kinds: HashSet<String>,
     pending_prefixes: Vec<String>,
-    historical_terms: BTreeSet<String>,
+    historical_terms: HashSet<String>,
     abstain_enabled: bool,
     abstain_coverage: f64,
     abstain_title_idf: f64,
@@ -52,7 +52,7 @@ pub(crate) struct ScopedLexical {
     rows: usize,
     part: usize,
     tokens: u64,
-    stop_words: BTreeSet<String>,
+    stop_words: HashSet<String>,
     allow_text_mentions: bool,
     hop_seeds: usize,
     hop_rows: usize,
@@ -115,19 +115,39 @@ impl ScopedLexical {
     }
 
     /// Take offsets before lowercasing: the number of UTF-8 bytes may change.
-    fn tokens<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, String, usize)> + 'a {
+    /// Reuses a single lowercase buffer across the entire scan to avoid per-token heap allocations.
+    fn for_each_token(&self, text: &str, mut f: impl FnMut(usize, &str, usize)) {
         let mut chars = text.char_indices();
-        std::iter::from_fn(move || {
-            loop {
-                let (from, _) = chars.find(|(_, c)| c.is_alphanumeric())?;
-                let stop = chars.find(|(_, c)| !c.is_alphanumeric());
-                let to = stop.map_or(text.len(), |(at, _)| at);
-                let term = text[from..to].to_lowercase();
-                if !self.stop_words.contains(&term) {
-                    return Some((from, term, to));
+        let mut buf = String::new();
+        while let Some((from, _)) = chars.find(|(_, c)| c.is_alphanumeric()) {
+            let stop = chars.find(|(_, c)| !c.is_alphanumeric());
+            let to = stop.map_or(text.len(), |(at, _)| at);
+            let slice = &text[from..to];
+            buf.clear();
+            if slice.is_ascii() {
+                buf.push_str(slice);
+                buf.make_ascii_lowercase();
+            } else if slice.contains('Σ') {
+                // Final sigma depends on the surrounding letters, not just this character.
+                buf.push_str(&slice.to_lowercase());
+            } else {
+                for ch in slice.chars() {
+                    for lc in ch.to_lowercase() {
+                        buf.push(lc);
+                    }
                 }
             }
-        })
+            if !self.stop_words.contains(buf.as_str()) {
+                f(from, buf.as_str(), to);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn tokens<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, String, usize)> + 'a {
+        let mut out = Vec::new();
+        self.for_each_token(text, |from, word, to| out.push((from, word.to_owned(), to)));
+        out.into_iter()
     }
 }
 
@@ -200,19 +220,20 @@ impl<'a> Document<'a> {
 
 /// Query term numbers follow lexicographic order, including for sums over sets of terms and pairs.
 struct Query {
-    terms: BTreeMap<String, usize>,
-    pairs: BTreeSet<[usize; 2]>,
-    triples: BTreeSet<[usize; 3]>,
+    terms: HashMap<String, usize>,
+    pairs: HashSet<[usize; 2]>,
+    triples: HashSet<[usize; 3]>,
     codes: BTreeSet<String>,
     historical: bool,
 }
 
 impl Query {
     fn new(question: &str, config: &ScopedLexical) -> Self {
-        let words: Vec<_> = config.tokens(question).map(|(_, word, _)| word).collect();
-        let unique: BTreeSet<_> = words.iter().collect();
-        let terms: BTreeMap<_, _> = unique.into_iter().cloned().zip(0..).collect();
-        let seq: Vec<_> = words.iter().map(|word| terms[word]).collect();
+        let mut words: Vec<String> = Vec::new();
+        config.for_each_token(question, |_, word, _| words.push(word.to_owned()));
+        let unique: BTreeSet<&String> = words.iter().collect();
+        let terms: HashMap<String, usize> = unique.into_iter().cloned().zip(0..).collect();
+        let seq: Vec<usize> = words.iter().map(|word| terms[word]).collect();
         let raw = question.split(|c: char| !c.is_alphanumeric());
         let historical = raw
             .map(str::to_lowercase)
@@ -278,15 +299,14 @@ impl Corpus {
         let mut rows = Vec::with_capacity(docs.len());
         for doc in docs {
             let mut counts = Counts::default();
-            for (_, word, _) in config
-                .tokens(&doc.title)
-                .chain(config.tokens(&doc.row.text))
-            {
+            let mut count_word = |_: usize, word: &str, _: usize| {
                 counts.length += 1;
-                if let Some(&i) = query.terms.get(&word) {
+                if let Some(&i) = query.terms.get(word) {
                     *counts.frequency.entry(i).or_default() += 1;
                 }
-            }
+            };
+            config.for_each_token(&doc.title, &mut count_word);
+            config.for_each_token(&doc.row.text, &mut count_word);
             total += counts.length;
             for &i in counts.frequency.keys() {
                 local_df[i] += 1;
@@ -365,12 +385,18 @@ impl Scorer<'_> {
             .collect();
         let mut bonus = c.identity_bigram_weight * shared.min(c.identity_bigram_cap) as f64
             + c.identity_trigram_weight * triples.len().min(c.identity_trigram_cap) as f64;
-        let mut primary = c.tokens(doc.primary).peekable();
-        if self.query.terms.contains_key(&doc.kind.to_lowercase())
-            && primary.peek().is_some()
-            && primary.all(|(_, word, _)| self.query.terms.contains_key(&word))
-        {
-            bonus += c.identity_primary_bonus;
+        if self.query.terms.contains_key(&doc.kind.to_lowercase()) {
+            let mut any_primary = false;
+            let mut all_in_query = true;
+            c.for_each_token(doc.primary, |_, word, _| {
+                any_primary = true;
+                if !self.query.terms.contains_key(word) {
+                    all_in_query = false;
+                }
+            });
+            if any_primary && all_in_query {
+                bonus += c.identity_primary_bonus;
+            }
         }
         bonus
     }
@@ -378,12 +404,16 @@ impl Scorer<'_> {
     fn title(&self, doc: &Document) -> Title {
         let (c, q, idf) = (self.config, self.query, &self.corpus.idf);
         let name = format!("{} {}", doc.title, doc.id);
-        let words: Vec<_> = c
-            .tokens(&name)
-            .map(|(_, word, _)| q.terms.get(&word).copied())
-            .collect();
+        let mut words: Vec<Option<usize>> = Vec::new();
+        c.for_each_token(&name, |_, word, _| {
+            words.push(q.terms.get(word).copied());
+        });
         let hits = q.hits(&words);
-        let exact = codes(&name).intersection(&q.codes).count();
+        let exact = if q.codes.is_empty() {
+            0
+        } else {
+            codes(&name).intersection(&q.codes).count()
+        };
         if hits.terms.is_empty() && exact == 0 {
             return Title::default();
         }
@@ -391,7 +421,7 @@ impl Scorer<'_> {
             + c.title_phrase_weight * hits.phrases(idf)
             + c.code_weight * exact as f64
             + self.identity(doc, &words, hits.pairs.len());
-        if !codes(doc.id).is_disjoint(&q.codes) {
+        if !q.codes.is_empty() && !codes(doc.id).is_disjoint(&q.codes) {
             score += c.doc_id_code_bonus;
         }
         Title {
@@ -405,7 +435,11 @@ impl Scorer<'_> {
         let title = self.title(doc);
         let initial = self.corpus.bm25(i, self.config) + title.score;
         let (local, span) = self.passage(&doc.row.text);
-        let matches = codes(&doc.row.text).intersection(&self.query.codes).count();
+        let matches = if self.query.codes.is_empty() {
+            0
+        } else {
+            codes(&doc.row.text).intersection(&self.query.codes).count()
+        };
         let passage = local + self.config.body_code_weight * matches as f64;
         Evidence {
             title,
@@ -489,7 +523,13 @@ fn keys_present(question: &str, docs: &[Document], ranked: &[(usize, f64)]) -> b
 
 impl ScopedLexical {
     pub(crate) fn query_terms(&self, question: &str) -> Vec<String> {
-        Query::new(question, self).terms.into_keys().collect()
+        let mut unique: BTreeSet<String> = BTreeSet::new();
+        self.for_each_token(question, |_, word, _| {
+            if !unique.contains(word) {
+                unique.insert(word.to_owned());
+            }
+        });
+        unique.into_iter().collect()
     }
 
     pub(crate) fn decide(&self, told: &ProgramAsked, links: &[Links]) -> Decision {

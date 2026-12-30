@@ -373,6 +373,8 @@ pub struct NarrowedView {
     /// Visibility for this body's ordinary reads of this snapshot. A sum must still
     /// read every table the judgement depends on, even for a previously seen key.
     row_judgements: RefCell<HashMap<RowKey, bool>>,
+    /// Only between note_reads and the proof of a fresh count, on one immutable snapshot.
+    counted_plain: RefCell<Option<Box<word_sources::PlainReadings>>>,
     /// For each prefix of `memory.document` this act's view scanned, the rows of it the view gave (job
     /// oneiron-engine-perf-build-opus-20261229): a list reads each note's document three times (whether it is given
     /// whole, its newest edit, its version), and each read judged every row again. A later scan of the same prefix
@@ -750,6 +752,7 @@ impl NarrowedView {
             documents_given: RefCell::new(BTreeMap::new()),
             document_judgements: RefCell::new(BTreeMap::new()),
             row_judgements: RefCell::default(),
+            counted_plain: RefCell::default(),
             document_scans: RefCell::new(BTreeMap::new()),
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
@@ -1108,6 +1111,7 @@ impl NarrowedView {
         }
         let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
         self.earlier.borrow_mut().push(before);
+        self.counted_plain.take();
         self.summing.borrow_mut().take();
         self.index_rows_now.borrow_mut().clear();
         self.shown_kept.borrow_mut().take();
@@ -1187,6 +1191,9 @@ impl NarrowedView {
         let (served, again) = (self.served.borrow(), self.served_again.borrow());
         let served_at = self.served_at.borrow();
         let mut marks = word_sources::SourceMarks::new(&base, earlier.len());
+        if earlier.is_empty() && let Some(readings) = self.counted_plain.take() {
+            marks.plain = *readings;
+        }
         for s in served.values().chain(again.iter()) {
             word_sources::collect_served_shown(
                 &base,
@@ -2093,11 +2100,11 @@ impl NarrowedView {
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        let values = self.values_for_plain_row(kind.readers, key, row);
-        if values.len() == 1
+        if self.readers.len() == 1
             && self.viewer_tier_b_disclosure(key, row).is_none()
             && matches!(self.held_for(0, pack, key, row), HeldFor::OwnJob)
         {
+            let values = self.values_for_plain_row(kind.readers, key, row);
             return core_memory::plain_row_shown_to_acting_for_its_holder(
                 &*self.base.borrow(),
                 kind,
@@ -2130,14 +2137,24 @@ impl NarrowedView {
             );
         }
         let refs: Vec<&ScopeValue> = values.iter().collect();
-        core_memory::plain_row_shown_to_with_packs(
+        let Some(reading) = core_memory::lineage::admitted_plain_row(
             &*self.base.borrow(),
             kind,
             key,
             row,
             &refs,
             &self.packs,
-        )
+        ) else {
+            return false;
+        };
+        if let Some(readings) = self.counted_plain.borrow_mut().as_mut()
+            && !core_memory::shapes::is_content_table(&key.table)
+            && core_memory::keys::row_of_side_key(key).is_none()
+            && !key.table.is_under(&INDEX_PREFIX)
+        {
+            readings.insert(key.clone(), reading);
+        }
+        true
     }
 
     /// The erase's word at a key an erase closed, for a row of `pack`'s: told only where EVERY reader of the act could
@@ -2803,6 +2820,87 @@ impl NarrowedView {
             .collect()
     }
 
+    fn scan_pages_in_time(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        mut page: impl FnMut(Vec<(Vec<u8>, Row)>),
+    ) -> bool {
+        let (mut from, to) = (prefix.to_vec(), prefix_end(prefix));
+        while !self.past_deadline() {
+            let rows = self
+                .base
+                .borrow()
+                .scan_range(table, &from, to.as_deref(), ROWS_A_LOOK);
+            let ended = rows.len() < ROWS_A_LOOK;
+            if let Some((last, _)) = rows.last() {
+                from = [last.as_slice(), &[0]].concat();
+            }
+            page(rows);
+            if ended {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A walk may use a private edge without handing its posting to any reader. Only the
+    /// actual edge gives that link's direction and weight. Memory reads it and the other
+    /// endpoint back through this act before either can contribute to a score.
+    pub(crate) fn walk_edges(
+        &self,
+        node: &Id,
+        inside: &[Place],
+        each: &mut dyn FnMut(&RowKey, Id, bool, f32),
+    ) {
+        use core_memory::index::{EdgeEntry, TABLE_EDGE};
+        self.scan_pages_in_time(&TABLE_EDGE, &node.to_stored(), |rows| {
+            for (k, row) in rows {
+                let key = RowKey::new(TABLE_EDGE, k);
+                let Some(entry) = row.read::<EdgeEntry>() else { continue };
+                if self.gives(&key, &row) {
+                    self.record(&key, &row);
+                    if entry.of.place.is_inside_one_of(inside) {
+                        each(&entry.of.row, entry.other, entry.outward, entry.weight);
+                    }
+                } else if row.readers.is_none()
+                    && entry.of.row.table == core_rows::memory::TABLE_EDGE
+                    && self.run_sight_admits_row(&key, &row)
+                    && let Some(edge) = self.private_edge(&key, &entry.of.row, inside)
+                {
+                    let outward = edge.from.0 == *node;
+                    let other = if outward { edge.to } else { edge.from };
+                    each(&entry.of.row, other.0, outward, edge.weight);
+                }
+            }
+        });
+    }
+
+    fn private_edge(&self, hint: &RowKey, key: &RowKey, inside: &[Place]) -> Option<EdgeBody> {
+        let row = self.base.borrow().get(key)?;
+        if row.readers.is_none()
+            || !row.place.is_inside_one_of(inside)
+            || !self.tables.kinds.get(&row.kind)?.indexed.graph
+            || !self.gives(key, &row)
+        {
+            return None;
+        }
+        let edge = row.read::<EdgeBody>()?;
+        if edge.from == edge.to
+            || !edge.weight.is_finite()
+            || edge.weight <= 0.0
+            || core_memory::edge_key(edge.from, edge.to, &edge.relation) != *key
+        {
+            return None;
+        }
+        // The key, not the shared posting's payload, must point back to this exact link.
+        let encoded = core_memory::index::encode_row_key(key);
+        let (from, to) = (&edge.from.0, &edge.to.0);
+        (core_memory::index::edge_key(from, to, true, &encoded) == *hint
+            || core_memory::index::edge_key(to, from, false, &encoded) == *hint)
+            .then_some(edge)
+    }
+
     /// The rows of `rows`, read from the base, that this view gives. A pack's body is given an index row by the row it
     /// is an entry of, which the judgement reads whole ([`Self::index_row_now`]): those rows are asked for ahead
     /// together, turn by turn, as every reader of a question's bodies asks for them (`core_memory::read::read_back`).
@@ -2896,24 +2994,11 @@ impl View for NarrowedView {
             self.scan(table, prefix).into_iter().for_each(|(_, row)| each(row));
             return true;
         }
-        let (mut from, to) = (prefix.to_vec(), prefix_end(prefix));
-        while !self.past_deadline() {
-            let rows = self
-                .base
-                .borrow()
-                .scan_range(table, &from, to.as_deref(), ROWS_A_LOOK);
-            let ended = rows.len() < ROWS_A_LOOK;
-            if let Some((last, _)) = rows.last() {
-                from = [last.as_slice(), &[0]].concat();
-            }
+        self.scan_pages_in_time(table, prefix, |rows| {
             for (_, row) in self.narrowed(table, rows) {
                 each(row);
             }
-            if ended {
-                return true;
-            }
-        }
-        false
+        })
     }
 
     fn find_words(
@@ -3086,6 +3171,7 @@ impl View for NarrowedView {
             return count();
         };
         if self.weighing.get() == 0
+            || self.counted_plain.borrow().is_some()
             || self.run_sight.is_some()
             || !self.inputs.is_empty()
             || !self.heard_rows.is_empty()
@@ -3124,10 +3210,12 @@ impl View for NarrowedView {
             return Ok(hit.counts.clone());
         }
         self.base.borrow_mut().note_reads();
+        self.counted_plain.replace(Some(Box::default()));
         let result = count();
         // Include the tables read by the proof (notably live marks), even when
         // they were not needed to admit a row. Never save a partial count.
         let proof = result.as_ref().ok().map(|_| self.shown_and_proof());
+        self.counted_plain.take();
         let read = self.base.borrow_mut().reads_noted();
         if let (Ok(counts), Some(proof), Some(read)) = (&result, proof, read)
             && !self.cut.get()
@@ -3225,6 +3313,18 @@ impl View for NarrowedView {
             return self.document_scan(table, prefix);
         }
         let rows = self.base.borrow().scan(table, prefix);
+        // Core walks the full lineage table only to rebuild a reverse lookup when a
+        // view cannot forward LINEAGE_BY_SOURCE. Record every row for Sight, but
+        // looking for dependents is not a use of every lineage in the vault.
+        if *table == core_memory::shapes::TABLE_LINEAGE
+            && prefix.is_empty()
+            && matches!(self.body, BodyOf::Core)
+        {
+            self.weighs(true);
+            let found = self.narrowed(table, rows);
+            self.weighs(false);
+            return found;
+        }
         self.narrowed(table, rows)
     }
 
@@ -3853,6 +3953,57 @@ mod tests {
                     .map(move |(k, row)| (t.clone(), k, row.body))
             })
             .collect()
+    }
+
+    #[test]
+    fn archiving_a_restricted_row_removes_its_index_list_without_serving_it() {
+        use core_rows::memory::MemoryCalls;
+        use core_rows::readers::Readers;
+
+        let mut v = vault();
+        let here = world("a");
+        let key = put(&mut v, owner(), here, level::PRIVATE, "harbour", "h").unwrap();
+        let list = RowKey::new(ix::TABLE_ROW, ix::encode_row_key(&key));
+        let row = v.store.snapshot().get(&key).unwrap();
+        let held = Draft::new(key.clone(), row.kind, row.place, row.body)
+            .with_readers(Some(Readers::named([id("owner")])));
+        v.write.apply(Change::from_batch(Batch::new().put(held), &row.stamp)).unwrap();
+        assert!(v.store.snapshot().get(&list).is_some());
+        let cx = WriteContext {
+            writer: Writer { id: id("owner"), class: WriterClass::Human },
+            at: Moment(100),
+        };
+        let other = view(&v, person("other", &[here], level::PRIVATE));
+        let act = view(&v, owner());
+        assert!(other.memory().archive(&act, &cx, &key).is_err());
+        assert!(act.get(&list).is_none());
+        let batch = act.memory().archive(&other, &cx, &key).unwrap();
+        assert!(!act.served().iter().any(|served| served.key == list));
+        v.write.apply(Change::from_batch(batch, &row.stamp)).unwrap();
+        assert!(v.store.snapshot().get(&list).is_none());
+    }
+
+    #[test]
+    fn a_reverse_lineage_walk_records_the_scan_but_only_a_direct_read_uses_the_side_row() {
+        let mut v = vault();
+        let here = world("a");
+        let source = put(&mut v, owner(), here, level::PRIVATE, "report", "s").unwrap();
+        let note = put(&mut v, owner(), here, level::PRIVATE, "summary", "n").unwrap();
+        let base = v.store.snapshot();
+        let lineage = core_memory::lineage_for(&base, &[source]).unwrap();
+        let side = core_memory::lineage_draft(&note, here, &lineage);
+        let key = side.key.clone();
+        let stamp = base.get(&note).unwrap().stamp;
+        v.write.apply(Change::from_batch(Batch::new().put(side), &stamp)).unwrap();
+
+        let act = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new());
+        let walk = || core_memory::lineage::written_from(&act, &note);
+        assert!(walk().is_empty());
+        assert!(act.served().iter().any(|row| row.key == key));
+        assert!(act.weighed().contains(&key));
+        assert!(act.get(&key).is_some());
+        assert!(walk().is_empty());
+        assert!(!act.weighed().contains(&key));
     }
 
     /// A core body's view gives every row, whoever else reads the act; with `core_rows_seen_by_every_reader` it gives,

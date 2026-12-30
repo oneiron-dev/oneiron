@@ -13,7 +13,7 @@
 
 use leaf_analyzer::distance::PreparedCosine;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 
 /// A node of the graph: the encoded key of the row the vector is of.
 pub type Node = Vec<u8>;
@@ -40,6 +40,10 @@ pub trait GraphRead {
     fn neighbours(&self, node: &[u8]) -> Option<Vec<Node>>;
     /// The vector of a node; `None` when it is gone (a search steps over such a node).
     fn vector(&self, node: &[u8]) -> Option<Vec<f32>>;
+    /// Cosine distance from `prepared` to `node`'s vector without cloning the vector when cached.
+    fn distance(&self, node: &[u8], prepared: &PreparedCosine) -> Option<f32> {
+        self.vector(node).map(|vector| prepared.distance(&vector))
+    }
     /// Where every search starts; `None` for an empty graph.
     fn entry(&self) -> Option<Node>;
     /// Any node other than `node`, the same one on every machine (the first by key).
@@ -104,9 +108,9 @@ fn beam(
 ) -> Vec<(Node, f32)> {
     let beam = beam.max(1);
     let prepared = PreparedCosine::new(query);
-    let Some(entry_vector) = read.vector(&entry) else { return Vec::new() };
-    let first = Near(prepared.distance(&entry_vector), entry.clone());
-    let mut visited: BTreeSet<Node> = BTreeSet::from([entry.clone()]);
+    let Some(entry_distance) = read.distance(&entry, &prepared) else { return Vec::new() };
+    let first = Near(entry_distance, entry.clone());
+    let mut visited: HashSet<Node> = HashSet::from([entry.clone()]);
     let mut candidates: BinaryHeap<Reverse<Near>> = BinaryHeap::from([Reverse(first.clone())]);
     let mut kept: BinaryHeap<Near> = BinaryHeap::from([first.clone()]);
     let mut given: BinaryHeap<Near> = BinaryHeap::new();
@@ -122,8 +126,8 @@ fn beam(
             if !visited.insert(next.clone()) {
                 continue;
             }
-            let Some(vector) = read.vector(&next) else { continue };
-            let near = Near(prepared.distance(&vector), next);
+            let Some(distance) = read.distance(&next, &prepared) else { continue };
+            let near = Near(distance, next);
             if (given.len() < beam || near.0 < given.peek().map_or(f32::INFINITY, |n| n.0)) && accept(&near.1) {
                 given.push(near.clone());
                 if given.len() > beam {

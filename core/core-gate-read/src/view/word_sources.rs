@@ -114,7 +114,9 @@ fn served_snapshots<'a>(
     version: Id,
 ) -> Vec<(usize, &'a Snapshot, Row)> {
     let mut found = Vec::new();
-    if let Some(indices) = served_at.get(&(key.clone(), version)) {
+    if !earlier.is_empty()
+        && let Some(indices) = served_at.get(&(key.clone(), version))
+    {
         for &idx in indices {
             let snap = snapshot_by_index(base, earlier, idx);
             if let Some(row) = snap.get(key).filter(|r| r.version() == version) {
@@ -626,9 +628,13 @@ pub(crate) fn plain_row_level(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     }
 }
 
+/// Verified plain bands and live lineages already read during a counted query.
+pub(super) type PlainReadings = HashMap<RowKey, (u8, Held)>;
+
 /// One proof pass. All readings share the live mark, but each earlier snapshot
 /// can disagree with it (and with other earlier snapshots) for the same source.
 pub(super) struct SourceMarks<'a> {
+    pub(super) plain: PlainReadings,
     live: &'a Snapshot,
     current: HashMap<RowKey, (Id, MarkState)>,
     earlier: Vec<HashMap<RowKey, MarkState>>,
@@ -638,6 +644,7 @@ impl<'a> SourceMarks<'a> {
     pub(super) fn new(live: &'a Snapshot, live_idx: usize) -> Self {
         Self {
             live,
+            plain: HashMap::new(),
             current: HashMap::new(),
             earlier: vec![HashMap::new(); live_idx],
         }
@@ -694,8 +701,20 @@ pub(super) fn collect_served_shown(
     let mut row_level = 0u8;
     let live = (!earlier.is_empty()).then(|| base.get(&s.key)).flatten();
     for (idx, at, row) in snaps {
-        row_level = row_level.max(collect_row_band(at, &s.key, &row, proved));
-        collect_lineage_shown(at, idx, s, &mut row_level, out, proved, marks);
+        // Reuse only the admission of this exact live revision. Still apply the mark
+        // and collect every source with the same proof as an uncached reading.
+        let (band, lineage) = match marks.plain.remove(&s.key) {
+            Some((mut band, lineage)) => {
+                apply_mark_to_served(at, &s.key, &mut band, proved);
+                (band, lineage)
+            }
+            None => (
+                collect_row_band(at, &s.key, &row, proved),
+                lineage_held(at, &s.key),
+            ),
+        };
+        row_level = row_level.max(band);
+        collect_lineage_shown(at, idx, s, lineage, &mut row_level, out, proved, marks);
         if idx != live_idx {
             apply_mark_to_served(base, &s.key, &mut row_level, proved);
             if s.key.table == TABLE_DOCUMENT {
@@ -711,7 +730,17 @@ pub(super) fn collect_served_shown(
                 }
                 row_level = row_level.max(collect_row_band(base, &s.key, base_row, proved));
             }
-            collect_lineage_shown(base, live_idx, s, &mut row_level, out, proved, marks);
+            let lineage = lineage_held(base, &s.key);
+            collect_lineage_shown(
+                base,
+                live_idx,
+                s,
+                lineage,
+                &mut row_level,
+                out,
+                proved,
+                marks,
+            );
         }
     }
     merge_shown(
@@ -727,10 +756,22 @@ pub(super) fn collect_served_shown(
 
 fn collect_row_band(snap: &Snapshot, key: &RowKey, row: &Row, proved: &mut bool) -> u8 {
     let mut row_level = if is_content_table(&key.table) {
-        if strict_content_level(snap, key, row).is_none() {
-            *proved = false;
+        match strict_content_level(snap, key, row) {
+            Some(band)
+                if key.table == TABLE_CLAIM
+                    || key.table == TABLE_RECORD
+                    || key.table == TABLE_ENTITY
+                    || key.table == TABLE_EDGE =>
+            {
+                band
+            }
+            band => {
+                if band.is_none() {
+                    *proved = false;
+                }
+                super::level_of(snap, key, row)
+            }
         }
-        super::level_of(snap, key, row)
     } else if row_of_side_key(key).is_some() || key.table.is_under(&INDEX_PREFIX) {
         super::level_of(snap, key, row)
     } else {
@@ -764,12 +805,13 @@ fn collect_lineage_shown(
     at: &Snapshot,
     idx: usize,
     s: &crate::types::ServedRow,
+    lineage: Held,
     row_level: &mut u8,
     out: &mut BTreeMap<(Id, Place, Moment), Shown>,
     proved: &mut bool,
     marks: &mut SourceMarks<'_>,
 ) {
-    match lineage_held(at, &s.key) {
+    match lineage {
         Held::Ground => {}
         Held::Unreadable => {
             *proved = false;

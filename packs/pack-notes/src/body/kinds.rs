@@ -90,6 +90,20 @@ impl Act<'_> {
         kind: &str,
         place: &Place,
     ) -> Result<Option<KindDefaults>, Refusal> {
+        let cache_key = (kind.to_owned(), place.world, place.project);
+        if let Some(&cached) = self.kind_cache.borrow().get(&cache_key) {
+            return Ok(cached);
+        }
+        let resolved = self.resolve_kind_in_force(kind, place)?;
+        self.kind_cache.borrow_mut().insert(cache_key, resolved);
+        Ok(resolved)
+    }
+
+    fn resolve_kind_in_force(
+        &self,
+        kind: &str,
+        place: &Place,
+    ) -> Result<Option<KindDefaults>, Refusal> {
         let shipped = shipped_kind_defaults(kind).is_some();
         let rows: Vec<(RowKey, KindRow)> = if shipped {
             registrations_for(self.view, kind, place)
@@ -461,6 +475,7 @@ mod tests {
                 worker: true,
                 ..Default::default()
             },
+            kind_cache: Default::default(),
         };
 
         assert_eq!(list(&act).unwrap_err().word, NO_SETTING_AT_ROW);
@@ -540,6 +555,7 @@ mod tests {
             cx: &cx,
             view: &rows,
             core: &core,
+            kind_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         };
 
         // Shipped kinds with legacy `archived: true` rows still apply `setting_at_row`.

@@ -268,8 +268,34 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
 /// sources is given none, `crate::read_document`), so a withheld document reads as an entity with
 /// no document, as a row never written.
 pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
-    read_entity_seen(view, entity)?;
-    crate::text_ops::read_at(view, DocumentId::head(entity), None).map(|read| read.text)
+    read_document_scanned(view, entity, None)
+}
+
+/// [`read_document`] reusing an optional prior `memory.document` prefix scan.
+pub fn read_document_scanned(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> Option<String> {
+    let (_, body) = read_entity_seen(view, entity)?;
+    crate::text_ops::read_text_at_with_entity(
+        view,
+        DocumentId::head(entity),
+        None,
+        &body,
+        scanned,
+    )
+}
+
+/// [`NarrowedMemory::read_at`] reusing an optional prior `memory.document` prefix scan.
+pub fn read_at_scanned(
+    view: &dyn View,
+    document: DocumentId,
+    at: Option<&Version>,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+) -> Option<DocumentRead> {
+    let (_, body) = read_entity_seen(view, document.entity)?;
+    crate::text_ops::read_at_with_entity(view, document, at, &body, scanned)
 }
 
 /// The one plain search over the index rows the view gives (`crate::index::search_narrowed`),
@@ -803,13 +829,12 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     /// As the trusted view gives the document: the Gate's gives every row of it or none.
     fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
-        read_entity_seen(view, document.entity)?;
-        crate::text_ops::read_at(view, document, at)
+        read_at_scanned(view, document, at, None)
     }
     /// As the trusted view gives the document, as [`Self::read_at`].
     fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<(Moment, core_base::fingerprint::Id)> {
         read_entity_seen(view, entity)?;
-        crate::moves::document_edited(view, entity)
+        crate::text_ops::document_edited_scanned(view, entity, None)
     }
     /// Row m3-notes-reads-flat-in-old-vault (q111): the two reads above over one scan of the document's rows.
     fn head_edited(&self, view: &dyn View, entity: crate::EntityId) -> (Option<Version>, Option<(Moment, core_base::fingerprint::Id)>) {

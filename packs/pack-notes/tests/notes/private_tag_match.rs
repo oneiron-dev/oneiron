@@ -16,6 +16,17 @@ fn tagged(title: &str, text: &str, tags: &[&str]) -> CreateArgs {
 }
 
 #[test]
+fn a_locked_note_matches_the_whole_lowercased_word_in_search_and_excerpt() {
+    let mut n = Notes::open();
+    let bea = n.member("Bea");
+    let text = format!("{} ΦΩΣ", "night ".repeat(120));
+    let id = n.write(Some(bea), &locked("diary", "Evening", &text));
+    let args = FindArgs { words: "φως".into(), kind: Some("diary".into()), count: None };
+    let hits: Vec<NoteFound> = n.call(Some(bea), verbs::FIND, &args);
+    assert!(hits.iter().any(|hit| hit.note.note == id && hit.excerpt.contains("ΦΩΣ")));
+}
+
+#[test]
 fn private_tag_match() {
     let mut n = Notes::open();
     let (bea, cal) = (n.member("Bea"), n.member("Cal"));

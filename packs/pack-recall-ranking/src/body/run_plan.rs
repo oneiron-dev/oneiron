@@ -11,7 +11,7 @@ use super::arms::{Listed, Made, Own};
 use super::ask::{
     Candidate, Gated, Hits, List, PER_SCAN_CAP_FACTOR, TIME_READ_ROWS_AT_MOST, TO_ANSWER_MS,
     cut_of_the_gate, empty_of, fold_into_turns, is_by, kinds_asked, late_and_named, past_deadline,
-    rows_under_ceiling, said_of, said_of_cuts, turn_of, turn_to_fold_into, vectors_of,
+    rows_under_ceiling, said_of, said_of_cuts, turn_of, turn_to_fold_into, vectors_of, words_of,
 };
 use super::{Keys, render};
 use crate::effort_plan::Effort;
@@ -27,7 +27,7 @@ use crate::turn_fold::{AskedKinds, FoldMode, MESSAGE};
 use crate::words;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::WriterClass;
+use core_pack_api::rows::memory::{SourcesOf, WordCorpusStats, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
@@ -290,6 +290,11 @@ pub(super) struct Run<'a> {
     /// `why` says them once the reply is made (`tell_ceilings`).
     ceilings: Vec<(u32, String, Why)>,
     pub(super) reads: Vec<ReadMade>,
+    /// Per-run immutable-view caches eliminating redundant CRDT folds, `sources_of` lookups, and
+    /// `word_corpus_stats` scans across rounds, `rows_shown`, `Order::fits`, `links`, and `make_ready`.
+    words_cache: RefCell<HashMap<RowKey, String>>,
+    sources_cache: RefCell<HashMap<RowKey, SourcesOf>>,
+    corpus_stats_cache: RefCell<HashMap<Vec<String>, Option<WordCorpusStats>>>,
 }
 
 impl<'a> Run<'a> {
@@ -353,7 +358,66 @@ impl<'a> Run<'a> {
             why: Vec::new(),
             ceilings: Vec::new(),
             reads: Vec::new(),
+            words_cache: RefCell::new(HashMap::new()),
+            sources_cache: RefCell::new(HashMap::new()),
+            corpus_stats_cache: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Reads `words_of` at most once per `RowKey` for this run's immutable view and passes a borrow
+    /// to `use_words`, avoiding both duplicate CRDT document folds and unnecessary full-text clones.
+    pub(super) fn with_words_cached<R>(
+        &self,
+        key: &RowKey,
+        row: &Row,
+        use_words: impl FnOnce(&str) -> R,
+    ) -> R {
+        if let Some(cached) = self.words_cache.borrow().get(key) {
+            return use_words(cached);
+        }
+        let text = words_of(self.asked.core, self.asked.view, key, row);
+        let out = use_words(&text);
+        self.words_cache.borrow_mut().insert(key.clone(), text);
+        out
+    }
+
+    /// Owned copy of `words_of` served from this run's cache.
+    pub(super) fn words_of_cached(&self, key: &RowKey, row: &Row) -> String {
+        self.with_words_cached(key, row, str::to_owned)
+    }
+
+    /// Links and packing share one source read per row at the current search depth.
+    pub(super) fn sources_of_cached(&self, key: &RowKey) -> SourcesOf {
+        if let Some(cached) = self.sources_cache.borrow().get(key) {
+            return cached.clone();
+        }
+        let sources = self
+            .asked
+            .core
+            .memory()
+            .sources_of(self.asked.view, key)
+            .unwrap_or_default();
+        self.sources_cache
+            .borrow_mut()
+            .insert(key.clone(), sources.clone());
+        sources
+    }
+
+    /// Reads `word_corpus_stats` at most once per term list for this run's immutable view and `counts_inside`.
+    pub(super) fn corpus_stats_cached(&self, terms: Vec<String>) -> Option<WordCorpusStats> {
+        if let Some(cached) = self.corpus_stats_cache.borrow().get(&terms) {
+            return cached.clone();
+        }
+        let stats = self.asked.core.memory().word_corpus_stats(
+            self.asked.view,
+            &[],
+            self.asked.counts_inside,
+            &terms,
+        );
+        self.corpus_stats_cache
+            .borrow_mut()
+            .insert(terms, stats.clone());
+        stats
     }
 
     fn rounds(mut self, plan: &Plan) -> Result<Option<Answered>, Refusal> {
@@ -458,6 +522,9 @@ impl<'a> Run<'a> {
         if self.full || !more || self.rows >= MAX_SEARCH_LIMIT || self.past_deadline() {
             return None;
         }
+        // A deeper budget pass prepares every offered row anew, including its source list.
+        // Text and corpus stats belong to the immutable view, not the depth of the search.
+        self.sources_cache.get_mut().clear();
         self.rows = self.deeper();
         self.read_wanted = self.rows.saturating_add(self.asked.passed_over.len());
         let legs = std::mem::take(&mut self.stopped);

@@ -30,7 +30,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use crate::claim_decay::{AgingPolicies, access_factor};
 use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody,
-    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
+    SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
 };
 use core_pack_api::rows::memory::{ByClocks, Seen, WriterClass, claim_key, occurred_of};
 use core_pack_api::rows::scope::{Moment, Place, Window};
@@ -1297,10 +1297,16 @@ fn cut_by_cost(
     (before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect(), longer_than_budget)
 }
 
-/// A served row: its key, version, kind, place, sources and words as the reader is given them.
-pub(super) fn served_row(core: &dyn CoreCalls, view: &dyn View, placed: &Placed, c: &Candidate, lists: &[List]) -> Served {
+/// A served row built from pre-fetched `sources` and `text` so multi-stage runs avoid duplicate
+/// `sources_of` lookups and CRDT document folds.
+pub(super) fn served_row_with(
+    placed: &Placed,
+    c: &Candidate,
+    lists: &[List],
+    sources: SourcesOf,
+    text: String,
+) -> Served {
     let key = &placed.key;
-    let sources = core.memory().sources_of(view, key).unwrap_or_default();
     let mut parts = Vec::new();
     let raw = [
         (Signal::Words, Read::Words),
@@ -1328,7 +1334,7 @@ pub(super) fn served_row(core: &dyn CoreCalls, view: &dyn View, placed: &Placed,
         sources_not_shown: sources.not_shown as u32,
         score: placed.score,
         parts,
-        text: words_of(core, view, key, &c.row),
+        text,
         occurred,
         learned,
     }

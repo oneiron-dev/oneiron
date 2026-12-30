@@ -20,7 +20,8 @@ use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, 
 use core_pack_api::rows::scope::{Axis, Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowIndex, View};
 use core_pack_api::{ActInput, Answer, InnerCall, ReadLogged};
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// The text of a note as the Dreamer read it, with the mode's name: what a review is bound to.
 const TEXT_READ: Purpose = Purpose::new("notes.text_read");
@@ -210,8 +211,41 @@ impl Act<'_> {
 }
 
 /// The words of a text, in lower case, once each: what `notes.find` matches in a note that no shared index holds.
-fn words_of(text: &str) -> std::collections::BTreeSet<String> {
+fn words_of(text: &str) -> HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
+}
+
+fn match_words<'a>(
+    text: &str,
+    asked: &'a HashSet<String>,
+    matched: &mut HashSet<&'a str>,
+    word_buf: &mut String,
+) {
+    if matched.len() == asked.len() {
+        return;
+    }
+    for raw in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        word_buf.clear();
+        if raw.is_ascii() {
+            word_buf.push_str(raw);
+            word_buf.make_ascii_lowercase();
+        } else if raw.contains('Σ') {
+            // Final sigma depends on the surrounding letters, not just this character.
+            word_buf.push_str(&raw.to_lowercase());
+        } else {
+            for ch in raw.chars() {
+                for lc in ch.to_lowercase() {
+                    word_buf.push(lc);
+                }
+            }
+        }
+        if let Some(found) = asked.get(word_buf.as_str()) {
+            matched.insert(found.as_str());
+            if matched.len() == asked.len() {
+                return;
+            }
+        }
+    }
 }
 
 fn cut<T>(mut rows: Vec<T>, count: Option<u32>) -> Vec<T> {
@@ -234,13 +268,10 @@ impl Act<'_> {
         seen
     }
 
-    /// `seen` with the version its text stands at now and that version's one pin: a read of its head, for the
-    /// notes an answer gives (after a list's or a search's cut).
+    /// `seen` with the version its text stands at now and that version's one pin: uses the fold-free
+    /// `head_edited` door instead of folding document text and discarding it.
     fn with_version(&self, mut seen: NoteSeen) -> NoteSeen {
-        let version = self.core
-            .memory()
-            .read_at(self.view, DocumentId::head(EntityId(seen.note)), None)
-            .map(|read| read.version);
+        let (version, _) = self.core.memory().head_edited(self.view, EntityId(seen.note));
         seen.pin = version.as_ref().and_then(|version| version.pin());
         seen.version = version;
         seen
@@ -413,6 +444,17 @@ fn noted_one(
     note: Note,
     order: ListOrder,
 ) -> Result<Option<NoteSeen>, Refusal> {
+    noted_one_with_edited(act, args, note, order, None)
+}
+
+/// [`noted_one`] reusing an already-fetched `document_edited` result when `pre_edited` is `Some`.
+fn noted_one_with_edited(
+    act: &Act,
+    args: &ListArgs,
+    note: Note,
+    order: ListOrder,
+    pre_edited: Option<Option<(Moment, Id)>>,
+) -> Result<Option<NoteSeen>, Refusal> {
     // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
     if args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
         return Ok(None);
@@ -429,8 +471,18 @@ fn noted_one(
     if args.approved_only && approval.is_none() {
         return Ok(None);
     }
-    let seen = note.seen(status, approval, level == Level::WriterOnly);
-    let seen = if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen };
+    let mut seen = note.seen(status, approval, level == Level::WriterOnly);
+    if order == ListOrder::Edited || args.since.is_some() {
+        match pre_edited {
+            Some(Some((at, who))) => {
+                if at >= seen.edited {
+                    (seen.edited, seen.editor) = (at, who);
+                }
+            }
+            Some(None) => {}
+            None => seen = act.with_edited(seen),
+        }
+    }
     Ok(args.since.is_none_or(|since| seen.edited >= since).then_some(seen))
 }
 
@@ -527,6 +579,7 @@ fn listed_in_order(
     let mut seen: Vec<NoteSeen> = Vec::new();
     let mut taken: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
     let moment_of = |seen: &NoteSeen| if edited { seen.edited } else { seen.written };
+    let mut top_moments: BinaryHeap<Reverse<Moment>> = BinaryHeap::with_capacity(count.min(1024));
     loop {
         for walk in walks.iter_mut().filter(|walk| walk.page.is_empty() && !walk.ended) {
             let Some((page, next)) = act.core.memory().newest_entries(
@@ -550,10 +603,8 @@ fn listed_in_order(
             }
             continue;
         };
-        if seen.len() >= count {
-            let mut moments: Vec<Moment> = seen.iter().map(moment_of).collect();
-            moments.sort_unstable_by(|a, b| b.cmp(a));
-            let last_in = moments[count - 1];
+        if count > 0 && top_moments.len() >= count {
+            let last_in = top_moments.peek().expect("non-empty top_moments").0;
             if moment_of_position(&walk.page[0].position).is_some_and(|next| next < last_in) {
                 break;
             }
@@ -566,6 +617,16 @@ fn listed_in_order(
         };
         let Some(note) = note.filter(|note| taken.insert(note.id)) else { continue };
         if let Some(listed) = noted_one(act, args, note, order)? {
+            if count > 0 {
+                let m = moment_of(&listed);
+                if top_moments.len() < count {
+                    top_moments.push(Reverse(m));
+                } else if let Some(mut smallest) = top_moments.peek_mut()
+                    && m > smallest.0
+                {
+                    *smallest = Reverse(m);
+                }
+            }
             seen.push(listed);
         }
     }
@@ -632,6 +693,7 @@ fn listed_since(
 ) -> Result<Option<Vec<NoteSeen>>, Refusal> {
     let enough = count.filter(|_| args.order.unwrap_or_default() == ListOrder::Edited);
     let mut seen: Vec<NoteSeen> = Vec::new();
+    let mut taken: HashSet<Id> = HashSet::new();
     for row_kind in ROW_KINDS {
         if args.exclude_writer_only == Some(true) && row_kind == kinds::PRIVATE_NOTE {
             continue;
@@ -650,11 +712,17 @@ fn listed_since(
             for row in rows {
                 let Some(note) = act.note_from(&row.key, row.row) else { continue };
                 // Its moment in the order, whoever reads it: the first older than `since` ends the read.
-                if act.with_edited(note.seen(Status::Active, None, false)).edited < since {
+                let edited = act.core.memory().document_edited(act.view, EntityId(note.id));
+                let eff_edited =
+                    edited.map_or(note.row.stamp.when, |(at, _)| at.max(note.row.stamp.when));
+                if eff_edited < since {
                     break 'pages;
                 }
-                if !seen.iter().any(|kept| kept.note == note.id) {
-                    seen.extend(noted_one(act, args, note, ListOrder::Edited)?);
+                if taken.insert(note.id)
+                    && let Some(listed) =
+                        noted_one_with_edited(act, args, note, ListOrder::Edited, Some(edited))?
+                {
+                    seen.push(listed);
                 }
             }
             match next {
@@ -676,6 +744,8 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
     // holders read): the body matches the words itself, over the notes of that kind the view gives this reader.
     let asked = words_of(&args.words);
     let mut held: Vec<NoteFound> = Vec::new();
+    let mut matched: HashSet<&str> = HashSet::with_capacity(asked.len());
+    let mut word_buf = String::new();
     for note in held_notes(act).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)) {
         if asked.is_empty()
             || !act.for_this_reader(&note, args.kind.as_deref())?
@@ -683,13 +753,17 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         {
             continue;
         }
-        let has = words_of(&format!(
-            "{}\n{}\n{}",
-            note.body.label,
-            note.tags().join("\n"),
-            act.text_of(note.id).unwrap_or_default()
-        ));
-        let hits = asked.iter().filter(|word| has.contains(*word)).count();
+        matched.clear();
+        match_words(&note.body.label, &asked, &mut matched, &mut word_buf);
+        for tag in note.tags() {
+            match_words(&tag, &asked, &mut matched, &mut word_buf);
+        }
+        if matched.len() < asked.len()
+            && let Ok(doc_text) = act.text_of(note.id)
+        {
+            match_words(&doc_text, &asked, &mut matched, &mut word_buf);
+        }
+        let hits = matched.len();
         if hits > 0 {
             let (status, approval) = act.seal_info(note.id);
             held.push(NoteFound {

@@ -5,7 +5,7 @@ use super::{PROCESS, Placed, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
     BudgetRows, Candidate, TO_ANSWER_MS, as_they_occurred, cut_to_span, decay_of, fold_into_turns,
-    is_critical, is_late, read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
+    is_critical, is_late, read_near_now, rows_under_ceiling, serve_in_budget, served_row_with,
 };
 use crate::effort_plan::NowAnchor;
 use crate::empty_reply::DroppedFor;
@@ -16,7 +16,7 @@ use crate::evidence_floors::{
 use crate::forms::{Clock, Cut, CutWhy, ModelStage, Read, ReadMade, Served, ServedText, Why};
 use crate::linear_blend::{BlendWeights, candidates_from_weighted_lists, linear_log_blend};
 use crate::match_rank::{MatchRow, rank_unmatched_below_matches};
-use crate::plan::{Operation, Ranked, Span};
+use crate::plan::{Operation, Ranked};
 use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::time_spread::spread_over_time;
 use crate::words;
@@ -339,34 +339,38 @@ impl Run<'_> {
     fn order(&mut self, rows: &[Ranked]) -> bool {
         let standing = self.take_placed();
         let mut standing: Vec<Option<Placed>> = standing.into_iter().map(Some).collect();
-        let (asked, set) = (self.asked, &self.set);
-        let fits = |key: &RowKey, span: &Span| {
-            let words = set
-                .get(key)
-                .map(|c| words_of(asked.core, asked.view, key, &c.row));
-            words.is_some_and(|words| span.of(&words).is_some())
-        };
         let (mut all_fit, mut packed) = (true, self.packed);
-        let placed = rows.iter().filter_map(|ranked| {
-            let placed = standing.get_mut(ranked.row as usize)?.take()?;
-            let said = ranked.span.map(Some);
-            let span = said.map(|span| span.filter(|span| fits(&placed.key, span)));
-            all_fit &= span == said;
-            // A row the budget took before stands as it was taken, unless another part of it is said now.
-            let as_before = span == placed.span;
-            packed &= as_before;
-            let score = ranked.score;
-            let scored = |(row, text)| (Served { score, ..row }, text);
-            let served = placed.served.filter(|_| as_before).map(scored);
-            Some(Placed {
-                score,
-                at: ranked.at,
-                span,
-                served,
-                ..placed
+        let placed: Vec<Placed> = rows
+            .iter()
+            .filter_map(|ranked| {
+                let placed = standing.get_mut(ranked.row as usize)?.take()?;
+                let said = ranked.span.map(Some);
+                let span = said.map(|span| {
+                    span.filter(|span| {
+                        self.set.get(&placed.key).is_some_and(|c| {
+                            self.with_words_cached(&placed.key, &c.row, |words| {
+                                span.of(words).is_some()
+                            })
+                        })
+                    })
+                });
+                all_fit &= span == said;
+                // A row the budget took before stands as it was taken, unless another part of it is said now.
+                let as_before = span == placed.span;
+                packed &= as_before;
+                let score = ranked.score;
+                let scored = |(row, text)| (Served { score, ..row }, text);
+                let served = placed.served.filter(|_| as_before).map(scored);
+                Some(Placed {
+                    score,
+                    at: ranked.at,
+                    span,
+                    served,
+                    ..placed
+                })
             })
-        });
-        self.placed = Some(placed.collect());
+            .collect();
+        self.placed = Some(placed);
         self.packed = packed;
         self.narrowed = true;
         self.cut_to_rows = false;
@@ -532,7 +536,6 @@ impl Run<'_> {
     /// Makes rows ready to serve, each with all its words or cut to the part of them an order or an arm said, and tells of
     /// each such part whether it is all of them.
     fn make_ready(&self, rows: &mut [Placed]) -> HashMap<RowKey, ServedText> {
-        let asked = self.asked;
         let mut parts = HashMap::new();
         for placed in rows {
             let candidate = self.set.get(&placed.key);
@@ -543,7 +546,9 @@ impl Run<'_> {
                 continue;
             }
             placed.served = candidate.map(|c| {
-                let mut served = served_row(asked.core, asked.view, placed, c, &self.lists);
+                let sources = self.sources_of_cached(&placed.key);
+                let text = self.words_of_cached(&placed.key, &c.row);
+                let mut served = served_row_with(placed, c, &self.lists, sources, text);
                 let part = span.and_then(|span| cut_to_span(&mut served, span));
                 parts.extend(part.map(|part| (placed.key.clone(), part)));
                 (served, ServedText::Whole)

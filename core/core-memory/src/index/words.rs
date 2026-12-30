@@ -23,7 +23,7 @@ use core_rows::memory::WordCorpusStats;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The purpose of a term's fingerprint, the first part of a posting's key.
 pub const PURPOSE_TERM: Purpose = Purpose::new("memory.index.term");
@@ -377,10 +377,10 @@ fn term_admitted_rows(
     narrowing: Narrowing<'_>,
     tables: &BTreeSet<Name>,
     term: &str,
-) -> (BTreeSet<RowKey>, bool) {
+) -> (HashSet<RowKey>, bool) {
     let prefix = term_id(term).to_stored();
     let mut whole = true;
-    let mut rows = BTreeSet::new();
+    let mut rows = HashSet::new();
     let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
         whole = scan_by_table(view, &TABLE_POSTING, &prefix, tables, &mut |row| {
             if let Some(posting) = row.body::<Posting>() {
@@ -394,6 +394,32 @@ fn term_admitted_rows(
         }
     });
     (rows, whole)
+}
+
+/// Counts admitted postings for a single analyzed `term` without allocating a set of every matching `RowKey`
+/// (`TABLE_POSTING` holds at most one posting per `(term, row)`).
+fn term_admitted_count(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    term: &str,
+) -> (u64, bool) {
+    let prefix = term_id(term).to_stored();
+    let mut whole = true;
+    let mut count = 0_u64;
+    let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
+        whole = scan_by_table(view, &TABLE_POSTING, &prefix, tables, &mut |row| {
+            if let Some(posting) = row.body::<Posting>() {
+                take(posting);
+            }
+        });
+    };
+    super::judge_entries(view, narrowing, scanned, |_posting: Posting, admitted| {
+        if admitted {
+            count = count.saturating_add(1);
+        }
+    });
+    (count, whole)
 }
 
 /// Visibility-narrowed corpus document count (`documents`) and per-term document frequencies
@@ -437,8 +463,7 @@ pub(crate) fn corpus_stats(
             continue;
         }
         let (df, whole) = if tokens.iter().any(|t| t == &key) {
-            let (rows, whole) = term_admitted_rows(view, effective, tables, &key);
-            (rows.len() as u64, whole)
+            term_admitted_count(view, effective, tables, &key)
         } else {
             let parts: BTreeSet<&str> = tokens.iter().map(String::as_str).collect();
             let mut iter = parts.into_iter();

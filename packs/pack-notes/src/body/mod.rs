@@ -16,9 +16,12 @@ mod relay;
 mod writes;
 
 use crate::declaration::declaration;
+use crate::note_kinds::KindDefaults;
 use crate::{jobs as job, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Axis;
 use core_pack_api::rows::store::{Batch, KindDecl, RowIndex, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, MadeOn, Pin,
@@ -26,6 +29,8 @@ use core_pack_api::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// The compiled body. It holds its own declaration, so its kinds and its verbs are read from the one source the
 /// core carries the pack by.
@@ -41,6 +46,9 @@ pub(crate) struct Act<'a> {
     pub cx: &'a ActContext,
     pub view: &'a dyn View,
     pub core: &'a dyn CoreCalls,
+    /// Per-act memoization of `kind_in_force(kind, place)` keyed by `(kind, world, project)`:
+    /// avoids repeating 4-12 storage `view.get` + `setting_at_row` lookups on every note of a list, find or job sweep.
+    pub(crate) kind_cache: RefCell<HashMap<(String, Id, Axis), Option<KindDefaults>>>,
 }
 
 impl Act<'_> {
@@ -103,7 +111,13 @@ impl CompiledBody for NotesBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let act = Act { body: self, cx, view, core };
+        let act = Act {
+            body: self,
+            cx,
+            view,
+            core,
+            kind_cache: RefCell::new(HashMap::new()),
+        };
         macro_rules! with_args {
             ($entry:path) => {
                 $entry(&act, self.args_of(name, cx, input)?)

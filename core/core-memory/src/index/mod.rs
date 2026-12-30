@@ -48,7 +48,7 @@ mod words;
 #[cfg(test)]
 mod tests;
 
-pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
+pub use graph::{EdgeEntry, RESTART, ScanEdges, WALK_STEPS_MAX, edge_key};
 pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, facet_of_row_kind, facet_of_tag, facet_of_writer, facets_of, file_held_by_writer, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix, newest_entries};
 pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
@@ -401,7 +401,10 @@ fn the_cut_breaks_ties_after_rounding_to_the_answer_precision() {
 /// weight, heaviest first. Replica calls this for the sixth residence level.
 // CHOICE[C74]: Replica calls Memory's walk directly; the predictor is no port.
 pub fn graph_walk(view: &dyn View, scope: &ScopeValue, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
-    weighed(view, || graph::walk(view, Narrowing::Scope(scope), None, seeds, steps))
+    let scan = &|node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
+        graph::scan_edges(view, Narrowing::Scope(scope), node, each);
+    };
+    weighed(view, || graph::walk(view, scan, None, seeds, steps))
 }
 
 /// `walk` with every row it reads weighed (`View::weighs`): a walk hands ids and weights, no row's content, so no row
@@ -426,7 +429,10 @@ pub(crate) fn graph_walk_shown(
     let row = |key: &RowKey| crate::read_row(view, scope, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
     let reader = Narrowing::Scope(scope);
-    weighed(view, || graph::walk(view, reader.inside(inside), Some(&given), seeds, steps))
+    let scan = &|node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
+        graph::scan_edges(view, reader.inside(inside), node, each);
+    };
+    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps))
 }
 
 /// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`]. As a hit of that
@@ -438,10 +444,23 @@ pub fn graph_walk_narrowed(
     seeds: &[Id],
     steps: u32,
 ) -> Vec<(Id, f32)> {
+    graph_walk_narrowed_by(view, inside, seeds, steps, &|node, each| {
+        graph::scan_edges(view, Narrowing::View.inside(inside), node, each);
+    })
+}
+
+/// The Gate can discover private links without giving their shared index entries to a body.
+/// A candidate has no weight unless this same view gives the edge and both endpoints in scope.
+pub fn graph_walk_narrowed_by(
+    view: &dyn View,
+    inside: &[Place],
+    seeds: &[Id],
+    steps: u32,
+    scan: &ScanEdges<'_>,
+) -> Vec<(Id, f32)> {
     let row = |key: &RowKey| crate::narrowed::read_row(view, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
-    let reader = Narrowing::View;
-    weighed(view, || graph::walk(view, reader.inside(inside), Some(&given), seeds, steps))
+    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps))
 }
 
 /// How a search narrows to what its reader may see (third pass): by the reader's scope value, or
@@ -473,6 +492,16 @@ impl<'a> Narrowing<'a> {
             Narrowing::Inside(places, reader) => of.place.is_inside_one_of(places) && reader.reads(of),
         }
     }
+
+    /// True when this narrowing may read lineage/held/roster rows during admission (`Narrowing::Scope`),
+    /// and false when the view already narrowed entries (`Narrowing::View` or `Inside(_, View)`).
+    pub(super) fn reads_any(&self) -> bool {
+        match self {
+            Narrowing::Scope(_) => true,
+            Narrowing::View => false,
+            Narrowing::Inside(_, reader) => reader.reads_any(),
+        }
+    }
 }
 
 /// An entry of one indexed row, as a search judges it ([`judge_entries`]).
@@ -489,6 +518,14 @@ fn judge_entries<T: JudgedEntry>(
     entries: impl FnOnce(&mut dyn FnMut(T) -> bool),
     mut judged: impl FnMut(T, bool),
 ) {
+    if !narrowing.reads_any() {
+        entries(&mut |entry: T| {
+            let admitted = admitted_now(view, narrowing, entry.of());
+            judged(entry, admitted);
+            true
+        });
+        return;
+    }
     let row_of = |entry: &T| narrowing.reads(entry.of()).then(|| entry.of().row.clone());
     crate::read::read_back(view, crate::read::HowFar::Whole, 0, entries, row_of, |entry: T| {
         let admitted = admitted_now(view, narrowing, entry.of());
@@ -532,10 +569,13 @@ fn lineage_source_has_readers(view: &dyn View, held: &Held) -> bool {
 pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &IndexedRow) -> bool {
     match narrowing {
         Narrowing::Scope(scope) => {
+            if !of.admitted(scope) {
+                return false;
+            }
             let held = lineage_held(view, &of.row);
             // Need G50: an entry of a kept row or of a row written from one counts only where its row is given.
             // F-T1-09: reject rows carrying `row.readers` or derived from sources carrying it.
-            row_admitted_as_held(scope, of, &held)
+            !matches!(held, Held::Unreadable)
                 && !row_excluded_from_index(view, &of.row)
                 && !lineage_source_has_readers(view, &held)
                 && (!crate::kept_readers::names_kept(&of.row, &held)

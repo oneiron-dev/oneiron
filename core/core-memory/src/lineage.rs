@@ -674,13 +674,24 @@ pub fn plain_row_shown_to_with_packs(
     readers: &[&ScopeValue],
     packs: &[bool],
 ) -> bool {
-    let Some(&caller) = readers.first() else {
-        return false;
-    };
+    admitted_plain_row(view, kind, key, row, readers, packs).is_some()
+}
+
+/// The same admission, returning the verified, unadjusted band and the live lineage
+/// so the Gate can prove a count without walking the same sources a second time.
+pub fn admitted_plain_row(
+    view: &dyn View,
+    kind: &KindDecl,
+    key: &RowKey,
+    row: &Row,
+    readers: &[&ScopeValue],
+    packs: &[bool],
+) -> Option<(u8, Held)> {
+    let &caller = readers.first()?;
     let lineage = lineage_held(view, key);
-    let Some(own_band) = crate::word_band::plain_own_band(view, key, row) else {
-        return false;
-    };
+    let band = crate::word_band::plain_band_of(view, key, row);
+    let proved = crate::word_band::plain_band_level(band)?;
+    let own_band = level::UNSTAMPED.max(proved);
     let (band, sources) = band_and_sources(own_band, &lineage);
     let asked = PlainRow {
         row: shown(row.place, row.stamp.when, band),
@@ -704,7 +715,7 @@ pub fn plain_row_shown_to_with_packs(
             )
     };
     let caller_is_pack = packs.first().copied().unwrap_or(false);
-    readers.iter().enumerate().all(|(at, &reader)| {
+    let admitted = readers.iter().enumerate().all(|(at, &reader)| {
         if !plain_row_readable(kind.readers, reader, &asked) {
             return false;
         }
@@ -718,7 +729,8 @@ pub fn plain_row_shown_to_with_packs(
                 && rostered(reader)
                 && crate::read::readers_field_admits(view, reader, row)
         }
-    })
+    });
+    admitted.then_some((proved, lineage))
 }
 
 /// [`plain_row_shown_to`] for a pack's own job over a row of its own plain table (`HeldFor::OwnJob`):

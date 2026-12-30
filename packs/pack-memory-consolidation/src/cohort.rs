@@ -98,13 +98,18 @@ pub fn group_claims_into_cohorts(claims: &[CohortClaim], floor: f32) -> Result<V
     for (partition, members) in partitions {
         let mut open: Vec<(Vec<(&CohortClaim, f32)>, f32)> = Vec::new();
         'claim: for entry in members {
-            for (cohort, cohesion) in &mut open {
-                let worst = cohort.iter().fold(SINGLETON_COHESION, |least, member| least.min(cosine(entry, *member)));
-                if worst >= floor {
-                    cohort.push(entry);
-                    *cohesion = cohesion.min(worst);
-                    continue 'claim;
+            'cohort: for (cohort, cohesion) in &mut open {
+                let mut worst = SINGLETON_COHESION;
+                for member in cohort.iter() {
+                    let sim = cosine(entry, *member);
+                    if sim < floor {
+                        continue 'cohort;
+                    }
+                    worst = worst.min(sim);
                 }
+                cohort.push(entry);
+                *cohesion = cohesion.min(worst);
+                continue 'claim;
             }
             open.push((vec![entry], SINGLETON_COHESION));
         }
@@ -148,17 +153,38 @@ fn check_input(claims: &[CohortClaim], floor: f32) -> Result<(), CohortRefusal> 
 }
 
 fn norm(v: &[f32]) -> f32 {
-    v.iter().map(|x| x * x).sum::<f32>()
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
-/// The cosine of two checked embeddings, with each squared norm made once; 0 where a norm is 0, clamped to
+/// The cosine of two checked embeddings, with each L2 norm computed once; 0 where a norm is 0, clamped to
 /// `[-1, 1]`, as the old distance rule.
 fn cosine(a: (&CohortClaim, f32), b: (&CohortClaim, f32)) -> f32 {
-    let dot: f32 = a.0.embedding.iter().zip(&b.0.embedding).map(|(x, y)| x * y).sum();
-    if !dot.is_finite() || !a.1.is_finite() || !b.1.is_finite() || a.1 <= 0.0 || b.1 <= 0.0 {
+    if !a.1.is_finite() || !b.1.is_finite() || a.1 <= 0.0 || b.1 <= 0.0 {
         return 0.0;
     }
-    (dot / (a.1.sqrt() * b.1.sqrt())).clamp(-1.0, 1.0)
+    let denom = a.1 * b.1;
+    if !denom.is_finite() || denom <= 0.0 {
+        return 0.0;
+    }
+    let xs = a.0.embedding.chunks_exact(4);
+    let ys = b.0.embedding.chunks_exact(4);
+    let xr = xs.remainder();
+    let yr = ys.remainder();
+    let (mut s0, mut s1, mut s2, mut s3) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+    for (x, y) in xs.zip(ys) {
+        s0 += x[0] * y[0];
+        s1 += x[1] * y[1];
+        s2 += x[2] * y[2];
+        s3 += x[3] * y[3];
+    }
+    for (&x, &y) in xr.iter().zip(yr.iter()) {
+        s0 += x * y;
+    }
+    let dot = (s0 + s1) + (s2 + s3);
+    if !dot.is_finite() {
+        return 0.0;
+    }
+    (dot / denom).clamp(-1.0, 1.0)
 }
 
 fn partition_of(claim: &CohortClaim) -> CohortPartition {
