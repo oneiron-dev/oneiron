@@ -15,6 +15,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Expected, RowKey};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The purposes the ids of a turn, a message and a session are made under: from the act that wrote them, never
@@ -141,10 +142,45 @@ pub struct Standing {
     pub chain_cut: BTreeSet<Id>,
 }
 
+/// A message can identify its turn only when both are shown to this act.
+enum ShownLink<'a> {
+    Turn(&'a StandingTurn),
+    Message(&'a Quotable),
+    Neither,
+}
+
 impl Standing {
+    fn shown_link(&self, id: Id) -> ShownLink<'_> {
+        let live = |id| {
+            self.turns
+                .iter()
+                .find(|held| held.id == id && held.live && !self.unseen.contains(&id))
+        };
+        if let Some(turn) = live(id) {
+            ShownLink::Turn(turn)
+        } else if let Some(message) = self.quotable.get(&id)
+            && live(message.turn).is_some()
+        {
+            ShownLink::Message(message)
+        } else {
+            ShownLink::Neither
+        }
+    }
+
+    fn shown_messages<'a>(
+        &'a self,
+        turn: &'a StandingTurn,
+    ) -> impl DoubleEndedIterator<Item = Id> + 'a {
+        turn.messages
+            .iter()
+            .copied()
+            .filter(|m| self.quotable.contains_key(m))
+    }
+
     /// This machine's head as this act reads it: `None` when its turn is not shown to this act.
     pub fn head_shown(&self) -> Option<Id> {
-        self.head.filter(|head| !self.unseen.contains(head))
+        self.head
+            .filter(|&id| matches!(self.shown_link(id), ShownLink::Turn(_)))
     }
 }
 
@@ -375,7 +411,10 @@ pub struct PostPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanRefused {
     NothingToPost,
-    Link(&'static str),
+    Link(Cow<'static, str>),
+    MissingHead {
+        head: Id,
+    },
     /// This machine's head is a turn the act is not shown while it is shown a trunk turn: mended by a head move.
     HeadHidden,
     NotInRoom(Id),
@@ -390,7 +429,7 @@ pub enum PlanRefused {
     AnsweredOutOfSight,
     Shape(ShapeRefused),
     Message(MessageRefused),
-    Quote(&'static str),
+    Quote(Cow<'static, str>),
     /// A count over the value of a Setting: the key that would let the act through, its value, what is counted.
     TooMany { key: Name, most: usize, what: &'static str },
 }
@@ -403,7 +442,7 @@ impl PlanRefused {
             PlanRefused::Link(_) | PlanRefused::HeadHidden | PlanRefused::Message(_) | PlanRefused::AnsweredOutOfSight => words::LINK_REFUSED,
             PlanRefused::NotInRoom(_) | PlanRefused::HandleNamesNobody(_) | PlanRefused::HandleNamesMany(_) | PlanRefused::WriterLeftRoom(_) => words::NOT_IN_ROOM,
             PlanRefused::AlreadyAnswered { .. } => words::ALREADY_ANSWERED,
-            PlanRefused::Shape(_) => words::SHAPE_REFUSED,
+            PlanRefused::MissingHead { .. } | PlanRefused::Shape(_) => words::SHAPE_REFUSED,
             PlanRefused::Quote(_) => words::QUOTE_REFUSED,
             PlanRefused::TooMany { .. } => words::TOO_MANY,
         }
@@ -412,7 +451,11 @@ impl PlanRefused {
     pub fn reason(&self) -> String {
         match self {
             PlanRefused::NothingToPost => "a post holds at least one part with text, or a file".into(),
-            PlanRefused::Link(why) | PlanRefused::Quote(why) => (*why).into(),
+            PlanRefused::Link(why) | PlanRefused::Quote(why) => why.to_string(),
+            PlanRefused::MissingHead { head } => format!(
+                "head is left out and the room holds turns: head takes the turn this post follows. The room's head now: {} (talk.read.room gives it as head).",
+                head.to_hex()
+            ),
             PlanRefused::HeadHidden => HEAD_HIDDEN.into(),
             PlanRefused::TooMany { key, most, what } => format!("{what} at most {most}: the Setting {key} holds that number"),
             PlanRefused::NotInRoom(person) => format!("a person addressed by id is not on the roster of the room: {}", person.to_hex()),
@@ -437,16 +480,20 @@ pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool, 
         return Err(PlanRefused::TooMany { key: keys::TURN_PARTS_MAX, most: ceilings.parts_max, what: "the parts of one post are" });
     }
     if placing.continues.is_some() && placing.regenerates.is_some() {
-        return Err(PlanRefused::Link("a post goes on with a turn or makes one again, not both"));
+        return Err(PlanRefused::Link(
+            "a post goes on with a turn or makes one again, not both".into(),
+        ));
     }
     if placing.continues.is_some() && placing.once_for.is_some() {
-        return Err(PlanRefused::Link("a post that goes on with a turn writes no turn and carries no once_for"));
+        return Err(PlanRefused::Link(
+            "a post that goes on with a turn writes no turn and carries no once_for".into(),
+        ));
     }
     if !may_be_empty && parts.iter().all(|part| part.text.is_empty()) {
         return Err(PlanRefused::NothingToPost);
     }
     if parts.iter().filter_map(|part| part.quote).any(|quote| quote.start >= quote.end) {
-        return Err(PlanRefused::Quote("quote span is empty or reversed"));
+        return Err(PlanRefused::Quote("quote span is empty or reversed".into()));
     }
     Ok(())
 }
@@ -527,7 +574,8 @@ pub(crate) const CONTINUED_NOT_SHOWN: &str =
 pub(crate) fn check_continued_address(turn: &Turn, addressed: &[Id]) -> Result<(), PlanRefused> {
     if !addressed.is_empty() && addressed != turn.addressed_to {
         return Err(PlanRefused::Link(
-            "continues cannot change the people addressed; start a new turn to change recipients",
+            "continues cannot change the people addressed; start a new turn to change recipients"
+                .into(),
         ));
     }
     Ok(())
@@ -575,17 +623,81 @@ fn shape_of(standing: &Standing) -> Result<ConversationShape, PlanRefused> {
     .map_err(PlanRefused::Shape)
 }
 
-/// The one text of a post's head this act is not shown: it names the way on, never the turn's standing.
+/// For a wrong head when this act is not shown the room's head either.
 const HEAD_NOT_SHOWN: &str = "head names no turn this act is shown in this room; a post with no head goes on from this machine's head";
 
 /// The one text of a post with no head (or a stream's whose named head is not shown) while this machine's head is a
 /// turn this act is not shown: it names the way off, never that turn's id or whether it stands.
 const HEAD_HIDDEN: &str = "the room's head is a turn this post is not shown; move the head with talk.head.move from none (or from the head your read names) onto a turn you are shown, then post naming it as the head";
 
-/// A turn this act is shown, or ONE refusal for a turn that stands unseen, was erased or never was: the text names
-/// the input, never which of the three.
-fn standing_turn<'a>(standing: &'a Standing, turn: Id, why: &'static str) -> Result<&'a StandingTurn, PlanRefused> {
-    standing.turns.iter().find(|held| held.id == turn && held.live && !standing.unseen.contains(&turn)).ok_or(PlanRefused::Link(why))
+fn message_in_turn_field(field: &str, message: &Quotable) -> PlanRefused {
+    PlanRefused::Link(
+        format!(
+            "{field} names a message; it takes a turn. That message's turn: {}.",
+            message.turn.to_hex()
+        )
+        .into(),
+    )
+}
+
+/// One refusal for a turn that stands unseen, was erased or never was.
+fn standing_turn<'a>(
+    standing: &'a Standing,
+    id: Id,
+    field: &str,
+    missing: &'static str,
+) -> Result<&'a StandingTurn, PlanRefused> {
+    match standing.shown_link(id) {
+        ShownLink::Turn(turn) => Ok(turn),
+        ShownLink::Message(message) => Err(message_in_turn_field(field, message)),
+        ShownLink::Neither => Err(PlanRefused::Link(missing.into())),
+    }
+}
+
+fn standing_message<'a>(
+    standing: &'a Standing,
+    id: Id,
+    field: &str,
+    missing: &'static str,
+) -> Result<&'a Quotable, Cow<'static, str>> {
+    let turn = match standing.shown_link(id) {
+        ShownLink::Message(message) => return Ok(message),
+        ShownLink::Neither => return Err(missing.into()),
+        ShownLink::Turn(turn) => turn,
+    };
+    let messages: Vec<_> = standing.shown_messages(turn).collect();
+    let prefix = format!("{field} names a turn; it takes a message.");
+    let Some(last) = messages.last() else {
+        return Err(format!("{prefix} That turn holds no message.").into());
+    };
+    const LIMIT: usize = 8;
+    let mut list = messages
+        .iter()
+        .take(LIMIT)
+        .map(Id::to_hex)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if messages.len() > LIMIT {
+        list.push_str(&format!(" and {} more", messages.len() - LIMIT));
+    }
+    Err(format!(
+        "{prefix} The messages of that turn: {list}. Its last: {}.",
+        last.to_hex()
+    )
+    .into())
+}
+
+fn complete_turn(standing: &Standing, turn: &StandingTurn) -> PlanRefused {
+    let prefix = "continues names a turn that is complete. It takes the writer's own turn \
+                  that ended Incomplete. To say more, post a new turn";
+    let reason = match standing.shown_messages(turn).next_back() {
+        Some(last) => format!(
+            "{prefix}: leave continues out, and set answers to {} to answer that turn.",
+            last.to_hex()
+        ),
+        None => format!("{prefix} and leave continues out."),
+    };
+    PlanRefused::Link(reason.into())
 }
 
 /// The texts of the messages one part becomes: its text split at the bound. A part with no text becomes no message,
@@ -625,15 +737,30 @@ fn plan_messages(ask: &PostAsk, answers: Option<Id>, turn: Id, first_order: u32,
 
 fn check_quotes(ask: &PostAsk, placing: &TurnPlacing, standing: &Standing, shape: &ConversationShape) -> Result<(), PlanRefused> {
     for quote in ask.parts.iter().filter_map(|part| part.quote) {
-        let quoted = standing.quotable.get(&quote.message).ok_or(PlanRefused::Quote("quote names no message the writer reads in this room"))?;
+        let quoted = standing_message(
+            standing,
+            quote.message,
+            "quote",
+            "quote names no message the writer reads in this room",
+        )
+        .map_err(PlanRefused::Quote)?;
         if quote.end > quoted.scalars {
-            return Err(PlanRefused::Quote("quote span is outside the quoted text"));
+            return Err(PlanRefused::Quote(
+                "quote span is outside the quoted text".into(),
+            ));
         }
         if quoted.private_thread.is_some() && quoted.private_thread != placing.thread {
-            return Err(PlanRefused::Quote("a private thread's message is quoted only inside that thread"));
+            return Err(PlanRefused::Quote(
+                "a private thread's message is quoted only inside that thread".into(),
+            ));
         }
-        if !shape.branch_reads(placing.head, quoted.turn).map_err(PlanRefused::Shape)? {
-            return Err(PlanRefused::Quote("quote names a message on a branch this turn does not read from"));
+        if !shape
+            .branch_reads(placing.head, quoted.turn)
+            .map_err(PlanRefused::Shape)?
+        {
+            return Err(PlanRefused::Quote(
+                "quote names a message on a branch this turn does not read from".into(),
+            ));
         }
     }
     Ok(())
@@ -652,7 +779,8 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     // stands unseen and one that was erased, so the commit never tells which. Only an act shown NO turn of the trunk
     // (a room after a member joined from now on) goes on from this machine's head: else no post could ever land.
     let mut placing = ask.placing.clone();
-    let named_not_shown = placing.head.is_some_and(|head| standing_turn(standing, head, HEAD_NOT_SHOWN).is_err());
+    let named_head = placing.head.map(|id| standing.shown_link(id));
+    let named_not_shown = placing.head.is_some() && !matches!(named_head, Some(ShownLink::Turn(_)));
     // A stream with no head goes on from this machine's head, shown or not (else, in a room
     // whose head is shown, both its ends met "a nonempty conversation requires a parent" for ever).
     let take_the_machines = (placing.head.is_none() && (standing.head_shown().is_none() || ask.from_stream.is_some())) || (named_not_shown && ask.from_stream.is_some());
@@ -679,13 +807,30 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     }
     check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
     if named_not_shown && ask.from_stream.is_none() {
-        return Err(PlanRefused::Link(HEAD_NOT_SHOWN));
+        if let Some(ShownLink::Message(message)) = named_head {
+            return Err(message_in_turn_field("head", message));
+        }
+        let reason = match standing.head_shown() {
+            Some(head) => format!(
+                "head names no turn this act is shown in this room. The room's head now: {}.",
+                head.to_hex()
+            )
+            .into(),
+            None => HEAD_NOT_SHOWN.into(),
+        };
+        return Err(PlanRefused::Link(reason));
     }
     if on_a_head_not_shown {
         return Err(PlanRefused::HeadHidden);
     }
-    if placing.answers.is_some_and(|message| !standing.quotable.contains_key(&message)) {
-        return Err(PlanRefused::Link("answers names no message this act is shown in this room"));
+    if let Some(message) = placing.answers {
+        standing_message(
+            standing,
+            message,
+            "answers",
+            "answers names no message this act is shown in this room",
+        )
+        .map_err(PlanRefused::Link)?;
     }
     let mut expects_rows: Vec<ExpectedRow> = ask.from_stream.map(ExpectedRow::Stream).into_iter().collect();
     let addressed_to = resolve_addressed_with_aliases(
@@ -698,10 +843,10 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
 
     if let Some(continued) = placing.continues {
         // Further messages of the SAME turn: the writer's own, still incomplete; no turn, no head move, no session.
-        let turn = standing_turn(standing, continued, CONTINUED_NOT_SHOWN)?;
+        let turn = standing_turn(standing, continued, "continues", CONTINUED_NOT_SHOWN)?;
         check_continued_address(&turn.row, &addressed_to)?;
         if turn.end == End::Complete {
-            return Err(PlanRefused::Link("continues names a turn that is complete"));
+            return Err(complete_turn(standing, turn));
         }
         // The next order is the tail's last + 1 when a tail stands: a message this act is not shown keeps its order.
         let shown = u32::try_from(turn.messages.len()).unwrap_or(u32::MAX);
@@ -720,20 +865,34 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
 
     if let Some(old) = placing.regenerates {
         // TALK-I7: a retry never replaces. The old turn stays; only its own author makes it again.
-        let old = standing_turn(standing, old, "regenerates names no turn this act is shown in this room")?;
+        let old = standing_turn(
+            standing,
+            old,
+            "regenerates",
+            "regenerates names no turn this act is shown in this room",
+        )?;
         if old.row.author != ask.writer {
-            return Err(PlanRefused::Link("a turn is made again by its own author"));
+            return Err(PlanRefused::Link(
+                "a turn is made again by its own author".into(),
+            ));
         }
         // Kept from the old turn actions: on the trunk the new turn is a sibling of the old one at ITS parent; in a
         // thread it hangs off the old turn, in that thread.
         let (parent, thread) = if old.row.thread.is_some() { (Some(old.id), old.row.thread) } else { (old.row.follows, None) };
         if placing.head != parent || placing.thread != thread {
-            return Err(PlanRefused::Link("a turn made again follows the old turn's parent (in a thread: the old turn, in its thread)"));
+            return Err(PlanRefused::Link(
+                "a turn made again follows the old turn's parent (in a thread: the old turn, in its thread)".into(),
+            ));
         }
     }
     let mut expects_no_answer = Vec::new();
     if let Some(once) = placing.once_for {
-        standing_turn(standing, once.turn, "once_for names no turn this act is shown in this room")?;
+        standing_turn(
+            standing,
+            once.turn,
+            "once_for.turn",
+            "once_for names no turn this act is shown in this room",
+        )?;
         if let Some(first) = first_answer(&standing.turns, once, ask.writer) {
             return Err(PlanRefused::AlreadyAnswered { first });
         }
@@ -744,12 +903,25 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     }
     if let Some(anchor) = placing.thread {
         // A thread hangs off a trunk turn, and a reply in it follows that turn or a turn of the same thread.
-        if standing_turn(standing, anchor, "thread names no turn this act is shown in this room")?.row.thread.is_some() {
+        let root = standing_turn(
+            standing,
+            anchor,
+            "thread",
+            "thread names no turn this act is shown in this room",
+        )?;
+        if root.row.thread.is_some() {
             return Err(PlanRefused::Shape(ShapeRefused::ThreadContinuationOffThread));
         }
         let follows = placing.head.ok_or(PlanRefused::Shape(ShapeRefused::ParentRequired))?;
-        if follows != anchor && standing_turn(standing, follows, HEAD_NOT_SHOWN)?.row.thread != Some(anchor) {
-            return Err(PlanRefused::Shape(ShapeRefused::ThreadContinuationOffThread));
+        if follows != anchor {
+            let Some(ShownLink::Turn(parent)) = named_head else {
+                return Err(PlanRefused::Link(HEAD_NOT_SHOWN.into()));
+            };
+            if parent.row.thread != Some(anchor) {
+                return Err(PlanRefused::Shape(
+                    ShapeRefused::ThreadContinuationOffThread,
+                ));
+            }
         }
     }
 
@@ -765,6 +937,15 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     // it is; the reader moves it with `talk.head.move`.
     let advance = placing.thread.is_none() && placing.head == standing.head && placing.regenerates.is_none() && ask.asks_again.is_none();
     let append = AppendAsk { id: turn, parent: placing.head, thread: placing.thread.is_some(), advance, head: standing.head, placement: Some(SessionPlacement::Ordinary { session }) };
+    if placing.head.is_none()
+        && placing.thread.is_none()
+        && placing.continues.is_none()
+        && placing.regenerates.is_none()
+        && ask.from_stream.is_none()
+        && let Some(head) = standing.head_shown()
+    {
+        return Err(PlanRefused::MissingHead { head });
+    }
     let appended = shape.plan_append(&append).map_err(PlanRefused::Shape)?;
     if advance {
         expects_rows.push(ExpectedRow::Head { room: placing.room, version: standing.head_version });
@@ -812,18 +993,38 @@ pub struct HeadMovePlan {
     pub line_whole: bool,
 }
 
-/// Why a head move is refused: the head is not the one the writer read (`talk.stale_head`), or the shape refuses.
-pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<HeadMovePlan, (Name, &'static str)> {
+/// A head move requires the head the writer read, a shown turn and a valid main line.
+pub fn plan_head_move(
+    standing: &Standing,
+    from: Option<Id>,
+    to: Id,
+) -> Result<HeadMovePlan, (Name, String)> {
     // The head as this act reads it: `None` when its turn is not shown, so a move from none is the way off it.
     if standing.head_shown() != from {
-        return Err((words::STALE_HEAD, ShapeRefused::StaleHead.reason()));
+        return Err((words::STALE_HEAD, ShapeRefused::StaleHead.reason().into()));
     }
-    let shape = shape_of(standing).map_err(|refused| (refused.word(), "the conversation's records do not make a shape"))?;
-    let turn = standing_turn(standing, to, "head.move names no turn this act is shown in this room").map_err(|refused| (refused.word(), "head.move names no turn this act is shown in this room"))?;
+    let shape = shape_of(standing).map_err(|refused| {
+        (
+            refused.word(),
+            "the conversation's records do not make a shape".into(),
+        )
+    })?;
+    let turn = standing_turn(
+        standing,
+        to,
+        "head.move",
+        "head.move names no turn this act is shown in this room",
+    )
+    .map_err(|refused| (refused.word(), refused.reason()))?;
     if turn.row.thread.is_some() {
-        return Err((words::SHAPE_REFUSED, ShapeRefused::HeadEntersThread.reason()));
+        return Err((
+            words::SHAPE_REFUSED,
+            ShapeRefused::HeadEntersThread.reason().into(),
+        ));
     }
-    let line = shape.main_line_to(to).map_err(|refused| (words::SHAPE_REFUSED, refused.reason()))?;
+    let line = shape
+        .main_line_to(to)
+        .map_err(|refused| (words::SHAPE_REFUSED, refused.reason().into()))?;
     // The line is this act's own view: no mark under a parent it is not shown (it stands unseen or was erased
     // alike), so the move lands the same for both and writes nothing under a turn its mover cannot read.
     let marks = line.marks.len();
@@ -836,14 +1037,23 @@ pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<H
 /// the old turn's thread and addresses the old turn's author. It calls nobody: the author's seat hears it. It
 /// moves no head (the old turn actions queued an attempt and left the head where it was).
 pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id, ask: AskAgain) -> Result<PostAsk, PlanRefused> {
-    let old = standing_turn(standing, ask.turn, "ask_again names no turn this act is shown in this room")?;
+    let old = standing_turn(
+        standing,
+        ask.turn,
+        "ask_again",
+        "ask_again names no turn this act is shown in this room",
+    )?;
     // Kept from the old turn actions: the turn holds a reply (a request turn holds none), and only an incomplete
     // reply is gone on with.
     if old.messages.is_empty() {
-        return Err(PlanRefused::Link("the turn holds no reply to go on with or to make again"));
+        return Err(PlanRefused::Link(
+            "the turn holds no reply to go on with or to make again".into(),
+        ));
     }
     if ask.how == AskHow::GoOn && old.end == End::Complete {
-        return Err(PlanRefused::Link("the reply is complete; only a retry acts on it"));
+        return Err(PlanRefused::Link(
+            "the reply is complete; only a retry acts on it".into(),
+        ));
     }
     let thread_tip = |anchor: Id| standing.turns.iter().filter(|turn| turn.live && turn.row.thread == Some(anchor)).max_by_key(|turn| (turn.row.at, turn.id)).map_or(anchor, |turn| turn.id);
     let placing = TurnPlacing {
@@ -858,4 +1068,281 @@ pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id,
         started_session: None,
     };
     Ok(PostAsk { writer, at, act, placing, parts: Vec::new(), end: End::Complete, asks_again: Some(ask), may_be_empty: true, mark: None, from_stream: None })
+}
+
+#[cfg(test)]
+mod link_refusal_tests {
+    use super::*;
+    use crate::forms::QuoteArgs;
+    use crate::tests::{LIMITS, ask, id, placing, posted, room};
+    use proptest::prelude::*;
+
+    type Failure = (Name, String);
+
+    fn failure(why: PlanRefused) -> Failure {
+        (why.word(), why.reason())
+    }
+
+    fn refused(standing: &Standing, placing: TurnPlacing) -> PlanRefused {
+        plan_post(standing, &ask(1, 9, 10, placing, "more"), LIMITS).unwrap_err()
+    }
+
+    fn message_fields(standing: &Standing, target: Id) -> [(&'static str, Failure); 2] {
+        let mut answer = placing(None);
+        answer.answers = Some(target);
+        let mut quote = ask(1, 9, 10, placing(None), "look");
+        quote.parts[0].quote = Some(QuoteArgs {
+            message: target,
+            start: 0,
+            end: 1,
+        });
+        [
+            ("answers", failure(refused(standing, answer))),
+            (
+                "quote",
+                failure(plan_post(standing, &quote, LIMITS).unwrap_err()),
+            ),
+        ]
+    }
+
+    fn turn_fields(standing: &Standing, target: Id) -> [(&'static str, Failure); 7] {
+        let post = |placing| failure(refused(standing, placing));
+        let once = OnceFor {
+            turn: target,
+            scope: OnceScope::All,
+        };
+        let again = AskAgain {
+            turn: target,
+            how: AskHow::MakeAgain,
+        };
+        let request = ask_again(
+            standing,
+            id(1),
+            Moment(10),
+            id(99),
+            placing(None).room,
+            again,
+        );
+        let moved = plan_head_move(standing, standing.head_shown(), target);
+        [
+            ("head", post(placing(Some(target)))),
+            (
+                "continues",
+                post(TurnPlacing {
+                    continues: Some(target),
+                    ..placing(None)
+                }),
+            ),
+            (
+                "regenerates",
+                post(TurnPlacing {
+                    regenerates: Some(target),
+                    ..placing(None)
+                }),
+            ),
+            (
+                "once_for.turn",
+                post(TurnPlacing {
+                    once_for: Some(once),
+                    ..placing(None)
+                }),
+            ),
+            (
+                "thread",
+                post(TurnPlacing {
+                    thread: Some(target),
+                    ..placing(None)
+                }),
+            ),
+            ("ask_again", failure(request.unwrap_err())),
+            ("head.move", moved.unwrap_err()),
+        ]
+    }
+
+    #[test]
+    fn answers_and_quote_given_turn_id_list_shown_messages_and_last() {
+        let mut standing = room();
+        let mut post = ask(1, 1, 1, placing(None), "part");
+        post.parts = vec![post.parts[0].clone(); 10];
+        let said = posted(&mut standing, &post);
+        let again = AskAgain {
+            turn: said.turn,
+            how: AskHow::MakeAgain,
+        };
+        let request = ask_again(
+            &standing,
+            id(2),
+            Moment(2),
+            id(99),
+            post.placing.room,
+            again,
+        )
+        .unwrap();
+        let empty = posted(&mut standing, &request);
+        let first = said.messages[..8]
+            .iter()
+            .map(|m| m.id.to_hex())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let last = said.messages[9].id.to_hex();
+        let list = format!("The messages of that turn: {first} and 2 more. Its last: {last}.");
+        for (turn, detail) in [
+            (said.turn, list.as_str()),
+            (empty.turn, "That turn holds no message."),
+        ] {
+            for (field, (word, why)) in message_fields(&standing, turn) {
+                let expected = if field == "answers" {
+                    "talk.link_refused"
+                } else {
+                    "talk.quote_refused"
+                };
+                assert_eq!(word.as_str(), expected);
+                assert_eq!(
+                    why,
+                    format!("{field} names a turn; it takes a message. {detail}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn turn_fields_given_message_id_name_the_owning_turn() {
+        let mut standing = room();
+        let said = posted(&mut standing, &ask(1, 1, 1, placing(None), "first"));
+        posted(
+            &mut standing,
+            &ask(1, 2, 2, placing(Some(said.turn)), "new head"),
+        );
+        for (field, (word, why)) in turn_fields(&standing, said.messages[0].id) {
+            assert_eq!(word.as_str(), "talk.link_refused");
+            assert_eq!(
+                why,
+                format!(
+                    "{field} names a message; it takes a turn. That message's turn: {}.",
+                    said.turn.to_hex()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn continues_on_complete_turn_names_last_message_and_advises_new_turn() {
+        let mut standing = room();
+        let mut post = ask(1, 1, 1, placing(None), "part");
+        post.parts = vec![post.parts[0].clone(); 3];
+        let said = posted(&mut standing, &post);
+        let mut more = placing(None);
+        more.continues = Some(said.turn);
+        standing.quotable.remove(&said.messages[2].id);
+        let why = refused(&standing, more.clone());
+        assert_eq!(why.word().as_str(), "talk.link_refused");
+        assert_eq!(
+            why.reason(),
+            format!(
+                "continues names a turn that is complete. It takes the writer's own turn that ended Incomplete. To say more, post a new turn: leave continues out, and set answers to {} to answer that turn.",
+                said.messages[1].id.to_hex()
+            )
+        );
+        standing.quotable.clear();
+        let why = refused(&standing, more);
+        assert_eq!(why.word().as_str(), "talk.link_refused");
+        assert_eq!(
+            why.reason(),
+            "continues names a turn that is complete. It takes the writer's own turn that ended Incomplete. To say more, post a new turn and leave continues out."
+        );
+    }
+
+    #[test]
+    fn missing_or_wrong_head_names_shown_head_and_omits_misleading_advice() {
+        let mut standing = room();
+        let head = posted(&mut standing, &ask(1, 1, 1, placing(None), "root")).turn;
+        let missing = refused(&standing, placing(None));
+        assert_eq!(missing, PlanRefused::MissingHead { head });
+        assert_eq!(missing.word().as_str(), "talk.shape_refused");
+        assert_eq!(
+            missing.reason(),
+            format!(
+                "head is left out and the room holds turns: head takes the turn this post follows. The room's head now: {} (talk.read.room gives it as head).",
+                head.to_hex()
+            )
+        );
+        let thread = TurnPlacing {
+            thread: Some(head),
+            ..placing(None)
+        };
+        assert_eq!(
+            refused(&standing, thread),
+            PlanRefused::Shape(ShapeRefused::ParentRequired)
+        );
+        let wrong = placing(Some(id(77)));
+        let why = refused(&standing, wrong.clone());
+        assert_eq!(why.word().as_str(), "talk.link_refused");
+        assert_eq!(
+            why.reason(),
+            format!(
+                "head names no turn this act is shown in this room. The room's head now: {}.",
+                head.to_hex()
+            )
+        );
+        standing.unseen.insert(head);
+        let why = refused(&standing, wrong.clone());
+        assert_eq!(why.word().as_str(), "talk.link_refused");
+        assert_eq!(
+            why.reason(),
+            "head names no turn this act is shown in this room; a post with no head goes on from this machine's head"
+        );
+        standing.unseen.clear();
+        standing.turns[0].live = false;
+        assert_eq!(refused(&standing, wrong), why);
+    }
+
+    proptest! {
+        #[test]
+        fn link_refusals_never_leak_unseen_or_erased_ids(
+            shown in prop::collection::vec(any::<bool>(), 1..14)
+        ) {
+            let mut standing = room();
+            let hidden = posted(&mut standing, &ask(1, 1, 1, placing(None), "unseen"));
+            let old = ask(1, 2, 2, placing(Some(hidden.turn)), "erased");
+            let erased = posted(&mut standing, &old);
+            let mut post = ask(1, 3, 3, placing(Some(erased.turn)), "shown");
+            post.parts = vec![post.parts[0].clone(); shown.len()];
+            let live = posted(&mut standing, &post);
+            // Even a lingering message entry cannot reveal a hidden or dead owner.
+            standing.unseen.insert(hidden.turn);
+            standing.turns[1].live = false;
+            let mut allowed = vec![live.turn.to_hex()];
+            for (message, visible) in live.messages.iter().zip(shown) {
+                if visible {
+                    allowed.push(message.id.to_hex());
+                } else {
+                    standing.quotable.remove(&message.id);
+                }
+            }
+            let unknown = id(77);
+            let turns = turn_fields(&standing, unknown);
+            let messages = message_fields(&standing, unknown);
+            for target in [hidden.turn, erased.turn, hidden.messages[0].id, erased.messages[0].id] {
+                prop_assert_eq!(&turn_fields(&standing, target), &turns);
+                prop_assert_eq!(&message_fields(&standing, target), &messages);
+            }
+            let more = TurnPlacing { continues: Some(live.turn), ..placing(None) };
+            let reasons = turns.into_iter()
+                .chain(messages)
+                .chain(message_fields(&standing, live.turn))
+                .chain(turn_fields(&standing, live.messages[0].id))
+                .map(|(_, (_, why))| why)
+                .chain([
+                    refused(&standing, more).reason(),
+                    refused(&standing, placing(None)).reason(),
+                ]);
+            for why in reasons {
+                for hex in why.split(|c: char| !c.is_ascii_hexdigit()) {
+                    if hex.len() == allowed[0].len() {
+                        prop_assert!(allowed.iter().any(|id| id == hex), "unknown id in {}", why);
+                    }
+                }
+            }
+        }
+    }
 }

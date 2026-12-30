@@ -2121,22 +2121,21 @@ pub(super) fn read_named(
             .map(|row| row.version()),
         ..Default::default()
     };
-    let mut wanted: BTreeSet<Id> = [head, newest]
-        .into_iter()
-        .chain(named.iter().copied())
-        .flatten()
-        .collect();
-    for message in messages {
-        let key = RowKey::new(
-            kinds::ROOM_INDEX,
-            [family(room, MESSAGE).as_slice(), &message.to_stored()].concat(),
-        );
-        if let Some(turn) = call
-            .view
-            .get(&key)
-            .and_then(|row| postcard::from_bytes::<Id>(&row.body).ok())
-        {
+    let mut wanted: BTreeSet<Id> = [head, newest].into_iter().flatten().collect();
+    // A caller can swap a turn and a message. Try the other kind only on a miss;
+    // as for a valid link, the index locates a turn but its kept rows decide sight.
+    for &id in named.iter().flatten() {
+        if points.turn(id).is_some() {
+            wanted.insert(id);
+        } else if let Some(turn) = turn_of_message(call, room, id) {
             wanted.insert(turn);
+        }
+    }
+    for &message in messages {
+        if let Some(turn) = turn_of_message(call, room, message) {
+            wanted.insert(turn);
+        } else if points.turn(message).is_some() {
+            wanted.insert(message);
         }
     }
     // The branch a quote reads from: its thread turns up to the trunk turn they hang off, at most as many as it holds.
