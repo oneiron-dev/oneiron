@@ -315,6 +315,8 @@ fn room(named: &[u8], unnamed_wake: UnnamedWake, host_chimes: bool) -> RoomValue
         wakeable: BTreeSet::from([HOST, COMPANION, 3, 4]),
         speaker_is_human: true,
         named_agents: named.to_vec(),
+        explicitly_addressed: !named.is_empty(),
+        thread_participants: BTreeSet::new(),
         answers_turn_of: None,
         task_holders: BTreeSet::new(),
         unnamed_wake,

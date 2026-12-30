@@ -25,16 +25,24 @@ pub struct StampedTurn {
 /// The turn whose row stands at `key`. `None` for a row of another kind, and for a turn that keeps no fields in the
 /// form of a posted one (an imported session's turn keeps its source's own words about it, and addresses nobody).
 pub fn stamped_turn(key: &RowKey, row: &Row) -> Option<StampedTurn> {
+    stamped_turn_heard(key, row).map(|(turn, ..)| turn)
+}
+
+pub(crate) fn stamped_turn_heard(
+    key: &RowKey,
+    row: &Row,
+) -> Option<(StampedTurn, forms_talk::End, Vec<Id>)> {
     if row.kind != TABLE_TURN {
         return None;
     }
     let body: TurnBody = row.read_in_form().ok()?;
     let kept: TurnKept = decode(&body.kept).ok()?;
-    Some(StampedTurn {
+    let turn = StampedTurn {
         id: id_of_key(key)?,
         room: kept.room,
         thread: body.thread.map(|trunk| trunk.0),
         author: body.author,
         addressed_to: kept.addressed_to,
-    })
+    };
+    Some((turn, kept.end, kept.thread_participants))
 }

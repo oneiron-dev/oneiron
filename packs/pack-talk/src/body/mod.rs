@@ -20,14 +20,14 @@ use crate::forms::{
     ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
 };
 use crate::turn_plan::Ceilings;
-use crate::{board_section, declaration, keys, verbs, words};
+use crate::{declaration, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
     read_input,
 };
-use kept::{Ask, ReadAsk};
+use kept::{Ask, ReadAsk, board_section};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -406,11 +406,7 @@ impl CompiledBody for TalkBody {
                 carrier::carry(&call, self.args(name, cx, input)?, ceilings)?,
             )
         } else if is(&verbs::BOARD_SECTION) {
-            // The reader's room, its recent turns as references. The request is read as the board's form; the rows
-            // are turns, which no pack can read before the keeper.
-            // NEED[G50]: the section's rows. Today no turn exists in any vault, and the section says so: no row.
-            let _request: board_section::SectionRequest = self.args(name, cx, input)?;
-            Ok(done(&board_section::SectionAnswer::default(), Batch::new()))
+            board_section::fill(&call, self.args(name, cx, input)?)
         } else if is(&verbs::ROOM_STANDING) {
             room_standing::standing(&call, self.args(name, cx, input)?)
         } else {

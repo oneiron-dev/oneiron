@@ -912,6 +912,7 @@ mod tests {
                 started_session: None,
                 end,
                 mark: None,
+                thread_participants: Vec::new(),
             })
             .unwrap()
         };

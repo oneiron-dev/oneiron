@@ -693,6 +693,15 @@ pub struct TurnKept {
     /// The turn's named mark (`talk.turn.job_end`); a turn written before the mark reads `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<TurnMark>,
+    /// Prior Complete authors of this thread at this place (excluding this turn's author),
+    /// stamped by `pack-talk` on unaddressed Complete thread replies so `room.heard` wakes
+    /// prior participants under narrow hearing sight without scanning earlier turns.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "tail"
+    )]
+    pub thread_participants: Vec<Id>,
 }
 
 /// What a message keeps beside the core's fields.

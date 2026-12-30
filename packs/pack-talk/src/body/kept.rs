@@ -14,8 +14,8 @@ use crate::forms::{
 };
 use crate::kept_forms::{
     conversation_of, conversation_prefix, conversation_row_key, message_body_ended,
-    message_ended_of, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of,
-    turn_row_key,
+    message_ended_of, message_of, message_row_key, own_id, stamped_level,
+    turn_body_with_participants, turn_of, turn_row_key,
 };
 use crate::turn_files::{FileNamed, PlacedFile};
 use crate::turn_plan::{
@@ -53,6 +53,9 @@ pub(super) use self::room_index::{
     answer_end, message_kept, of_oldest_suffix, place_oldest_prefix, relay_ask_candidates,
     relay_asks_indexed, relay_message_answered, turn_kept, turn_message_rows,
 };
+
+#[path = "board_section.rs"]
+pub(super) mod board_section;
 
 /// The threads of a room, and the turn a project's home room was born from.
 #[path = "room_threads.rs"]
@@ -1116,6 +1119,82 @@ fn guard_choice(
     }
 }
 
+/// A private post already sees just its thread and the permitted anchor. A full
+/// public read also checks each qualifying turn's place before naming its author.
+fn standing_participants(
+    read: &Read,
+    room: Id,
+    root: Id,
+    author: Id,
+    here: impl Fn(Id) -> bool,
+) -> BTreeSet<Id> {
+    let mut authors = BTreeSet::new();
+    for prior in &read.standing.turns {
+        if prior.row.author != author
+            && prior.end == End::Complete
+            && prior.row.room == room
+            && (prior.id == root || prior.row.thread == Some(root))
+            && !read.standing.unseen.contains(&prior.id)
+            && here(prior.id)
+        {
+            authors.insert(prior.row.author);
+        }
+    }
+    authors
+}
+
+/// Only the writer sees earlier turns. The hearing gets just this set of prior authors.
+/// Addressed replies and completions join the index but need no list of their own.
+fn thread_participants(
+    call: &Call<'_>,
+    read: &Read,
+    plan: &PostPlan,
+    place: Place,
+    indexing: bool,
+    private_thread: bool,
+    mut batch: Batch,
+) -> Result<(Batch, Vec<Id>), Refusal> {
+    let public_index = indexing && !private_thread;
+    let turn = match &plan.new_turn {
+        Some(turn) if turn.end == End::Complete => turn,
+        None if public_index
+            && plan.messages.last().and_then(|m| m.row.end) == Some(End::Complete) =>
+        {
+            &read.standing.turns[read.shown[&plan.turn]].row
+        }
+        _ => return Ok((batch, Vec::new())),
+    };
+    let Some(root) = turn.thread else {
+        return Ok((batch, Vec::new()));
+    };
+    let room = turn.room;
+    let (authors, author_indexed) = if plan.new_turn.is_none() || !turn.addressed_to.is_empty() {
+        let indexed = public_index
+            && call
+                .view
+                .get(&room_index::participant_key(room, root, turn.author))
+                .is_some();
+        (BTreeSet::new(), indexed)
+    } else if private_thread {
+        (
+            standing_participants(read, room, root, turn.author, |_| true),
+            false,
+        )
+    } else {
+        room_index::thread_participants_for_post(call, read, room, place, root, turn.author)
+    };
+    if public_index && !author_indexed {
+        batch = batch.put(room_index::participant_row(
+            room,
+            place,
+            root,
+            turn.author,
+            plan.turn,
+        )?);
+    }
+    Ok((batch, authors.into_iter().take(4096).collect()))
+}
+
 /// The write of one planned post: the conversation's, the session's, the turn's and each message's rows, each born
 /// once (expected absent), stamped at the band `stamped_level` gives; this pack's head, line and tail rows; and a row
 /// for each of `files`. `host_ended` is kept beside the end, on the message that holds it.
@@ -1182,6 +1261,8 @@ fn write_post(
             .is_none();
     let conversation_stands =
         private_thread || call.view.get(&conversation_row_key(room)).is_some();
+    let (mut batch, participants) =
+        thread_participants(call, read, &plan, place, indexing, private_thread, batch)?;
     let band = stamped_level(stated, call.view.strictest());
     let born =
         |batch: Batch, draft: Draft| batch.expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -1233,7 +1314,8 @@ fn write_post(
         batch,
     )?;
     if let Some(turn) = &plan.new_turn {
-        let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
+        let body = turn_body_with_participants(turn, String::new(), band, participants)
+            .map_err(|e| form_refused("the turn", e))?;
         batch = born(
             batch,
             Draft::in_form(turn_row_key(room, plan.turn), TABLE_TURN, place, &body)
@@ -1334,7 +1416,7 @@ fn write_post(
     Ok(answer)
 }
 
-/// Completes room-level index markers on a trunk post, or writes only this private thread's own
+/// Completes room-level index markers on a public post, or writes only this private thread's own
 /// `ROOM_BY_PLACE` place row on a private thread post (never touching room-wide markers).
 #[allow(clippy::too_many_arguments)]
 fn index_post_markers(
@@ -1372,6 +1454,20 @@ fn index_post_markers(
     }
     if call.view.get(&room_index::links_marker_key(room)).is_none() {
         batch = room_index::complete_links(call, read, room, place, batch)?;
+    }
+    let is_public_thread_post = plan.new_turn.as_ref().is_some_and(|t| t.thread.is_some())
+        || read
+            .standing
+            .turns
+            .iter()
+            .any(|t| t.id == plan.turn && t.row.thread.is_some());
+    if is_public_thread_post
+        && call
+            .view
+            .get(&room_index::participants_marker_key(room))
+            .is_none()
+    {
+        batch = room_index::complete_participants(call, read, room, place, batch)?;
     }
     room_index::index_asks(call, read, room, place, plan, batch)
 }

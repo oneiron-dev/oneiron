@@ -469,6 +469,7 @@ mod talk_cause_and_branch_rules {
             started_session: None,
             end,
             mark: None,
+            thread_participants: Vec::new(),
         };
         let t_body = TurnBody {
             conversation: conv,

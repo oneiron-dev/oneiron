@@ -1635,3 +1635,35 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
         "talk.read.room at private thread place must return turns when marker_key exists without place_marker_key"
     );
 }
+
+#[test]
+fn stamping_a_repeat_author_checks_the_turn_without_reading_its_messages() {
+    use core_gate::call::{Measurement, measurement_key};
+    use core_gate::kinds::TABLE_MEASUREMENT;
+    use pack_talk::kept_forms::TurnKept;
+
+    let mut lab = Lab::open();
+    let writer = Some(lab.person("writer").key);
+    let room = lab.room.id;
+    let root = lab.post(None, lab.to(&[]), "topic").turn;
+    let reply = |head| TurnPlacing {
+        thread: Some(root),
+        ..placing(room, Some(head))
+    };
+    let older = lab.post(None, reply(root), "same author as the root");
+    let head = lab.post(writer, reply(older.turn), "next").turn;
+    let args = turn(reply(head), "following up");
+    let (output, receipt) = done(lab.call(writer, verbs::TURN_POST, &args), &verbs::TURN_POST);
+    let posted: Posted = decode(&output);
+    let measured: Measurement = lab.rows(&TABLE_MEASUREMENT)[&measurement_key(&receipt.call)]
+        .read()
+        .unwrap();
+    assert!(measured.served.contains(&turn_row_key(room, older.turn)));
+    let message = message_row_key(room, older.turn, older.messages[0]);
+    assert!(!measured.served.contains(&message));
+    let body: TurnBody = lab.rows(&TABLE_TURN)[&turn_row_key(room, posted.turn)]
+        .read_in_form()
+        .unwrap();
+    let kept: TurnKept = core_pack_api::rows::form::decode(&body.kept).unwrap();
+    assert_eq!(kept.thread_participants, [lab.owner]);
+}

@@ -931,6 +931,7 @@ fn verified_marked_turn(target: &ReturnPath, rows: &[(Vec<u8>, Vec<u8>)]) -> Opt
         started_session: None,
         end: talk::End::Complete,
         mark: Some(talk::TurnMark::JobEnd),
+        thread_participants: Vec::new(),
     };
     for (key_bytes, body_bytes) in rows {
         let turn_id = key_bytes

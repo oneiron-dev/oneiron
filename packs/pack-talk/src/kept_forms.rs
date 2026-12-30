@@ -34,7 +34,27 @@ pub fn stamped_level(stated: Option<u8>, read: impl IntoIterator<Item = u8>) -> 
 
 /// The core's turn row of a planned turn, at `level`.
 pub fn turn_body(turn: &Turn, text: String, level: u8) -> Result<TurnBody, String> {
-    let kept = TurnKept { room: turn.room, answers: turn.answers, addressed_to: turn.addressed_to.clone(), once_for: turn.once_for, regenerates: turn.regenerates, asks_again: turn.asks_again, started_session: turn.started_session, end: turn.end, mark: turn.mark };
+    turn_body_with_participants(turn, text, level, Vec::new())
+}
+
+pub(crate) fn turn_body_with_participants(
+    turn: &Turn,
+    text: String,
+    level: u8,
+    thread_participants: Vec<Id>,
+) -> Result<TurnBody, String> {
+    let kept = TurnKept {
+        room: turn.room,
+        answers: turn.answers,
+        addressed_to: turn.addressed_to.clone(),
+        once_for: turn.once_for,
+        regenerates: turn.regenerates,
+        asks_again: turn.asks_again,
+        started_session: turn.started_session,
+        end: turn.end,
+        mark: turn.mark,
+        thread_participants,
+    };
     Ok(TurnBody {
         conversation: conversation_of(turn.room),
         session: SessionId(turn.session),

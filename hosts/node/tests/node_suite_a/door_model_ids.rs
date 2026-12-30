@@ -388,6 +388,8 @@ fn talk_post_resolves_typed_person_short_id_and_ignores_prose_at_mention() {
             named_agents: &kept.addressed_to,
             answers_turn_of: None,
             task_holders: &BTreeSet::new(),
+            explicitly_addressed: !kept.addressed_to.is_empty(),
+            thread_participants: &BTreeSet::new(),
         };
         let wakes = whom_a_turn_wakes(&turn, &around).unwrap();
         (kept.addressed_to, wakes)

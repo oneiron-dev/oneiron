@@ -28,7 +28,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::conversation::TABLE_MESSAGE;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View, Want};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +41,8 @@ const MESSAGE: u8 = b'm';
 /// reads cost what they return. Complete under the marker [`links_marker_key`].
 const THREAD: u8 = b't';
 const PARENT: u8 = b'f';
+/// One complete reply per author under each thread, independent of the number of replies.
+const PARTICIPANT: u8 = b'p';
 /// Each answer posted with `once_for` under the turn it answers once (q117 of row m3-talk-other-verbs-flat-in-old-vault):
 /// one row per answering turn, keyed by the asked turn and the answering turn, so two machines' answers never write over
 /// each other and a post's first answer reads the answers to its turn alone. Complete under the same marker.
@@ -66,6 +68,84 @@ pub(super) fn links_marker_key(room: Id) -> RowKey {
         kinds::ROOM_INDEX,
         [base(room).as_slice(), b"/links"].concat(),
     )
+}
+
+pub(super) fn participants_marker_key(room: Id) -> RowKey {
+    RowKey::new(
+        kinds::ROOM_INDEX,
+        [base(room).as_slice(), b"/participants"].concat(),
+    )
+}
+
+fn participant_prefix(room: Id, root: Id) -> Vec<u8> {
+    [family(room, PARTICIPANT).as_slice(), &root.to_stored()].concat()
+}
+
+pub(super) fn participant_key(room: Id, root: Id, author: Id) -> RowKey {
+    RowKey::new(
+        kinds::ROOM_INDEX,
+        [
+            participant_prefix(room, root).as_slice(),
+            &author.to_stored(),
+        ]
+        .concat(),
+    )
+}
+
+pub(super) fn participant_row(
+    room: Id,
+    place: Place,
+    root: Id,
+    author: Id,
+    turn_id: Id,
+) -> Result<Draft, Refusal> {
+    naming(participant_key(room, root, author).key, place, turn_id)
+}
+
+/// The first public thread post covers all threads in the room. Its own reply may
+/// already supply one of the keys that a previous reply would otherwise add.
+pub(super) fn complete_participants(
+    call: &Call<'_>,
+    read: &Read,
+    room: Id,
+    place: Place,
+    mut batch: Batch,
+) -> Result<Batch, Refusal> {
+    let mut standing = BTreeSet::new();
+    if !read.standing.turns.is_empty() {
+        let prefix = family(room, PARTICIPANT);
+        let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
+        standing.extend(rows.into_iter().map(|(key, _)| key));
+        for want in &batch.wants {
+            if let Want::Put(draft) = want
+                && draft.key.table == kinds::ROOM_INDEX
+                && draft.key.key.starts_with(&prefix)
+            {
+                standing.insert(draft.key.key.clone());
+            }
+        }
+    }
+    for turn in &read.standing.turns {
+        let Some(root) = turn.row.thread else {
+            continue;
+        };
+        if turn.end != End::Complete || read.standing.unseen.contains(&turn.id) {
+            continue;
+        }
+        if let Some(row) = call.view.get(&turn_row_key(room, turn.id)) {
+            let draft = participant_row(room, row.place, root, turn.row.author, turn.id)?;
+            batch = add_once(&mut standing, batch, draft);
+        }
+    }
+    let marker = participants_marker_key(room);
+    Ok(batch
+        .expect(marker.clone(), Expected::Absent)
+        .put(Draft::new(
+            marker,
+            kinds::ROOM_INDEX,
+            place,
+            Vec::from(*b"indexed by participant"),
+        )))
 }
 
 fn link_prefix(room: Id, f: u8, of: Id) -> Vec<u8> {
@@ -328,6 +408,102 @@ pub(super) fn complete_by_place(
 fn of_time_suffix(suffix: &[u8]) -> Option<(Moment, Id)> {
     let (at, turn) = suffix.split_first_chunk::<8>()?;
     Some((Moment(u64::from_be_bytes(*at)), Id::from_stored(turn)?))
+}
+
+/// The root is already in the post's read. For replies the index supplies one
+/// candidate per author, never proof that the turn still stands at this place.
+pub(super) fn thread_participants_for_post(
+    call: &Call<'_>,
+    read: &Read,
+    room: Id,
+    place: Place,
+    root: Id,
+    author: Id,
+) -> (BTreeSet<Id>, bool) {
+    let here = |id| {
+        call.view
+            .get(&turn_row_key(room, id))
+            .is_some_and(|row| row.place == place)
+    };
+    if !crate::room_index_written() || call.view.get(&participants_marker_key(room)).is_none() {
+        return (
+            super::standing_participants(read, room, root, author, here),
+            false,
+        );
+    }
+    let mut authors = BTreeSet::new();
+    if let Some(&i) = read.shown.get(&root) {
+        let anchor = &read.standing.turns[i];
+        if anchor.row.author != author
+            && anchor.row.room == room
+            && anchor.end == End::Complete
+            && here(root)
+        {
+            authors.insert(anchor.row.author);
+        }
+    }
+    let reply = |id| {
+        let row = call
+            .view
+            .get(&turn_row_key(room, id))
+            .filter(|r| r.place == place)?;
+        let (turn, ..) = turn_of(&row)?;
+        (turn.room == room && turn.thread == Some(root)).then_some(turn)
+    };
+    let mut author_indexed = false;
+    let mut missing = BTreeSet::new();
+    let prefix = participant_prefix(room, root);
+    for (key, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
+        let Some(candidate) = key.get(prefix.len()..).and_then(Id::from_stored) else {
+            continue;
+        };
+        if candidate == author {
+            author_indexed = true;
+            continue;
+        }
+        // A confirmed root author needs no second message history to qualify.
+        if let Some(id) = row.read::<Id>()
+            && let Some(turn) = reply(id)
+            && turn.author == candidate
+            && (authors.contains(&candidate)
+                || answer_end(call, room, id, turn.end) == End::Complete)
+        {
+            authors.insert(candidate);
+        } else if !authors.contains(&candidate) {
+            missing.insert(candidate);
+        }
+    }
+    // One walk for all erased representatives, only on a miss.
+    if !missing.is_empty()
+        && let Some(ids) = thread_reply_ids(call, room, root)
+    {
+        for id in ids {
+            if let Some(turn) = reply(id)
+                && missing.contains(&turn.author)
+                && answer_end(call, room, id, turn.end) == End::Complete
+            {
+                authors.insert(turn.author);
+                missing.remove(&turn.author);
+                if missing.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    (authors, author_indexed)
+}
+
+/// Candidate replies for a post. The index supplies ids only; the writer must see each turn.
+pub(super) fn thread_reply_ids(call: &Call<'_>, room: Id, root: Id) -> Option<Vec<Id>> {
+    call.view.get(&links_marker_key(room))?;
+    let rows = call
+        .view
+        .scan(&kinds::ROOM_INDEX, &link_prefix(room, THREAD, root));
+    Some(
+        rows.into_iter()
+            .filter_map(|(_, row)| row.read::<Id>())
+            .collect(),
+    )
 }
 
 /// The replies that stand at the places that hold the act's place, by the family by thread: each one's thread, moment
@@ -1588,6 +1764,14 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
     if ask.from_stream.is_some() || ask.asks_again.is_some() {
         return None;
     }
+    if placing.thread.is_some()
+        && call
+            .view
+            .get(&participants_marker_key(placing.room))
+            .is_none()
+    {
+        return None;
+    }
     let messages: Vec<Id> = placing
         .answers
         .into_iter()
@@ -1614,13 +1798,26 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
     .into_iter()
     .chain(once)
     .collect();
-    read_named(
+    let read = read_named(
         call,
         placing.room,
         &named,
         &messages,
         placing.head.filter(|_| quotes),
-    )
+    )?;
+    // A continuation may name just its turn, not the thread it belongs to.
+    if placing.thread.is_none()
+        && let Some(id) = placing.continues
+        && let Some(&i) = read.shown.get(&id)
+        && read.standing.turns[i].row.thread.is_some()
+        && call
+            .view
+            .get(&participants_marker_key(placing.room))
+            .is_none()
+    {
+        return None;
+    }
+    Some(read)
 }
 
 /// The turns the family by once-for names under `asked` (each confirmed by `read_named`'s point read).
@@ -1635,7 +1832,10 @@ fn once_answers(call: &Call<'_>, room: Id, asked: Id) -> Vec<Option<Id>> {
 /// The newest turn this act is shown of the thread `anchor` (by moment, then id), by the family by thread: the turn a
 /// request of `talk.turn.ask_again` on a thread turn follows. `None`: no complete families this act is shown.
 pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option<Id>> {
-    if !crate::room_index_written() || call.view.get(&links_marker_key(room)).is_none() {
+    if !crate::room_index_written()
+        || call.view.get(&links_marker_key(room)).is_none()
+        || call.view.get(&participants_marker_key(room)).is_none()
+    {
         return None;
     }
     let prefix = link_prefix(room, THREAD, anchor);

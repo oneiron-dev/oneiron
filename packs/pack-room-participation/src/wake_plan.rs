@@ -15,6 +15,8 @@ pub struct RoomValues<A> {
     pub speaker_is_human: bool,
     /// The agents among the people the turn addresses.
     pub named_agents: Vec<A>,
+    pub explicitly_addressed: bool,
+    pub thread_participants: BTreeSet<A>,
     /// Under a human's turn that answers an agent's own turn: that agent.
     pub answers_turn_of: Option<A>,
     /// The holders of an open task of the turn's thread.
@@ -58,6 +60,8 @@ pub fn wakes_of_a_stretch<T: Ord + Clone, W: Ord + Clone, A: Ord + Clone>(stretc
             speaker: &heard.speaker,
             speaker_is_human: room.speaker_is_human,
             named_agents: &room.named_agents,
+            explicitly_addressed: room.explicitly_addressed,
+            thread_participants: &room.thread_participants,
             answers_turn_of: room.answers_turn_of.as_ref(),
             task_holders: &room.task_holders,
         };

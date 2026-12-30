@@ -210,8 +210,12 @@ fn post_at(
 }
 
 fn room_wake_vault() -> Vault {
+    room_wake_with(pack_talk::body())
+}
+
+fn room_wake_with(talk: impl CompiledBody + Send + Sync + 'static) -> Vault {
     let build = Build::default()
-        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(pack_talk::declaration(), talk)
         .with_pack(
             pack_agent_dispatch::declaration(),
             pack_agent_dispatch::body(),
@@ -1628,4 +1632,188 @@ fn who_awaiting_filters_out_turns_from_other_rooms_and_threads() {
         ask(&mut scene.vault, None, Some(trunk_b)).awaiting,
         vec![awaited(reply_b, Some(agent))]
     );
+}
+
+fn speaking_agent(vault: &mut Vault, label: &str) -> LetIn {
+    let speaker = agent(vault, label);
+    vault.give(
+        Holder::person(speaker.person),
+        None,
+        &[TURN_POST, pack_talk::verbs::READ_ROOM, powers::READ],
+        Reach::At(home()),
+    );
+    speaker
+}
+
+fn in_thread(room: Id, thread: Option<Id>, head: Option<Id>) -> TurnPlacing {
+    TurnPlacing {
+        room,
+        thread,
+        head,
+        answers: None,
+        addressed: Vec::new(),
+        once_for: None,
+        continues: None,
+        regenerates: None,
+        started_session: None,
+    }
+}
+
+fn attention(
+    vault: &mut Vault,
+    steps: &Steps,
+    reader: LetIn,
+    place: Place,
+) -> pack_talk::board_section::SectionAnswer {
+    let request = pack_talk::board_section::SectionRequest {
+        part: pack_tasks::board_forms::Part::State,
+        message: None,
+        budget_tokens: 4096,
+        rows_max: 8,
+        after: None,
+        layout: Default::default(),
+    };
+    // Talk's section is a port entry. Give it the agent's narrowed room view.
+    let input = proofs_host::frame(encode(&request));
+    steps.next(pack_talk::verbs::READ_ROOM, move |call| {
+        pack_talk::body().call(
+            &pack_talk::verbs::BOARD_SECTION,
+            call.cx,
+            call.view,
+            &input,
+            call.core,
+        )
+    });
+    vault.done_by(Some(reader.key), pack_talk::verbs::READ_ROOM, &(), place)
+}
+
+#[test]
+fn owner_thread_reply_without_mention_wakes_prior_agent_and_shows_in_board_section_until_reply() {
+    let steps = Steps::default();
+    let mut vault = room_wake_with(Steered::new(pack_talk::body(), steps.clone()));
+    let a = speaking_agent(&mut vault, "respondent");
+    let place = home();
+    let room = vault.make_room(place, &[a.person]);
+    let root = post_at(&mut vault, None, None, place, in_thread(room, None, None));
+    vault.ticks(8);
+    let reply = |head| in_thread(room, Some(root), Some(head));
+    let prior = post_at(&mut vault, Some(a.key), None, place, reply(root));
+    vault.ticks(8);
+    assert!(stored_wakes(&mut vault).is_empty());
+
+    // Both earlier turns are outside the hearing's stretch.
+    let latest = post_at(&mut vault, None, None, place, reply(prior));
+    let ticked = vault.ticks(8);
+    assert!(
+        ticked
+            .iter()
+            .any(|r| r.verb == verbs::HEARD && r.word == Some(receipts::WOKEN))
+    );
+    let key = turn_row_key(room, latest);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 1);
+    let wake = &wakes[&dispatch_wake_key(a.person.0, key.clone())];
+    assert_eq!(wake.place, place);
+    let board = attention(&mut vault, &steps, a, place);
+    assert_eq!(board.total, 1);
+    assert_eq!(board.rows[0].key, key);
+    assert!(board.rows[0].pinned);
+    post_at(&mut vault, Some(a.key), None, place, reply(latest));
+    vault.ticks(8);
+    assert_eq!(attention(&mut vault, &steps, a, place).total, 0);
+    assert_eq!(stored_wakes(&mut vault), wakes);
+}
+
+#[test]
+fn owner_thread_reply_addressing_only_agent_b_does_not_wake_agent_a() {
+    let mut vault = room_wake_vault();
+    let a = speaking_agent(&mut vault, "Agent A");
+    let b = agent(&mut vault, "Agent B");
+    let room = vault.make_room(home(), &[a.person, b.person]);
+    let root = post_at(
+        &mut vault,
+        Some(a.key),
+        None,
+        home(),
+        in_thread(room, None, None),
+    );
+    vault.ticks(8);
+    let mut reply = in_thread(room, Some(root), Some(root));
+    reply.addressed.push(Addressed::Person(b.person.0));
+    let named = post_at(&mut vault, None, None, home(), reply);
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes.contains_key(&dispatch_wake_key(b.person.0, turn_row_key(room, named))));
+}
+
+#[test]
+fn agent_thread_reply_without_mention_does_not_wake_other_agents() {
+    let mut vault = room_wake_vault();
+    let a = speaking_agent(&mut vault, "Agent A");
+    let b = speaking_agent(&mut vault, "Agent B");
+    let room = vault.make_room(home(), &[a.person, b.person]);
+    let root = post_at(
+        &mut vault,
+        Some(a.key),
+        None,
+        home(),
+        in_thread(room, None, None),
+    );
+    vault.ticks(8);
+    let reply = in_thread(room, Some(root), Some(root));
+    let latest = post_at(&mut vault, Some(b.key), None, home(), reply);
+    vault.ticks(8);
+    assert!(stored_wakes(&mut vault).is_empty());
+    // Both authors do wake when the next speaker is human.
+    let next = in_thread(room, Some(root), Some(latest));
+    let human = post_at(&mut vault, None, None, home(), next);
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    for prior in [a, b] {
+        let key = dispatch_wake_key(prior.person.0, turn_row_key(room, human));
+        assert!(wakes.contains_key(&key));
+    }
+}
+
+#[test]
+fn private_thread_reply_wakes_only_thread_members_and_hides_from_non_members() {
+    let steps = Steps::default();
+    let mut vault = room_wake_with(Steered::new(pack_talk::body(), steps.clone()));
+    vault.never_ask_for(core_pack_api::decls::checkin::classes::MEMBER_ADD);
+    let member = speaking_agent(&mut vault, "thread member");
+    let outside = speaking_agent(&mut vault, "room only");
+    let place = rel_place("trunk");
+    let private = rel_place("thread");
+    let room = vault.make_room(place, &[member.person, outside.person]);
+    let trunk = in_thread(room, None, None);
+    let root = post_at(&mut vault, Some(outside.key), None, place, trunk);
+    vault.ticks(8);
+    let thread = placed_done(&mut vault, None, START_THREAD, &room, private);
+    let add = ThreadAdd {
+        thread,
+        who: member.person.0,
+        history: History::Full,
+    };
+    done(
+        vault.owner_frame(ADD_TO_THREAD, at(&add, private), private),
+        &ADD_TO_THREAD,
+    );
+    let reply = |head| in_thread(room, Some(root), Some(head));
+    let prior = post_at(&mut vault, Some(member.key), None, private, reply(root));
+    vault.ticks(8);
+    let latest = post_at(&mut vault, None, None, private, reply(prior));
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    let turn = turn_row_key(room, latest);
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(
+        wakes[&dispatch_wake_key(member.person.0, turn.clone())].place,
+        private
+    );
+    assert_eq!(
+        attention(&mut vault, &steps, member, private).rows[0].key,
+        turn
+    );
+    assert_eq!(attention(&mut vault, &steps, outside, private).total, 0);
 }

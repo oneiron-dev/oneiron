@@ -90,6 +90,8 @@ struct WireTurnKept {
     end: WireTalkEnd,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<WireTurnMark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    thread_participants: Vec<Id>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

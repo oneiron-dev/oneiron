@@ -91,6 +91,9 @@ fn kept_bytes_read_and_write_the_same() {
         "TurnHeader, with `thread`, `answers` and `addressed_to`",
     );
     kept.holds::<forms::TurnKept, pack_talk::kept_forms::TurnKept>("TurnKept");
+    kept.holds::<forms::TurnKept, pack_talk::kept_forms::TurnKept>(
+        "TurnKept, with `thread_participants`",
+    );
     kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>("TurnMark, every case");
     kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>(
         "TurnMark, with `HostEnded`",
@@ -99,4 +102,29 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::TurnRead, pack_talk::forms::TurnRead>("TurnRead");
     kept.holds::<forms::TurnSeen, pack_talk::forms::TurnSeen>("TurnSeen");
     kept.all_were_read();
+}
+
+#[test]
+fn turns_kept_before_participants_read_with_none() {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::form;
+
+    let mut kept = kept_bytes::Kept::of(include_str!("../kept_bytes.tsv"));
+    let old = kept.holds_postcard_of_publisher::<forms::TurnKept, forms::TurnKept>("TurnKept");
+    assert!(old.thread_participants.is_empty());
+
+    // A plain turn with every optional field absent in the old named-field form.
+    #[derive(serde::Serialize)]
+    struct PlainTurn {
+        room: Id,
+        end: forms::End,
+    }
+    let stored = form::encode(&PlainTurn {
+        room: old.room,
+        end: forms::End::Complete,
+    })
+    .unwrap();
+    let turn: forms::TurnKept = form::decode(&stored).unwrap();
+    assert!(turn.thread_participants.is_empty());
+    assert_eq!(form::encode(&turn).unwrap(), stored);
 }

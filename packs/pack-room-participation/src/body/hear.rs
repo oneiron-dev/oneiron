@@ -3,18 +3,18 @@
 //! asks `dispatch.wake` for each; it writes no row. The hook only refuses more: it gives nothing.
 
 use super::claim::{line_of, line_rows};
-use super::turn::{StampedTurn, stamped_turn};
+use super::turn::{StampedTurn, stamped_turn_heard};
 use super::{RoomBody, encode, over_bound};
 use crate::claim_line::{PostOnALine, PostRead, SkipFor, guard_agent_post};
 use crate::forms::{Cause, TurnPlacing, WakeArgs, Wakes};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
-use crate::wake_rule::UnnamedWake;
+use crate::wake_rule::{UnnamedWake, WakeCause};
 use crate::{keys, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::conversation::TABLE_TURN;
-use core_pack_api::rows::scope::{Place, Window};
+use core_pack_api::rows::scope::Window;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, HeldAct, HookOutcome,
@@ -37,7 +37,14 @@ enum RosterRead {
 // `room.posture`, `room.unnamed_wake`, `room.host`), agent definitions (`enabled`/`active`/pen/upkeep), arrival
 // order, and room-to-project lookup (`project.read_seats`, `project.read_parent_chain`). Until those exist,
 // `unnamed_wake` is `Nobody` and `host` is `None`.
-fn room_values(cx: &ActContext, core: &dyn CoreCalls, row: &Row, turn: &StampedTurn) -> Result<RosterRead, Refusal> {
+fn room_values(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    row: &Row,
+    turn: &StampedTurn,
+    end: forms_talk::End,
+    participants: Vec<Id>,
+) -> Result<RosterRead, Refusal> {
     let query = ScopeRosterQuery {
         of: turn.room,
         within: Window { from: Some(cx.at), until: None },
@@ -77,7 +84,18 @@ fn room_values(cx: &ActContext, core: &dyn CoreCalls, row: &Row, turn: &StampedT
         .copied()
         .filter(|id| wakeable.contains(id))
         .collect();
+    let explicitly_addressed = !turn.addressed_to.is_empty();
+    let thread_participants = if end == forms_talk::End::Complete
+        && turn.thread.is_some()
+        && !explicitly_addressed
+    {
+        participants.into_iter().filter(|id| *id != turn.author).collect()
+    } else {
+        BTreeSet::new()
+    };
     Ok(RosterRead::Values(RoomValues {
+        explicitly_addressed,
+        thread_participants,
         wakeable,
         speaker_is_human,
         named_agents,
@@ -95,7 +113,7 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     let heard = HeardChanges::read(input)?;
     let mut stretch = Vec::new();
     // Every turn read, and where its row stands.
-    let mut stands_at: BTreeMap<Id, (RowKey, Place)> = BTreeMap::new();
+    let mut stands_at = BTreeMap::new();
     for change in &heard.changes {
         // A turn is written once: only a new row wakes. An archive or an erase of a turn wakes nobody, and this
         // pack keeps no row of its own about a turn that it would have to drop here (a claim goes with its turn).
@@ -103,9 +121,11 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
             continue;
         }
         let Some(row) = view.get(&change.key) else { continue };
-        let Some(turn) = stamped_turn(&change.key, &row) else { continue };
-        stands_at.insert(turn.id, (change.key.clone(), row.place));
-        let room = match room_values(cx, core, &row, &turn)? {
+        let Some((turn, end, participants)) = stamped_turn_heard(&change.key, &row) else {
+            continue;
+        };
+        stands_at.insert(turn.id, (change.key.clone(), row.place, turn.room, turn.thread));
+        let room = match room_values(cx, core, &row, &turn, end, participants)? {
             RosterRead::Values(room) => room,
             RosterRead::Absent => continue,
             RosterRead::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -116,7 +136,20 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     let wakes = wakes_of_a_stretch(&stretch).map_err(|_| over_bound("a turn names more people than one reading takes (4096)"))?;
     let mut asked = 0;
     for wake in &wakes {
-        let (key, place) = &stands_at[&wake.turn];
+        let (key, place, room, thread) = &stands_at[&wake.turn];
+        let line = match (wake.cause, thread) {
+            // Dispatch carries a line as a table and opaque key bytes, not a string.
+            (WakeCause::ThreadParticipant, Some(root)) => {
+                let label = format!(
+                    "thread_reply room={} thread={} turn={}",
+                    room.to_hex(),
+                    root.to_hex(),
+                    wake.turn.to_hex()
+                );
+                Some(RowKey::new(TABLE_TURN, label.into_bytes()))
+            }
+            _ => None,
+        };
         // The wake is asked at the place of its cause row; its id is the fingerprint of the agent and the cause, so
         // a turn heard twice gives no second wake.
         let cause = Cause {
@@ -126,7 +159,7 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
         let args = WakeArgs {
             agent: wake.agent,
             cause,
-            line: None,
+            line,
             class: None,
             job: None,
             from: None,
