@@ -703,6 +703,11 @@ pub trait PowerSelect {
         None
     }
 
+    /// Gate-proved active agent run of this call, read-only (`None` outside an active run).
+    fn agent_run(&self) -> Option<AgentRun> {
+        None
+    }
+
     /// True when the proved actor is in the spawn lineage of `person`.
     fn actor_in_lineage_of(&self, _person: Id) -> bool {
         false

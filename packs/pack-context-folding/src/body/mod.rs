@@ -136,10 +136,13 @@ impl CompiledBody for FoldBody {
                 format!("{name}: unreadable arguments"),
             ));
         }
-        // A resident can enter on ordinary verb power. The body checks the Gate's run id.
-        if pick
-            .writer()
-            .is_some_and(|writer| writer.class == WriterClass::Agent)
+        // A resident inside a Gate-proved agent run can enter on ordinary verb power; the body
+        // checks `active.id == run`. Outside an active run, act power (`fold.power.*`) is required
+        // so missing power holds cleanly in Check-in.
+        if pick.agent_run().is_some()
+            && pick
+                .writer()
+                .is_some_and(|writer| writer.class == WriterClass::Agent)
         {
             return Ok(PowerRequirement::optional_act_power());
         }

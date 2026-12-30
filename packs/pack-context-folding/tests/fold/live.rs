@@ -277,6 +277,21 @@ fn watched(d: Declaration, steps: Steps) -> Vault {
 }
 
 #[test]
+fn direct_agent_mark_without_act_power_holds_in_check_in() {
+    use crate::set_up::mark;
+    use core_pack_api::decls::grant::roles;
+
+    let mut v = vault();
+    let turns = log(&mut v, &["prior step", "next step", "hot tail"], home());
+    let agent = v.let_in_agent("resident", Some(home()));
+    v.set_role_power(&verbs::MARK, roles::MEMBER, Reach::Vault, false);
+
+    let args = mark(&turns, 0, 0, None, "first step", 2);
+    let answer = v.call_as(&agent.key, verbs::MARK, &args, home());
+    v.deny_held_power(answer, &verbs::MARK);
+}
+
+#[test]
 fn resident_agent_run_writes_own_run_and_refuses_other_run() {
     use core_pack_api::rows::form;
     let watching = Steps::default();

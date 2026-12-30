@@ -1272,6 +1272,10 @@ impl PowerSelect for PurePowerSelect<'_> {
         self.memory.writer()
     }
 
+    fn agent_run(&self) -> Option<core_pack_api::body::AgentRun> {
+        run_cut::agent_run_of(self.read, self.f, self.active_cut)
+    }
+
     fn actor_in_lineage_of(&self, person: Id) -> bool {
         if judge::holders_of(&self.f.actor, self.f.for_whom)
             .iter()
