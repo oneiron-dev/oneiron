@@ -344,3 +344,464 @@ fn incomplete_thread_reply_joins_the_index_only_when_completed() {
     let after = lab.post(None, reply(room, root, before), "after").turn;
     assert_eq!(stamped_participants(&mut lab, after), [agent.person.0]);
 }
+
+fn participants_marker_key(room: Id) -> RowKey {
+    use pack_talk::kept_forms::conversation_row_key;
+    use pack_talk::kinds::ROOM_INDEX;
+
+    RowKey::new(
+        ROOM_INDEX,
+        [
+            conversation_row_key(room).key.as_slice(),
+            b"/index/participants",
+        ]
+        .concat(),
+    )
+}
+
+fn participant_family_prefix(room: Id) -> Vec<u8> {
+    use pack_talk::kept_forms::conversation_row_key;
+
+    [conversation_row_key(room).key.as_slice(), b"/index/p/"].concat()
+}
+
+fn participant_prefix(room: Id, root: Id) -> Vec<u8> {
+    [
+        participant_family_prefix(room).as_slice(),
+        &root.to_stored(),
+    ]
+    .concat()
+}
+
+fn assert_no_participant_index(lab: &mut Lab, room: Id) {
+    use pack_talk::kinds::ROOM_INDEX;
+
+    let marker = participants_marker_key(room);
+    let family = participant_family_prefix(room);
+    let rows = lab.rows(&ROOM_INDEX);
+    assert!(
+        !rows.contains_key(&marker),
+        "unexpected /participants marker at {:?}",
+        rows.get(&marker).map(|r| r.place)
+    );
+    let stray: Vec<_> = rows
+        .iter()
+        .filter(|(k, _)| k.key.starts_with(&family))
+        .map(|(_, r)| r.place)
+        .collect();
+    assert!(stray.is_empty(), "unexpected PARTICIPANT rows at {stray:?}");
+}
+
+fn assert_public_only_participant_index(
+    lab: &mut Lab,
+    room: Room,
+    root: Id,
+    expected_authors: &[Id],
+) {
+    use pack_talk::kinds::ROOM_INDEX;
+    use std::collections::BTreeSet;
+
+    let marker = participants_marker_key(room.id);
+    let family = participant_family_prefix(room.id);
+    let prefix = participant_prefix(room.id, root);
+    let rows = lab.rows(&ROOM_INDEX);
+    let marker_row = rows
+        .get(&marker)
+        .expect("/participants marker must stand after public backfill");
+    assert_eq!(marker_row.place, room.place);
+    let mut authors = BTreeSet::new();
+    for (key, row) in &rows {
+        if key.key.starts_with(&family) {
+            assert_eq!(
+                row.place, room.place,
+                "every PARTICIPANT row must sit at the room's public place"
+            );
+        }
+        if key.key.starts_with(&prefix) {
+            let author = Id::from_stored(&key.key[prefix.len()..]).unwrap();
+            authors.insert(author);
+        }
+    }
+    let expected: BTreeSet<Id> = expected_authors.iter().copied().collect();
+    assert_eq!(authors, expected);
+}
+
+#[test]
+fn private_thread_continuation_without_thread_arg_never_writes_participant_index() {
+    use pack_talk::forms::Posted;
+
+    let mut lab = Lab::open();
+    let home = lab.room.place;
+    let room = lab.make_room(inside(home, "room"));
+    let private = inside(home, "private");
+    let agent_a = lab.person("Agent A");
+    let agent_b = lab.person("Agent B");
+    lab.enter(room);
+    lab.join(agent_a);
+    lab.join(agent_b);
+
+    // Pre-marker trunk root and earlier public thread reply by Agent A.
+    pack_talk::writes_room_index(false);
+    let root = lab.post(None, lab.to(&[]), "shared topic").turn;
+    let prior = lab
+        .post(
+            Some(agent_a.key),
+            reply(room.id, root, root),
+            "earlier public reply",
+        )
+        .turn;
+    pack_talk::writes_room_index(true);
+    // Index the room with a trunk post while keeping /participants absent.
+    lab.post(None, lab.to(&[]), "later trunk turn");
+    assert_no_participant_index(&mut lab, room.id);
+
+    // Private thread hanging off the same trunk root at its own disjoint place.
+    lab.private_thread(private, agent_b);
+    let priv_start = half(reply(room.id, root, root), "private in progress");
+    let priv_turn: Posted = decode(
+        &done(
+            lab.call_at(private, Some(agent_b.key), TURN_POST, &priv_start),
+            &TURN_POST,
+        )
+        .0,
+    );
+
+    // Attempt to complete via talk.turn.post with continues: Some(priv_turn) and thread: None.
+    let mut cont_no_thread = placing(room.id, Some(priv_turn.turn));
+    cont_no_thread.continues = Some(priv_turn.turn);
+    let refused_cont = lab.call_at(
+        private,
+        Some(agent_b.key),
+        TURN_POST,
+        &turn(cont_no_thread, "private done without thread"),
+    );
+    assert_eq!(word(refused_cont), pack_talk::words::NOT_IN_ROOM);
+    assert_no_participant_index(&mut lab, room.id);
+
+    // Complete the private-thread turn with its thread anchor too: still zero participant index rows.
+    let mut cont_with_thread = reply(room.id, root, priv_turn.turn);
+    cont_with_thread.continues = Some(priv_turn.turn);
+    done(
+        lab.call_at(
+            private,
+            Some(agent_b.key),
+            TURN_POST,
+            &turn(cont_with_thread, "private done with thread"),
+        ),
+        &TURN_POST,
+    );
+    assert_no_participant_index(&mut lab, room.id);
+
+    // Public reply on root backfills cleanly at room.place, stamps Agent A, and excludes Agent B.
+    let public_reply = lab
+        .post(None, reply(room.id, root, prior), "public follow-up")
+        .turn;
+    assert_eq!(
+        stamped_participants(&mut lab, public_reply),
+        [agent_a.person.0]
+    );
+    let owner = lab.owner;
+    assert_public_only_participant_index(&mut lab, room, root, &[agent_a.person.0, owner]);
+}
+
+#[test]
+fn private_thread_stream_or_ask_again_never_writes_participant_index() {
+    use pack_talk::forms::{
+        AskAgain, AskAgainArgs, AskHow, Posted, StreamAppendArgs, StreamBeginArgs, StreamEndArgs,
+        StreamEnded, StreamSeen,
+    };
+    use pack_talk::verbs::{
+        STREAM_APPEND, STREAM_BEGIN, STREAM_CANCEL, STREAM_FINISH, TURN_ASK_AGAIN,
+    };
+
+    let mut lab = Lab::open();
+    let home = lab.room.place;
+    let room = lab.make_room(inside(home, "room"));
+    let private = inside(home, "private");
+    let agent_a = lab.person("Agent A");
+    let agent_b = lab.person("Agent B");
+    lab.enter(room);
+    lab.join(agent_a);
+    lab.join(agent_b);
+
+    pack_talk::writes_room_index(false);
+    let root = lab.post(None, lab.to(&[]), "shared topic").turn;
+    let prior = lab
+        .post(
+            Some(agent_a.key),
+            reply(room.id, root, root),
+            "earlier public reply",
+        )
+        .turn;
+    pack_talk::writes_room_index(true);
+    lab.post(None, lab.to(&[]), "later trunk turn");
+    assert_no_participant_index(&mut lab, room.id);
+
+    lab.private_thread(private, agent_b);
+    let priv_turn: Posted = decode(
+        &done(
+            lab.call_at(
+                private,
+                Some(agent_b.key),
+                TURN_POST,
+                &turn(reply(room.id, root, root), "private turn"),
+            ),
+            &TURN_POST,
+        )
+        .0,
+    );
+
+    // Stream hand-over at the private thread's place writes no participant index rows.
+    let begun: StreamSeen = decode(
+        &done(
+            lab.call_at(
+                private,
+                Some(agent_b.key),
+                STREAM_BEGIN,
+                &StreamBeginArgs {
+                    placing: reply(room.id, root, priv_turn.turn),
+                    quote: None,
+                },
+            ),
+            &STREAM_BEGIN,
+        )
+        .0,
+    );
+    let _: StreamSeen = decode(
+        &done(
+            lab.call_at(
+                private,
+                Some(agent_b.key),
+                STREAM_APPEND,
+                &StreamAppendArgs {
+                    stream: begun.stream,
+                    text: "private stream words".into(),
+                },
+            ),
+            &STREAM_APPEND,
+        )
+        .0,
+    );
+    let finish_ans = lab.call_at(
+        private,
+        Some(agent_b.key),
+        STREAM_FINISH,
+        &StreamEndArgs {
+            stream: begun.stream,
+        },
+    );
+    assert_eq!(word(finish_ans), pack_talk::words::NOT_IN_ROOM);
+    let cancelled: StreamEnded = decode(
+        &done(
+            lab.call_at(
+                private,
+                Some(agent_b.key),
+                STREAM_CANCEL,
+                &StreamEndArgs {
+                    stream: begun.stream,
+                },
+            ),
+            &STREAM_CANCEL,
+        )
+        .0,
+    );
+    assert!(cancelled.posted.is_none());
+
+    // talk.turn.ask_again at the private thread's place writes no participant index rows.
+    let ask_again = AskAgainArgs {
+        room: room.id,
+        ask: AskAgain {
+            turn: priv_turn.turn,
+            how: AskHow::MakeAgain,
+        },
+    };
+    assert_eq!(
+        word(lab.call_at(private, None, TURN_ASK_AGAIN, &ask_again)),
+        pack_talk::words::NOT_IN_ROOM
+    );
+    assert_no_participant_index(&mut lab, room.id);
+
+    // Subsequent public thread post indexes cleanly at room.place and keeps Agent A.
+    let public_reply = lab
+        .post(None, reply(room.id, root, prior), "public follow-up")
+        .turn;
+    assert_eq!(
+        stamped_participants(&mut lab, public_reply),
+        [agent_a.person.0]
+    );
+    let owner = lab.owner;
+    assert_public_only_participant_index(&mut lab, room, root, &[agent_a.person.0, owner]);
+}
+
+#[test]
+fn foreign_place_participant_index_rows_and_marker_are_ignored_on_public_thread_posts() {
+    use core_gate::call::{Measurement, measurement_key};
+    use core_gate::kinds::TABLE_MEASUREMENT;
+    use pack_talk::forms::{End, Posted, Turn};
+    use pack_talk::kept_forms::{conversation_row_key, turn_body};
+    use pack_talk::kinds::{ROOM_INDEX, TURN};
+
+    let mut lab = Lab::open();
+    let home = lab.room.place;
+    let elsewhere = inside(home, "elsewhere");
+    let agent_a = lab.person("Agent A");
+    let agent_b = lab.person("Agent B");
+
+    // Case 1: a foreign-place /participants marker must not be trusted by read_for_post
+    // or thread_participants_for_post (Agent A must not be dropped).
+    let room_marker = lab.make_room(inside(home, "room-marker"));
+    lab.enter(room_marker);
+    lab.join(agent_a);
+    pack_talk::writes_room_index(false);
+    let root1 = lab.post(None, lab.to(&[]), "topic 1").turn;
+    let prior1 = lab
+        .post(
+            Some(agent_a.key),
+            reply(room_marker.id, root1, root1),
+            "early A",
+        )
+        .turn;
+    pack_talk::writes_room_index(true);
+    lab.post(None, lab.to(&[]), "indexed trunk 1");
+    lab.enter(Room {
+        place: elsewhere,
+        ..room_marker
+    });
+    lab.plant(vec![Draft::new(
+        participants_marker_key(room_marker.id),
+        ROOM_INDEX,
+        elsewhere,
+        Vec::from(*b"indexed by participant"),
+    )]);
+    lab.enter(room_marker);
+    let reply1 = lab
+        .post(
+            None,
+            reply(room_marker.id, root1, prior1),
+            "after foreign marker",
+        )
+        .turn;
+    assert_eq!(stamped_participants(&mut lab, reply1), [agent_a.person.0]);
+
+    // Case 2: a foreign-place PARTICIPANT row is skipped in thread_participants_for_post
+    // without triggering a miss walk on thread links.
+    let room_row = lab.make_room(inside(home, "room-row"));
+    lab.enter(room_row);
+    lab.join(agent_a);
+    lab.join(agent_b);
+    let root2 = lab.post(None, lab.to(&[]), "topic 2").turn;
+    let pub_a = lab
+        .post(
+            Some(agent_a.key),
+            reply(room_row.id, root2, root2),
+            "public A",
+        )
+        .turn;
+    let foreign_key = RowKey::new(
+        ROOM_INDEX,
+        [
+            participant_prefix(room_row.id, root2).as_slice(),
+            &agent_b.person.0.to_stored(),
+        ]
+        .concat(),
+    );
+    lab.enter(Room {
+        place: elsewhere,
+        ..room_row
+    });
+    lab.plant(vec![Draft::new(
+        foreign_key,
+        ROOM_INDEX,
+        elsewhere,
+        raw(&pub_a),
+    )]);
+    lab.enter(room_row);
+    let args = turn(reply(room_row.id, root2, pub_a), "public check");
+    let (output, receipt) = done(lab.call(None, TURN_POST, &args), &TURN_POST);
+    let posted2: Posted = decode(&output);
+    assert_eq!(
+        stamped_participants(&mut lab, posted2.turn),
+        [agent_a.person.0]
+    );
+    let measured: Measurement = lab.rows(&TABLE_MEASUREMENT)[&measurement_key(&receipt.call)]
+        .read()
+        .unwrap();
+    let thread_link_prefix = [
+        conversation_row_key(room_row.id).key.as_slice(),
+        b"/index/t/",
+        &root2.to_stored(),
+    ]
+    .concat();
+    assert!(
+        !measured
+            .served
+            .iter()
+            .any(|k| k.table == ROOM_INDEX && k.key.starts_with(&thread_link_prefix)),
+        "foreign-place PARTICIPANT row must be ignored without a miss walk"
+    );
+
+    // Case 3: complete_participants skips turns whose stored row.place != place.
+    let room_backfill = lab.make_room(inside(home, "room-backfill"));
+    lab.enter(room_backfill);
+    lab.join(agent_a);
+    lab.join(agent_b);
+    pack_talk::writes_room_index(false);
+    let root3 = lab.post(None, lab.to(&[]), "topic 3");
+    let prior3 = lab
+        .post(
+            Some(agent_a.key),
+            reply(room_backfill.id, root3.turn, root3.turn),
+            "public A 3",
+        )
+        .turn;
+    pack_talk::writes_room_index(true);
+    // Index /index, /by_place and /links at room_backfill.place while keeping /participants absent.
+    lab.post(None, lab.to(&[]), "indexed trunk 3");
+    let wider_turn_id = id("wider-place-thread-turn");
+    let wider_turn = Turn {
+        room: room_backfill.id,
+        session: root3.session,
+        author: agent_b.person.0,
+        at: Moment(lab.vault.now()),
+        follows: Some(root3.turn),
+        thread: Some(root3.turn),
+        answers: None,
+        addressed_to: Vec::new(),
+        once_for: None,
+        regenerates: None,
+        asks_again: None,
+        started_session: None,
+        end: End::Complete,
+        mark: None,
+    };
+    let wider_body = turn_body(&wider_turn, String::new(), level::PRIVATE).unwrap();
+    lab.enter(Room {
+        place: home,
+        ..room_backfill
+    });
+    lab.plant(vec![
+        Draft::in_form(
+            turn_row_key(room_backfill.id, wider_turn_id),
+            TURN,
+            home,
+            &wider_body,
+        )
+        .unwrap(),
+    ]);
+    lab.enter(room_backfill);
+    let reply3 = lab
+        .post(
+            None,
+            reply(room_backfill.id, root3.turn, prior3),
+            "backfill",
+        )
+        .turn;
+    assert_eq!(stamped_participants(&mut lab, reply3), [agent_a.person.0]);
+    let owner = lab.owner;
+    assert_public_only_participant_index(
+        &mut lab,
+        room_backfill,
+        root3.turn,
+        &[agent_a.person.0, owner],
+    );
+}

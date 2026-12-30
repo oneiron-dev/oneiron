@@ -115,9 +115,14 @@ pub(super) fn complete_participants(
     if !read.standing.turns.is_empty() {
         let prefix = family(room, PARTICIPANT);
         let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
-        standing.extend(rows.into_iter().map(|(key, _)| key));
+        standing.extend(
+            rows.into_iter()
+                .filter(|(_, row)| row.place == place)
+                .map(|(key, _)| key),
+        );
         for want in &batch.wants {
             if let Want::Put(draft) = want
+                && draft.place == place
                 && draft.key.table == kinds::ROOM_INDEX
                 && draft.key.key.starts_with(&prefix)
             {
@@ -132,8 +137,10 @@ pub(super) fn complete_participants(
         if turn.end != End::Complete || read.standing.unseen.contains(&turn.id) {
             continue;
         }
-        if let Some(row) = call.view.get(&turn_row_key(room, turn.id)) {
-            let draft = participant_row(room, row.place, root, turn.row.author, turn.id)?;
+        if let Some(row) = call.view.get(&turn_row_key(room, turn.id))
+            && row.place == place
+        {
+            let draft = participant_row(room, place, root, turn.row.author, turn.id)?;
             batch = add_once(&mut standing, batch, draft);
         }
     }
@@ -425,7 +432,12 @@ pub(super) fn thread_participants_for_post(
             .get(&turn_row_key(room, id))
             .is_some_and(|row| row.place == place)
     };
-    if !crate::room_index_written() || call.view.get(&participants_marker_key(room)).is_none() {
+    if !crate::room_index_written()
+        || !call
+            .view
+            .get(&participants_marker_key(room))
+            .is_some_and(|row| row.place == place)
+    {
         return (
             super::standing_participants(read, room, root, author, here),
             false,
@@ -454,6 +466,9 @@ pub(super) fn thread_participants_for_post(
     let mut missing = BTreeSet::new();
     let prefix = participant_prefix(room, root);
     for (key, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
+        if row.place != place {
+            continue;
+        }
         let Some(candidate) = key.get(prefix.len()..).and_then(Id::from_stored) else {
             continue;
         };
@@ -1765,10 +1780,10 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
         return None;
     }
     if placing.thread.is_some()
-        && call
+        && !call
             .view
             .get(&participants_marker_key(placing.room))
-            .is_none()
+            .is_some_and(|row| row.place == call.cx.place)
     {
         return None;
     }
@@ -1810,10 +1825,10 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
         && let Some(id) = placing.continues
         && let Some(&i) = read.shown.get(&id)
         && read.standing.turns[i].row.thread.is_some()
-        && call
+        && !call
             .view
             .get(&participants_marker_key(placing.room))
-            .is_none()
+            .is_some_and(|row| row.place == call.cx.place)
     {
         return None;
     }
@@ -1834,7 +1849,10 @@ fn once_answers(call: &Call<'_>, room: Id, asked: Id) -> Vec<Option<Id>> {
 pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option<Id>> {
     if !crate::room_index_written()
         || call.view.get(&links_marker_key(room)).is_none()
-        || call.view.get(&participants_marker_key(room)).is_none()
+        || !call
+            .view
+            .get(&participants_marker_key(room))
+            .is_some_and(|row| row.place == call.cx.place)
     {
         return None;
     }

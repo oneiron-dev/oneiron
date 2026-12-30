@@ -1143,8 +1143,47 @@ fn standing_participants(
     authors
 }
 
+fn plan_thread_root(read: &Read, plan: &PostPlan) -> Option<Id> {
+    plan.new_turn.as_ref().and_then(|t| t.thread).or_else(|| {
+        read.shown
+            .get(&plan.turn)
+            .and_then(|&i| read.standing.turns[i].row.thread)
+    })
+}
+
+fn is_public_thread_places(
+    private_thread: bool,
+    conversation_place: Option<Place>,
+    anchor_place: Option<Place>,
+    place: Place,
+) -> bool {
+    !private_thread && conversation_place == Some(place) && anchor_place == Some(place)
+}
+
+/// True only when a thread post stands at the room's own public place: not marked
+/// `private_thread`, with both the room's conversation row (`conversation_place`) and the
+/// thread's trunk anchor turn visible and standing at `place`.
+fn is_public_thread_at_place(
+    call: &Call<'_>,
+    room: Id,
+    place: Place,
+    root: Id,
+    private_thread: bool,
+    conversation_place: Option<Place>,
+) -> bool {
+    if private_thread || conversation_place != Some(place) {
+        return false;
+    }
+    let anchor_place = call
+        .view
+        .get(&turn_row_key(room, root))
+        .map(|row| row.place);
+    is_public_thread_places(private_thread, conversation_place, anchor_place, place)
+}
+
 /// Only the writer sees earlier turns. The hearing gets just this set of prior authors.
 /// Addressed replies and completions join the index but need no list of their own.
+#[allow(clippy::too_many_arguments)]
 fn thread_participants(
     call: &Call<'_>,
     read: &Read,
@@ -1152,15 +1191,19 @@ fn thread_participants(
     place: Place,
     indexing: bool,
     private_thread: bool,
+    conversation_place: Option<Place>,
     mut batch: Batch,
 ) -> Result<(Batch, Vec<Id>), Refusal> {
-    let public_index = indexing && !private_thread;
     let turn = match &plan.new_turn {
         Some(turn) if turn.end == End::Complete => turn,
-        None if public_index
+        None if indexing
+            && !private_thread
             && plan.messages.last().and_then(|m| m.row.end) == Some(End::Complete) =>
         {
-            &read.standing.turns[read.shown[&plan.turn]].row
+            let Some(&i) = read.shown.get(&plan.turn) else {
+                return Ok((batch, Vec::new()));
+            };
+            &read.standing.turns[i].row
         }
         _ => return Ok((batch, Vec::new())),
     };
@@ -1168,22 +1211,34 @@ fn thread_participants(
         return Ok((batch, Vec::new()));
     };
     let room = turn.room;
+    let public_thread =
+        is_public_thread_at_place(call, room, place, root, private_thread, conversation_place);
+    let public_thread_index = indexing && public_thread;
     let (authors, author_indexed) = if plan.new_turn.is_none() || !turn.addressed_to.is_empty() {
-        let indexed = public_index
+        let indexed = public_thread_index
             && call
                 .view
                 .get(&room_index::participant_key(room, root, turn.author))
-                .is_some();
+                .is_some_and(|row| row.place == place);
         (BTreeSet::new(), indexed)
-    } else if private_thread {
-        (
-            standing_participants(read, room, root, turn.author, |_| true),
-            false,
-        )
+    } else if !public_thread_index {
+        let authors = if private_thread {
+            standing_participants(read, room, root, turn.author, |_| true)
+        } else {
+            let here = |id| {
+                (id == root && !public_thread)
+                    || call
+                        .view
+                        .get(&turn_row_key(room, id))
+                        .is_some_and(|row| row.place == place)
+            };
+            standing_participants(read, room, root, turn.author, here)
+        };
+        (authors, false)
     } else {
         room_index::thread_participants_for_post(call, read, room, place, root, turn.author)
     };
-    if public_index && !author_indexed {
+    if public_thread_index && !author_indexed {
         batch = batch.put(room_index::participant_row(
             room,
             place,
@@ -1259,10 +1314,24 @@ fn write_post(
             .view
             .get(&room_index::place_key(room, &place)?)
             .is_none();
-    let conversation_stands =
-        private_thread || call.view.get(&conversation_row_key(room)).is_some();
-    let (mut batch, participants) =
-        thread_participants(call, read, &plan, place, indexing, private_thread, batch)?;
+    let conversation_place = (!private_thread)
+        .then(|| {
+            call.view
+                .get(&conversation_row_key(room))
+                .map(|row| row.place)
+        })
+        .flatten();
+    let conversation_stands = private_thread || conversation_place.is_some();
+    let (mut batch, participants) = thread_participants(
+        call,
+        read,
+        &plan,
+        place,
+        indexing,
+        private_thread,
+        conversation_place,
+        batch,
+    )?;
     let band = stamped_level(stated, call.view.strictest());
     let born =
         |batch: Batch, draft: Draft| batch.expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -1310,6 +1379,7 @@ fn write_post(
         &plan,
         indexing,
         private_thread,
+        conversation_place,
         needs_thread_place_row,
         batch,
     )?;
@@ -1427,6 +1497,7 @@ fn index_post_markers(
     plan: &PostPlan,
     indexing: bool,
     private_thread: bool,
+    conversation_place: Option<Place>,
     needs_thread_place_row: bool,
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
@@ -1455,17 +1526,14 @@ fn index_post_markers(
     if call.view.get(&room_index::links_marker_key(room)).is_none() {
         batch = room_index::complete_links(call, read, room, place, batch)?;
     }
-    let is_public_thread_post = plan.new_turn.as_ref().is_some_and(|t| t.thread.is_some())
-        || read
-            .standing
-            .turns
-            .iter()
-            .any(|t| t.id == plan.turn && t.row.thread.is_some());
-    if is_public_thread_post
+    if let Some(root) = plan_thread_root(read, plan)
+        && !private_thread
+        && conversation_place == Some(place)
         && call
             .view
             .get(&room_index::participants_marker_key(room))
             .is_none()
+        && is_public_thread_at_place(call, room, place, root, private_thread, conversation_place)
     {
         batch = room_index::complete_participants(call, read, room, place, batch)?;
     }
@@ -2344,4 +2412,51 @@ fn newest_shown(call: &Call<'_>, room: Id) -> Option<Moment> {
             })
             .max()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Axis;
+    use proptest::prelude::*;
+
+    fn test_place(kind: u8) -> Place {
+        let world = Id::of(Purpose::new("test.talk.kept"), &[b"world"]);
+        let root = Place::whole_world(world);
+        match kind {
+            0 => root,
+            1 => Place {
+                relationship: Axis::One(Id::of(Purpose::new("test.talk.kept"), &[b"room"])),
+                ..root
+            },
+            2 => Place {
+                relationship: Axis::One(Id::of(Purpose::new("test.talk.kept"), &[b"private"])),
+                ..root
+            },
+            _ => Place {
+                relationship: Axis::One(Id::of(Purpose::new("test.talk.kept"), &[b"other"])),
+                ..root
+            },
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn public_thread_places_requires_not_private_and_matching_conversation_and_anchor(
+            private_thread in any::<bool>(),
+            conv_place in prop::option::of(0u8..4),
+            anchor_place in prop::option::of(0u8..4),
+            post_place in 0u8..4,
+        ) {
+            let conv = conv_place.map(test_place);
+            let anchor = anchor_place.map(test_place);
+            let place = test_place(post_place);
+            let expected = !private_thread && conv == Some(place) && anchor == Some(place);
+            prop_assert_eq!(
+                is_public_thread_places(private_thread, conv, anchor, place),
+                expected
+            );
+        }
+    }
 }
