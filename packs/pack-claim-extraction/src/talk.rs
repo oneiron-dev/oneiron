@@ -1,15 +1,14 @@
-//! How this pack reads source content: a turn of a conversation and a note.
+//! How this pack reads source content: a turn, a note or an entity document.
 // The core's kinds (need G50): a turn is a row of the kind `memory.turn` whose form is the core's `TurnBody` (its own
 // text, its author, its band); a later message of a turn is a row of the kind `memory.message`, `MessageBody` (its
 // turn, its order, its text, its band), keyed under its turn's key. THIS FILE IS THE ONE PLACE that knows the form.
 // Who spoke is read from PROOF: a turn's words (and its later messages') are the person's own only when the row's
-// proved writer (its stamp) is this act's proved writer, the turn's author, and a human; an agent's only when that
-// writer is an agent. Every other turn is Unknown: the form gives no proof of another writer's class.
+// proved writer is the turn's author and a human; an agent's only when that writer is an agent.
+// The Gate proves the writer of each row, regardless of who is reading it.
 // An IMPORTED turn is no exception to that: whoever ran the import wrote its rows and said none of its words, so its
 // parts are read by `body/imported.rs`, each under its own record, and no speaker is taken from the writer.
 // A message is read through a turn only when it names that turn and lies inside the turn's place, checked for every
 // message shown BEFORE any text is read.
-// NAMES-GAP[talk]: a turn whose words carry their proved writer's class (as a note's record does).
 
 use crate::body::imported::{self, ImportedPart};
 use crate::forms::Speaker;
@@ -17,11 +16,11 @@ use crate::theirs;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::conversation::{MessageBody, TurnBody, turn_key};
 use core_pack_api::rows::memory::{
-    EntityBody, EntityId, MemoryCalls, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, Writer,
-    WriterClass,
+    EntityBody, EntityId, MemoryCalls, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, WriterClass,
 };
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::CoreCalls;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One piece of text of a row of source content: the row whose text it is, its own place, who said it, and the
@@ -72,22 +71,25 @@ fn note_entity_extractable(body: &EntityBody) -> bool {
     }
 }
 
-/// Reads an eligible `notes.note` entity row and its text document through Memory.
-fn read_note_entity(
+/// Read document text only through Memory, applying the note policy before the read.
+fn read_entity_text(
     view: &dyn View,
     memory: &dyn MemoryCalls,
     key: &RowKey,
     row: &Row,
 ) -> Option<(EntityBody, String)> {
-    if key.table != TABLE_ENTITY {
+    if key.table != TABLE_ENTITY || row.kind == theirs::NOTES_PRIVATE_NOTE {
         return None;
     }
     let body = row.read::<EntityBody>()?;
-    if !note_entity_extractable(&body) {
+    if row.kind == theirs::NOTES_NOTE && !note_entity_extractable(&body) {
         return None;
     }
     let id = Id::from_stored(&key.key)?;
     let text = memory.read_document(view, EntityId(id))?;
+    if row.kind != theirs::NOTES_NOTE && text.trim().is_empty() {
+        return None;
+    }
     Some((body, text))
 }
 
@@ -96,18 +98,11 @@ fn read_note_entity(
 /// text row of a kind the pack reads.
 pub fn said_now(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<(Id, Id)> {
     let row = view.get(key)?;
-    let text = if row.kind == theirs::NOTES_NOTE {
-        if key.table == TABLE_ENTITY {
-            read_note_entity(view, memory, key, &row)?.1
-        } else if key.table == TABLE_RECORD {
-            row.read::<RecordBody>()?.text
-        } else {
-            return None;
-        }
-    } else if row.kind == theirs::CONVERSATION_PART {
-        if key.table != TABLE_RECORD {
-            return None;
-        }
+    let text = if key.table == TABLE_ENTITY {
+        read_entity_text(view, memory, key, &row)?.1
+    } else if key.table == TABLE_RECORD
+        && (row.kind == theirs::NOTES_NOTE || row.kind == theirs::CONVERSATION_PART)
+    {
         row.read::<RecordBody>()?.text
     } else if row.kind == theirs::TURN {
         row.read_in_form::<TurnBody>().ok()?.text
@@ -125,10 +120,25 @@ pub fn turn_of_message(message: &Row) -> Option<RowKey> {
     Some(turn_key(body.conversation, body.turn))
 }
 
-/// A turn's speaker, from its PROOF: the row's proved writer (its stamp) is this act's proved writer and the turn's
-/// author, and of that writer's class.
-fn proved_speaker(author: Id, row: &Row, proved: Option<Writer>) -> Speaker {
-    match proved.filter(|w| w.id == row.stamp.who && w.id == author).map(|w| w.class) {
+/// The author field alone cannot speak for someone other than the row's stamped writer.
+fn proved_speaker(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    key: &RowKey,
+    row: &Row,
+    author: Id,
+) -> Speaker {
+    if row.stamp.who != author {
+        return Speaker::Unknown;
+    }
+    let class = core.row_writer_class(view, key).or_else(|| {
+        core.memory().writer().filter(|w| w.id == row.stamp.who).map(|w| w.class)
+    });
+    speaker_of(class)
+}
+
+fn speaker_of(class: Option<WriterClass>) -> Speaker {
+    match class {
         Some(WriterClass::Human) => Speaker::Person,
         Some(WriterClass::Agent) => Speaker::Agent,
         _ => Speaker::Unknown,
@@ -150,43 +160,44 @@ fn note_speaker(row: &Row, body: &RecordBody) -> Speaker {
     }
 }
 
-/// The text pieces of a row of source content as the act's view gives them. A message the act is not shown, and one
-/// with no text, is left out. `proved`: this act's proved writer. `heard`: the messages the sweep's stretch heard, by
-/// their keys (another act names none).
+/// The text pieces shown by the act's view. `heard` names the messages of this sweep's stretch.
 pub fn texts_of(
     view: &dyn View,
-    memory: &dyn MemoryCalls,
+    core: &dyn CoreCalls,
     key: &RowKey,
     row: &Row,
-    proved: Option<Writer>,
     heard: &BTreeSet<RowKey>,
 ) -> Result<Vec<TextSeen>, NoText> {
-    if row.kind == theirs::NOTES_NOTE {
-        if key.table == TABLE_ENTITY {
-            let (body, text) = read_note_entity(view, memory, key, row).ok_or(NoText::NotRead)?;
-            return Ok(vec![TextSeen {
-                text_row: key.clone(),
-                place: row.place,
-                level: body.level,
-                version: row.version(),
-                speaker: proved_speaker(row.stamp.who, row, proved),
-                text,
-                imported: None,
-            }]);
-        }
-        if key.table == TABLE_RECORD {
-            let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
-            return Ok(vec![TextSeen {
-                text_row: key.clone(),
-                place: row.place,
-                level: body.level,
-                version: row.version(),
-                speaker: note_speaker(row, &body),
-                text: body.text,
-                imported: None,
-            }]);
-        }
-        return Err(NoText::NotRead);
+    if key.table == TABLE_ENTITY {
+        let memory = core.memory();
+        let (body, text) = read_entity_text(view, memory, key, row).ok_or(NoText::NotRead)?;
+        // Keep notes' own-writer rule. An importer is not proof of a document's speaker.
+        let speaker = if row.kind == theirs::NOTES_NOTE {
+            speaker_of(memory.writer().filter(|w| w.id == row.stamp.who).map(|w| w.class))
+        } else {
+            Speaker::Unknown
+        };
+        return Ok(vec![TextSeen {
+            text_row: key.clone(),
+            place: row.place,
+            level: body.level,
+            version: row.version(),
+            speaker,
+            text,
+            imported: None,
+        }]);
+    }
+    if row.kind == theirs::NOTES_NOTE && key.table == TABLE_RECORD {
+        let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
+        return Ok(vec![TextSeen {
+            text_row: key.clone(),
+            place: row.place,
+            level: body.level,
+            version: row.version(),
+            speaker: note_speaker(row, &body),
+            text: body.text,
+            imported: None,
+        }]);
     }
     if row.kind != theirs::TURN {
         return Err(NoText::NotRead);
@@ -219,16 +230,16 @@ pub fn texts_of(
         place: row.place,
         level: body.level,
         version: row.version(),
-        speaker: proved_speaker(body.author, row, proved),
+        speaker: proved_speaker(core, view, key, row, body.author),
         text: body.text.clone(),
         imported: None,
     });
     let later = shown.into_iter().filter(|(_, _, m)| !m.text.is_empty()).map(|(k, message, m)| TextSeen {
+        speaker: proved_speaker(core, view, &k, &message, body.author),
         text_row: k,
         place: message.place,
         level: body.level.max(m.level),
         version: message.version(),
-        speaker: proved_speaker(body.author, &message, proved),
         text: m.text,
         imported: None,
     });

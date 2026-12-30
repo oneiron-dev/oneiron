@@ -428,3 +428,112 @@ fn unscored_over_budget_span_is_not_treated_as_zero_below_floor() {
         .expect("over-budget note is listed");
     assert_eq!(after_reopen.state, OwedState::Owed);
 }
+
+#[test]
+fn settle_hooks_enqueue_hints_and_mark_settled_owed_spans_while_keeping_held_owed() {
+    use core_gate::ReceiptEnd;
+    use core_pack_api::rows::memory::RecordBody;
+    use pack_claim_extraction::forms::{
+        ByteSpan, Candidate, Cited, ItemOutcome, MadeFrom, SettleAsked, Settled, Speaker, Subject,
+    };
+    use pack_claim_extraction::theirs;
+
+    let mut vault = vault();
+    stand_ins::install_settler(&mut vault);
+    vault.put_setting(keys::HINTS_ASK, SettingValue::Int(1));
+    let first = note(&mut vault, WORDS);
+    let second = note(&mut vault, "The survey team is still counting birds.");
+    vault.ticks(4);
+    let listed = page(&mut vault, home());
+    let span = |key| {
+        listed
+            .spans
+            .iter()
+            .find(|s| s.source.key == key)
+            .unwrap()
+            .source
+            .clone()
+    };
+    let candidate = |source: SourceAt, value: &str| {
+        let quote = ByteSpan {
+            start: 0,
+            end: value.len() as u32,
+        };
+        Candidate {
+            source: source.clone(),
+            place: home(),
+            text_row: source.key.clone(),
+            passage: quote,
+            quote,
+            whitespace_folded: false,
+            subject: Subject::Named {
+                kind: "person".into(),
+                name: "Ingrid".into(),
+            },
+            predicate: "fact.says".into(),
+            value: value.into(),
+            confidence: 900,
+            speaker: Speaker::Person,
+            imported: false,
+            made_from: MadeFrom::SavedTags,
+            hints: vec![],
+            evidence: vec![Cited {
+                text: source,
+                quote,
+                whitespace_folded: false,
+            }],
+            witnesses: vec![],
+        }
+    };
+    let asked = SettleAsked {
+        candidates: vec![
+            candidate(span(first.clone()), WORDS),
+            candidate(span(second.clone()), "The survey team"),
+            candidate(
+                span(second.clone()),
+                "The survey team is still counting birds.",
+            ),
+        ],
+    };
+    let settled: Settled = vault.owner(theirs::CONSOLIDATE_SETTLE, &asked, home());
+    let claim = settled
+        .items
+        .iter()
+        .find_map(|item| match &item.outcome {
+            ItemOutcome::NewClaim { claim } => Some(claim),
+            _ => None,
+        })
+        .unwrap();
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    for work in [verbs::SETTLE_HINTS_WORK, verbs::SETTLE_READ_WORK] {
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r.verb == work && r.end == ReceiptEnd::Applied),
+            "{work}: {refusals:?} {receipts:?}"
+        );
+    }
+    let hints: Vec<_> = vault
+        .rows_and_reopen()
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::HINT)
+        .map(|(_, row)| row.read::<RecordBody>().unwrap())
+        .collect();
+    assert_eq!(hints.len(), 1, "{hints:?}");
+    assert_eq!(
+        hints[0].fields["claim"],
+        core_pack_api::base::hex::encode(&claim.key)
+    );
+    assert!(hints[0].text.contains("survey"));
+    let listed = page(&mut vault, home());
+    let state = |key| {
+        listed
+            .spans
+            .iter()
+            .find(|s| s.source.key == key)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state(first), OwedState::Read);
+    assert_eq!(state(second), OwedState::Owed);
+}

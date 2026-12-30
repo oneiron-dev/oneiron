@@ -219,7 +219,7 @@ impl ExtractBody {
                 continue;
             }
             let standing = standing.into_iter().next().map(|(_, _, owed)| owed);
-            match self.score_one(cx, view, memory, &wcx, &rules, &source, &messages, standing)? {
+            match self.score_one(cx, view, core, &wcx, &rules, &source, &messages, standing)? {
                 Some(put) => {
                     batch = batch.and(put);
                     scored += 1;
@@ -239,7 +239,7 @@ impl ExtractBody {
             }
             let source = &owed.source.key;
             if let Some(put) =
-                self.score_one(cx, view, memory, &wcx, &rules, source, &messages, None)?
+                self.score_one(cx, view, core, &wcx, &rules, source, &messages, None)?
             {
                 batch = batch.and(put);
                 scored += 1;
@@ -279,9 +279,20 @@ impl ExtractBody {
     /// Scores one source and gives its owed row's write; `None`: the row standing already holds this very reading
     /// (or the source is gone, or gives no text, or is closed to the pack's own Grant).
     #[allow(clippy::too_many_arguments)]
-    fn score_one(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, wcx: &WriteContext, rules: &Rules, source: &RowKey, heard: &BTreeSet<RowKey>, standing: Option<OwedRow>) -> Result<Option<core_pack_api::rows::store::Batch>, Refusal> {
+    fn score_one(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        wcx: &WriteContext,
+        rules: &Rules,
+        source: &RowKey,
+        heard: &BTreeSet<RowKey>,
+        standing: Option<OwedRow>,
+    ) -> Result<Option<core_pack_api::rows::store::Batch>, Refusal> {
         let Some(row) = view.get(source) else { return Ok(None) };
-        let texts = texts_of(view, memory, source, &row, memory.writer(), heard);
+        let memory = core.memory();
+        let texts = texts_of(view, core, source, &row, heard);
         let Ok(texts) = texts else { return Ok(None) };
         // No text left (a turn whose every message was erased): no row is owed, and a standing one goes.
         if texts.is_empty() {
@@ -386,6 +397,26 @@ impl ExtractBody {
         let next = (spans.len() > limit).then(|| spans[limit - 1].row.clone());
         spans.truncate(limit);
         Ok(done(&OwedPage { spans, next }))
+    }
+
+    /// Settlement enqueues sources, not text. Pin the open spans by their actual owed keys
+    /// and let the normal read mark recheck every scored text against the live view.
+    pub(super) fn settle_read(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        sources: Vec<RowKey>,
+    ) -> Result<Answer, Refusal> {
+        let spans = sources
+            .into_iter()
+            .filter_map(|source| {
+                let (key, _, owed) = owed_of(view, &source).into_iter().next()?;
+                let version = owed.source.version;
+                (owed.read != Some(version)).then_some(SourceAt { key, version })
+            })
+            .collect();
+        self.owed_mark(cx, view, core, SpansNamed { spans }, true)
     }
 
     /// `extract.owed.done` (`read`) and `extract.owed.reopen`: the read mark of each span the caller may read, at

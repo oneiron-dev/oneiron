@@ -4,10 +4,13 @@
 
 use super::{ExtractBody, encode, hint_kind, not_eligible, write_context};
 use crate::forms::{HintNamed, HintsAsked, HintsChanged};
-use crate::hint_text::{HINTS_PER_CLAIM_MAX, HintRefusal, normalize_hints};
+use crate::hint_text::{HINT_MAX_BYTES, HINTS_PER_CLAIM_MAX, HintRefusal, normalize_hints};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, record_key};
+use core_pack_api::rows::memory::{
+    ApprovalState, BeliefState, ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM, TABLE_ENTITY,
+    TABLE_RECORD, read_entity, record_key,
+};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
@@ -15,6 +18,38 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of a hint record that names its claim (the claim's key bytes in hex).
 pub const FIELD_CLAIM: &str = "claim";
+
+/// Use only words the work can read. If the subject's label contributes, the hint
+/// follows that entity's visibility and erasure as well as the claim's.
+fn lexical_hints(
+    view: &dyn View,
+    claim: &ClaimBody,
+    written_from: &mut Vec<RowKey>,
+    ask: usize,
+) -> Vec<String> {
+    // Leave space for the two separators and a question mark, even for long UTF-8 values.
+    fn part(text: &str) -> &str {
+        let text = text.trim();
+        text[..text.floor_char_boundary((HINT_MAX_BYTES - 3) / 3)].trim_end()
+    }
+    let subject = read_entity(view, &claim.subject)
+        .filter(|(_, body)| body.level <= claim.level && !body.label.trim().is_empty())
+        .map(|(_, body)| {
+            written_from.push(RowKey::by_id(TABLE_ENTITY, claim.subject.0));
+            body.label
+        })
+        .unwrap_or_default();
+    let subject = part(&subject);
+    let predicate = part(claim.predicate.as_str()).replace(['.', '_'], " ");
+    let value = part(&claim.value);
+    let mut hints = vec![format!("{subject} {predicate} {value}?")];
+    if !subject.is_empty() {
+        hints.push(format!("{subject} {predicate}?"));
+        hints.push(format!("{predicate} {value}?"));
+    }
+    hints.truncate(ask.min(HINTS_PER_CLAIM_MAX));
+    hints
+}
 
 impl ExtractBody {
     /// The claim a hint call names, as the caller's view shows it inside the call's place, and its place, in any
@@ -43,24 +78,76 @@ impl ExtractBody {
     /// `extract.hint.put`: every hint asked that the claim does not hold yet becomes one record (a hint put twice is
     /// one row); the answer names the rows this act made. Its origin is the claim and this act, never the hint's words (Memory refuses an id made from content).
     pub(super) fn hint_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintsAsked) -> Result<Answer, Refusal> {
-        let (claim, place) = self.claim_shown(cx, view, core, &asked.claim)?;
+        let (batch, changes) = self.put_hints(cx, view, core, asked.claim, Some(asked.hints))?;
+        Ok(Answer { output: encode(&changes), batch, ..Answer::default() })
+    }
+
+    pub(super) fn settle_hints(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        claims: Vec<RowKey>,
+    ) -> Result<Answer, Refusal> {
+        let mut batch = Batch::new();
+        let mut made = Vec::new();
+        for key in claims.into_iter().collect::<BTreeSet<_>>() {
+            match self.put_hints(cx, view, core, key, None) {
+                Ok((put, changes)) => {
+                    batch = batch.and(put);
+                    made.extend(changes.made);
+                }
+                // The claim may no longer stand or be visible when the work runs.
+                Err(r) if r.word == words::NOT_ELIGIBLE => continue,
+                Err(r) => return Err(r),
+            }
+        }
+        let changes = HintsChanged { changed: made.len() as u32, unchanged: 0, made };
+        Ok(Answer { output: encode(&changes), batch, ..Answer::default() })
+    }
+
+    /// A manual put supplies every hint. Settlement supplies none: derive questions only
+    /// for a claim with no hints yet, under the pack's own view and settings.
+    fn put_hints(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        key: RowKey,
+        supplied: Option<Vec<String>>,
+    ) -> Result<(Batch, HintsChanged), Refusal> {
+        let (claim, place) = self.claim_shown(cx, view, core, &key)?;
         // Old `batch/lexical_query_hints.rs` indexed a claim's hints only once it was active: an approved belief
         // that stands (not proposed, rejected, replaced or withdrawn). The rule gates the put only: a drop takes a
         // hint of any claim shown, so a dead claim's hints can leave the word index.
         if claim.approval != ApprovalState::Approved || claim.belief != BeliefState::Believed {
             return Err(not_eligible("hints hang on an approved claim that is still believed"));
         }
+        let held: BTreeSet<_> = self
+            .hints_of(view, core, &key)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        let mut written_from = vec![key.clone()];
+        let (given, source) = match supplied {
+            Some(given) => (given, Source::Inferred),
+            None => {
+                let ask = self.setting_int(cx, &crate::keys::HINTS_ASK).max(0) as usize;
+                let hints = if held.is_empty() && ask > 0 {
+                    lexical_hints(view, &claim, &mut written_from, ask)
+                } else {
+                    Vec::new()
+                };
+                // Work is the pack's own output, not a person's or agent's inference.
+                (hints, Source::ToolOutput)
+            }
+        };
         let too_many = || Refusal::new(words::OVER_CEILING, "too many hints for one claim");
-        let given: Vec<_> = asked.hints.iter().map(String::as_str).collect();
+        let given: Vec<_> = given.iter().map(String::as_str).collect();
         let hints = normalize_hints(&given).map_err(|r| match r {
             HintRefusal::HintTooLong => Refusal::new(words::OVER_CEILING, "a hint is too long"),
             HintRefusal::TooManyHints => too_many(),
         })?;
-        let held: BTreeSet<_> = self
-            .hints_of(view, core, &asked.claim)
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect();
         let new_count = hints.iter().filter(|hint| !held.contains(*hint)).count();
         if held.len() + new_count > HINTS_PER_CLAIM_MAX {
             return Err(too_many());
@@ -73,15 +160,22 @@ impl ExtractBody {
                 unchanged += 1;
                 continue;
             }
-            let origin = [asked.claim.key.as_slice(), b"/hint/", &cx.act.to_stored(), &(n as u32).to_be_bytes()].concat();
+            let origin = [
+                key.key.as_slice(),
+                b"/hint/",
+                &cx.act.to_stored(),
+                &(n as u32).to_be_bytes(),
+            ].concat();
             let new = NewRecord {
                 place,
                 text: hint,
-                fields: BTreeMap::from([(FIELD_CLAIM.to_string(), core_pack_api::base::hex::encode(&asked.claim.key))]),
-                // Reasoned from evidence already in the vault: the claim. No person's statement is claimed.
-                source: Source::Inferred,
+                fields: BTreeMap::from([(
+                    FIELD_CLAIM.to_string(),
+                    core_pack_api::base::hex::encode(&key.key),
+                )]),
+                source,
                 level: claim.level,
-                written_from: vec![asked.claim.clone()],
+                written_from: written_from.clone(),
                 origin,
                 occurred: None,
             };
@@ -90,7 +184,7 @@ impl ExtractBody {
             made.push(record_key(id));
             changed += 1;
         }
-        Ok(Answer { output: encode(&HintsChanged { changed, unchanged, made }), batch, ..Answer::default() })
+        Ok((batch, HintsChanged { changed, unchanged, made }))
     }
 
     /// `extract.hint.drop`: ONE hint of the claim, named by its record's key (as `extract.hint.put` answered it), is

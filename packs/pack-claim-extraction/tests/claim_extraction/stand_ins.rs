@@ -55,3 +55,96 @@ impl CompiledBody for FactBody {
         Err(Refusal::new(Name::new("fact.no_hook"), format!("{hook}")))
     }
 }
+
+/// The settlement wire with a real claim written by `fact.state`. Gate runs the declared
+/// hooks and dispatches the two pieces of work; only the round's decisions are scripted.
+pub fn install_settler(vault: &mut proofs_host::Vault) {
+    use core_pack_api::rows::memory::{ClaimId, claim_key};
+    use core_pack_api::{ActInput, InnerCall, Phase};
+    use pack_claim_extraction::{forms::*, hooks, theirs, verbs};
+    use proofs_host::openings::{overlaid, plain};
+    use proofs_host::{decode, models::encode};
+
+    let mut d = Declaration::new(Name::new("consolidate"), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    let effect = Name::new("consolidate.belief");
+    d.effects.push(EffectDecl {
+        name: effect.clone(),
+        guarded: false,
+    });
+    d.verbs.push(VerbDecl::write(
+        theirs::CONSOLIDATE_SETTLE,
+        Name::new("consolidate.form.settle_asked"),
+        Name::new("consolidate.form.settled"),
+        classes::REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[effect],
+    ));
+    d.grant_asked.powers.insert(STATE);
+    let (_, caller) = proofs_host::calling_pack::calling_any([]);
+    let stage = overlaid(&d, caller, |_, verb, cx, view, input, core| {
+        let frame: ActInput = decode(input);
+        let asked: SettleAsked = decode(&frame.args);
+        let args = plain(&("survey", &asked.candidates[0].value));
+        let result = core.call_verb(&STATE, &args.encode());
+        let InnerCall::Done(bytes) = result else {
+            panic!("{result:?}")
+        };
+        let (topic, id): (Id, Id) = decode(&bytes);
+        let claim = claim_key(EntityId(topic), ClaimId(id));
+        // Items deliberately out of order: the second span is supported AND held.
+        let settled = Settled {
+            round: None,
+            items: vec![
+                ItemSettled {
+                    candidate: 2,
+                    outcome: ItemOutcome::Held {
+                        why: HeldWhy::Soaking,
+                    },
+                },
+                ItemSettled {
+                    candidate: 0,
+                    outcome: ItemOutcome::NewClaim {
+                        claim: claim.clone(),
+                    },
+                },
+                ItemSettled {
+                    candidate: 1,
+                    outcome: ItemOutcome::Supported {
+                        head: claim.clone(),
+                    },
+                },
+            ],
+        };
+        let output = encode(&settled);
+        let point = HookPoint {
+            verb: verb.clone(),
+            phase: Phase::After,
+            args: input.to_vec(),
+            result: Some(output.clone()),
+        };
+        let source = asked.candidates[0].source.key.clone();
+        for (hook, verb, key) in [
+            (hooks::HINTS_AFTER_SETTLE, verbs::SETTLE_HINTS_WORK, claim),
+            (hooks::READ_AFTER_SETTLE, verbs::SETTLE_READ_WORK, source),
+        ] {
+            let outcomes = pack_claim_extraction::body()
+                .hook(&hook, cx, view, &point)
+                .unwrap();
+            assert_eq!(
+                outcomes,
+                vec![HookOutcome::Enqueue {
+                    verb,
+                    input: encode(&vec![key])
+                }]
+            );
+        }
+        Some(Ok(Answer {
+            output,
+            ..Answer::default()
+        }))
+    });
+    vault.build = vault.build.clone().with_pack(d.clone(), stage);
+    vault.reopen();
+    vault.install(&d);
+}

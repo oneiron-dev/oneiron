@@ -747,3 +747,202 @@ fn a_held_private_extraction_call_never_sends_to_a_cloud_offer_added_before_appr
     assert_eq!(cloud_requests(&mut vault), 0, "still zero private words sent to cloud");
     assert_eq!(requests(&mut vault), 1, "served locally only");
 }
+
+#[test]
+fn sweep_and_candidates_classify_human_turn_as_person_under_agent_or_background_act() {
+    use core_grant::{Holder, Reach};
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::conversation::*;
+    use core_pack_api::rows::scope::level;
+    use core_pack_api::rows::store::Expected;
+    use pack_claim_extraction::forms::{OwedPage, OwedPageAsked, Speaker, UnreadWhy};
+    use pack_claim_extraction::keys;
+    use proofs_host::{Steered, Steps, calling_pack};
+
+    let mut vault = vault();
+    let (mut keeper, caller) = calling_pack::calling_any([]);
+    keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
+    let steps = Steps::default();
+    let body = Steered::pinned(keeper.pin(), caller, steps.clone());
+    vault.build = vault.build.clone().with_pack(keeper.clone(), body);
+    vault.reopen();
+    vault.install(&keeper);
+    vault.never_ask_for_reversible_work();
+    let agent = vault.let_in_agent("Reader", Some(home()));
+    vault.name_agent(agent.person);
+    let connector = vault.let_in("Connector", Some(home()));
+    vault.give(
+        Holder::person(connector.person),
+        None,
+        &[calling_pack::CALL],
+        Reach::At(home()),
+    );
+    vault.put_setting(
+        keys::SPEAKERS,
+        Value::List(vec![Value::Text("person".into())]),
+    );
+
+    // The keeper lets a different writer repeat the same author field. Even a human
+    // connector's own writer class is not proof of the named person's words.
+    let conversation = ConversationId::of(&[b"survey"]);
+    let session = SessionId::of(&[b"morning"]);
+    let person = vault.owner_person().0;
+    let own = TurnId::of(&[b"own"]);
+    let forged = TurnId::of(&[b"forged"]);
+    for (who, id) in [(None, own), (Some(connector.key), forged)] {
+        steps.next(calling_pack::CALL, move |call| {
+            let at = call.cx.at;
+            let level = level::PUBLIC;
+            let mut batch = Batch::new();
+            if id == own {
+                let thread = ConversationBody {
+                    person,
+                    at,
+                    level,
+                    within: None,
+                    kept: vec![],
+                };
+                let opened = SessionBody {
+                    conversation,
+                    at,
+                    anchor: None,
+                    seated: None,
+                    level,
+                    kept: vec![],
+                };
+                let root = conversation_key(conversation);
+                let start = session_key(conversation, session);
+                batch = batch
+                    .expect(root.clone(), Expected::Absent)
+                    .put(Draft::in_form(root, TABLE_CONVERSATION, home(), &thread).unwrap())
+                    .expect(start.clone(), Expected::Absent)
+                    .put(Draft::in_form(start, TABLE_SESSION, home(), &opened).unwrap());
+            }
+            let turn = TurnBody {
+                conversation,
+                session,
+                author: person,
+                at,
+                follows: None,
+                thread: None,
+                text: WORDS.into(),
+                level,
+                kept: vec![],
+            };
+            let key = turn_key(conversation, id);
+            let row = Draft::in_form(key.clone(), TABLE_TURN, home(), &turn).unwrap();
+            Ok(Answer {
+                batch: batch.expect(key, Expected::Absent).put(row),
+                ..Answer::default()
+            })
+        });
+        let _: () = vault.done_by(who, calling_pack::CALL, &(), home());
+    }
+    let receipts = vault.ticks(4);
+    assert!(receipts.iter().any(|r| r.verb == verbs::SWEEP));
+    let page: OwedPage = vault.owner(
+        verbs::OWED_PAGE,
+        &OwedPageAsked {
+            state: None,
+            after: None,
+            limit: 0,
+        },
+        home(),
+    );
+    let span = |id| {
+        page.spans
+            .iter()
+            .find(|s| s.source.key == turn_key(conversation, id))
+            .unwrap()
+    };
+    let (real, fake) = (span(own), span(forged));
+    assert!(
+        real.score > fake.score,
+        "only the proved speaker scores as human: {page:?}"
+    );
+    let read = |vault: &mut Vault, sources| -> CandidatesFound {
+        vault.done_by(
+            Some(agent.key),
+            verbs::CANDIDATES,
+            &CandidatesAsked { sources },
+            home(),
+        )
+    };
+    let found = read(&mut vault, vec![real.source.clone(), fake.source.clone()]);
+    assert_eq!(found.candidates.len(), 1, "{found:?}");
+    assert_eq!(found.candidates[0].source, real.source);
+    assert_eq!(found.candidates[0].speaker, Speaker::Person);
+    assert_eq!(found.unread[0].source, fake.source);
+    assert_eq!(found.unread[0].why, UnreadWhy::SpeakerNotAdmitted);
+    vault.clear_setting(keys::SPEAKERS);
+    let unknown = read(&mut vault, vec![fake.source.clone()]);
+    assert_eq!(unknown.candidates[0].speaker, Speaker::Unknown);
+}
+
+#[test]
+fn candidates_reads_non_note_entity_document_text() {
+    use core_gate::core_body::part_a::memory::{
+        EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput,
+    };
+    use core_pack_api::rows::memory::{
+        EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_ENTITY,
+    };
+    use core_pack_api::rows::scope::level;
+    use core_pack_api::rows::store::DocumentForm;
+    use pack_claim_extraction::forms::Speaker;
+
+    let mut vault = vault();
+    let mut import = Declaration::new(Name::new("import"), Version::new(0, 1, 0));
+    let kind = Name::new("import.document");
+    let shape = Shape::Entity {
+        document: Some(DocumentForm::Text),
+    };
+    let mut document = KindDecl::new(kind.clone(), TABLE_ENTITY, shape);
+    document.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    import.kinds.push(document);
+    vault.build = vault.build.clone().with_declaration(import.clone());
+    vault.reopen();
+    vault.install(&import);
+    vault.never_ask_for_reversible_work();
+    let entity = PutEntityInput {
+        kind,
+        origin: vec![],
+        label: "Survey".into(),
+        fields: BTreeMap::new(),
+        level: level::PUBLIC,
+        written_from: vec![],
+    };
+    let key: RowKey = vault.owner_at(PUT_ENTITY, &entity, home());
+    let edit = EditDocumentInput {
+        entity: EntityId(Id::from_stored(&key.key).unwrap()),
+        offset: 0,
+        remove: 0,
+        insert: WORDS.into(),
+        source: Source::Imported,
+        written_from: vec![],
+    };
+    let _: RowKey = vault.owner_at(EDIT_DOCUMENT, &edit, home());
+    let (_, row) = vault
+        .rows_and_reopen()
+        .into_iter()
+        .find(|(k, _)| k == &key)
+        .unwrap();
+    let source = SourceAt {
+        key,
+        version: row.version(),
+    };
+    let asked = CandidatesAsked {
+        sources: vec![source.clone()],
+    };
+    let found: CandidatesFound = vault.owner(verbs::CANDIDATES, &asked, home());
+    let [candidate] = found.candidates.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!(candidate.speaker, Speaker::Unknown);
+    assert_eq!(candidate.evidence[0].text, source);
+    let quote = candidate.quote;
+    assert_eq!(
+        &WORDS[quote.start as usize..quote.end as usize],
+        "Ingrid moved the heron survey"
+    );
+}

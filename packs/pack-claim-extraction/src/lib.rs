@@ -64,16 +64,18 @@ pub mod verbs {
     pub const HINT_DROP: Name = Name::new("extract.hint.drop");
     /// The entry that hears source content land: scores it and writes `extract.owed` (no model).
     pub const SWEEP: Name = Name::new("extract.sweep");
+    /// The core runs these entries under the pack's Grant after settlement.
+    pub const SETTLE_HINTS_WORK: Name = Name::new("extract.settle.hints");
+    pub const SETTLE_READ_WORK: Name = Name::new("extract.settle.read");
 }
 
-/// The declaration allows `Enqueue` after `consolidate.settle`, but both compiled hooks currently return an
-/// empty outcome list. Callers arrange hint puts and read marks separately.
+/// After settlement the hooks enqueue keys only, never a claim's or a passage's words.
 pub mod hooks {
     use core_pack_api::base::register::Name;
-    /// After `consolidate.settle`: the caller puts hints for landed claims with `extract.hint.put`.
+    /// After `consolidate.settle`: put hints for newly landed claims.
     /// // NAMES[memory-consolidation]
     pub const HINTS_AFTER_SETTLE: Name = Name::new("extract.hints_after_settle");
-    /// After `consolidate.settle`: the caller uses `extract.owed.done` to mark spans with no held candidate as read.
+    /// After `consolidate.settle`: mark settled spans with no held candidate as read.
     /// // NAMES[memory-consolidation]
     pub const READ_AFTER_SETTLE: Name = Name::new("extract.read_after_settle");
 }
@@ -127,6 +129,8 @@ pub mod theirs {
     pub const CONVERSATION_PART: Name = Name::new("memory.conversation.part");
     /// `notes`'s note: a Record of Memory's whose text is the person's own words (landed).
     pub const NOTES_NOTE: Name = Name::new("notes.note");
+    /// A writer-only note is never a general text document.
+    pub const NOTES_PRIVATE_NOTE: Name = Name::new("notes.private_note");
     /// The verb `pack-memory-consolidation` ships to settle candidates. // NAMES[memory-consolidation]
     pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
     /// `model-routing`'s generation whose answer is kept nowhere (landed; its names page and `src/lib.rs`).

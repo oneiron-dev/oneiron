@@ -12,7 +12,7 @@ use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD}
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern,
-    VerbSelector, Version, Words, shipped_texts,
+    VerbSelector, Version, Words, WorkDecl, shipped_texts,
 };
 use std::collections::BTreeMap;
 
@@ -49,10 +49,29 @@ pub fn declaration() -> Declaration {
     d.hears = vec![theirs::NOTES_NOTE, theirs::TURN, theirs::MESSAGE];
     d.jobs = vec![JobDecl::hearing(verbs::SWEEP).under_power(verbs::SWEEP)];
     d.hooks = declared_hooks();
+    d.work = vec![
+        WorkDecl::new(verbs::SETTLE_HINTS_WORK),
+        WorkDecl::new(verbs::SETTLE_READ_WORK),
+    ];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d.grant_asked = GrantAsked {
         // The entry that hears; the verbs its body calls nested (every holder on the way of a nested call holds them).
-        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::RESOLVE_READ, theirs::MODEL_GENERATE, theirs::MODEL_OFFERS].into_iter().chain(theirs::MODEL_INSIDE_GENERATE).collect(),
+        powers: [
+            verbs::SWEEP,
+            verbs::SETTLE_HINTS_WORK,
+            verbs::SETTLE_READ_WORK,
+            // The Gate gives an After hook the result only under the settled verb's power.
+            theirs::CONSOLIDATE_SETTLE,
+            theirs::MEMORY_READ,
+            theirs::MEMORY_DELETE,
+            theirs::TAG_READ,
+            theirs::RESOLVE_READ,
+            theirs::MODEL_GENERATE,
+            theirs::MODEL_OFFERS,
+        ]
+        .into_iter()
+        .chain(theirs::MODEL_INSIDE_GENERATE)
+        .collect(),
     };
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
@@ -79,6 +98,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let owed_fx = [effects::OWED_ROWS];
     let hint_fx = [effects::HINT_ROWS];
     let by = |verb: Name| Undo::ByVerb { verb };
+    let work = |verb, output, effects: &[Name]| VerbDecl {
+        callers: Callers::CoreOnly,
+        ..VerbDecl::write(
+            verb,
+            form::SETTLE_KEYS,
+            output,
+            STANDING_GRANT_WORK,
+            Undo::Unstated,
+            effects,
+        )
+    };
     vec![
         // A waitable write whose answer carries words: kept nowhere, so an erase of a source
         // leaves none in the Gate's rows. Declared as a write so the Gate can keep it waiting on a
@@ -106,6 +136,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // the core's undo by verb carries no answer. It says what it does: the hint goes by the core's
         // `memory.delete`, of the class of a delete of items and a loss of data with no copy, as that verb says.
         VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::HINT_DROP, form::HINT_NAMED, form::HINTS_CHANGED, DELETE_ITEMS, Undo::OneWay, &hint_fx) },
+        work(verbs::SETTLE_HINTS_WORK, form::HINTS_CHANGED, &hint_fx),
+        work(verbs::SETTLE_READ_WORK, form::SPANS_CHANGED, &owed_fx),
         // The entry that hears: only the core calls it, never held. CHOICE[CE2-SWEEP-CLASS]: the brief names
         // `checkin.class.reversible_work`; the core opens no vault whose entry that hears and writes has another class
         // than `checkin.class.standing_grant_work` (`pack.hearing_entry`).

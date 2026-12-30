@@ -26,6 +26,8 @@ pub mod names {
     pub const HINTS_ASKED: Name = Name::new("extract.form.hints_asked");
     pub const HINTS_CHANGED: Name = Name::new("extract.form.hints_changed");
     pub const HINT_NAMED: Name = Name::new("extract.form.hint_named");
+    /// The keys enqueued by either settlement hook, inside the core's `WorkTry::bytes`.
+    pub const SETTLE_KEYS: Name = Name::new("extract.form.settle_keys");
     pub const HEARD: Name = Name::new("extract.form.heard");
     pub const SWEPT: Name = Name::new("extract.form.swept");
     pub const OWED_ROW: Name = Name::new("extract.form.owed_row");
@@ -218,6 +220,57 @@ pub struct HintsChanged {
     pub made: Vec<RowKey>,
 }
 
+// `consolidate.settle`: mirror pack-memory-consolidation/src/forms.rs in postcard order.
+// Candidate itself is shared by both packs through forms-claim-extraction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SettleAsked {
+    pub candidates: Vec<Candidate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    pub round: Option<RowKey>,
+    pub items: Vec<ItemSettled>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemSettled {
+    pub candidate: u32,
+    pub outcome: ItemOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemOutcome {
+    NewClaim { claim: RowKey },
+    Supported { head: RowKey },
+    CountedBefore { head: RowKey },
+    Replaced { head: RowKey, by: RowKey },
+    Proposed { head: RowKey, proposed: RowKey },
+    ConflictOpen { marker: RowKey },
+    Held { why: HeldWhy },
+    Refused { why: RefusedWhy },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeldWhy {
+    BelowMinSources,
+    Soaking,
+    ObservedBelowBar,
+    TaintedEvidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RefusedWhy {
+    SourceNotShown,
+    SourceMoved,
+    QuoteNotFound,
+    SubjectNotAnEntity,
+    Unstated,
+    TaintedEvidence,
+    DependsOnRefused,
+    NotOnePlace,
+}
+
 /// The sweep's answer: rows scored, and rows it left as they were.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Swept {
@@ -294,6 +347,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<HintNamed>(names::HINT_NAMED);
     w.form::<core_pack_api::HeardChanges>(names::HEARD);
     w.form::<Swept>(names::SWEPT);
+    w.form::<Vec<RowKey>>(names::SETTLE_KEYS);
 }
 
 #[cfg(test)]

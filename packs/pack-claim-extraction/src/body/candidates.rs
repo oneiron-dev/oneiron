@@ -47,8 +47,7 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
                 continue;
             }
-            let (memory, none) = (core.memory(), BTreeSet::new());
-            let texts = match texts_of(view, memory, &source.key, &row, memory.writer(), &none) {
+            let texts = match texts_of(view, core, &source.key, &row, &BTreeSet::new()) {
                 Ok(texts) => texts,
                 Err(no_text) => {
                     let why = if no_text == NoText::NotOfTheTurn { UnreadWhy::NotOfTheTurn } else { UnreadWhy::NotEligible };

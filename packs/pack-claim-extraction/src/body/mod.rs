@@ -9,15 +9,19 @@ pub(crate) mod owed;
 pub(crate) mod reads;
 
 use crate::declaration::declaration;
-use crate::forms::Speaker;
+use crate::forms::{ItemOutcome, SettleAsked, Settled, Speaker};
 use crate::{hooks, kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{KindDecl, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::rows::store::{KindDecl, RowKey, View};
+use core_pack_api::{
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    WorkTry, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeSet;
 
 pub use model_reading::{EXTRACTOR_FILE, EXTRACTOR_TEXT};
 
@@ -45,10 +49,7 @@ impl ExtractBody {
         let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
         let unreadable = || Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form"));
-        match postcard::take_from_bytes::<T>(&frame.args) {
-            Ok((value, [])) => Ok(value),
-            _ => Err(unreadable()),
-        }
+        decode(&frame.args).ok_or_else(unreadable)
     }
 
     /// A Setting in force, as the Gate handed it; a key not handed reads as its default, a value of another type as
@@ -113,6 +114,10 @@ impl CompiledBody for ExtractBody {
             self.hint_drop(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::SWEEP {
             self.sweep(cx, view, core, input)
+        } else if name == &verbs::SETTLE_HINTS_WORK {
+            self.settle_hints(cx, view, core, work_keys(input)?)
+        } else if name == &verbs::SETTLE_READ_WORK {
+            self.settle_read(cx, view, core, work_keys(input)?)
         } else {
             Err(no_such_entry(name))
         }
@@ -122,7 +127,7 @@ impl CompiledBody for ExtractBody {
     /// refused, never frozen in an ask (the same reading as `args_of`, bytes past the form refused).
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
         fn exact<T: DeserializeOwned>(args: &[u8]) -> bool {
-            matches!(postcard::take_from_bytes::<T>(args), Ok((_, [])))
+            decode::<T>(args).is_some()
         }
         let Ok(frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else { return false };
         let args = frame.args.as_slice();
@@ -139,14 +144,43 @@ impl CompiledBody for ExtractBody {
         }
     }
 
-    /// The two hooks after `consolidate.settle` enqueue nothing yet: that pack has published no answer form to read
-    /// the landed claims and held candidates from (NAMES[memory-consolidation]); see NOTES.md, sentence 5.
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        if hook == &hooks::HINTS_AFTER_SETTLE || hook == &hooks::READ_AFTER_SETTLE {
-            Ok(Vec::new())
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        let verb = if hook == &hooks::HINTS_AFTER_SETTLE {
+            verbs::SETTLE_HINTS_WORK
+        } else if hook == &hooks::READ_AFTER_SETTLE {
+            verbs::SETTLE_READ_WORK
         } else {
-            Err(no_such_entry(hook))
+            return Err(no_such_entry(hook));
+        };
+        let Some(settled) = point.result.as_deref().and_then(decode::<Settled>) else {
+            return Ok(Vec::new());
+        };
+        let keys = if hook == &hooks::HINTS_AFTER_SETTLE {
+            settled
+                .items
+                .into_iter()
+                .filter_map(|item| match item.outcome {
+                    ItemOutcome::NewClaim { claim } => Some(claim),
+                    ItemOutcome::Replaced { by, .. } => Some(by),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            settled_sources(&point.args, settled).unwrap_or_default()
+        };
+        if keys.is_empty() {
+            return Ok(Vec::new());
         }
+        Ok(vec![HookOutcome::Enqueue {
+            verb,
+            input: encode(&keys),
+        }])
     }
 }
 
@@ -154,6 +188,42 @@ impl CompiledBody for ExtractBody {
 /// (no person is claimed).
 fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Some(value),
+        _ => None,
+    }
+}
+
+fn work_keys(input: &[u8]) -> Result<Vec<RowKey>, Refusal> {
+    decode(&WorkTry::read(input)?.bytes).ok_or_else(|| {
+        Refusal::new(words::INPUT_UNREADABLE, "the settlement work needs a list of row keys")
+    })
+}
+
+/// Owed spans are keyed by the candidate's source (the turn, not its individual messages).
+/// A hold wins over every successful outcome for the same source, in either order.
+fn settled_sources(input: &[u8], settled: Settled) -> Option<Vec<RowKey>> {
+    let frame: ActInput = decode(input)?;
+    let asked: SettleAsked = decode(&frame.args)?;
+    let mut read = BTreeSet::new();
+    let mut held = BTreeSet::new();
+    for item in settled.items {
+        let source = &asked.candidates.get(item.candidate as usize)?.source.key;
+        match item.outcome {
+            ItemOutcome::Held { .. } => held.insert(source),
+            ItemOutcome::Refused { .. } => continue,
+            ItemOutcome::NewClaim { .. }
+            | ItemOutcome::Supported { .. }
+            | ItemOutcome::CountedBefore { .. }
+            | ItemOutcome::Replaced { .. }
+            | ItemOutcome::Proposed { .. }
+            | ItemOutcome::ConflictOpen { .. } => read.insert(source),
+        };
+    }
+    Some(read.difference(&held).map(|key| (*key).clone()).collect())
 }
 
 fn encode<T: Serialize>(output: &T) -> Vec<u8> {
