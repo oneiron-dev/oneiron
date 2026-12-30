@@ -392,13 +392,13 @@ fn permitted(
         .ok()?
         .value;
         let chain = core_project::parent_chain(view, p).ok()?;
-        if !core_grant::judge(
+        if !core_gate_read::judge::judge_with_max_hops_folded(
+            facts.folded,
+            &facts.tables.keys,
             &Holder::person(person),
             &powers::READ,
             &Reach::At(place),
-            &facts.folded.grant,
             &table,
-            &facts.folded.people,
             &chain,
             facts.times.authority,
         )

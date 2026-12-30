@@ -1436,6 +1436,7 @@ fn judge_power_of_call_inner(
                 }
                 let auth = crate::setting_authority::SettingAuthority::live(
                     &read.folded,
+                    &read.tables.keys,
                     &read.snapshot,
                     read.times.authority,
                 );
@@ -4185,6 +4186,7 @@ pub fn may_change_pin_key(
     let mark = mark_of_key(read, key)?;
     let auth = crate::setting_authority::SettingAuthority::live(
         &read.folded,
+        &read.tables.keys,
         &read.snapshot,
         read.times.authority,
     );

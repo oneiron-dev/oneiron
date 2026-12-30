@@ -1774,13 +1774,13 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         .value;
         let role_table =
             core_grant::with_presets(role_val, gate.state(self.times).verbs.role_presets());
-        let allowed = core_grant::judge(
+        let allowed = crate::judge::judge_with_max_hops_folded(
+            gate.folded(),
+            &gate.tables().keys,
             &Holder::person(pid),
             power,
             &core_grant::Reach::At(self.place),
-            &gate.folded().grant,
             &role_table,
-            &gate.folded().people,
             &chain,
             self.times.authority,
         )

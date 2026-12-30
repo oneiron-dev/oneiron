@@ -867,20 +867,18 @@ fn give_in_force(
     anew: bool,
 ) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
     let reach = core_grant::Reach::Vault;
-    let (grant, people, table, chain) = (
-        &facts.folded.grant,
-        &facts.folded.people,
+    let (table, chain) = (
         crate::core_body::part_b::grant::role_table(cx),
         crate::core_body::part_b::chain_of(&reach),
     );
     let holds = |holder: &core_decls::grant::Holder, power: &Name| {
-        core_grant::judge(
+        core_gate_read::judge::judge_with_max_hops_folded(
+            facts.folded,
+            &facts.tables.keys,
             holder,
             power,
             &reach,
-            grant,
             &table,
-            people,
             &chain,
             facts.times.authority,
         )

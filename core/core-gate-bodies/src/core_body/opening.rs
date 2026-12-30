@@ -534,22 +534,13 @@ fn verify_answerer_and_step_up(
     // Setting alone, never local pack presets.
     verify_live_credential(read, proved, false)?;
     let chain = judge::parent_chain_of(read, place)?;
-    let allowed = judge::ordinary_answer_power(
-        &read.folded,
-        by,
-        power_name,
-        &reach,
-        &chain,
-        read.times.authority,
-        None,
-        false,
-    )
-    .ok_or_else(|| {
-        Refusal::new(
-            core_grant::words::MISSING_POWER,
-            format!("no standing Grant gives {power_name} here"),
-        )
-    })?;
+    let allowed = judge::ordinary_answer_power_live(read, by, power_name, &reach, &chain, false)
+        .ok_or_else(|| {
+            Refusal::new(
+                core_grant::words::MISSING_POWER,
+                format!("no standing Grant gives {power_name} here"),
+            )
+        })?;
     judge::not_paused(read, &allowed, &chain)?;
     let mut live_authorizers = live_owners_map(read);
     live_authorizers.insert(by, live_kind);

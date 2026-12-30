@@ -217,12 +217,11 @@ fn ordinary(
         let after = non_act_pause
             .as_ref()
             .unwrap_or(&core_decls::setting::Value::Absent);
-        for holder in judge::holders_of_ordinary_answer_power(
-            f,
+        for holder in judge::holders_of_ordinary_answer_power_live(
+            read,
             power,
             &ask.act.reach,
             &chain,
-            read.times.authority,
             reads_only,
         ) {
             if judge::eval_ordinary_answer_candidate(

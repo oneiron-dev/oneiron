@@ -279,13 +279,13 @@ fn holds_power(nested: &GateCalls<'_>, gate: &Gate, request: &[u8]) -> Result<Po
         }
         core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(nested.place),
     };
-    let holds = core_grant::judge(
+    let holds = core_gate_read::judge::judge_with_max_hops_folded(
+        &gate.folded,
+        &gate.tables.keys,
         &req.holder,
         &req.power,
         &core_grant::Reach::At(nested.place),
-        &gate.folded.grant,
         &core_decls::setting::Value::Map(std::collections::BTreeMap::new()),
-        &gate.folded.people,
         &chain,
         nested.times.authority,
     )

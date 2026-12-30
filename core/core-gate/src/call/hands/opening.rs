@@ -111,17 +111,8 @@ fn answerer(
         return Some(p.person);
     }
     let chain = crate::judge::parent_chain_of(read, &ask.act.place).ok()?;
-    crate::judge::ordinary_answer_power(
-        &read.folded,
-        p.person,
-        power,
-        &ask.act.reach,
-        &chain,
-        read.times.authority,
-        None,
-        false,
-    )
-    .map(|_| p.person)
+    crate::judge::ordinary_answer_power_live(read, p.person, power, &ask.act.reach, &chain, false)
+        .map(|_| p.person)
 }
 
 fn matching_held(read: &ReadState, ask: &AskRow, open: &OpenAsk) -> Option<HeldAct> {
@@ -746,14 +737,12 @@ fn holder_can_give(read: &ReadState, person: PersonId, ask: &AskRow) -> bool {
     let Ok(chain) = crate::judge::parent_chain_of(read, &ask.act.place) else {
         return false;
     };
-    crate::judge::ordinary_answer_power(
-        &read.folded,
+    crate::judge::ordinary_answer_power_live(
+        read,
         person,
         &powers::GIVE,
         &ask.act.reach,
         &chain,
-        read.times.authority,
-        None,
         false,
     )
     .is_some()

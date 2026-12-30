@@ -330,6 +330,7 @@ fn build_who_may_answer(
         for &holder in &candidates {
             let reasons = holder_reasons_at(
                 facts.folded,
+                &facts.tables.keys,
                 desc,
                 holder,
                 &query_reach,
@@ -345,6 +346,7 @@ fn build_who_may_answer(
             }
             let ordinary_eligible = is_ordinary_eligible(
                 facts.folded,
+                &facts.tables.keys,
                 desc,
                 &holder,
                 &query_reach,
@@ -592,6 +594,7 @@ fn effective_role_memberships(
 #[allow(clippy::too_many_arguments)]
 fn holder_reasons_at(
     folded: &Folded,
+    keys: &core_setting::KeyTable,
     desc: &ActPowerDescriptor,
     holder: Holder,
     reach: &Reach,
@@ -618,6 +621,7 @@ fn holder_reasons_at(
     };
     holder_reasons_with_machine_reach(
         folded,
+        keys,
         desc,
         holder,
         reach,
@@ -633,6 +637,7 @@ fn holder_reasons_at(
 #[allow(clippy::too_many_arguments)]
 fn holder_reasons_with_machine_reach(
     folded: &Folded,
+    keys: &core_setting::KeyTable,
     desc: &ActPowerDescriptor,
     holder: Holder,
     reach: &Reach,
@@ -662,7 +667,7 @@ fn holder_reasons_with_machine_reach(
             },
             role_presets,
         };
-        folded.act_power_at(&query)
+        core_gate_read::judge::judge_act_power_with_max_hops_folded(folded, keys, chain, &query)
     };
 
     let ActPowerJudgement::Allowed(primary) = run_query(true) else {
@@ -797,6 +802,7 @@ fn sort_and_dedup_reasons(reasons: &mut Vec<PowerReason>) {
 #[allow(clippy::too_many_arguments)]
 fn is_ordinary_eligible(
     folded: &Folded,
+    keys: &core_setting::KeyTable,
     desc: &ActPowerDescriptor,
     holder: &Holder,
     reach: &Reach,
@@ -819,13 +825,13 @@ fn is_ordinary_eligible(
         return false;
     };
     let ordinary = desc.ordinary_power();
-    if let Verdict::Yes(allowed) = core_grant::judge_with(
+    if let Verdict::Yes(allowed) = core_gate_read::judge::judge_with_table_max_hops_folded(
+        folded,
+        keys,
         holder,
         ordinary,
         reach,
-        &folded.grant,
         Ok(t),
-        &folded.people,
         chain,
         times.authority,
     ) {
@@ -878,18 +884,38 @@ fn is_ordinary_eligible(
         if !g.kind.is_delegate() {
             return true;
         }
+        let max_hops = folded.max_hops_in_force(keys, chain);
+        let mut hops = 0usize;
+        let mut cur = g;
+        let mut visited = BTreeSet::new();
+        while cur.kind.is_delegate() {
+            hops += 1;
+            if hops > max_hops || !visited.insert(cur.id) {
+                return false;
+            }
+            let Some(pid) = cur.parent else {
+                return false;
+            };
+            let Some((parent, state)) = folded.grant.grant(&pid) else {
+                return false;
+            };
+            if state != GrantState::Standing {
+                return false;
+            }
+            cur = parent;
+        }
         g.parent
             .and_then(|pid| folded.grant.grant(&pid))
             .is_some_and(|(parent, state)| {
                 state == GrantState::Standing
                     && matches!(
-                        core_grant::judge_with(
+                        core_gate_read::judge::judge_with_table_max_hops_folded(
+                            folded,
+                            keys,
                             &parent.holder,
                             ordinary,
                             reach,
-                            &folded.grant,
                             Ok(t),
-                            &folded.people,
                             chain,
                             times.authority,
                         ),
@@ -1382,6 +1408,7 @@ fn plan_holder_switch(
             let presets_ref = (!presets.is_empty()).then_some(&presets);
             let already_named_at_exact_reach = holder_reasons_with_machine_reach(
                 facts.folded,
+                &facts.tables.keys,
                 desc,
                 holder,
                 &a.reach,
@@ -1421,6 +1448,7 @@ fn plan_holder_switch(
                 let presets_ref = (!presets.is_empty()).then_some(&presets);
                 let has_named = holder_reasons_with_machine_reach(
                     facts.folded,
+                    &facts.tables.keys,
                     desc,
                     holder,
                     &a.reach,
@@ -1458,6 +1486,7 @@ fn plan_holder_switch(
                 }
                 verify_holder_off_authority(
                     facts.folded,
+                    &facts.tables.keys,
                     by,
                     holder,
                     &a.reach,
@@ -1531,6 +1560,7 @@ fn plan_holder_switch(
                 }
                 verify_grant_restrict_authority(
                     facts.folded,
+                    &facts.tables.keys,
                     by,
                     g,
                     &grant_chain,
@@ -1626,13 +1656,13 @@ fn plan_migrated_vault_switch(
     let may = is_owner(by, &facts.folded.grant, &facts.folded.people)
         || legacy.giver == Giver::Person(by)
         || matches!(
-            core_grant::judge_with(
+            core_gate_read::judge::judge_with_table_max_hops_folded(
+                facts.folded,
+                &facts.tables.keys,
                 &Holder::person(by),
                 &powers::TAKE_BACK,
                 &Reach::Vault,
-                &facts.folded.grant,
                 table.as_ref().copied(),
-                &facts.folded.people,
                 &ParentChain::alone(super::vault_place()),
                 facts.times.authority,
             ),
@@ -1674,6 +1704,7 @@ fn ensure_holder_in_vault(folded: &Folded, holder: Holder) -> Result<(), Refusal
 
 fn verify_holder_off_authority(
     folded: &Folded,
+    keys: &core_setting::KeyTable,
     by: PersonId,
     holder: Holder,
     reach: &Reach,
@@ -1686,13 +1717,13 @@ fn verify_holder_off_authority(
     }
     let table = base_role_table(folded);
     if matches!(
-        core_grant::judge_with(
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            folded,
+            keys,
             &who,
             &powers::TAKE_BACK,
             reach,
-            &folded.grant,
             table.as_ref().copied(),
-            &folded.people,
             chain,
             at,
         ),
@@ -1709,6 +1740,7 @@ fn verify_holder_off_authority(
 
 fn verify_grant_restrict_authority(
     folded: &Folded,
+    keys: &core_setting::KeyTable,
     by: PersonId,
     grant: &Grant,
     grant_chain: &ParentChain,
@@ -1723,13 +1755,13 @@ fn verify_grant_restrict_authority(
     }
     let table = base_role_table(folded);
     if matches!(
-        core_grant::judge_with(
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            folded,
+            keys,
             &who,
             &powers::TAKE_BACK,
             &grant.reach,
-            &folded.grant,
             table.as_ref().copied(),
-            &folded.people,
             grant_chain,
             at,
         ),
@@ -1882,6 +1914,7 @@ fn build_set_power_answer(
         SwitchTarget::Holder(holder) => {
             let resulting_reasons = holder_reasons_at(
                 folded,
+                &facts.tables.keys,
                 desc,
                 *holder,
                 &a.reach,
@@ -2940,6 +2973,7 @@ mod tests {
         let chain_vp = ParentChain::alone(vp);
         let paused_reasons = holder_reasons_at(
             &bed.folded,
+            &bed.tables.keys,
             &desc_now,
             Holder::person(agent),
             &Reach::At(vp),
@@ -2959,6 +2993,7 @@ mod tests {
         );
         let active_reasons = holder_reasons_at(
             &bed.folded,
+            &bed.tables.keys,
             &desc_now,
             Holder::person(agent),
             &Reach::At(vp),

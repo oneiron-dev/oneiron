@@ -42,6 +42,8 @@ pub(super) fn may_read_models_of(
     let theirs_or_the_packs = actor.person_id() == Some(person) || *actor == holder;
     let chain = core_scope::ParentChain::alone(place);
     let yes = |pack: &Name| {
+        // Explicitly allowlisted by the live `max_hops` source guard: `OwnData` grants are
+        // strictly non-delegable (no `Delegate` chains).
         matches!(
             core_grant::judge_own_data(
                 &core_decls::grant::pack_holder(pack),

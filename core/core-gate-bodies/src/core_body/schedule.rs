@@ -169,7 +169,20 @@ fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Nam
     };
     let f = facts.folded;
     let chain = crate::core_body::chain_at(view, &cx.place).unwrap_or_else(|_| core_scope::ParentChain::alone(cx.place));
-    let judged = |power: &Name| core_grant::judge_with(&cx.actor, power, &reach, &f.grant, f.role_table(), &f.people, &chain, facts.times.authority).into_result().map_err(|_| no());
+    let judged = |power: &Name| {
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            f,
+            &facts.tables.keys,
+            &cx.actor,
+            power,
+            &reach,
+            f.role_table(),
+            &chain,
+            facts.times.authority,
+        )
+        .into_result()
+        .map_err(|_| no())
+    };
     let allowed = judged(power)?;
     // A firing acts with no more than its armer could: the person also holds the power the firing is judged under
     // (a declared call's target's own), at the same reach and on the same chain.

@@ -970,13 +970,13 @@ fn holds_policy_power(
     [&powers::ASSIGN_ROLE, &powers::GIVE]
         .into_iter()
         .any(|power| {
-            let verdict = core_grant::judge_with(
+            let verdict = core_gate_read::judge::judge_with_table_max_hops_folded(
+                facts.folded,
+                &facts.tables.keys,
                 &cx.actor,
                 power,
                 &reach,
-                &f.grant,
                 roles,
-                &f.people,
                 &chain,
                 facts.times.authority,
             );

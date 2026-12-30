@@ -120,7 +120,18 @@ impl WithinReach<'_> {
         // The project's real chain, as Setting's read takes it: a Grant at a parent project reaches a row of a
         // sub-project. A chain that does not read is judged at the place alone, the narrower answer.
         let chain = chain_at(self.view, chain_of).unwrap_or_else(|_| core_scope::ParentChain::alone(*chain_of));
-        core_grant::judge_with(&self.cx.actor, &self.power, reach, &f.grant, f.role_table(), &f.people, &chain, self.facts.times.authority).into_result().is_ok()
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            f,
+            &self.facts.tables.keys,
+            &self.cx.actor,
+            &self.power,
+            reach,
+            f.role_table(),
+            &chain,
+            self.facts.times.authority,
+        )
+        .into_result()
+        .is_ok()
     }
 }
 

@@ -142,6 +142,7 @@ pub fn holder_is_owner_for_act(
 #[derive(Clone, Copy)]
 pub struct SettingAuthority<'a> {
     folded: &'a Folded,
+    keys: Option<&'a core_setting::KeyTable>,
     view: &'a dyn View,
     now: Moment,
     at: Option<&'a ActAt<'a>>,
@@ -149,9 +150,15 @@ pub struct SettingAuthority<'a> {
 
 impl<'a> SettingAuthority<'a> {
     /// Live preflight evaluator (`at: None`), for core verb bodies and signing hands.
-    pub fn live(folded: &'a Folded, view: &'a dyn View, now: Moment) -> Self {
+    pub fn live(
+        folded: &'a Folded,
+        keys: &'a core_setting::KeyTable,
+        view: &'a dyn View,
+        now: Moment,
+    ) -> Self {
         Self {
             folded,
+            keys: Some(keys),
             view,
             now,
             at: None,
@@ -167,6 +174,7 @@ impl<'a> SettingAuthority<'a> {
     ) -> Self {
         Self {
             folded,
+            keys: None,
             view,
             now: act.body.at,
             at: Some(at),
@@ -192,13 +200,13 @@ impl<'a> SettingAuthority<'a> {
                 self.now,
                 at,
             ),
-            None => core_grant::judge_with(
+            None => crate::judge::judge_with_table_max_hops_folded(
+                self.folded,
+                self.keys.expect("live SettingAuthority carries KeyTable"),
                 &holder,
                 power,
                 reach,
-                &self.folded.grant,
                 self.folded.role_table(),
-                &self.folded.people,
                 chain,
                 self.now,
             ),
@@ -1068,7 +1076,7 @@ mod tests {
             let probe = a.s.next(m, signer, a.vault, act_kind.clone(), Vec::new());
             let snap = m.view();
             let at = act_at(&m.folded, probe.id(), &probe);
-            let live = SettingAuthority::live(&m.folded, &snap, probe.body.at);
+            let live = SettingAuthority::live(&m.folded, &tables.keys, &snap, probe.body.at);
             let for_act = SettingAuthority::for_act(&m.folded, &snap, &probe, &at);
             let pos_reach = positive_write_reach(Some(mark), place, context_place);
             let run = |auth: SettingAuthority<'_>| EvalSnapshot {

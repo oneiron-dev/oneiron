@@ -341,30 +341,17 @@ pub(crate) fn plan_and_ladder(
         RiskCause::MissingPower => {
             let chain = judge::parent_chain_of(read, place)?;
             let after = judge::pause_after(read, &chain).unwrap_or(Value::Absent);
-            let mut holders: Vec<PersonId> = judge::holders_of_ordinary_answer_power(
-                &read.folded,
-                power,
-                reach,
-                &chain,
-                read.times.authority,
-                false,
-            )
-            .into_iter()
-            .filter(|p| !never.contains(&p.0) && !owners.contains(p))
-            .filter(|p| {
-                judge::ordinary_answer_power(
-                    &read.folded,
-                    *p,
-                    power,
-                    reach,
-                    &chain,
-                    read.times.authority,
-                    None,
-                    false,
-                )
-                .is_some_and(|allowed| judge::allowed_not_paused(read, &allowed, &after))
-            })
-            .collect();
+            let mut holders: Vec<PersonId> =
+                judge::holders_of_ordinary_answer_power_live(read, power, reach, &chain, false)
+                    .into_iter()
+                    .filter(|p| !never.contains(&p.0) && !owners.contains(p))
+                    .filter(|p| {
+                        judge::ordinary_answer_power_live(read, *p, power, reach, &chain, false)
+                            .is_some_and(|allowed| {
+                                judge::allowed_not_paused(read, &allowed, &after)
+                            })
+                    })
+                    .collect();
             holders.sort();
             holders.dedup();
             let eligible_owners: Vec<PersonId> = owners
@@ -1297,14 +1284,12 @@ fn verify_direct_once_basis(
                 ));
             }
         } else {
-            let holds = judge::ordinary_answer_power(
-                &read.folded,
+            let holds = judge::ordinary_answer_power_live(
+                read,
                 auth,
                 &meta.power,
                 &meta.reach,
                 &chain,
-                read.times.authority,
-                None,
                 false,
             )
             .is_some();

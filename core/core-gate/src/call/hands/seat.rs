@@ -229,7 +229,7 @@ fn verify_direct_credential(
     gate: &Gate,
     read: &ReadState,
     proved: &Proved,
-    times: Times,
+    _times: Times,
 ) -> Result<(), Refusal> {
     match proved.kind {
         ProofKind::Key { key, .. } => {
@@ -282,15 +282,13 @@ fn verify_direct_credential(
                 .is_some_and(|a| a.machine == read.machine && a.by.is_some());
             let holder = Holder::machine(read.machine);
             let chain = core_scope::ParentChain::default();
-            let signs_in = core_grant::judge_with(
+            let signs_in = crate::judge::judge_with_table_max_hops(
+                read,
                 &holder,
                 &powers::SIGN_PEOPLE_IN,
                 &Reach::Vault,
-                &read.folded.grant,
                 read.folded.role_table(),
-                &read.folded.people,
                 &chain,
-                times.authority,
             )
             .is_yes();
             if has_account && signs_in {
@@ -337,7 +335,12 @@ fn verify_folding_authority(
                 .map_or(SetBy::Normal, |d| d.set_by)
         });
     let holder = Holder::person(person);
-    let auth = SettingAuthority::live(&read.folded, &read.snapshot, times.authority);
+    let auth = SettingAuthority::live(
+        &read.folded,
+        &read.tables.keys,
+        &read.snapshot,
+        times.authority,
+    );
     let is_owner = auth.holder_is_owner_for_slot(
         holder,
         &ACT_SET,

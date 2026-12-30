@@ -709,7 +709,18 @@ fn armer_now(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> Armer 
     let Ok(chain) = chain_of(&read.snapshot, place) else { return Armer::Lapses };
     let person = core_decls::grant::Holder::person(armer.who);
     let f = &gate.folded;
-    let holds = |power: &Name| core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, times.authority).into_result().is_ok();
+    let holds = |power: &Name| {
+        core_gate_read::judge::judge_with_table_max_hops(
+            &read,
+            &person,
+            power,
+            &reach,
+            f.role_table(),
+            &chain,
+        )
+        .into_result()
+        .is_ok()
+    };
     let target = gate.verbs.get(job.verb_called()).map(|row| &row.entry.decl);
     let fires_under = core_gate_read::judge::power_a_firing_is_judged_under(job, target);
     if !holds(power) || !fires_under.as_ref().is_some_and(holds) {
@@ -720,6 +731,11 @@ fn armer_now(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> Armer 
         core_gate_read::judge::scope_now(&read, &person, &item.place).is_some_and(|scope| core_gate_read::judge::subject_shown(&read.snapshot, &scope, subject))
     });
     if shown { Armer::Holds } else { Armer::Lapses }
+}
+
+#[cfg(test)]
+pub(crate) fn armer_holds_for_test(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> bool {
+    matches!(armer_now(gate, item, job, times), Armer::Holds)
 }
 
 /// Need COACH-JOB-SWITCH at the firing: the job's switch as it stands on the project chain of the place the firing is

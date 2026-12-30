@@ -59,7 +59,7 @@ pub(crate) fn is_already_open(
         role_presets: Some(read.verbs.role_presets()),
     };
     matches!(
-        read.folded.act_power_at(&query),
+        crate::judge::judge_act_power_with_max_hops(read, &chain, &query),
         core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
     )
 }

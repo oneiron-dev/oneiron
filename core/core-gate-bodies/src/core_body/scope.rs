@@ -1017,24 +1017,20 @@ fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
 /// out, was narrowed or taken back, and a Delegate whose parent Grant has ended, make no Admin.
 // TRIAL[join-admin-1]: Grant has no judgement of a role on use; asked power by power of the Admin role, and Grant names the first Grant that gives a power, so an Admin whose every power an earlier Grant of theirs also gives is not seen as one.
 fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
-    let (grant, people, table) = (
-        &facts.folded.grant,
-        &facts.folded.people,
-        facts.folded.role_table(),
-    );
+    let (f, table) = (facts.folded, facts.folded.role_table());
     let of_admin = |id: core_grant::GrantId| {
-        grant.grant(&id).is_some_and(|(g, _)| {
+        f.grant.grant(&id).is_some_and(|(g, _)| {
             g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault
         })
     };
     let given_now = |power: &Name| {
-        core_grant::judge_with(
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            f,
+            &facts.tables.keys,
             &cx.actor,
             power,
             &core_grant::Reach::Vault,
-            grant,
             table,
-            people,
             &core_scope::ParentChain::default(),
             facts.times.authority,
         )

@@ -566,7 +566,7 @@ impl LaunchCeiling {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn live_grant_covers(
+pub(crate) fn live_grant_covers(
     read: &ReadState,
     gid: core_grant::GrantId,
     holder: &Holder,
@@ -599,21 +599,19 @@ pub(super) fn live_grant_covers(
             },
             role_presets: Some(read.verbs.role_presets()),
         };
-        match read.folded.act_power_at(&query) {
+        match crate::judge::judge_act_power_with_max_hops(read, chain, &query) {
             core_grant::ActPowerJudgement::Allowed(a) => !require_non_proposal || !a.proposal_only,
             core_grant::ActPowerJudgement::Missing(_) => false,
         }
     } else {
-        let ok = core_grant::judge::judge_under(
+        let ok = crate::judge::judge_under_with_max_hops(
+            read,
             gid,
             holder,
             check_power,
             check_reach,
-            &read.folded.grant,
             live_table,
-            &read.folded.people,
             chain,
-            read.times.authority,
         )
         .is_yes();
         ok && read.folded.grant.grant(&gid).is_none_or(|(g, _)| {

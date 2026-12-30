@@ -989,13 +989,13 @@ fn may_read_file_at(
     };
     let chain = super::super::chain_at(probe_view, &place)
         .unwrap_or_else(|_| core_scope::ParentChain::alone(place));
-    core_grant::judge_all_with(
+    core_gate_read::judge::judge_all_with_table_max_hops_folded(
+        facts.folded,
+        &facts.tables.keys,
         holders,
         &read.decl.power,
         &core_grant::Reach::At(place),
-        &facts.folded.grant,
         facts.folded.role_table(),
-        &facts.folded.people,
         &chain,
         facts.times.authority,
     )
@@ -1217,13 +1217,13 @@ fn companion_caller(
     power: &Name,
 ) -> (Option<PersonId>, bool) {
     let f = facts.folded;
-    let holds = core_grant::judge_with(
+    let holds = core_gate_read::judge::judge_with_table_max_hops_folded(
+        f,
+        &facts.tables.keys,
         &cx.actor,
         power,
         &core_grant::Reach::Vault,
-        &f.grant,
         f.role_table(),
-        &f.people,
         &super::chain_of(&core_grant::Reach::Vault),
         facts.times.authority,
     );

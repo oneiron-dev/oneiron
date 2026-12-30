@@ -414,16 +414,30 @@ fn verify_role_power_covers_requester(
         },
         role_presets: Some(read.verbs.role_presets()),
     };
-    let allowed = judge_act_power(next, &people, table.as_ref(), &query, true, None)
-        .into_result()
-        .map_err(|_| {
-            Refusal::new(
-                core_checkin::words::OTHER_EFFECT,
-                format!(
-                    "role power change for {role} does not cover the requester at the held act's place"
-                ),
-            )
-        })?;
+    let mut next_folded = (*read.folded).clone();
+    next_folded.grant = next.clone().into();
+    if let Cow::Owned(updated_people) = people {
+        next_folded.people = updated_people.into();
+    }
+    let effective =
+        judge::grant_with_max_hops_folded(&next_folded, &facts.tables.keys, &checked.ask_chain);
+    let allowed = judge_act_power(
+        &effective,
+        &next_folded.people,
+        table.as_ref(),
+        &query,
+        true,
+        None,
+    )
+    .into_result()
+    .map_err(|_| {
+        Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            format!(
+                "role power change for {role} does not cover the requester at the held act's place"
+            ),
+        )
+    })?;
     let covered_by_role = !allowed.proposal_only
         && allowed.sources.iter().any(|s| {
             matches!(
@@ -717,6 +731,11 @@ fn verify_exact_power_grant(
         grant.parent.is_some()
     };
     let table = RoleTable::read(&checked.power_judged.role_table);
+    let mut next_folded = (*read.folded).clone();
+    next_folded.grant = next.clone().into();
+    if let Cow::Owned(updated_people) = people {
+        next_folded.people = updated_people.into();
+    }
     let grants_power = if let Some(desc) = &checked.descriptor {
         let query = ActPowerQuery {
             descriptor: desc,
@@ -736,8 +755,10 @@ fn verify_exact_power_grant(
             },
             role_presets: Some(read.verbs.role_presets()),
         };
+        let effective =
+            judge::grant_with_max_hops_folded(&next_folded, &facts.tables.keys, &checked.ask_chain);
         matches!(
-            judge_act_power(next, &people, table.as_ref(), &query, true, None),
+            judge_act_power(&effective, &next_folded.people, table.as_ref(), &query, true, None),
             core_grant::ActPowerJudgement::Allowed(a)
                 if !a.proposal_only
                     && a.sources
@@ -745,13 +766,13 @@ fn verify_exact_power_grant(
                         .any(|s| s.grant_id() == grant.id)
         )
     } else {
-        let verdict = core_grant::judge_with(
+        let verdict = judge::judge_with_table_max_hops_folded(
+            &next_folded,
+            &facts.tables.keys,
             &Holder::person(checked.requester),
             &checked.power,
             &checked.ask_reach,
-            next,
             table.as_ref(),
-            &people,
             &checked.ask_chain,
             facts.times.authority,
         );

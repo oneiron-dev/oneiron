@@ -569,6 +569,7 @@ fn resume_key_only(
         .any(|g| g.id == grant_id)
         && (read.folded.grant.grant(&grant_id).is_some_and(|(g, _)| {
             g.holder == Holder::person(slot.requester)
+                && !g.kind.is_delegate()
                 && g.powers.contains(&meta.power)
                 && matches!(
                     g.giver,
@@ -606,9 +607,11 @@ fn resume_key_only(
                         },
                         role_presets: Some(read.verbs.role_presets()),
                     };
-                    read.folded.act_power_at(&query).allowed().is_some_and(|a| {
-                        !a.proposal_only && a.sources.iter().any(|s| s.grant_id() == grant_id)
-                    })
+                    judge::judge_act_power_with_max_hops(read, &chain, &query)
+                        .allowed()
+                        .is_some_and(|a| {
+                            !a.proposal_only && a.sources.iter().any(|s| s.grant_id() == grant_id)
+                        })
                 })
             }));
     if !key_grant_ok {

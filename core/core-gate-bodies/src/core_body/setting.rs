@@ -226,13 +226,13 @@ fn circle_access(
     chain: &core_scope::ParentChain,
 ) -> core_setting::CircleAccess {
     let admits = |power: &Name| {
-        core_grant::judge_with(
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            facts.folded,
+            &facts.tables.keys,
             &cx.actor,
             power,
             &Reach::At(cx.place),
-            &facts.folded.grant,
             facts.folded.role_table(),
-            &facts.folded.people,
             chain,
             facts.times.authority,
         ).into_result().is_ok_and(|a| {
@@ -531,7 +531,12 @@ fn may_change(
     let is_pin = mode == WriteMode::Pin;
     let mark = mark_now(view, facts, key)?;
     let decl = facts.tables.keys.require(key)?;
-    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let auth = SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    );
     let is_owner = auth.holder_is_owner_for_write(
         cx.actor,
         act_kind,
@@ -656,7 +661,12 @@ fn change(
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
-    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let auth = SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    );
     let owner = auth.holder_is_owner_for_write(
         cx.actor,
         &core_setting::ACT_SET,
@@ -847,7 +857,12 @@ pub(crate) fn install_diff(
     }
     // The install power cannot stand in for the vault-wide power needed by Setting's fold.
     // A proposal is not a standing power to write, even on a normal key.
-    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let auth = SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    );
     let setting_grant = if auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_BATCH)
         && auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_SET)
         && decl.overrides().all(|(k, _)| {
@@ -1526,7 +1541,12 @@ pub fn prepare_seat_slot(
         a.place,
         next_value.as_ref(),
     )?;
-    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let auth = SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    );
     let signer = if auth.holder_is_owner_for_slot(
         cx.actor,
         &core_setting::ACT_SET,
@@ -1621,7 +1641,12 @@ fn seat_slot(
         a.place,
         next_value.as_ref(),
     )?;
-    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let auth = SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    );
     let signer = if auth.holder_is_owner_for_slot(
         cx.actor,
         &core_setting::ACT_SET,
@@ -1671,7 +1696,12 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault, None, None)?;
     let keys = &facts.tables.keys;
-    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let auth = SettingAuthority::live(
+        facts.folded,
+        &facts.tables.keys,
+        view,
+        facts.times.authority,
+    );
     let caller = Caller {
         is_owner: auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_MOVE_MARK),
         owner_grants: &[],

@@ -458,13 +458,13 @@ fn may_list_at(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, place: &
     let f = facts.folded;
     let reach = core_grant::Reach::At(*place);
     let holds = |holder| {
-        core_grant::judge_with(
+        core_gate_read::judge::judge_with_table_max_hops_folded(
+            f,
+            &facts.tables.keys,
             holder,
             &LIST,
             &reach,
-            &f.grant,
             f.role_table(),
-            &f.people,
             &chain,
             facts.times.authority,
         )

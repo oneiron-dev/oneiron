@@ -416,7 +416,17 @@ impl CoreFacts<'_> {
         &self,
         query: &core_grant::ActPowerQuery<'_>,
     ) -> core_grant::ActPowerJudgement {
-        self.folded.act_power_at(query)
+        match query.context {
+            core_grant::ActPowerContext::Live { .. } => {
+                crate::judge::judge_act_power_with_max_hops_folded(
+                    self.folded,
+                    &self.tables.keys,
+                    query.chain,
+                    query,
+                )
+            }
+            core_grant::ActPowerContext::Historical { .. } => self.folded.act_power_at(query),
+        }
     }
 }
 

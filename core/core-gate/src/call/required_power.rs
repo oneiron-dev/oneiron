@@ -491,7 +491,7 @@ fn eval_act_power(
         role_presets: Some(read.verbs.role_presets()),
     };
 
-    let act_allowed = match read.folded.act_power_at(&query) {
+    let act_allowed = match judge::judge_act_power_with_max_hops(read, query.chain, &query) {
         ActPowerJudgement::Allowed(a) => a,
         ActPowerJudgement::Missing(r) => return Err(r),
     };
@@ -584,15 +584,13 @@ fn named_readers_setting_power(
         return None;
     }
     // Caller must still hold the ordinary read verb power at this scope.
-    let ord = core_grant::judge_all(
+    let ord = judge::judge_all_with_max_hops(
+        read,
         holders,
         desc.ordinary_power(),
         reach,
-        &read.folded.grant,
         role_table,
-        &read.folded.people,
         chain,
-        read.times.authority,
     )
     .into_result()
     .ok()?;
@@ -728,7 +726,7 @@ fn resumed_waiting_outer_basis(
         },
         role_presets: Some(read.verbs.role_presets()),
     };
-    let basis = match read.folded.act_power_at(&query) {
+    let basis = match judge::judge_act_power_with_max_hops(read, query.chain, &query) {
         ActPowerJudgement::Allowed(a) if !a.proposal_only => a
             .primary()
             .map(grant_basis_of_source)
@@ -1419,15 +1417,13 @@ impl PowerSelect for PurePowerSelect<'_> {
         };
         let holders = judge::holders_of(&self.f.actor, self.f.for_whom);
         let reach = Reach::At(self.f.place);
-        if core_grant::judge_all(
+        if judge::judge_all_with_max_hops(
+            self.read,
             &holders,
             &target.entry.decl.power,
             &reach,
-            &self.read.folded.grant,
             self.role_table,
-            &self.read.folded.people,
             self.chain,
-            self.read.times.authority,
         )
         .into_result()
         .is_err()

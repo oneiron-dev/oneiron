@@ -1041,6 +1041,8 @@ pub const PURPOSE_BOOT: core_base::fingerprint::Purpose =
 
 /// Two helpers of the walk (in core-gate-tests) that tests staying here also use. Tests only.
 #[cfg(test)]
+mod max_hops_sweep_guard;
+#[cfg(test)]
 mod walk;
 
 /// One compiled pack whose declaration in this build is not the one in force in the vault ([`Gate::changed_packs`]).
