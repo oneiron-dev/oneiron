@@ -25,6 +25,12 @@ pub enum Extraction {
     Disabled,
 }
 
+impl Extraction {
+    /// Never extract, even after sealing. Keep the existing `disabled` word and wire value.
+    #[expect(non_upper_case_globals, reason = "spelled like an extraction variant")]
+    pub const Never: Self = Self::Disabled;
+}
+
 /// Where a note of the kind is put (`notes.kind.level`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

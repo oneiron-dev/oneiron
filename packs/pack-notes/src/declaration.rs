@@ -82,10 +82,14 @@ pub fn declaration() -> Declaration {
         .collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
-    let of_the_list = |mark| (verbs::LIST, mark);
-    d.verb_marks = [VerbMark::ListsRows, VerbMark::ReadBesideOnTheGatesThread]
-        .map(of_the_list)
-        .to_vec();
+    d.verb_marks = vec![
+        (verbs::LIST, VerbMark::ListsRows),
+        (verbs::LIST, VerbMark::ReadBesideOnTheGatesThread),
+        (verbs::BRIEF_VIEW, VerbMark::ReadBeside),
+        (verbs::KINDS, VerbMark::ReadBeside),
+        (verbs::CITATIONS, VerbMark::ReadBeside),
+        (verbs::REVIEW_NEXT, VerbMark::ReadBeside),
+    ];
     let as_a_note = |kind| (kind, Citation::As("no".to_string()));
     d.cited = [kinds::NOTE, kinds::PRIVATE_NOTE].map(as_a_note).to_vec();
     d
@@ -158,6 +162,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::CITE, form::CITE_ARGS, form::CITED, by(verbs::UNCITE)),
         work(verbs::UNCITE, form::UNCITE_ARGS, form::NOTE_NAMED, by(verbs::CITE)),
         VerbDecl::read(verbs::BRIEF_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW),
+        VerbDecl {
+            power: verbs::BRIEF_VIEW,
+            ..VerbDecl::read(verbs::CITATIONS, form::NOTE_NAMED, form::BRIEF_VIEW)
+        },
         // The one door to an archived note's words, recorded: the tombstone review counts its rows (FIX 2419).
         VerbDecl::read(verbs::ARCHIVED_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW).logged_in(kinds::READ_RECORD),
         VerbDecl::read(verbs::DIARY_READ, form::DIARY_READ_ARGS, form::DIARY_READ),
@@ -191,6 +199,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::KIND_REGISTER, form::KIND_ARGS, form::KIND_NAMED, by(verbs::KIND_ARCHIVE)),
         work(verbs::KIND_ARCHIVE, form::KIND_NAMED, form::KIND_NAMED, by(verbs::KIND_REGISTER)),
         VerbDecl::read(verbs::KIND_LIST, form::NOTHING, form::KINDS),
+        VerbDecl {
+            power: verbs::KIND_LIST,
+            ..VerbDecl::read(verbs::KINDS, form::NOTHING, form::KINDS)
+        },
         VerbDecl::read(verbs::TOMBSTONE_PROPOSED, form::NOTHING, form::PROPOSED),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::NOTES),
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),

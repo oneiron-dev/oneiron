@@ -460,49 +460,65 @@ pub struct RelayEvidence {
     pub source: RelaySource,
 }
 
-/// BriefView is the unchanged postcard prefix; `relay`, then `carry`, follow it only where one stands, so an older
-/// answer reads as one with neither. In JSON the note gains `relay` and the view `carry`.
+/// `BriefView` is the postcard prefix. Each later field is written only through the last
+/// one present. In JSON the note gains `relay` and the view gains `carry` and `row_version`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayBriefView {
     pub view: BriefView,
     pub relay: Option<RelayEvidence>,
     /// For the note's own author alone.
     pub carry: Option<CarryFields>,
+    /// Version of the stored entity row, distinct from the document's frontier.
+    pub row_version: Option<Id>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+struct AttributedNoteRef<'a> {
+    #[serde(flatten)]
+    note: &'a NoteSeen,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<&'a RelayEvidence>,
+}
+
+#[derive(Deserialize)]
 struct AttributedNote {
     #[serde(flatten)]
     note: NoteSeen,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     relay: Option<RelayEvidence>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Brief<N> {
-    note: N,
+#[derive(Deserialize)]
+struct Brief {
+    note: AttributedNote,
     text: String,
     version: Option<Version>,
     citations: Vec<CitationView>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     carry: Option<CarryFields>,
+    #[serde(default)]
+    row_version: Option<Id>,
 }
 
 impl Serialize for RelayBriefView {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         if !to.is_human_readable() {
-            return match (&self.relay, &self.carry) {
-                (None, None) => self.view.serialize(to),
-                (Some(_), None) => (&self.view, &self.relay).serialize(to),
-                (relay, Some(_)) => (&self.view, relay, &self.carry).serialize(to),
+            return match (&self.relay, &self.carry, &self.row_version) {
+                (None, None, None) => self.view.serialize(to),
+                (Some(_), None, None) => (&self.view, &self.relay).serialize(to),
+                (relay, Some(_), None) => (&self.view, relay, &self.carry).serialize(to),
+                (relay, carry, Some(_)) => {
+                    (&self.view, relay, carry, &self.row_version).serialize(to)
+                }
             };
         }
-        let note = AttributedNote {
-            note: self.view.note.clone(),
-            relay: self.relay.clone(),
+        let note = AttributedNoteRef {
+            note: &self.view.note,
+            relay: self.relay.as_ref(),
         };
         use serde::ser::SerializeStruct;
-        let fields = 4 + usize::from(self.carry.is_some());
+        let fields =
+            4 + usize::from(self.carry.is_some()) + usize::from(self.row_version.is_some());
         let mut brief = to.serialize_struct("BriefView", fields)?;
         brief.serialize_field("note", &note)?;
         brief.serialize_field("text", &self.view.text)?;
@@ -510,6 +526,9 @@ impl Serialize for RelayBriefView {
         brief.serialize_field("citations", &self.view.citations)?;
         if self.carry.is_some() {
             brief.serialize_field("carry", &self.carry)?;
+        }
+        if self.row_version.is_some() {
+            brief.serialize_field("row_version", &self.row_version)?;
         }
         brief.end()
     }
@@ -525,18 +544,30 @@ impl<'de> Deserialize<'de> for RelayBriefView {
                 relay: Option<RelayEvidence>,
                 #[serde(default, deserialize_with = "read_tail")]
                 carry: Option<CarryFields>,
+                #[serde(default, deserialize_with = "read_tail")]
+                row_version: Option<Id>,
             }
-            let Wire { view, relay, carry } = Wire::deserialize(from)?;
-            return Ok(Self { view, relay, carry });
+            let Wire {
+                view,
+                relay,
+                carry,
+                row_version,
+            } = Wire::deserialize(from)?;
+            return Ok(Self {
+                view,
+                relay,
+                carry,
+                row_version,
+            });
         }
         let Brief {
-            note,
+            note: AttributedNote { note, relay },
             text,
             version,
             citations,
             carry,
-        } = Brief::<AttributedNote>::deserialize(from)?;
-        let AttributedNote { note, relay } = note;
+            row_version,
+        } = Brief::deserialize(from)?;
         Ok(Self {
             view: BriefView {
                 note,
@@ -546,6 +577,7 @@ impl<'de> Deserialize<'de> for RelayBriefView {
             },
             relay,
             carry,
+            row_version,
         })
     }
 }
@@ -629,7 +661,7 @@ pub enum ReadMode {
 /// so even a four-byte UTF-8 character fits and splitting always makes progress.
 /// In a sealed pad, scratch lines are blank and `keep` gives the byte range of each keep line
 /// in the whole text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct NoteForReview {
     pub note: Id,
     pub kind: String,
@@ -641,6 +673,44 @@ pub struct NoteForReview {
     pub text_read: Id,
     /// The note entity's exact row key (`RowKey::by_id(TABLE_ENTITY, note)`).
     pub key: RowKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Version>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<OpId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_version: Option<Id>,
+}
+
+// A multi-head document has no single pin. Omit absent fields only in JSON: each
+// element in a postcard vector needs all three option tags, even in the middle.
+impl Serialize for NoteForReview {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let binary = !to.is_human_readable();
+        let version = binary || self.version.is_some();
+        let pin = binary || self.pin.is_some();
+        let row = binary || self.row_version.is_some();
+        let fields = 8 + usize::from(version) + usize::from(pin) + usize::from(row);
+        let mut note = to.serialize_struct("NoteForReview", fields)?;
+        note.serialize_field("note", &self.note)?;
+        note.serialize_field("kind", &self.kind)?;
+        note.serialize_field("title", &self.title)?;
+        note.serialize_field("mode", &self.mode)?;
+        note.serialize_field("parts", &self.parts)?;
+        note.serialize_field("keep", &self.keep)?;
+        note.serialize_field("text_read", &self.text_read)?;
+        note.serialize_field("key", &self.key)?;
+        if version {
+            note.serialize_field("version", &self.version)?;
+        }
+        if pin {
+            note.serialize_field("pin", &self.pin)?;
+        }
+        if row {
+            note.serialize_field("row_version", &self.row_version)?;
+        }
+        note.end()
+    }
 }
 
 /// The Dreamer's verdict on a note.

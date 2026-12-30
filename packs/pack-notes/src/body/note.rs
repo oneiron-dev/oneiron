@@ -4,8 +4,9 @@ use super::writes::SealRow;
 use super::{Act, no_such_note};
 use crate::forms::{NoteSeen, Status};
 use crate::note_kinds::{
-    Extraction, KindDefaults, Level, NoteOverrides, Retention, Seal, note_defaults,
+    Extraction, KindDefaults, Level, NoteOverrides, Retention, Seal,
 };
+pub(super) use crate::note_kinds::note_defaults;
 use crate::note_lifecycle::place_at_or_above;
 use crate::{kinds, verbs};
 use core_pack_api::base::fingerprint::Id;
@@ -223,7 +224,7 @@ impl Act<'_> {
     /// One note by its id, cut for `reader`: a locked note is given when `reader` wrote it, and to nobody else.
     pub fn note_read_by(&self, id: Id, reader: Id) -> Result<Note, Refusal> {
         let note = self.note_whoever_wrote_it(id)?;
-        if self.writer_only(&note) && note.row.stamp.who != reader {
+        if note.row.stamp.who != reader && self.writer_only(&note) {
             return Err(no_such_note());
         }
         Ok(note)
@@ -242,14 +243,21 @@ impl Act<'_> {
     /// The defaults in force for one note: its kind's (with the Settings at the kind's row), then its own overrides.
     /// A note of a kind that is no longer in force keeps the defaults of a kind nobody registered.
     pub fn defaults_of(&self, note: &Note) -> KindDefaults {
-        note_defaults(self.kind_defaults_of(note), &note.overrides())
+        match self.kind_defaults_of(note) {
+            Ok(defaults) => note_defaults(defaults, &note.overrides()),
+            // Without the row Settings, never open someone else's note or offer it for review.
+            Err(_) => KindDefaults {
+                level: Level::WriterOnly,
+                ..crate::note_kinds::unregistered_kind_defaults()
+            },
+        }
     }
 
     /// What the note's kind gives it before its own overrides: the kind as it stands for the NOTE'S place, wherever
     /// the note is read from (the Owner's list at the root reads the notes of every company).
-    pub fn kind_defaults_of(&self, note: &Note) -> KindDefaults {
-        self.kind_in_force(note.kind(), &note.row.place)
-            .unwrap_or_else(crate::note_kinds::unregistered_kind_defaults)
+    pub fn kind_defaults_of(&self, note: &Note) -> Result<KindDefaults, Refusal> {
+        let kind = self.read_kind_in_force(note.kind(), &note.row.place)?;
+        Ok(kind.unwrap_or_else(crate::note_kinds::unregistered_kind_defaults))
     }
 
     /// The level in force of one note. A row born for its writer alone stays so: Memory holds it for that writer, and

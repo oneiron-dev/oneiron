@@ -20,6 +20,7 @@ use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, 
 use core_pack_api::rows::scope::{Axis, Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowIndex, View};
 use core_pack_api::{ActInput, Answer, InnerCall, ReadLogged};
+use std::collections::HashMap;
 
 /// The text of a note as the Dreamer read it, with the mode's name: what a review is bound to.
 const TEXT_READ: Purpose = Purpose::new("notes.text_read");
@@ -789,65 +790,104 @@ pub fn archived_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     Ok(answer)
 }
 
+// Resolve each claim once through this reader's view, including misses. Different
+// citations of the same claim can have different recorded versions.
+fn claims_now(
+    act: &Act,
+    cache: &mut HashMap<(Id, Id), Option<(ClaimBody, Id)>>,
+    stored: &CitationRow,
+    anchor_mapped: bool,
+) -> Option<CitedClaimNow> {
+    let mut active = true;
+    let mut source_moved = false;
+    for (claim, cited_at) in stored.claims.iter().zip(&stored.cited_at) {
+        let pair = (claim.subject, claim.claim);
+        let cached = cache.entry(pair).or_insert_with(|| {
+            let key = claim_key(EntityId(claim.subject), ClaimId(claim.claim));
+            let row = act.core.memory().read_row(act.view, &key)?;
+            Some((row.read::<ClaimBody>()?, row.version()))
+        });
+        let (body, version) = cached.as_ref()?;
+        active &= body.believed_at(act.cx.at);
+        source_moved |= version != cited_at;
+    }
+    Some(CitedClaimNow {
+        active,
+        // Memory records belief and approval, not claim sureness (NOTE-N10).
+        confidence: None,
+        source_moved,
+        anchor_mapped,
+    })
+}
+
 fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refusal> {
     let head = DocumentId::head(EntityId(note.id));
     let at = act.core.memory().read_at(act.view, head, None);
-    let text = match (&at, status) {
-        (Some(read), _) => read.text.clone(),
-        (None, Some(_)) => act.core
-            .memory()
-            .read_archived_document(act.view, EntityId(note.id))
-            .unwrap_or_default(),
-        (None, None) => act.text_of(note.id)?,
-    };
-    let citations = act.view.scan(&kinds::CITATION, &hangs_on(kinds::CITATION, note.id, "/cite/").key).into_iter().filter_map(|(key, row)| {
-        let stored = row.read_in_form::<CitationRow>().ok()?;
-        let citation = super::note::id_of_hex(std::str::from_utf8(note_and_part(&key)?.1.strip_prefix(b"/cite/")?).ok()?)?;
-        // The anchor maps where both cursors are still places of the text as it stands.
-        let span = at.as_ref().and_then(|read| Some((u32::try_from(read.offset(&stored.from)?).ok()?, u32::try_from(read.offset(&stored.to)?).ok()?)));
-        // Each cited claim as this reader's view gives it now; one that is withheld hides the citation whole.
-        let claims: Option<Vec<(ClaimBody, bool)>> = stored.claims.iter().zip(&stored.cited_at).map(|(claim, cited_at)| {
-            let row = act.core
-                .memory()
-                .read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim)))?;
-            let moved = row.version() != *cited_at;
-            Some((row.read::<ClaimBody>()?, moved))
-        }).collect();
-        let now = claims.map(|claims| CitedClaimNow {
-            active: claims.iter().all(|(claim, _)| claim.believed_at(act.cx.at)),
-            // Memory records belief and approval, not claim sureness (NOTE-N10).
-            confidence: None,
-            source_moved: claims.iter().any(|(_, moved)| *moved),
-            anchor_mapped: span.is_some(),
-        });
-        let shown = citation_shown(now);
-        Some(CitationView {
-            citation,
-            span: span.filter(|_| !shown.hidden),
-            hidden: shown.hidden,
-            stale: shown.stale,
-            drifted: shown.drifted,
-            confidence: shown.confidence.map(|sure| (sure.clamp(0.0, 1.0) * 1000.0) as u16),
-            claims: if shown.hidden { Vec::new() } else { stored.claims },
+    let mut claims = HashMap::new();
+    let prefix = hangs_on(kinds::CITATION, note.id, "/cite/");
+    let rows = act.view.scan(&kinds::CITATION, &prefix.key);
+    let citations = rows
+        .into_iter()
+        .filter_map(|(key, row)| {
+            let stored = row.read_in_form::<CitationRow>().ok()?;
+            let suffix = note_and_part(&key)?.1.strip_prefix(b"/cite/")?;
+            let citation = super::note::id_of_hex(std::str::from_utf8(suffix).ok()?)?;
+            let span = at.as_ref().and_then(|read| {
+                let from = u32::try_from(read.offset(&stored.from)?).ok()?;
+                let to = u32::try_from(read.offset(&stored.to)?).ok()?;
+                Some((from, to))
+            });
+            let shown = citation_shown(claims_now(act, &mut claims, &stored, span.is_some()));
+            Some(CitationView {
+                citation,
+                span: span.filter(|_| !shown.hidden),
+                hidden: shown.hidden,
+                stale: shown.stale,
+                drifted: shown.drifted,
+                confidence: shown
+                    .confidence
+                    .map(|sure| (sure.clamp(0.0, 1.0) * 1000.0) as u16),
+                claims: if shown.hidden {
+                    Vec::new()
+                } else {
+                    stored.claims
+                },
+            })
         })
-    }).collect();
+        .collect();
+    let (text, version) = match (at, status) {
+        (Some(read), _) => (read.text, Some(read.version)),
+        (None, Some(_)) => {
+            let text = act
+                .core
+                .memory()
+                .read_archived_document(act.view, EntityId(note.id));
+            (text.unwrap_or_default(), None)
+        }
+        (None, None) => (act.text_of(note.id)?, None),
+    };
     let (seal_status, approval) = act.seal_info(note.id);
+    let carry = super::carry_fields::for_author(act, &note, seal_status == Status::Sealed)?;
+    // Both live and archived reads already exclude other readers of writer-only notes.
+    let writer_only = carry
+        .as_ref()
+        .is_some_and(|c| c.in_force.level == Level::WriterOnly);
     let status = status.unwrap_or(seal_status);
-    let version = at.map(|read| read.version);
     let seen = NoteSeen {
         pin: version.as_ref().and_then(|version| version.pin()),
         version: version.clone(),
-        ..act.with_edited(note.seen(status, approval, act.writer_only(&note)))
+        ..act.with_edited(note.seen(status, approval, writer_only))
     };
     read(&crate::forms::RelayBriefView {
         relay: super::relay::evidence(act, seen.note),
-        carry: super::carry_fields::for_author(act, &note),
+        carry,
         view: BriefView {
             note: seen,
             text,
             version,
             citations,
         },
+        row_version: Some(note.row.version()),
     })
 }
 
@@ -858,16 +898,21 @@ impl Act<'_> {
     /// a recorded read, which this one calls. Where the log is on and the record cannot be left,
     /// the open is refused: no text is given past a log that is on.
     fn record_locked_access(&self, note: &Note, reason: String) -> Result<(), Refusal> {
-        let key = note_key(note.id);
-        let logged = || {
-            let kind = &note.row.kind;
-            let set = self
-                .core
-                .setting_at_row(&keys::LOCKED_ACCESS_LOG, kind, &key, None);
-            set.is_ok_and(|on| on.as_bool() == Some(true))
-        };
-        if !self.opens_anothers_lock(note) || !logged() {
+        if !self.opens_anothers_lock(note) {
             return Ok(());
+        }
+        // A parallel reader cannot resolve a note's logging policy or leave a record.
+        // It must withhold the locked note rather than assume logging is off.
+        let set = self.core.setting_at_row(
+            &keys::LOCKED_ACCESS_LOG,
+            &note.row.kind,
+            &note_key(note.id),
+            None,
+        );
+        match set {
+            Err(e) if e.word == core_pack_api::words::NO_SETTING_AT_ROW => return Err(e),
+            Ok(on) if on.as_bool() == Some(true) => {}
+            _ => return Ok(()),
         }
         let asked = DiaryReadArgs {
             note: note.id,
@@ -994,13 +1039,28 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
         if args.count.is_some_and(|count| next.len() >= count as usize) {
             break;
         }
-        if act.opens_anothers_lock(&note) && !act.sealed(note.id) {
+        let sealed = act.sealed(note.id);
+        if !sealed && act.opens_anothers_lock(&note) {
             continue;
         }
-        let Ok(text) = act.text_of(note.id) else { continue };
-        let Some(read) = dreamer_note_text(&text, act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()) else { continue };
+        let extraction = act.defaults_of(&note).extraction;
+        if matches!(extraction, Extraction::Never | Extraction::PrivateOnly)
+            || (extraction == Extraction::AfterSeal && !sealed)
+        {
+            continue;
+        }
+        let head = DocumentId::head(EntityId(note.id));
+        let Some(doc) = act.core.memory().read_at(act.view, head, None) else {
+            continue;
+        };
+        let Some(read) = dreamer_note_text(&doc.text, extraction, sealed, note.is_pad()) else {
+            continue;
+        };
         let text_read = text_read_of(&read);
-        let reviewed = act.view.get(&hangs_on(kinds::REVIEW, note.id, "/review")).and_then(|row| row.read_in_form::<ReviewRow>().ok());
+        let reviewed = act
+            .view
+            .get(&hangs_on(kinds::REVIEW, note.id, "/review"))
+            .and_then(|row| row.read_in_form::<ReviewRow>().ok());
         if reviewed.is_some_and(|review| review.text_read == text_read) {
             continue;
         }
@@ -1014,18 +1074,28 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
             DreamerReadMode::SealedPad => ReadMode::SealedPad,
         };
         let parts = match cap {
-            Some(cap) => note_parts(&read.text, cap).into_iter().map(str::to_owned).collect(),
-            None => vec![read.text.clone()],
+            Some(cap) => note_parts(&read.text, cap)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            None => vec![read.text],
         };
         next.push(NoteForReview {
             note: note.id,
             kind: note.kind().to_owned(),
-            title: note.body.label.clone(),
+            title: note.body.label,
             mode,
             parts,
-            keep: read.keep.iter().map(|range| (range.start as u64, range.end as u64)).collect(),
+            keep: read
+                .keep
+                .iter()
+                .map(|range| (range.start as u64, range.end as u64))
+                .collect(),
             text_read,
             key: note_key(note.id),
+            pin: doc.version.pin(),
+            version: Some(doc.version),
+            row_version: Some(note.row.version()),
         });
     }
     read(&next)

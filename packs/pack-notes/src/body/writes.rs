@@ -335,7 +335,7 @@ fn fork_approved(act: &Act, note: &Note, new_text: String) -> Result<Answer, Ref
 /// Notes of a kind whose `notes.kind.seal` in force is `granted` are refused here and name `notes.approve`.
 pub fn seal(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let note = act.note(args.note)?;
-    if !seal_allowed(act.kind_defaults_of(&note).seal) {
+    if !seal_allowed(act.kind_defaults_of(&note)?.seal) {
         return Err(Refusal::new(
             words::APPROVAL_REQUIRED,
             format!("notes of kind {:?} need a granted seal: call {}", note.kind(), verbs::APPROVE),

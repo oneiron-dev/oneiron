@@ -55,26 +55,25 @@ impl Act<'_> {
         rows: &[(RowKey, KindRow)],
         key: Name,
         parse: impl Fn(&Value) -> Option<T>,
-    ) -> Option<T> {
-        if shipped {
-            rows.iter()
-                .find_map(|(row_key, _)| {
-                    self.core
-                        .setting_at_row(&key, &kinds::KIND, row_key, None)
-                        .ok()
-                        .and_then(|value| parse(&value))
-                })
-                .or_else(|| self.cx.settings.get(&key).and_then(&parse))
-        } else {
-            match rows.first() {
-                Some((row_key, _)) => self
-                    .core
-                    .setting_at_row(&key, &kinds::KIND, row_key, None)
-                    .ok()
-                    .and_then(|value| parse(&value)),
-                None => self.cx.settings.get(&key).and_then(&parse),
+    ) -> Result<Option<T>, Refusal> {
+        for (row, _) in rows {
+            let at = self.core.setting_at_row(&key, &kinds::KIND, row, None);
+            match at {
+                // A recall worker has no row Settings. Do not mistake that for an unset
+                // writer-only level or extraction policy on a registered kind.
+                Err(e) if e.word == core_pack_api::words::NO_SETTING_AT_ROW => return Err(e),
+                Ok(value) => {
+                    if let Some(set) = parse(&value) {
+                        return Ok(Some(set));
+                    }
+                }
+                Err(_) => {}
+            }
+            if !shipped {
+                return Ok(None);
             }
         }
+        Ok(self.cx.settings.get(&key).and_then(parse))
     }
 
     /// The defaults in force for a kind at `place` (a note's own, or the one a note is about to be written at): the
@@ -83,6 +82,14 @@ impl Act<'_> {
     /// else at
     /// the vault. `None`: the kind is not in force there (`notes.kind_unknown`).
     pub fn kind_in_force(&self, kind: &str, place: &Place) -> Option<KindDefaults> {
+        self.read_kind_in_force(kind, place).ok().flatten()
+    }
+
+    pub(super) fn read_kind_in_force(
+        &self,
+        kind: &str,
+        place: &Place,
+    ) -> Result<Option<KindDefaults>, Refusal> {
         let shipped = shipped_kind_defaults(kind).is_some();
         let rows: Vec<(RowKey, KindRow)> = if shipped {
             registrations_for(self.view, kind, place)
@@ -99,19 +106,21 @@ impl Act<'_> {
         let registered = stands
             .filter(|(_, row)| !row.archived)
             .map(|(_, row)| row.defaults);
-        let mut defaults = kind_defaults(kind, registered)?;
+        let Some(mut defaults) = kind_defaults(kind, registered) else {
+            return Ok(None);
+        };
         if let Some(extraction) = self.kind_setting(shipped, &rows, keys::KIND_EXTRACTION, |v| {
             v.as_text()
                 .filter(|w| *w != AS_THE_KIND_SAYS)
                 .and_then(|w| of_word(&EXTRACTIONS, w))
-        }) {
+        })? {
             defaults.extraction = extraction;
         }
         if let Some(level) = self.kind_setting(shipped, &rows, keys::KIND_LEVEL, |v| {
             v.as_text()
                 .filter(|w| *w != AS_THE_KIND_SAYS)
                 .and_then(|w| of_word(&LEVELS, w))
-        }) {
+        })? {
             defaults.level = level;
         }
         // Days set for a kind: it is archived after them. Unset: the kind's own time stands.
@@ -119,7 +128,7 @@ impl Act<'_> {
             v.as_int()
                 .and_then(|days| u32::try_from(days).ok())
                 .filter(|days| *days > 0)
-        }) {
+        })? {
             defaults.retention = Retention::ArchiveAfterDays;
             defaults.archive_after_days = Some(days);
         }
@@ -127,10 +136,10 @@ impl Act<'_> {
             v.as_text()
                 .filter(|w| *w != AS_THE_KIND_SAYS)
                 .and_then(|w| of_word(&SEALS, w))
-        }) {
+        })? {
             defaults.seal = seal;
         }
-        Some(defaults)
+        Ok(Some(defaults))
     }
 }
 

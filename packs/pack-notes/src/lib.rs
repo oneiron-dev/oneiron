@@ -103,6 +103,8 @@ pub mod verbs {
     pub const CITE: Name = Name::new("notes.cite");
     pub const UNCITE: Name = Name::new("notes.uncite");
     pub const BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    /// The citation-bearing brief, under the same power as `notes.brief.view`.
+    pub const CITATIONS: Name = Name::new("notes.citations");
     /// The one read that serves an ARCHIVED note's words. It is recorded (`kinds::READ_RECORD`): a note read from
     /// the archive is not proposed for deletion.
     pub const ARCHIVED_VIEW: Name = Name::new("notes.archived.view");
@@ -122,6 +124,8 @@ pub mod verbs {
     pub const KIND_REGISTER: Name = Name::new("notes.kind.register");
     pub const KIND_ARCHIVE: Name = Name::new("notes.kind.archive");
     pub const KIND_LIST: Name = Name::new("notes.kind.list");
+    /// The same kinds and power as `notes.kind.list`, for batched reads.
+    pub const KINDS: Name = Name::new("notes.kinds");
     /// The notes the monthly review proposed to delete, for the Owner to read and decide.
     pub const TOMBSTONE_PROPOSED: Name = Name::new("notes.tombstone.proposed");
     pub const LIST: Name = Name::new("notes.list");

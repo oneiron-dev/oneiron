@@ -120,7 +120,9 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::CITE => with_args!(writes::cite),
             n if n == &verbs::UNCITE => with_args!(writes::uncite),
             n if n == &verbs::REVIEW_RECORD => with_args!(writes::review_record),
-            n if n == &verbs::BRIEF_VIEW => with_args!(reads::brief_view),
+            n if n == &verbs::BRIEF_VIEW || n == &verbs::CITATIONS => {
+                with_args!(reads::brief_view)
+            }
             n if n == &verbs::ARCHIVED_VIEW => with_args!(reads::archived_view),
             n if n == &verbs::DIARY_READ => with_args!(reads::diary_read),
             n if n == &verbs::LOCKED_ACCESS_RECORD => with_args!(reads::locked_access_record),
@@ -131,7 +133,7 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::FIND => with_args!(reads::find),
             n if n == &verbs::KIND_REGISTER => with_args!(kinds::register),
             n if n == &verbs::KIND_ARCHIVE => with_args!(kinds::archive),
-            n if n == &verbs::KIND_LIST => kinds::list(&act),
+            n if n == &verbs::KIND_LIST || n == &verbs::KINDS => kinds::list(&act),
             n if n == &verbs::PAD_OPEN => with_args!(pad::open),
             n if n == &verbs::PAD_LINE => with_args!(pad::line),
             n if n == &verbs::PAD_MARK => with_args!(pad::mark),
