@@ -26,6 +26,7 @@
 
 mod config;
 mod identity;
+pub mod join;
 mod mesh;
 mod receipt;
 mod roster;
@@ -41,6 +42,8 @@ pub use ticket::{LONGEST_TICKET, MAX_DIRECT_ADDRS, MAX_RELAYS, PeerTicket, Ticke
 
 /// The application protocols of the mesh, one ALPN each.
 pub mod alpn {
+    /// A single invite proof and redeem. Never a replica or a general-purpose RPC stream.
+    pub const JOIN: &[u8] = b"oneiron/join/1";
     /// Replica's units between two machines of one vault, both lanes (interactive and bulk) on one connection.
     pub const REPLICA: &[u8] = b"oneiron/replica/1";
     /// A machine presents its [`crate::EndpointBinding`] to a peer before it dials the peer's other protocols: one

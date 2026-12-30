@@ -83,7 +83,7 @@ pub struct MachineLine {
 impl fmt::Debug for MachineLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MachineLine")
-            .field("address", &self.address)
+            .field("has_address", &self.address.is_some())
             .field("link", &self.offer.link)
             .field("vault", &self.offer.pin.vault)
             .field("shown_on", &self.offer.shown_on)
@@ -555,7 +555,14 @@ pub fn submit_machine_redeem<S: Read + Write>(
         .call_reply(key, 1, req.as_bytes())
         .map_err(|e| MachineJoinError::transport(format!("machine redeem failed: {e}")))?;
     let _ = wire.close();
-    let result = parse_rpc_result(&reply_bytes)?;
+    decode_machine_redeem(&reply_bytes)
+}
+
+/// Decode the same single-operation reply on a door or authenticated JOIN stream.
+pub fn decode_machine_redeem(
+    reply_bytes: &[u8],
+) -> Result<MachineJoinRedeemResult, MachineJoinError> {
+    let result = parse_rpc_result(reply_bytes)?;
     match result.get("answer").and_then(Value::as_str) {
         Some("done") => {
             let machine: MachineId =
@@ -621,7 +628,7 @@ pub fn submit_machine_redeem<S: Read + Write>(
     }
 }
 
-fn parse_rpc_result(bytes: &[u8]) -> Result<Value, MachineJoinError> {
+pub fn parse_rpc_result(bytes: &[u8]) -> Result<Value, MachineJoinError> {
     let reply: Value = serde_json::from_slice(bytes)
         .map_err(|_| MachineJoinError::transport("outside door reply is not JSON"))?;
     if let Some(err) = reply.get("error") {
@@ -765,5 +772,68 @@ mod tests {
             parse_machine_door_address("   ").unwrap_err().word(),
             MACHINE_ADDRESS_MISSING
         );
+    }
+
+    #[test]
+    fn machine_line_debug_hides_address_and_decode_machine_redeem_handles_outcomes() {
+        let offer = sample_offer();
+        let line = MachineLine::new(Some("oneiron-peer1:secretroute".into()), offer.clone());
+        let debug = format!("{line:?}");
+        assert!(debug.contains("has_address: true"));
+        assert!(!debug.contains("oneiron-peer1:secretroute"));
+
+        let machine = MachineId(Id::of(Purpose::new("test.machine"), &[b"m2"]));
+        let done_json = json!({
+            "result": {
+                "answer": "done",
+                "machine": machine,
+                "vault": offer.pin.vault,
+                "admitted_on": offer.shown_on,
+                "already_paired": false,
+            }
+        })
+        .to_string();
+        assert_eq!(
+            decode_machine_redeem(done_json.as_bytes()).unwrap(),
+            MachineJoinRedeemResult::Done {
+                machine,
+                vault: offer.pin.vault,
+                admitted_on: offer.shown_on,
+                peer_door: None,
+                already_paired: false,
+            }
+        );
+
+        let waiting_json = json!({
+            "result": {
+                "answer": "waiting",
+                "word": MACHINE_JOIN_WAITING,
+                "why": "needs owner press",
+                "link": offer.link,
+                "machine": machine,
+                "vault": offer.pin.vault,
+                "admitted_on": offer.shown_on,
+            }
+        })
+        .to_string();
+        assert_eq!(
+            decode_machine_redeem(waiting_json.as_bytes()).unwrap(),
+            MachineJoinRedeemResult::Waiting {
+                word: MACHINE_JOIN_WAITING.into(),
+                why: "needs owner press".into(),
+                link: offer.link,
+                machine,
+                vault: offer.pin.vault,
+                admitted_on: offer.shown_on,
+            }
+        );
+
+        let refused_json = json!({
+            "error": { "data": { "word": "machine.link_used", "why": "iroh machine join refused" } }
+        })
+        .to_string();
+        let err = decode_machine_redeem(refused_json.as_bytes()).unwrap_err();
+        assert_eq!(err.word(), "machine.link_used");
+        assert!(!err.is_transport());
     }
 }

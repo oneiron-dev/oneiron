@@ -807,6 +807,11 @@ impl Host {
     }
 }
 
+#[cfg(feature = "iroh")]
+mod direct;
+#[cfg(feature = "iroh")]
+pub(crate) use direct::JoinDesk;
+
 #[cfg(test)]
 mod tests {
     use core_base::fingerprint::{Id, Purpose};

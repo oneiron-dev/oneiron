@@ -516,6 +516,8 @@ pub struct Host {
     /// The paths that admit peers by the vault's live machine roster (`Host::follow_roster`): each is handed the Gate
     /// at the start of every turn, judges its peers by it and cuts the ones that fell out.
     roster_followers: Vec<Box<dyn outside::FollowsRoster>>,
+    #[cfg(feature = "iroh")]
+    iroh_join: Option<door::ws_machine::JoinDesk>,
     /// Absolute path of this host's own Owner Unix door while serving, returned to newly joined
     /// machines over the outside door so the two link over their doors without a restart.
     owner_door_path: Option<PathBuf>,
@@ -803,6 +805,8 @@ impl Host {
             keys_dir: keys,
             door_path: None,
             roster_followers: Vec::new(),
+            #[cfg(feature = "iroh")]
+            iroh_join: None,
             owner_door_path: None,
             home_embedder,
         };
@@ -1683,6 +1687,11 @@ impl Host {
         let carry = || if waiting() { Carry::Few } else { Carry::All };
         // A write that fails stops the Store: every later commit of this host is refused with its word.
         let _ = self.gate.drain_waiting_if_due();
+        #[cfg(feature = "iroh")]
+        if let Some(mut desk) = self.iroh_join.take() {
+            desk.serve(self);
+            self.iroh_join = Some(desk);
+        }
         self.follow_rosters();
         let received = self.carry_in(carry());
         let carried_in = Instant::now();

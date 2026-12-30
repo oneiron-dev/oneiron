@@ -1561,6 +1561,20 @@ fn cleanup_fresh_dir(path: &Path, existed_before: bool) {
     }
 }
 
+#[cfg(feature = "iroh")]
+mod direct_join;
+
+const MAX_JOIN_LINE: usize = 64 * 1024;
+
+enum JoinWire {
+    Door(
+        door::ws_client::Wire<door::MachineStream>,
+        core_machine::pairing::PairingAnswer,
+    ),
+    #[cfg(feature = "iroh")]
+    Direct(host_iroh_transport::join::Client),
+}
+
 /// Core one-line machine-join workflow shared by `oneiron machine join` and in-process tests:
 ///
 /// 1. Parses `line_text` and resolves the outside door target without touching disk.
@@ -1581,8 +1595,56 @@ pub fn join_machine_with_opening(
     device: core_machine::DeviceClass,
     open_host: impl FnOnce(PathBuf, PathBuf, DoorPath) -> Result<Host, core_base::register::Refusal>,
 ) -> Result<MachineJoinOutcome, door::MachineJoinError> {
+    // Legacy embedders supply a DoorPath only. Never downgrade an Iroh line.
+    join_with_mesh(
+        data,
+        keys,
+        line_text,
+        address_override,
+        device,
+        None,
+        |data, keys, path, _| open_host(data, keys, path),
+    )
+}
+
+fn join_with_mesh(
+    data: &Path,
+    keys: &Path,
+    line_text: &str,
+    address_override: Option<&str>,
+    device: core_machine::DeviceClass,
+    mut mesh: Option<&mut crate::outside::iroh::MeshWiring>,
+    open_host: impl FnOnce(
+        PathBuf,
+        PathBuf,
+        DoorPath,
+        Option<&mut crate::outside::iroh::MeshWiring>,
+    ) -> Result<Host, core_base::register::Refusal>,
+) -> Result<MachineJoinOutcome, door::MachineJoinError> {
+    if line_text.len() > MAX_JOIN_LINE {
+        return Err(door::MachineJoinError::refused(
+            door::MACHINE_LINE_UNREADABLE,
+            "machine line too long",
+        ));
+    }
     let parsed = door::MachineLine::parse(line_text)?;
-    let target = door::resolve_machine_door_target(&parsed, address_override)?;
+    let target = if parsed
+        .address()
+        .is_some_and(|s| s.starts_with("oneiron-peer1:"))
+    {
+        if address_override.is_some() || mesh.is_none() || !cfg!(feature = "iroh") {
+            return Err(door::MachineJoinError::refused(
+                "path.join_target",
+                "an iroh machine line needs the iroh program and cannot take --address",
+            ));
+        }
+        None
+    } else {
+        Some(door::resolve_machine_door_target(
+            &parsed,
+            address_override,
+        )?)
+    };
 
     let (data_existed, data_nonempty) = inspect_join_dir(data)?;
     let (keys_existed, keys_nonempty) = inspect_join_dir(keys)?;
@@ -1614,8 +1676,22 @@ pub fn join_machine_with_opening(
         ));
     };
 
-    // Upgrade against the outside door BEFORE touching disk on fresh folders.
-    let (wire, answer) = door::connect_machine_join(&target, &own_key, &parsed, device)?;
+    // Prove the invite BEFORE touching disk on fresh folders.
+    let wire = match target {
+        Some(target) => {
+            let (wire, answer) = door::connect_machine_join(&target, &own_key, &parsed, device)?;
+            JoinWire::Door(wire, answer)
+        }
+        #[cfg(feature = "iroh")]
+        None => JoinWire::Direct(direct_join::admit(
+            mesh.as_deref_mut().expect("checked above"),
+            &parsed,
+            &own_key,
+            device,
+        )?),
+        #[cfg(not(feature = "iroh"))]
+        None => unreachable!("iroh lines refused above"),
+    };
 
     let rollback = || {
         if fresh_join {
@@ -1630,7 +1706,12 @@ pub fn join_machine_with_opening(
     }
 
     let path = DoorPath::new();
-    let mut host = match open_host(data.to_path_buf(), keys.to_path_buf(), path) {
+    let mut host = match open_host(
+        data.to_path_buf(),
+        keys.to_path_buf(),
+        path,
+        mesh.as_deref_mut(),
+    ) {
         Ok(host) => host,
         Err(refusal) => {
             rollback();
@@ -1711,7 +1792,28 @@ pub fn join_machine_with_opening(
     };
     let peer_door_str = owner_door.to_str().map(str::to_owned);
 
-    match door::submit_machine_redeem(wire, &own_key, &answer, peer_door_str.as_deref()) {
+    let result = match wire {
+        JoinWire::Door(wire, answer) => {
+            door::submit_machine_redeem(wire, &own_key, &answer, peer_door_str.as_deref())
+        }
+        #[cfg(feature = "iroh")]
+        JoinWire::Direct(client) => {
+            host.follow_rosters();
+            if mesh
+                .as_ref()
+                .and_then(|m| m.path())
+                .is_some_and(|p| p.started() && p.routes_to(parsed.shown_on()))
+            {
+                direct_join::confirm(client, &parsed, &own_key)
+            } else {
+                Err(door::MachineJoinError::refused(
+                    "path.join_route",
+                    "iroh replica route did not start",
+                ))
+            }
+        }
+    };
+    match result {
         Ok(door::MachineJoinRedeemResult::Done {
             machine,
             vault,
@@ -1835,7 +1937,10 @@ impl Program {
             Some(text) => text,
             None => {
                 let mut text = String::new();
-                if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+                if let Err(e) = std::io::stdin()
+                    .take(MAX_JOIN_LINE as u64 + 1)
+                    .read_to_string(&mut text)
+                {
                     return bad(&format!("the standard input does not read: {e}"));
                 }
                 text
@@ -1846,13 +1951,15 @@ impl Program {
             Err(why) => return bad(&why),
         };
         let local_models = crate::local_models::config_from_env();
-        let outcome = join_machine_with_opening(
+        let outcome = join_with_mesh(
             Path::new(data),
             Path::new(keys),
             &line,
             address,
             core_machine::DeviceClass::Computer,
-            |data_dir, keys_dir, path| {
+            Some(&mut mesh),
+            |data_dir, keys_dir, path, wiring| {
+                let mesh = wiring.expect("the program supplies its mesh wiring");
                 let mut opening =
                     self.opening(&data_dir.to_string_lossy(), &keys_dir.to_string_lossy());
                 opening.start = Start::Joining;

@@ -225,6 +225,7 @@ struct Inner {
     mesh: Mutex<Option<Mesh>>,
     fault: Mutex<Option<String>>,
     wake: Mutex<Option<Wake>>,
+    join: Mutex<Option<host_iroh_transport::join::Listener>>,
     offline: Mutex<bool>,
     /// The receipts of the meshes this path closed (newest first): a mesh that starts again carries them on.
     earlier_receipts: Mutex<Vec<PathReceipt>>,
@@ -272,6 +273,7 @@ impl IrohPath {
                 mesh: Mutex::new(None),
                 fault: Mutex::new(None),
                 wake: Mutex::new(None),
+                join: Mutex::new(None),
                 offline: Mutex::new(false),
                 earlier_receipts: Mutex::new(Vec::new()),
                 written_receipts: AtomicU64::new(0),
@@ -299,6 +301,9 @@ impl IrohPath {
     /// This machine's ticket, once the mesh runs (waiting a little for its first addresses).
     pub fn ticket(&self) -> Option<PeerTicket> {
         self.with_mesh(Mesh::ticket)
+    }
+    pub(crate) fn ticket_now(&self) -> Option<PeerTicket> {
+        self.with_mesh(Mesh::ticket_now)
     }
     /// Takes a peer's ticket: validated first, handed to a running mesh at once, and kept for a mesh that starts later.
     pub fn add_peer(&self, ticket: PeerTicket) -> Result<MachineId, String> {
@@ -393,8 +398,13 @@ impl IrohPath {
         let started = TransportIdentity::of_machine(&signer)
             .map_err(|fault| fault.to_string())
             .and_then(|identity| {
-                Mesh::start(&identity, options.config.clone(), options.direct_paths)
-                    .map_err(|fault| fault.to_string())
+                Mesh::start_with_join(
+                    &identity,
+                    options.config.clone(),
+                    options.direct_paths,
+                    lock(&self.inner.join).clone(),
+                )
+                .map_err(|fault| fault.to_string())
             });
         let mesh = match started {
             Ok(mesh) => mesh,
@@ -689,7 +699,14 @@ impl MeshWiring {
     /// Hands the host the iroh path to follow the roster with, and the door's loop as its waker.
     pub fn attach(&self, host: &mut crate::Host, given: Given) {
         if let Some(iroh) = &self.path {
-            iroh.wake_with(Arc::new(move || given.wake_door_loop()));
+            let wake: Wake = Arc::new(move || given.wake_door_loop());
+            let listener = host_iroh_transport::join::Listener::new(wake.clone());
+            *lock(&iroh.inner.join) = Some(listener.clone());
+            host.iroh_join = Some(crate::door::ws_machine::JoinDesk::new(
+                iroh.clone(),
+                listener,
+            ));
+            iroh.wake_with(wake);
             host.follow_roster(Box::new(iroh.clone()));
         }
     }

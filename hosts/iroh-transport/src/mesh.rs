@@ -1291,7 +1291,7 @@ impl ProtocolHandler for BindProtocol {
     }
 }
 
-fn relay_mode(choice: &RelayChoice) -> Result<RelayMode, MeshFault> {
+pub(crate) fn relay_mode(choice: &RelayChoice) -> Result<RelayMode, MeshFault> {
     Ok(match choice {
         RelayChoice::Disabled => RelayMode::Disabled,
         RelayChoice::Private(urls) => {
@@ -1328,6 +1328,16 @@ impl Mesh {
         config: MeshConfig,
         direct_paths: bool,
     ) -> Result<Mesh, MeshFault> {
+        Self::start_with_join(identity, config, direct_paths, None)
+    }
+
+    /// Only a host with a live, single-threaded pairing judge registers JOIN.
+    pub fn start_with_join(
+        identity: &TransportIdentity,
+        config: MeshConfig,
+        direct_paths: bool,
+        join: Option<crate::join::Listener>,
+    ) -> Result<Mesh, MeshFault> {
         config.check().map_err(MeshFault)?;
         if !direct_paths && config.relay == RelayChoice::Disabled {
             return Err(MeshFault("relay-only requires at least one relay".into()));
@@ -1353,7 +1363,7 @@ impl Mesh {
             .receive_window(VarInt::from_u32(config.connection_window))
             .send_window(u64::from(config.connection_window))
             .max_concurrent_uni_streams(VarInt::from_u32(max_uni_streams))
-            .max_concurrent_bidi_streams(VarInt::from_u32(0))
+            .max_concurrent_bidi_streams(VarInt::from_u32(u32::from(join.is_some())))
             .datagram_receive_buffer_size(None)
             .keep_alive_interval(Duration::from_secs(5));
         // A peer's relay can die while our own home stays connected. With a spare
@@ -1430,10 +1440,16 @@ impl Mesh {
         runtime.spawn(keep_connected(shared.clone()));
         let router = {
             let _inside = runtime.enter();
-            Router::builder(endpoint)
+            let mut router = Router::builder(endpoint)
                 .accept(alpn::REPLICA, ReplicaProtocol(shared.clone()))
-                .accept(alpn::BIND, BindProtocol(shared.clone()))
-                .spawn()
+                .accept(alpn::BIND, BindProtocol(shared.clone()));
+            if let Some(listener) = join {
+                router = router.accept(
+                    alpn::JOIN,
+                    crate::join::Handler(listener, shared.receipts.clone()),
+                );
+            }
+            router.spawn()
         };
         Ok(Mesh {
             shared,

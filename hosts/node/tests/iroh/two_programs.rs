@@ -131,3 +131,76 @@ fn two_programs_of_one_vault_pair_and_carry_the_vault_over_iroh_alone() {
     }
     assert!(!text(&first["vault"]).is_empty());
 }
+
+#[test]
+fn machine_join_uses_the_invite_and_iroh_ticket_without_an_outside_address() {
+    use std::io::Write;
+    let mut a = Side::made(&["--first-person", "Ann"]);
+    a.serve(&[]);
+    let first = a.status();
+    wait_for("a ticket", || {
+        std::fs::read_to_string(a.file(TICKET_FILE)).ok()
+    });
+    let shown = a.call("machine.show_link", json!({
+        "reach":"Vault", "answer":{"owner":first["first_person"], "class":"Yours"}, "temporary":null
+    }));
+    let text = shown["result"]["iroh_machine_line"]
+        .as_str()
+        .expect("iroh line");
+    let line = host_node::door::MachineLine::parse(text).unwrap();
+    assert!(line.address().unwrap().starts_with("oneiron-peer1:"));
+    let join = |machine: &Machine| {
+        let mut cmd = Command::new(PROGRAM);
+        cmd.args(["machine", "join"])
+            .arg(machine.data())
+            .arg(machine.keys())
+            .args(["--line-stdin", "--iroh-listen", "127.0.0.1:0"]);
+        cmd
+    };
+    let mut b = Side(Machine::new(), None);
+    let denied = fed(
+        join(&b.0).args(["--address", "127.0.0.1:1"]),
+        text.as_bytes(),
+    );
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("path.join_target"));
+    assert!(!b.0.keys().exists() && !b.0.data().exists());
+    let mut child = join(&b.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    b.1 = Some(child);
+    wait_for("joined program", || UnixStream::connect(b.door()).ok());
+    let mb = b.status()["machine"].clone();
+    output(a.call(
+        "machine.set_residence",
+        json!({"machine":mb, "level":"FullCopy"}),
+    ));
+    wait_for("separately admitted replica link", || {
+        let there = b.status();
+        (there["joined"] == true
+            && there["vault"] == first["vault"]
+            && connected_direct(&b.receipts(), &first["machine"])
+            && connected_direct(&a.receipts(), &mb))
+        .then_some(())
+    });
+    wait_for("join receipt", || {
+        a.receipts()["receipts"]
+            .as_array()?
+            .iter()
+            .any(|r| r["protocol"] == "oneiron/join/1" && r["word"] == "path.join_answered")
+            .then_some(())
+    });
+    let c = Machine::new();
+    let replay = fed(&mut join(&c), text.as_bytes());
+    assert!(!replay.status.success());
+    assert!(String::from_utf8_lossy(&replay.stderr).contains("machine.link_used"));
+    assert!(!c.keys().exists() && !c.data().exists());
+}

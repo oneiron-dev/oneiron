@@ -3044,6 +3044,16 @@ impl Host {
                         output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
                     );
                     let address = self.ws_address_setting();
+                    // This field has no WS target, even when a WS address is also configured.
+                    #[cfg(feature = "iroh")]
+                    if let Some(ticket) = self
+                        .iroh_join
+                        .as_ref()
+                        .and_then(|desk| desk.ticket(offer.shown_on))
+                    {
+                        let direct = MachineLine::new(Some(ticket), offer.clone()).encode();
+                        map.insert("iroh_machine_line".into(), Value::String(direct));
+                    }
                     let line = MachineLine::new(address.clone(), offer).encode();
                     map.insert("machine_line".into(), Value::String(line));
                     if address.is_none() {
