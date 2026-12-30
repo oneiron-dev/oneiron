@@ -1,6 +1,7 @@
 //! The board and the start at the door, as a harness without a hook gets them from `oneiron mcp --start-at-door`.
 use proofs_host::mcp::page;
 use proofs_host::program::{Home, task, with};
+use proofs_host::seats::id;
 use serde_json::{Value, json};
 
 /// The board comes whole with `initialize` and as changes in the next reply, the start once more in that first reply.
@@ -41,6 +42,60 @@ fn mcp_task_board() {
         (&second["board"], &second["start_at_the_door"]),
         (&Value::Null, &Value::Null)
     );
+}
+
+#[test]
+fn mcp_board_shows_turns_that_address_the_seat() {
+    for with_tasks in [true, false] {
+        let home = if with_tasks {
+            Home::with(&["tasks", "talk", "board"])
+        } else {
+            Home::with(&["talk", "board"])
+        };
+        home.never_ask();
+        let seat = home.seat("reader");
+        home.member(&seat);
+        if with_tasks {
+            let args = with(&task("Check the compass"), json!({"open_to_take": true}));
+            home.by(&seat, "tasks.create", args);
+        }
+        let shared = home.room_at(&home.place, &[&seat]);
+        let apart = with(&home.place, json!({"relationship": {"One": id("private")}}));
+        let private = home.room_at(&apart, &[]);
+        home.tells(&shared, &seat, "Please inspect the rudder");
+        let to_owner = json!([{"Person": home.first_person()}]);
+        let secret = home.post_at(&apart, &private.id, "Secret helm note", to_owner);
+        home.owner_at(&apart, "talk.turn.post", secret);
+
+        let mut mcp = home.mcp(&seat, &["--start-at-door"]);
+        let init = mcp.result("initialize", json!({}));
+        for text in [&init["board"]["keyframe"], &init["instructions"]] {
+            let text = text.as_str().unwrap_or_else(|| {
+                let last = home.said_lines("door.call:").pop();
+                panic!("missing board text: with_tasks={with_tasks}, {last:?}");
+            });
+            if with_tasks {
+                assert!(text.contains("Check the compass"), "{text}");
+            }
+            assert!(text.contains("Please inspect the rudder"), "{text}");
+            assert!(!text.contains("Secret helm note"), "{text}");
+        }
+
+        let update = "Urgent sail update";
+        home.tells(&shared, &seat, update);
+        let reply = mcp.call("setting_read", json!({"args": "vault.crypto_policy"}));
+        let board = reply["structuredContent"]
+            .get("board")
+            .expect("board update");
+        let shows_update = |text: &Value| text.as_str().is_some_and(|s| s.contains(update));
+        assert!(
+            shows_update(&board["keyframe"])
+                || board["delta"]["lines"]
+                    .as_array()
+                    .is_some_and(|lines| lines.iter().any(|line| shows_update(&line["line"]))),
+            "{board}"
+        );
+    }
 }
 
 /// The rest of a long reply that carries the board is given while its reader may still read that board, and no longer.

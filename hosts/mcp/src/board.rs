@@ -187,12 +187,23 @@ impl Stream {
             "run": self.run, "step": fresh_id(), "turn": null, "part": "State",
             "message": null, "budget_tokens": null, "base": base, "filler": "tasks",
             // The window of the harness's model is not told here, so a share of it is no amount.
-            "view": {"select": "Turn"}
+            "view": {"select": "Turn", "call": {
+                "placed": [{
+                    "block": "talk", "new": true, "kind": "query",
+                    "zone": "", "after": ["section"]
+                }],
+                "removed": [], "deleted": {},
+                "said": {"talk": [
+                    // The literal is the postcard encoding of Name::new("talk").
+                    {"Args": [{"Literal": b"\x04talk"}]},
+                    {"Read": "board.section"}
+                ]}
+            }}
         });
         let reply = ask(server, "board.frame.build", args)?;
         let frame: Frame = serde_json::from_value(output(reply)?).ok()?;
         let left_out = frame.cut["sections_left_out"].as_array()?;
-        if left_out.iter().any(|key| key == "tasks")
+        if (left_out.iter().any(|key| key == "tasks") && left_out.iter().any(|key| key == "talk"))
             || frame.none && self.delivered.none && same_context
         {
             return None;
