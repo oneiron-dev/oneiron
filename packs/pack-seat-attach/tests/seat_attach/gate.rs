@@ -195,6 +195,50 @@ fn seatattach_attach_refuses_human_person_and_accepts_live_agent() {
     assert!(vault.large_bytes_holding(content).is_empty());
 }
 
+#[test]
+fn seatattach_attach_refuses_human_person_and_admits_live_agent() {
+    let mut vault = installed(LIVE);
+    let human: Id = vault.let_in("a human", Some(home())).person.into();
+    let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
+    let removed = vault.let_in_agent("a removed agent", Some(home()));
+    vault.remove_person(removed.person);
+    let removed_id: Id = removed.person.into();
+    let owner: Id = vault.owner_person().into();
+
+    for (label, target) in [
+        ("human person", human),
+        ("Owner person", owner),
+        ("removed agent", removed_id),
+        ("unknown id", id("no such agent")),
+    ] {
+        let answer = vault.owner_answer(
+            verbs::ATTACH,
+            &AttachArgs {
+                agent: target,
+                harness: "a coding tool".to_string(),
+            },
+            home(),
+        );
+        assert_eq!(
+            refused(answer).word,
+            words::NO_SUCH_AGENT,
+            "attaching to {label} must refuse with NO_SUCH_AGENT"
+        );
+        assert!(
+            attachment_rows(&mut vault).is_empty(),
+            "refused attach for {label} must write no attachment row"
+        );
+    }
+
+    let attached = attach(&mut vault, agent);
+    assert_eq!(attached.agent, agent);
+    let stored = stored_attachment(&mut vault, agent)
+        .expect("attaching a live agent writes its attachment row");
+    assert!(stored.attached);
+    assert_eq!(stored.agent, agent);
+    assert_eq!(stored.by, owner);
+}
+
 /// Sentence 7, as far as the pack's own rows go: what a harness returns keeps no byte in a row of the pack (its
 /// marks alone, whether a secret was used); the pack spends nothing and deletes no row of another pack.
 #[test]
