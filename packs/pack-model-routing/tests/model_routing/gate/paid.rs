@@ -1,11 +1,13 @@
 //! One paid rung through the Gate: the hold, the request count, and the final receipt.
 
 use super::*;
-use core_gate::types::Receipt;
+use core_gate::types::{CallAnswer, Receipt};
 use core_line::{HeldFor, HoldRow, TABLE_HOLD};
 use core_pack_api::{ActInput, Cost};
 use pack_model_routing::UNIT_MICRO_USD;
-use pack_model_routing::forms::{AttemptAnswered, Model, Prices};
+use pack_model_routing::forms::{
+    AttemptAnswered, ImageContent, Model, OfferRow, Part, Prices, Provider, RowsChanged,
+};
 use pack_model_routing::quote::{AtMost, largest_cost, settled_cost};
 use proofs_host::{decode, done};
 
@@ -190,4 +192,184 @@ fn a_paid_route_refusal_costs_zero_but_a_cut_after_send_keeps_the_whole_quote() 
         assert_eq!(receipt.cost, cost);
         assert_eq!(held_and_spent(&mut vault, line), (0, spent));
     }
+}
+
+#[test]
+fn paid_media_quote_and_settlement_charge_images_and_audio_and_ignore_unsent_cap() {
+    let mut vault = vault_with(&[Offered {
+        paid: PaidBy::Use,
+        ..offered("filler-a", serves)
+    }]);
+    let mut model = rows_in_form::<Model>(&mut vault, &kinds::MODEL).remove(0);
+    let mut provider = rows_in_form::<Provider>(&mut vault, &kinds::PROVIDER).remove(0);
+    let mut offer = rows_in_form::<OfferRow>(&mut vault, &kinds::OFFER).remove(0);
+    model.kinds = vec![CallKind::Image, CallKind::Speak];
+    model.takes_images = true;
+    model.takes_audio = true;
+    model.prices = Prices {
+        output: 1_000_000,
+        image: 17,
+        audio_in_second: 3,
+        audio_out_second: 5,
+        ..Prices::default()
+    };
+    provider.max_output_tokens = 2;
+    provider.sends_output_cap = false;
+    for kind in &model.kinds {
+        provider.codecs.insert(*kind, "media".into());
+    }
+    offer.kinds = model.kinds.clone();
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model, home());
+    let _: RowsChanged = vault.owner(verbs::PROVIDER_PUT, &provider, home());
+    let _: RowsChanged = vault.owner(verbs::OFFER_PUT, &offer, home());
+    let mut call = chat();
+    let image = ImageContent::Base64 {
+        data: "AAAA".into(),
+    };
+    call.messages[0].parts = vec![
+        Part::Image {
+            media_type: "image/png".into(),
+            image: image.clone(),
+        },
+        Part::ImageMask {
+            media_type: "image/png".into(),
+            image,
+        },
+        Part::Audio {
+            media_type: "audio/wav".into(),
+            data: "AAAA".into(),
+        },
+    ];
+    let input = (&call.messages, &call.tools, &call.schema, &call.params);
+    let bytes = postcard::to_allocvec(&input).unwrap().len() as u64;
+    let line = open_a_line(&mut vault);
+    let mut spent = 0;
+    for (verb, output) in [
+        (verbs::IMAGE, 17),
+        (verbs::SPEAK, 5 * MODEL_MAX_OUTPUT_TOKENS),
+    ] {
+        let media = 2 * 17 + 4 * 3 + output;
+        let answer: CallAnswered = vault.owner(verb, &call, home());
+        let holds = rows_in_form::<HoldRow>(&mut vault, &TABLE_HOLD);
+        let hold = holds
+            .iter()
+            .find(|h| h.held_for == HeldFor::Act(answer.served.attempt))
+            .unwrap();
+        assert_eq!(hold.amount, bytes + MODEL_MAX_OUTPUT_TOKENS + media);
+        // The filler reports five output tokens. Only the token lines shrink.
+        assert_eq!(answer.served.cost, Some(5 + media));
+        spent += 5 + media;
+        assert_eq!(held_and_spent(&mut vault, line), (0, spent));
+    }
+}
+
+#[test]
+fn paid_attempt_settles_full_quote_after_wait_when_fill_changed_or_not_at_hand() {
+    let mut vault = vault_with(&[Offered {
+        paid: PaidBy::Use,
+        asks_first: true,
+        ..offered("filler-a", serves)
+    }]);
+    let member = vault.let_in("member-a", Some(home()));
+    let unit = Unit::new(UnitClass::Cash, UNIT_MICRO_USD);
+    let line = vault.open_line(member.person, unit, home());
+    let quote = chat_quote(&rows_in_form::<Model>(&mut vault, &kinds::MODEL)[0].prices);
+    let mut provider = rows_in_form::<Provider>(&mut vault, &kinds::PROVIDER).remove(0);
+    let frame = paid_frame("filler-a", quote);
+    let attempt = verbs::ATTEMPT_PAID;
+    let held = vault.call(Some(member.key), attempt.clone(), frame.clone(), home());
+    let CallAnswer::Held { receipt, .. } = held else {
+        panic!("the attempt waits for approval: {held:?}");
+    };
+    assert_eq!(held_and_spent(&mut vault, line), (quote, 0));
+    // No walk has put a turn. The ask binds the offer, not its provider. The yes sends
+    // the original request but the resumed attempt can no longer name that filler.
+    provider.filler = Name::new("filler-b");
+    let _: RowsChanged = vault.owner(verbs::PROVIDER_PUT, &provider, home());
+    vault.confirm_the_one_open_ask();
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1);
+    assert_eq!(held_and_spent(&mut vault, line), (0, quote));
+    let replay = vault.call_with_id(
+        Some(member.key),
+        receipt.call,
+        attempt.clone(),
+        frame,
+        home(),
+    );
+    let (bytes, _) = done(replay, &attempt);
+    let answered: AttemptAnswered = decode(&bytes);
+    let SlotAnswer::Failed(failure) = answered.answer else {
+        panic!("the old fill must not be treated as served");
+    };
+    assert_eq!(failure.class, FailureClass::CutAfterSend);
+}
+
+#[test]
+fn paid_walk_remembers_unpaid_skip_across_wait_and_never_sends_twice() {
+    let mut vault = vault_with(&[
+        Offered {
+            paid: PaidBy::Use,
+            ..offered("filler-a", serves)
+        },
+        Offered {
+            paid: PaidBy::Use,
+            asks_first: true,
+            ..offered("filler-b", serves)
+        },
+    ]);
+    let member = vault.let_in("member-a", Some(home()));
+    let mut second = rows_in_form::<Model>(&mut vault, &kinds::MODEL)
+        .into_iter()
+        .find(|model| model.id == "family/filler-b")
+        .unwrap();
+    second.prices = Prices {
+        output: 1_000_000,
+        ..Prices::default()
+    };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &second, home());
+    let quote = chat_quote(&second.prices);
+    let unit = Unit::new(UnitClass::Cash, UNIT_MICRO_USD);
+    let line = vault.open_line_with_cap(member.person, unit, home(), quote as i64);
+    let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
+    let CallAnswer::Held { receipt, .. } = held else {
+        panic!("the second offer waits: {held:?}");
+    };
+    assert_eq!(held_and_spent(&mut vault, line), (quote, 0));
+    vault.put_setting_at(
+        core_line::KEY_CAP,
+        core_line::cap_place(&line),
+        Value::Int(100_000),
+    );
+    // Exceeding the first offer's cap can also open a billing notice. Approve only B.
+    let ask = vault
+        .open_asks()
+        .into_iter()
+        .find(|ask| ask.verb == Some(Name::new("filler-b.serve")))
+        .expect("the second fill's ask");
+    done(
+        vault.answer_ask_with(&ask, core_checkin::Reply::ApproveOnce),
+        &core_gate::core_body::part_b::checkin::ANSWER,
+    );
+    vault.ticks(8);
+    let frame = ActInput {
+        args: postcard::to_allocvec(&chat()).unwrap(),
+        ..ActInput::default()
+    };
+    let replay = vault.call_with_id(
+        Some(member.key),
+        receipt.call,
+        verbs::GENERATE,
+        frame,
+        home(),
+    );
+    let (bytes, _) = done(replay, &verbs::GENERATE);
+    let answer: CallAnswered = decode(&bytes);
+    assert_eq!(answer.served.offer, offer_of("filler-b"));
+    assert_eq!(
+        answer.served.passed_over,
+        [passed("filler-a", Unable::Unpaid)]
+    );
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0);
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1);
+    assert_eq!(held_and_spent(&mut vault, line), (0, 5));
 }

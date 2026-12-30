@@ -70,6 +70,51 @@ fn unpaid(word: &str) -> bool {
     )
 }
 
+/// Only what is not already frozen in the call and its kept binding. No part of a
+/// prompt or reply belongs in the journal, even for an off-the-record call.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum SlotRecord {
+    Start(Option<u64>),
+    Skipped(Unable),
+    Advance,
+}
+
+impl SlotRecord {
+    fn frame(&self) -> Vec<u8> {
+        // An empty offer cannot name an attempt. Only this pack can submit a record.
+        ActInput { args: encode(&("", self)), ..ActInput::default() }.encode()
+    }
+}
+
+/// A non-sending step of a walk. Keep it as an inner answer, not in the batch of
+/// the waiting walk (which the Gate discards), or in the memory of this machine.
+pub(super) fn record(act: &Act<'_>) -> Result<Answer, Refusal> {
+    let (_, record): (String, SlotRecord) = read(&act.input.args, "the walk's slot")?;
+    Ok(Answer { output: encode(&record), ..Answer::default() })
+}
+
+fn lost() -> Refusal {
+    Refusal::new(words::NOT_CONFIRMED, "the walk's slot is not at hand: nothing is sent again")
+}
+
+/// A kept step always occupies its original position. Ask before taking that
+/// position: a repeat must use the first run's amount, not a new catalogue price.
+fn previous(act: &Act<'_>) -> Result<Option<SlotRecord>, Refusal> {
+    match act.core.inner_outcome(&verbs::ATTEMPT_FREE, &SlotRecord::Advance.frame()) {
+        None => Ok(None),
+        Some(InnerCall::Done(bytes)) => read(&bytes, "the walk's slot").map(Some),
+        Some(_) => Err(lost()),
+    }
+}
+
+fn keep(act: &Act<'_>, record: SlotRecord) -> Result<(), Refusal> {
+    match act.core.call_verb(&verbs::ATTEMPT_FREE, &record.frame()) {
+        InnerCall::Done(_) => Ok(()),
+        InnerCall::Refused(refusal) => Err(refusal),
+        _ => Err(lost()),
+    }
+}
+
 /// A kind of call: bind, then walk.
 pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let asked: CallAsked = read(&act.input.args, "the call")?;
@@ -136,6 +181,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             Some(first)
         }
     };
+    let journal = bound.able.iter().any(|offer| offer.paid == PaidBy::Use);
     for able in &bound.able {
         if voice_at.is_some_and(|provider| provider != able.provider) {
             continue;
@@ -147,10 +193,15 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         // yes has an act to hand the answer to, and the no ends the call refused with nothing sent.
         // The rung's call names the place's fill turn where this walk's own call named it, and nowhere else.
         let binds = act.names_turn.then(|| fill_turn_key(&act.cx.place)).into_iter().collect();
-        // A walk that waited still calls a missing rung, so it can recover a standing answer.
-        let paid = catalogue.offers.get(name).map_or(able.paid, |offer| offer.paid);
-        let attempt_verb = super::attempt::verb(paid, unkept);
-        let amount = if paid == PaidBy::Use {
+        let attempt_verb = super::attempt::verb(able.paid, unkept);
+        let start = if journal { previous(act)? } else { None };
+        let replay = start.is_some();
+        let amount = if let Some(start) = start {
+            let SlotRecord::Start(amount) = start else {
+                return Err(lost());
+            };
+            amount
+        } else if able.paid == PaidBy::Use {
             let (Some(model), Some(provider)) = (
                 catalogue.models.get(&able.model),
                 catalogue.providers.get(&able.provider),
@@ -162,10 +213,14 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             };
             let params = wire_params(&asked.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty))
                 .unwrap_or_default();
-            Some(quote::required_quote(model, provider, kind, &asked, &params))
+            let units = quote::request_units(model, provider, kind, &asked, &params);
+            Some(quote::required_quote(&model.prices, &units))
         } else {
             None
         };
+        if journal {
+            keep(act, SlotRecord::Start(amount))?;
+        }
         let input = ActInput {
             args: encode(&RungAsked {
                 offer: name.clone(),
@@ -179,6 +234,25 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             ..ActInput::default()
         }
         .encode();
+        // The Gate takes an ordinal even for an immediate refusal but keeps no answer
+        // there. Cross that gap with a non-sending step and recover the following decision.
+        let skipped = replay && match act.core.inner_outcome(&attempt_verb, &input) {
+            None => true,
+            Some(InnerCall::Done(bytes)) if attempt_verb == verbs::ATTEMPT_FREE => {
+                bytes == encode(&SlotRecord::Advance)
+            }
+            _ => false,
+        };
+        if skipped {
+            keep(act, SlotRecord::Advance)?;
+            let Some(SlotRecord::Skipped(why)) = previous(act)? else {
+                return Err(lost());
+            };
+            keep(act, SlotRecord::Skipped(why.clone()))?;
+            met.changed |= why == Unable::Failed(FailureClass::NotSent);
+            pass(&mut passed, why);
+            continue;
+        }
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
@@ -192,48 +266,32 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 // answer was handed over before (the Gate hands an answer that is not kept ONCE to the act that
                 // waits on it, at every depth). Whether it was served is not known here, so nothing is sent again.
                 InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "an attempt of this call was made before and its answer is not at hand: nothing is sent again")),
-                InnerCall::Refused(refusal) if amount.is_some() && unpaid(refusal.word.as_str()) => {
-                    pass(&mut passed, Unable::Unpaid);
+                InnerCall::Refused(refusal) => {
+                    let why = if amount.is_some() && unpaid(refusal.word.as_str()) {
+                        Unable::Unpaid
+                    } else if refusal.word == words::OFFER_COOLING {
+                        let (until, why) = met.rests.get(name).copied()
+                            .or_else(|| act.rest_of(name))
+                            .unwrap_or((act.cx.at, CooldownWhy::RateWindow));
+                        Unable::Cooling { until, why }
+                    } else if refusal.word == words::OFFER_OUTSIDE_AGENT {
+                        Unable::OutsideAgent
+                    } else if refusal.word == FailureClass::RouteRefused.word() {
+                        Unable::Failed(FailureClass::RouteRefused)
+                    } else if refusal.word == words::OFFER_CHANGED {
+                        met.changed = true;
+                        Unable::Failed(FailureClass::NotSent)
+                    } else if refusal.word == words::ANSWER_KEPT {
+                        Unable::AnswerKept
+                    } else {
+                        return Err(refusal);
+                    };
+                    if journal {
+                        keep(act, SlotRecord::Skipped(why.clone()))?;
+                    }
+                    pass(&mut passed, why);
                     break;
                 }
-                // The attempt verb refused it as resting (it began to rest after this walk was bound): until when
-                // and why are its row's to say.
-                InnerCall::Refused(refusal) if refusal.word == words::OFFER_COOLING => {
-                    // A rest an attempt of this very walk started is not in the walk's own view: what the walk met says it.
-                    let (until, why) = met.rests.get(name).copied().or_else(|| act.rest_of(name)).unwrap_or((act.cx.at, CooldownWhy::RateWindow));
-                    pass(&mut passed, Unable::Cooling { until, why });
-                    break;
-                }
-                // The offer was marked as an outside agent after this walk was bound (it waited on an earlier rung,
-                // or on this one): the rung handed it nothing, or took no answer of a fill whose outcome is known,
-                // and it is passed over as every marked offer is.
-                InnerCall::Refused(refusal) if refusal.word == words::OFFER_OUTSIDE_AGENT => {
-                    pass(&mut passed, Unable::OutsideAgent);
-                    break;
-                }
-                // The role was put on this machine alone after this walk was bound (it waited on an earlier rung): the
-                // rung handed this offer nothing, and it is passed over as the binding would have it now.
-                InnerCall::Refused(refusal)
-                    if refusal.word == FailureClass::RouteRefused.word() =>
-                {
-                    pass(&mut passed, Unable::Failed(FailureClass::RouteRefused));
-                    break;
-                }
-                // The rung's fill was dropped before its entry ran (the row it was bound to changed while it was
-                // held): nothing was sent to this offer, and the walk hands on as for an offer that rests.
-                InnerCall::Refused(refusal) if refusal.word == words::OFFER_CHANGED => {
-                    met.changed = true;
-                    pass(&mut passed, Unable::Failed(FailureClass::NotSent));
-                    break;
-                }
-                // A call off the record is not handed to a filler that keeps its answer: the next offer is tried.
-                InnerCall::Refused(refusal) if refusal.word == words::ANSWER_KEPT => {
-                    pass(&mut passed, Unable::AnswerKept);
-                    break;
-                }
-                // Every other refusal (a declined ask, a missing power, a word of the pack's own) is the caller's to
-                // read, as it is.
-                InnerCall::Refused(refusal) => return Err(refusal),
             };
             match answered.answer {
                 SlotAnswer::Served { parts, terminal } => {

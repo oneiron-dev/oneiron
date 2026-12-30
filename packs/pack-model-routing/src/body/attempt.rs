@@ -102,7 +102,8 @@ pub(super) fn verb(paid: PaidBy, unkept: bool) -> Name {
 /// Only a paid attempt has both the Gate's hold and the prices to settle it at.
 struct Payment<'a> {
     held_quote: u64,
-    prices: &'a Prices,
+    // A standing fill can outlive the rows needed to price a served answer.
+    priced: Option<(&'a Prices, quote::AtMost)>,
 }
 
 impl Payment<'_> {
@@ -111,7 +112,8 @@ impl Payment<'_> {
         match answer {
             SlotAnswer::Served { terminal, .. } => {
                 let usage = terminal.usage.as_ref();
-                let settled = quote::settled_cost(self.prices, usage, self.held_quote);
+                let (prices, units) = self.priced?;
+                let settled = quote::settled_with_media(prices, usage, self.held_quote, &units);
                 Some(if usage.is_some_and(|u| crate::cache_usage::checked(u).is_ok()) {
                     Cost::actual(UNIT_MICRO_USD, settled)
                 } else {
@@ -129,6 +131,12 @@ impl Payment<'_> {
 }
 
 pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
+    if act.name == &verbs::ATTEMPT_FREE
+        && act.input.args.first() == Some(&0)
+        && act.core.calling_pack() == Some(crate::PACK)
+    {
+        return super::walk::record(act);
+    }
     let asked: RungAsked = read_with_last_flag(&act.input.args, "the attempt")?;
     super::walk::check(&asked.call)?;
     bounded_name(&asked.offer, "the offer's name")?;
@@ -137,12 +145,62 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let catalogue = act.catalogue();
     let offer = catalogue.offers.get(&asked.offer);
     let provider = offer.and_then(|offer| catalogue.providers.get(&offer.provider));
+    let model = offer.and_then(|offer| catalogue.models.get(&offer.model));
+    let is_paid = act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
+    // Price only the parameters the filler will see, never a stripped output cap.
+    let params = wire_params(&asked.call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty))
+        .unwrap_or_default();
+    let payment = if is_paid {
+        let Some(MoneyRead { amount: Amount::Given(held_quote), .. }) = &act.input.money else {
+            return Err(unreadable("the paid attempt's quote"));
+        };
+        let priced = model.zip(provider).map(|(model, provider)| {
+            let units = quote::request_units(model, provider, asked.kind, &asked.call, &params);
+            (&model.prices, units)
+        });
+        Some(Payment { held_quote: *held_quote, priced })
+    } else {
+        None
+    };
+    // A failure can have lost even its catalogue rows. Never claim a local route in that case.
+    let answered = |answer: SlotAnswer, batch: Batch| {
+        let served = matches!(answer, SlotAnswer::Served { .. });
+        let cost = payment.as_ref().and_then(|payment| payment.cost(&answer));
+        let model = offer.map_or("", |offer| &offer.model);
+        let locality = offer.and_then(|offer| catalogue.locality(offer));
+        let done = Answer {
+            output: encode(&AttemptAnsweredWithHost {
+                answer,
+                model: model.to_string(),
+                locality: locality.unwrap_or(Locality::ThirdParty),
+                cost: cost.as_ref().map(|cost| cost.amount),
+                attempt: act.cx.act,
+                host: provider.and_then(|provider| provider.host.clone()),
+            }),
+            batch,
+            cost,
+            ..Answer::default()
+        };
+        Ok(if served { super::served_by(done, model) } else { done })
+    };
+    // A refusal would give back the hold. Only a known pre-send refusal can do that:
+    // otherwise finish the paid act and let the walk report the unknown end.
+    let not_taken = |refusal: Refusal| {
+        if is_paid && refusal.word == words::NOT_CONFIRMED {
+            answered(failed(FailureClass::CutAfterSend, &refusal.why), Batch::new())
+        } else {
+            Err(refusal)
+        }
+    };
     // FIRST, before an offer is chosen: a body is not told whether it runs for the first time or again after it
     // waited on its filler's held entry, so it asks the core for the fill this act already started. Where one
     // stands, ITS outcome is this attempt's answer, whatever the rows say now (the offer rests since, the filler's
     // report changed, the model lost an ability): the request left, and its answer is handed, not dropped. No word
     // a walk hands on for is given by such a run, and no second fill is started.
-    let standing = standing_fill(act, &catalogue, provider.map(|provider| &provider.filler))?;
+    let standing = match standing_fill(act, &catalogue, provider.map(|provider| &provider.filler)) {
+        Ok(standing) => standing,
+        Err(refusal) => return not_taken(refusal),
+    };
     let ran_before = standing.is_some();
     // It binds again itself, from the rows as they stand: the caller's word that an offer is bound to the role is
     // not taken. No nested call: one act of each verb in one attempt's chain.
@@ -151,20 +209,26 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     // attempt of a caller's own names it, so it is served. A RUNG OF A WALK is not: the walk's binding may be from
     // before the mark (it waited on an earlier rung), and this attempt's own binding is of the moment of the rung.
     let passed = binding.as_ref().and_then(|binding| binding.unable.iter().find(|passed| passed.offer == asked.offer)).map(|passed| &passed.why);
-    let marked_rung = passed == Some(&Unable::OutsideAgent) && asked.rung_of_walk;
-    if ran_before {
-        // The mark came while this rung waited: a walk takes no answer of an offer that is marked now.
+    let marked_rung = asked.rung_of_walk && catalogue.outside_agents.contains(&asked.offer);
+    if let Some((_, outcome)) = &standing {
+        // A dropped envelope or a denied ask is proof of no send, even if the offer is gone.
+        if let PortAnswer::Refused(refusal) = outcome {
+            return not_taken(of_refused_standing(refusal.clone()));
+        }
+        if is_paid && matches!(outcome, PortAnswer::DoneNotAtHand(_)) {
+            return not_taken(not_confirmed("the paid fill's answer is not at hand"));
+        }
         if marked_rung {
-            return Err(match &standing {
-                // A fill the Gate dropped (the mark changed the row it was bound to) left nothing: read by its word.
-                Some((_, PortAnswer::Refused(refusal))) => of_refused_standing(refusal.clone()),
-                // The fill's outcome is KNOWN: it was answered (the request left, and its answer is not taken), or
-                // it is still held (it ends with this act, and nothing leaves). The rung ends with the word of the
-                // mark, and the walk passes the offer over as a marked one.
-                Some((_, PortAnswer::Answered(_) | PortAnswer::Held(_))) => Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent since this rung waited: a walk takes no answer of it, and what became of its fill is known"),
-                // Done, its answer not at hand: what became of the request is not known, so no other offer is tried.
-                _ => not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"),
-            });
+            // A held fill ends without running. A paid answer we must discard can still be billed.
+            if matches!(outcome, PortAnswer::Held(_))
+                || (!is_paid && matches!(outcome, PortAnswer::Answered(_)))
+            {
+                return Err(Refusal::new(
+                    words::OFFER_OUTSIDE_AGENT,
+                    "the offer was marked as an outside agent while this rung waited",
+                ));
+            }
+            return not_taken(not_confirmed("the offer is now marked as an outside agent"));
         }
     } else {
         // No fill of this act stands: every word below is true of this act, at its first run and at any later one.
@@ -210,22 +274,19 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             });
         }
     }
-    // BEFORE the rows: a fill of this act that comes back refused is read by its word alone. A fill the Gate
-    // dropped left nothing, though the offer's row it was bound to may be gone.
-    if let Some((_, PortAnswer::Refused(refusal))) = &standing {
-        return Err(of_refused_standing(refusal.clone()));
-    }
-    // The rows as they stand now. Where a fill stands, a row that has gone since leaves its answer with no offer
-    // to tell it as: not confirmed. Where none stands, nothing is sent.
-    let gone = |what: &str| if ran_before { not_confirmed(what) } else { Refusal::new(words::OFFER_NOT_BOUND, format!("{what}: nothing is sent")) };
+    let gone = |what: &str| {
+        if ran_before && !matches!(&standing, Some((_, PortAnswer::Held(_)))) {
+            not_taken(not_confirmed(what))
+        } else {
+            Err(Refusal::new(words::OFFER_NOT_BOUND, format!("{what}: nothing is sent")))
+        }
+    };
     let (Some(offer), Some(provider)) = (offer, provider) else {
-        return Err(gone("the offer's row or its provider's does not stand here"));
+        return gone("the offer's row or its provider's does not stand here");
     };
-    let (Some(locality), Some(codec)) = (catalogue.locality(offer), provider.codecs.get(&asked.kind)) else {
-        return Err(gone("this offer's provider names no codec for this kind of call"));
+    let Some(codec) = provider.codecs.get(&asked.kind) else {
+        return gone("this offer's provider names no codec for this kind of call");
     };
-    let model = catalogue.models.get(&offer.model);
-    let is_paid = act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
     if !ran_before && !is_paid && offer.paid == PaidBy::Use {
         return Err(Refusal::new(
             words::OFFER_PAID_BY_USE,
@@ -238,16 +299,12 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             "this offer is free or paid by a plan: a paid attempt sends it nothing",
         ));
     }
-    // Quote only the parameters the filler will see, never a stripped output cap.
-    let params = wire_params(&asked.call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty))
-        .unwrap_or_default();
-    let payment = if is_paid {
-        let Some(MoneyRead { amount: Amount::Given(held_quote), .. }) = &act.input.money else {
-            return Err(unreadable("the paid attempt's quote"));
+    if let Some(Payment { held_quote, priced }) = &payment {
+        let Some((prices, units)) = priced else {
+            return gone("the offer's model is missing");
         };
-        let model = model.ok_or_else(|| gone("the offer's model is missing"))?;
         if !ran_before {
-            let required = quote::required_quote(model, provider, asked.kind, &asked.call, &params);
+            let required = quote::required_quote(prices, units);
             if *held_quote < required {
                 return Err(Refusal::new(
                     words::QUOTE_BELOW_COST,
@@ -255,10 +312,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
                 ));
             }
         }
-        Some(Payment { held_quote: *held_quote, prices: &model.prices })
-    } else {
-        None
-    };
+    }
     // Off the record: only a filler that said of its own entry that the Gate keeps no answer of it is asked (the
     // port's contract, `SlotDescribed::serve_keeps_no_answer`, as its last report here has it). Every other filler
     // would leave the model's words in a kept answer: it is not called. (A fill that stands was started under the
@@ -278,7 +332,9 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     // offer's own row: a change or a remove of that very row ends it, a provider's or a model's row does not.
     let turn = fill_turn_key(&act.cx.place);
     let on_the_turn = act.view.get(&turn).map(|row| (turn, row.version()));
-    let (bound_row, revision) = on_the_turn.or_else(|| act.offer_row(&asked.offer)).ok_or_else(|| gone("the offer's row does not stand here"))?;
+    let Some((bound_row, revision)) = on_the_turn.or_else(|| act.offer_row(&asked.offer)) else {
+        return gone("the offer's row does not stand here");
+    };
     let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
     // binds an act here that has no row of its own (old `cooldown/offer_core.rs`: one state an offer). On probation
@@ -290,26 +346,6 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let limits = ModelLimits {
         provider_max_output_tokens: provider.max_output_tokens,
         ..model.map(limits_of).unwrap_or_default()
-    };
-    // A served answer names the catalogue's model on the receipt (`super::served_by`); a failure names none. Both say
-    // the host of the offer that was asked: none for one on this machine.
-    let answered = |answer: SlotAnswer, batch: Batch| {
-        let served = matches!(answer, SlotAnswer::Served { .. });
-        let cost = payment.as_ref().and_then(|payment| payment.cost(&answer));
-        let done = Answer {
-            output: encode(&AttemptAnsweredWithHost {
-                answer,
-                model: offer.model.clone(),
-                locality,
-                cost: cost.as_ref().map(|cost| cost.amount),
-                attempt: act.cx.act,
-                host: provider.host.clone(),
-            }),
-            batch,
-            cost,
-            ..Answer::default()
-        };
-        Ok(if served { super::served_by(done, &offer.model) } else { done })
     };
     // A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a
     // parameter this model's row does not admit fails the request before the filler is called.
@@ -355,7 +391,9 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         // call is the fill's answer (handed once when the filler keeps none); after the no it is the refusal below.
         PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
         // A fill that stands (done, its answer asked for again) comes back refused: read by its word alone.
-        PortAnswer::Refused(refusal) if ran_before => return Err(of_refused_standing(refusal)),
+        PortAnswer::Refused(refusal) if ran_before => {
+            return not_taken(of_refused_standing(refusal));
+        }
         // The person asked said no: the filler's entry did not run, nothing was sent, and the no is the caller's to
         // read as it is. No rest is counted against the offer.
         PortAnswer::Refused(refusal) if refusal.word.as_str() == ASK_DENIED => return Err(refusal),
@@ -365,7 +403,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         // nothing left.
         PortAnswer::Refused(refusal) => failed(of_refused_fill(refusal.word.as_str()), refusal.word.as_str()),
         // The filler was asked before in this act and its answer is not at hand.
-        _ => return Err(Refusal::new(words::NOT_CONFIRMED, "the filler was asked before and its answer is not at hand: nothing is sent again")),
+        _ => return not_taken(not_confirmed("the filler's answer is not at hand")),
     };
     // The offer's cooldown row of this act's own place, in this act's batch. The jitter of a rest comes from the
     // act's id, so the same act gives the same row.

@@ -30,17 +30,22 @@ pub fn output_tokens_at_most(asked: Option<u64>, models: u64, carried: bool) -> 
 /// The walk requests this hold; the attempt checks it again against its own rows before sending.
 /// Count one token per input byte, including message framing, tool definitions and raw controls.
 /// Only a cap still present after filtering the wire parameters may reduce the quote.
-pub(crate) fn required_quote(
+pub(crate) fn request_units(
     model: &Model,
     provider: &Provider,
     kind: CallKind,
     call: &CallAsked,
     params: &BTreeMap<String, String>,
-) -> u64 {
+) -> AtMost {
     let input = (&call.messages, &call.tools, &call.schema, params);
     let bytes = postcard::experimental::serialized_size(&input).expect("plain data");
     // Zero means no ceiling stated, not a promise of no output.
-    let ceiling = [model.max_output_tokens, provider.max_output_tokens]
+    let provider_limit = if provider.sends_output_cap {
+        provider.max_output_tokens
+    } else {
+        0
+    };
+    let ceiling = [model.max_output_tokens, provider_limit]
         .into_iter()
         .filter(|limit| *limit != 0)
         .min()
@@ -67,8 +72,25 @@ pub(crate) fn required_quote(
             _ => {}
         }
     }
+    bound
+}
+
+pub(crate) fn required_quote(prices: &Prices, units: &AtMost) -> u64 {
     // Line refuses zero-sized holds, even for a use offer with zero list prices.
-    largest_cost(&model.prices, &bound).max(1)
+    largest_cost(prices, units).max(1)
+}
+
+/// Usage reports only tokens. The media lines are fixed by the request, for both the hold
+/// and settlement, including the bounds used when the wire gives no duration.
+fn media_cost(prices: &Prices, units: &AtMost) -> u64 {
+    let lines = [
+        (units.images, prices.image),
+        (units.audio_in_secs, prices.audio_in_second),
+        (units.audio_out_secs, prices.audio_out_second),
+    ];
+    lines.into_iter().fold(0, |sum: u64, (n, price)| {
+        sum.saturating_add(n.saturating_mul(price))
+    })
 }
 
 /// The largest a request can cost at these prices, rounded up; it saturates (old `max_rate`, `quote`).
@@ -76,12 +98,11 @@ pub fn largest_cost(prices: &Prices, at_most: &AtMost) -> u64 {
     // Every token at the highest of the four token rates: the figure is an upper bound (old `max_rate`).
     let rate = prices.input.max(prices.output).max(prices.cache_read).max(prices.cache_write);
     let tokens = u128::from(at_most.input_tokens) + u128::from(at_most.output_tokens);
-    let units = [(at_most.images, prices.image), (at_most.audio_in_secs, prices.audio_in_second), (at_most.audio_out_secs, prices.audio_out_second)];
-    let units = units.iter().fold(0_u128, |sum, (n, price)| sum.saturating_add(u128::from(*n) * u128::from(*price)));
-    saturate(tokens_cost(tokens.saturating_mul(u128::from(rate))).saturating_add(units))
+    saturate(tokens_cost(tokens.saturating_mul(u128::from(rate))))
+        .saturating_add(media_cost(prices, at_most))
 }
 
-/// The cost of reported usage at these prices, cached tokens at their own price, rounded up.
+/// The token lines of reported usage, cached tokens at their own price, rounded up.
 pub fn cost_of(prices: &Prices, usage: &Usage) -> u64 {
     let input = &usage.input;
     let lines = [
@@ -97,9 +118,20 @@ pub fn cost_of(prices: &Prices, usage: &Usage) -> u64 {
 /// What a paid call is counted as: the reported usage at the frozen prices, never more than the quote that was held,
 /// or the quote when no usage was reported.
 pub fn settled_cost(prices: &Prices, usage: Option<&Usage>, quote: u64) -> u64 {
+    settled_with_media(prices, usage, quote, &AtMost::default())
+}
+
+pub(crate) fn settled_with_media(
+    prices: &Prices,
+    usage: Option<&Usage>,
+    quote: u64,
+    units: &AtMost,
+) -> u64 {
     // Usage that contradicts itself is not trusted: the call is counted by its quote (old `cache_usage.rs`).
     match usage.map(crate::cache_usage::checked) {
-        Some(Ok(usage)) => cost_of(prices, &usage).min(quote),
+        Some(Ok(usage)) => cost_of(prices, &usage)
+            .saturating_add(media_cost(prices, units))
+            .min(quote),
         _ => quote,
     }
 }
