@@ -677,3 +677,46 @@ mod wall_time {
         assert_eq!(changed.unwrap_err().word, words::NEVER_FIRES);
     }
 }
+
+#[test]
+fn arm_jobs_in_force_best_effort_arms_siblings_and_collects_unknown_zone_refusal() {
+    let mut b = Bench::new();
+    let switch = Name::new("clock.on");
+    let cadence = Name::new("clock.cadence");
+    let civil_job = JobDecl::new(Name::new("clock.auto"), When::Setting(cadence.clone()))
+        .switched_by(switch.clone());
+    let sibling_job = every("clock.sibling", 60_000);
+    let jobs = table(vec![civil_job.clone(), sibling_job.clone()]);
+    let in_force = BTreeMap::from([
+        (switch, Value::Bool(true)),
+        (
+            cadence,
+            Trigger::Civil {
+                hour: 9,
+                minute: 0,
+                zone: "Asia/Tokyo".to_owned(),
+                days: Vec::new(),
+            }
+            .to_value(),
+        ),
+    ]);
+
+    let (batch, refused) = arm_jobs_in_force_best_effort_with_zones(
+        &b.view(),
+        &jobs,
+        &in_force,
+        &arming(1_000),
+        true,
+        &NO_ZONE,
+    );
+    assert_eq!(refused.len(), 1, "expected one unknown-zone refusal: {refused:?}");
+    assert_eq!(refused[0].word, words::NEVER_FIRES);
+
+    b.apply(Ok(batch));
+    assert!(b.row(&DueKey::new(civil_job.name, None)).is_none());
+    let sibling_due = b
+        .row(&DueKey::new(sibling_job.name, None))
+        .expect("sibling interval job is armed");
+    assert_eq!(sibling_due.next_due(), m(1_000));
+    assert_eq!(b.rows(), 1);
+}

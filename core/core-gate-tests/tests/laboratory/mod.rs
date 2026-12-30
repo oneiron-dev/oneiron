@@ -336,6 +336,12 @@ impl Lab {
         self.reopen_with(packs)
     }
 
+    /// The vault closed and opened again from its folder with different host ports.
+    pub fn reopen_with_ports(mut self, ports: Arc<dyn Fn() -> Ports>) -> Lab {
+        self.ports = ports;
+        self.reopen()
+    }
+
     /// The same with another build: a pack's next version compiled in.
     pub fn reopen_with(mut self, packs: Vec<Pack>) -> Lab {
         self.gate.keystore.save().unwrap();
@@ -863,6 +869,18 @@ impl Lab {
         assert!(report.refused.is_empty(), "{:?}", report.refused);
     }
 
+    /// Installs `declaration` without ticking afterwards, leaving any `pack.rebuild_verb_table`
+    /// marker for the caller's tick to drain.
+    pub fn install_without_tick(&mut self, declaration: &Declaration) {
+        let frame = ActInput {
+            args: declaration.encode(),
+            ..ActInput::default()
+        }
+        .encode();
+        let req = self.request(core_pack::verbs::INSTALL, frame, vault_place());
+        done(self.tell(OWNER, &req));
+    }
+
     /// Installs `declaration` into this machine's catalogue proved by a pre-row-2 Owner-signed
     /// `ACT_INSTALL` carrying ONLY `InstallAct { pin }` (no role presets), then reopens so the
     /// pack's verbs and local presets stand in force while the log carries no presets for it.
@@ -1025,6 +1043,22 @@ impl Lab {
             packs,
             t,
         ));
+        let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
+        self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
+        peer
+    }
+
+    /// A paired full-copy peer opened in memory with this lab's packs and custom host `ports`.
+    pub fn pair_in_full_with_ports(&mut self, ports: Ports) -> Gate {
+        let t = self.next();
+        let peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t)
+            .compiled(self.packs.iter().map(|p| p.0.clone()).collect())
+            .bodies(self.packs.iter().map(|p| p.1.clone()).collect())
+            .ports(ports)
+            .start(Start::Joining)
+            .open()
+            .unwrap();
+        let peer = self.pair_gate(peer);
         let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
         self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
         peer

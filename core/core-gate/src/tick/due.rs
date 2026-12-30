@@ -163,21 +163,25 @@ pub(crate) fn jobs_here(gate: &Gate, core_jobs: &[CoreJob]) -> Register<JobDecl>
     b.close()
 }
 
-/// Schedule's `arm_jobs_in_force` for the jobs that may run here, with the values in force at the
-/// vault of the keys they name (a key the tables do not declare is left out: Schedule refuses the
-/// job that needs it). A job wanted once in the vault is armed only on the home machine.
-pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, Refusal> {
+/// Schedule's `arm_jobs_in_force_best_effort_with_zones` for the jobs that may run here, with the
+/// values in force at the vault of the keys they name (a key the tables do not declare is left
+/// out: Schedule refuses the job that needs it). A job wanted once in the vault is armed only on
+/// the home machine. Each job stands alone so one refusal does not stop sibling jobs from arming.
+pub(super) fn arm_jobs_in_force(
+    gate: &Gate,
+    pass: &Pass<'_>,
+) -> Result<(Batch, Vec<Refusal>), Refusal> {
     let view = gate.store.snapshot();
     let jobs = jobs_here(gate, pass.core_jobs);
     let in_force = in_force_at_vault(gate, &view, jobs.iter().map(|j| &j.what))?;
-    core_schedule::arm_jobs_in_force_with_zones(
+    Ok(core_schedule::arm_jobs_in_force_best_effort_with_zones(
         &view,
         &jobs,
         &in_force,
         &vault_arming(gate, pass),
         home_in_force(gate, &view),
         &gate.known_zones,
-    )
+    ))
 }
 
 /// The values in force at the vault of the keys `jobs` name (cadence, lapse window, switch, what a call reads); a key

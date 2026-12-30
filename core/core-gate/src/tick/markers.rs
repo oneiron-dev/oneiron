@@ -272,13 +272,16 @@ fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     // TRIAL[gate-j2-6]: the commit that puts a pack in force holds its jobs' first due rows (card T17, `core_body::pack`); this arming is kept for what comes into force another way (a pack switched on again, an accepted upgrade), in the commit that clears the marker. A job armed already is left as it is.
-    let armed = match super::due::arm_jobs_in_force(gate, pass) {
-        Ok(batch) => batch,
+    let (armed, refused) = match super::due::arm_jobs_in_force(gate, pass) {
+        Ok(result) => result,
         Err(r) => {
             pass.refuse(r);
             return;
         }
     };
+    for r in refused {
+        pass.refuse(r);
+    }
     let n = markers.len();
     let mut c = CoreCommit::new(gate, work, b"").batch(armed);
     for m in markers {

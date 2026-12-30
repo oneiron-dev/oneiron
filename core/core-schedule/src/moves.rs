@@ -201,6 +201,31 @@ pub fn arm_jobs_in_force_with_zones(
     Ok(batch)
 }
 
+/// Best-effort variant of [`arm_jobs_in_force_with_zones`]: arms every job in force that can be
+/// armed on this machine and collects refusals for jobs that cannot (for example a civil-zone job
+/// whose zone rules are unknown here) without stopping sibling jobs from arming.
+pub fn arm_jobs_in_force_best_effort_with_zones(
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    in_force: &InForce,
+    arming: &Arming,
+    home_machine: bool,
+    zones: &KnownZones,
+) -> (Batch, Vec<Refusal>) {
+    let mut batch = Batch::new();
+    let mut refused = Vec::new();
+    for declared in jobs.iter() {
+        let job = &declared.what;
+        if armed_when_in_force(job, home_machine, in_force) {
+            match arm_with_zones(view, job, None, None, in_force, arming, zones) {
+                Ok(part) => batch = batch.and(part),
+                Err(r) => refused.push(r),
+            }
+        }
+    }
+    (batch, refused)
+}
+
 /// The first due rows of the jobs a pack declares, as a part of its install's one batch (card T17): values in,
 /// a batch part out, no view. Every job the core arms by itself (an interval or a cadence key, about nothing; a
 /// job wanted once in the vault only when `home_machine`) gets its due row and its index entry, due at its first

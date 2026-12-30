@@ -1340,14 +1340,14 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         this_copy: gate.copy.storage,
         armed_by: None,
     };
-    let armed = core_schedule::arm_jobs_in_force_with_zones(
+    let (armed, _refused) = core_schedule::arm_jobs_in_force_best_effort_with_zones(
         &over,
         &jobs,
         &in_force,
         &arming,
         home,
         &gate.known_zones,
-    )?;
+    );
     batch = batch.and(over.take_in(armed));
     // Memory's rows beside its erase marks, and the row that says they are all there: written once (a vault of
     // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
@@ -1416,14 +1416,14 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
         this_copy: gate.copy.storage,
         armed_by: None,
     };
-    let batch = core_schedule::arm_jobs_in_force_with_zones(
+    let (batch, _refused) = core_schedule::arm_jobs_in_force_best_effort_with_zones(
         &view,
         &jobs,
         &in_force,
         &arming,
         home,
         &gate.known_zones,
-    )?;
+    );
     if batch.is_empty() {
         return Ok(None);
     }

@@ -1,6 +1,8 @@
 //! Lab packs for a personal table with file uses and jobs that run by a civil clock.
 use super::laboratory::*;
 use core_base::register::Name;
+use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
+use core_checkin::{Mode, Subject, Whom};
 use core_decls::grant::powers;
 use core_decls::schedule::{JobDecl, Trigger, When};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
@@ -126,6 +128,8 @@ pub fn places(archive: &VaultArchive, kind: Name) -> Vec<Place> {
 
 pub const MANUAL: Name = Name::new("clock.manual");
 pub const AUTO: Name = Name::new("clock.auto");
+pub const HOME_SIBLING: Name = Name::new("clock.home_sibling");
+pub const SIBLING: Name = Name::new("clock.sibling");
 pub const ON: Name = Name::new("clock.on");
 pub const CADENCE: Name = Name::new("clock.cadence");
 const RANG: Name = Name::new("clock.rang");
@@ -176,6 +180,56 @@ pub fn civil_clock() -> Lab {
         })
     });
     Lab::open_on(Rooting::Rooted, vec![clock], Arc::new(tokyo))
+}
+
+pub fn civil_clock_with_siblings(ports: Arc<dyn Fn() -> Ports>) -> Lab {
+    let mut pack = declared(Name::new("clock"), &[]);
+    pack.grant_asked.powers.insert(powers::WORK);
+    pack.kinds.push(table(&RANG));
+    let mut cadence = KeyDecl::new(
+        CADENCE,
+        morning(2).to_value(),
+        morning(2).to_value(),
+        CompareRule::NotComparable,
+    );
+    cadence.on_change.jobs_armed_again.push(AUTO);
+    pack.keys = vec![switch(ON), cadence];
+    pack.jobs = vec![
+        JobDecl::new(MANUAL, When::PerArming)
+            .under_power(powers::WORK)
+            .armed_under(powers::WORK),
+        JobDecl::new(AUTO, When::Setting(CADENCE))
+            .under_power(powers::WORK)
+            .switched_by(ON),
+        JobDecl::new(HOME_SIBLING, When::Every { period_ms: 60_000 })
+            .on_the_home_machine()
+            .may_be_taken_again()
+            .under_power(powers::WORK)
+            .armed_under(powers::WORK),
+        JobDecl::new(SIBLING, When::Every { period_ms: 60_000 })
+            .under_power(powers::WORK)
+            .armed_under(powers::WORK),
+    ];
+    pack.verbs = vec![
+        writes(&pack.name, &MANUAL),
+        writes(&pack.name, &AUTO),
+        writes(&pack.name, &HOME_SIBLING),
+        writes(&pack.name, &SIBLING),
+    ];
+    let clock = pack_of(pack, |run| {
+        let key = ring(run.verb);
+        let draft = Draft::of(key, RANG, run.cx.place, &run.cx.at);
+        Ok(Answer {
+            batch: Batch::new().put(draft),
+            ..Answer::default()
+        })
+    });
+    let mut lab = Lab::bare_on(Rooting::Rooted, vec![clock.clone(), probe()], ports);
+    for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
+        lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+    }
+    lab.install(&clock.0);
+    lab
 }
 
 pub fn ring(job: &Name) -> RowKey {
