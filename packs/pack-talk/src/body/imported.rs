@@ -770,7 +770,7 @@ fn range(
     }
     let mut seen_messages = BTreeSet::new();
     for assoc in versions.iter().flat_map(|(_, v)| &v.tail) {
-        if !seen_messages.insert(assoc.message) {
+        if !seen_messages.insert((assoc.turn, assoc.message)) {
             continue;
         }
         let (_, key) = assoc.keys(c);

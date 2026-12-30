@@ -527,6 +527,40 @@ fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     );
 }
 
+#[test]
+fn imported_session_read_binding_survives_message_moving_to_new_turn() {
+    let mut k = Kept::open();
+    k.lab.set(keys::MESSAGE_SPLIT_AT, json!(128));
+    let thought = "a long thought ".repeat(20);
+    let mut source = IngestSession {
+        source: "local:tenant".into(),
+        native_session: "one".into(),
+        messages: vec![
+            message("a", "assistant", json!([{"kind": "text", "text": "hi"}])),
+            message(
+                "b",
+                "assistant",
+                json!([{"kind": "reasoning", "text": thought}]),
+            ),
+        ],
+        ..Default::default()
+    };
+    let start = ReadSessionArgs::start(k.ingest(&source).session);
+    let before = k.read(&start);
+    let old = &before["messages"][1];
+    assert_eq!(before["messages"][0]["turn"], old["turn"]);
+
+    source.messages.remove(0);
+    k.ingest(&source);
+    let after = k.read(&start);
+    let moved = &after["messages"][0];
+    assert_eq!(old["message"], moved["message"]);
+    assert_ne!(old["turn"], moved["turn"]);
+    let field = &moved["parts"][0]["text"];
+    assert_ne!(old["parts"][0]["text"]["binding"], field["binding"]);
+    assert_eq!(k.bytes(start.session, field), thought.as_bytes());
+}
+
 /// Large split fields record whether the original value was a string or JSON value.
 #[test]
 fn large_split_string_and_json_object_preserve_distinct_value_kinds() {
