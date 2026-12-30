@@ -131,6 +131,18 @@ fn a_claim_row_with_no_binding_reads_back_as_written() {
     assert_eq!(back, row);
 }
 
+#[test]
+fn lane_economy_form_walker_covers_every_declared_verb() {
+    use core_pack_api::{FormNames, forms::Walked};
+
+    let mut probe = FormNames::default();
+    crate::forms(&mut probe);
+    probe.against(&declaration()).unwrap();
+    for (name, kind) in probe.0 {
+        assert!(matches!(kind, Walked::Form(_)), "{name} needs a typed form");
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

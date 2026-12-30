@@ -5,6 +5,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
+use core_pack_api::{FormWalker, HeardChanges};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The forms of `resolve.read` and of a stored link, written once in the crate `forms-claim-extraction` beside those of
@@ -197,4 +198,20 @@ pub(crate) fn authorless_role_id(name_id: Id, observation: &RowKey) -> Id {
 /// written again).
 pub fn provisional_key(id: &Id, observation: &RowKey) -> RowKey {
     RowKey::new(crate::kinds::PROVISIONAL, [id.to_stored().as_slice(), &observation.key].concat())
+}
+
+/// Walk each declared form once, even when several verbs share it.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<ReadArgs>(names::READ_ARGS);
+    w.form::<ReadOutput>(names::READ_OUTPUT);
+    w.form::<NeedArgs>(names::NEED_ARGS);
+    w.form::<NeedOutput>(names::NEED_OUTPUT);
+    w.form::<SettleArgs>(names::SETTLE_ARGS);
+    w.form::<SettleOutput>(names::SETTLE_OUTPUT);
+    w.form::<UnsettleArgs>(names::UNSETTLE_ARGS);
+    w.form::<UnsettleOutput>(names::UNSETTLE_OUTPUT);
+    w.form::<()>(names::RECHECK_ARGS);
+    w.form::<RecheckOutput>(names::RECHECK_OUTPUT);
+    w.form::<HeardChanges>(names::HEAR_ARGS);
+    w.form::<HearOutput>(names::HEAR_OUTPUT);
 }

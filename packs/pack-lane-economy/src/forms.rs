@@ -3,10 +3,13 @@
 
 use crate::arm::{ArmState, HoldEnd, InvalidReason, LedgerRowRef, ReviewVerdict, RungState};
 use crate::division::{PeriodDivision, SeatTerms};
+use crate::forecast_score::ForecastScoreRow;
 use crate::policy::{RuleRef, Track};
 use crate::room::AllowanceHold;
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// No arguments: the lane is the call's place. The input of a verb that takes nothing, as `hubs` publishes it.
@@ -380,4 +383,29 @@ pub struct ArmOutcome {
     pub rung: u8,
     pub rung_state: RungState,
     pub arm_state: ArmState,
+}
+
+/// Walk each declared form once, even when several verbs share it.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<Nothing>(names::NOTHING);
+    w.form::<LaneSeen>(names::LANE_SEEN);
+    w.form::<PeriodSeen>(names::PERIOD_SEEN);
+    w.form::<ArmListArgs>(names::ARM_LIST_ARGS);
+    w.form::<Vec<ArmSeen>>(names::ARMS);
+    w.form::<Vec<ForecastScoreRow>>(names::SCORES);
+    w.form::<Runs>(names::RUNS);
+    w.form::<Option<ShareUsed>>(names::SHARE_USED);
+    w.form::<SeatArgs>(names::SEAT_ARGS);
+    w.form::<FamilyRef>(names::FAMILY_REF);
+    w.form::<SeatOutcome>(names::SEAT_OUTCOME);
+    w.form::<ProposeArgs>(names::PROPOSE_ARGS);
+    w.form::<Proposed>(names::PROPOSED);
+    w.form::<AdmitArgs>(names::ADMIT_ARGS);
+    w.form::<ForecastArgs>(names::FORECAST_ARGS);
+    w.form::<VerdictArgs>(names::VERDICT_ARGS);
+    w.form::<InvalidArgs>(names::INVALID_ARGS);
+    w.form::<ReviewArgs>(names::REVIEW_ARGS);
+    w.form::<ArmOutcome>(names::ARM_OUTCOME);
+    w.form::<RowKey>(names::CORE_FRAME);
+    w.form::<u32>(names::COUNT);
 }

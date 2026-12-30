@@ -624,6 +624,18 @@ fn the_key_finds_by_the_rule_of_the_mentions_own_label_and_under_every_label_mea
     }
 }
 
+#[test]
+fn entity_resolution_form_walker_covers_every_declared_verb() {
+    use core_pack_api::{FormNames, forms::Walked};
+
+    let mut probe = FormNames::default();
+    crate::forms(&mut probe);
+    probe.against(&declaration()).unwrap();
+    for (name, kind) in probe.0 {
+        assert!(matches!(kind, Walked::Form(_)), "{name} needs a typed form");
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

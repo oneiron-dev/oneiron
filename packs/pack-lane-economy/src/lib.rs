@@ -23,6 +23,7 @@ mod tests;
 pub use body::{LaneBody, offer_of_machine};
 pub use declaration::{VERSION, declaration};
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The project's own read of its seats, by which a review is told the lane's lead.
@@ -201,6 +202,11 @@ pub mod words {
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> LaneBody {
     LaneBody::new()
+}
+
+/// Every form of the pack's verbs, for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
 }
 
 /// Every purpose the pack fingerprints under, once.
