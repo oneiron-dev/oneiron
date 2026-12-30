@@ -37,6 +37,7 @@ mod graph;
 mod impact;
 pub use impact::{sights_reach, walk_words, whole_sight};
 mod order;
+pub mod physics_embed;
 mod upkeep;
 mod vector;
 mod vector_codec;
@@ -50,6 +51,11 @@ mod tests;
 
 pub use graph::{EdgeEntry, RESTART, ScanEdges, WALK_STEPS_MAX, edge_key};
 pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, facet_of_row_kind, facet_of_tag, facet_of_writer, facets_of, file_held_by_writer, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix, newest_entries};
+pub use physics_embed::{
+    BuiltInPhysicsEmbedder, EmbedQueryOutput, FWHT_DIM, PHYSICS_EMBED_DEFAULT_DIM,
+    PHYSICS_EMBED_SPACE_NAME, PartitionedPhysicsIndex, PhysicsEmbedder, PhysicsRowMeta,
+    PhysicsViewerSight, ScopePartitionKey, encode_raw_spinor, fwht_inplace, physics_embed_space,
+};
 pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};

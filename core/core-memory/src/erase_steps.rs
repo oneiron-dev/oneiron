@@ -69,6 +69,12 @@ pub struct EraseStep {
 }
 
 impl EraseStep {
+    /// Apply exact rank-1 unlearning for every row retired by this erase step
+    /// (`self.retire`) to an in-memory `PartitionedPhysicsIndex`.
+    pub fn apply_physics_erase(&self, index: &mut crate::index::PartitionedPhysicsIndex) -> usize {
+        index.erase_exact_rows(&self.retire)
+    }
+
     fn now(batch: Batch, done: bool) -> EraseStep {
         EraseStep { batch, done, needs: Needs::Nothing, retire: Vec::new(), confirm_here: false }
     }
