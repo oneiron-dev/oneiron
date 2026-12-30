@@ -1912,11 +1912,13 @@ fn kept_answer_now(
     };
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     // A row Memory keeps must be given by today's view. Any other recorded row is a plain row: this act's own, or
-    // one an INNER act read in its own pack's tables, which this act's view never gives; it must still be there.
-    // Today's view is asked first, so a row it gives is proved and its sources counted as when the act ran. A row
-    // it does not give that an act FURTHER OUT was served reaches this act through its request (`Origin::Nested::
-    // read`, need MR13C-1): the view that served it is that act's, so it is judged as that read is, neither erased
-    // nor redacted since (`held::read_stands`); its sources are the outer act's, bound by that act.
+    // one an INNER act read in its own pack's tables, which this act's view never gives. Today's view is asked
+    // first, so a row it gives is proved and its sources counted as when the act ran. A row it does not give that
+    // an act FURTHER OUT was served reaches this act through its request (`Origin::Nested::read`, need MR13C-1):
+    // the view that served it is that act's, so it is judged as that read is, neither erased nor redacted since
+    // (`held::read_stands`); its sources are the outer act's, bound by that act. A non-Memory plain row owned by
+    // another non-core pack in that pack's own table is re-judged through that pack's view for this act's exact
+    // readers, audience, and active run cut.
     let above: Vec<&RowKey> = match &f.origin {
         Origin::Nested { read: rows, .. } => rows
             .iter()
@@ -1932,17 +1934,69 @@ fn kept_answer_now(
             .collect(),
         _ => Vec::new(),
     };
-    let gone = |key: &RowKey| {
-        view.get(key).is_none()
-            && !above.contains(&key)
-            && (active_cut.is_some()
-                || key.table.is_under(&crate::view::MEMORY)
-                || read.snapshot.get(key).is_none())
-    };
-    if recorded.iter().any(gone) {
-        return Err(withheld);
+    let mut inner_pack_views: std::collections::BTreeMap<Name, crate::view::NarrowedView> =
+        std::collections::BTreeMap::new();
+    for key in &recorded {
+        if view.get(key).is_some() || above.contains(&key) {
+            continue;
+        }
+        if key.table.is_under(&crate::view::MEMORY) {
+            return Err(withheld);
+        }
+        let Some(row) = read.snapshot.get(key) else {
+            return Err(withheld);
+        };
+        let Some(owner) = read.tables.kinds.owner_of(&row.kind) else {
+            return Err(withheld);
+        };
+        if owner == &core_pack::CORE
+            || read.tables.verbs.owner_of(&judged.verb.name) == Some(owner)
+            || !key.table.is_under(owner)
+        {
+            return Err(withheld);
+        }
+        let inner_view = inner_pack_views.entry(owner.clone()).or_insert_with(|| {
+            run_cut::apply_sight(judged.pack_view(read, owner.clone()), active_cut.as_ref())
+        });
+        if inner_view.get(key).is_none() {
+            return Err(withheld);
+        }
     }
-    let proved = matches!(view.sources(), Sources::Proved(_));
+    let mut sources = view.sources();
+    if !inner_pack_views.is_empty() {
+        let mut seen_sources: BTreeSet<(Id, Place, core_rows::scope::Moment, u8)> = match &sources {
+            Sources::Proved(all) => all
+                .iter()
+                .filter(|s| s.to.is_none())
+                .map(|s| (s.shown.row, s.shown.place, s.shown.written, s.shown.level))
+                .collect(),
+            Sources::Unproved => BTreeSet::new(),
+        };
+        for inner_view in inner_pack_views.values() {
+            match (&mut sources, inner_view.sources()) {
+                (Sources::Proved(all), Sources::Proved(more)) => {
+                    for src in more {
+                        if src.to.is_none() {
+                            if seen_sources.insert((
+                                src.shown.row,
+                                src.shown.place,
+                                src.shown.written,
+                                src.shown.level,
+                            )) {
+                                all.push(src);
+                            }
+                        } else if !all.contains(&src) {
+                            all.push(src);
+                        }
+                    }
+                }
+                _ => {
+                    sources = Sources::Unproved;
+                }
+            }
+        }
+    }
+    let proved = matches!(sources, Sources::Proved(_));
     // An inner act's answer goes back to the body that called it (a verb it called, or the filler of a port it
     // called), which runs again after a hold or a stale refusal: that body is handed the inner act's own output, as
     // it was when the act ran, by the rule of the view that served its rows, judged again today. The reader's own
@@ -1950,29 +2004,47 @@ fn kept_answer_now(
     // and a kept answer made from them would be withheld from every caller that is a pack or holds no read.
     // CHOICE[G1-kept-inner]: an inner act whose verb says its answer is not kept, or whose kept answer the view's rule withholds today, is done and its answer is not at hand: the outer body is told which (`InnerCall::DoneNotAtHand`), never handed empty bytes in its place.
     if matches!(f.origin, Origin::Nested { .. }) {
-        return proved.then(|| (answer, view.sources())).ok_or(withheld);
+        return proved.then_some((answer, sources)).ok_or(withheld);
     }
-    let shown = view.shown();
+    let mut shown = view.shown();
+    if !inner_pack_views.is_empty() {
+        let mut seen_shown: BTreeSet<(Id, Place, core_rows::scope::Moment, u8)> = shown
+            .iter()
+            .map(|s| (s.row, s.place, s.written, s.level))
+            .collect();
+        for inner_view in inner_pack_views.values() {
+            for s in inner_view.shown() {
+                if seen_shown.insert((s.row, s.place, s.written, s.level)) {
+                    shown.push(s);
+                }
+            }
+        }
+    }
     if shown.is_empty() {
-        // Every recorded row is a plain row an inner act read in its own pack's tables, and each is still there:
-        // this act's view gave none, so there is no band or place to ask the reader's sights about.
-        return proved.then(|| (answer, view.sources())).ok_or(withheld);
+        // Every recorded row stood only through `above` (an outer read):
+        // neither this act's view nor any inner-pack view served one, so there is no band or place to ask the reader's sights about.
+        return proved.then_some((answer, sources)).ok_or(withheld);
     }
     let worlds = shown.iter().map(|s| s.place.world).collect();
-    let reader = judged.readers.first().ok_or(withheld)?.value_over(&worlds);
-    let asked = shown.into_iter().map(|row| Asked {
-        row,
-        sources: if proved {
-            Sources::Proved(Vec::new())
-        } else {
-            Sources::Unproved
-        },
-        body: (),
-    });
-    let sources = view.sources();
-    kept_result(&reader, asked, answer)
-        .map(|r| (r.into_body(), sources))
-        .ok_or(withheld)
+    if judged.readers.is_empty() {
+        return Err(withheld);
+    }
+    for reader in judged.readers.iter().chain(&judged.audience.readers) {
+        let value = reader.value_over(&worlds);
+        let asked = shown.iter().copied().map(|row| Asked {
+            row,
+            sources: if proved {
+                Sources::Proved(Vec::new())
+            } else {
+                Sources::Unproved
+            },
+            body: (),
+        });
+        if kept_result(&value, asked, ()).is_none() {
+            return Err(withheld);
+        }
+    }
+    Ok((answer, sources))
 }
 
 /// The judgement of one act after its proof: G3's steps (a), (c) to (i) in G3's order, with the
@@ -8367,5 +8439,929 @@ mod refusal_measure_tests {
         assert_eq!(cm_stale.word, Some(crate::words::STALE));
         assert_eq!(cm_stale.call_kind, CallKind::Read);
         assert!(cm_stale.is_read);
+    }
+}
+
+#[cfg(test)]
+mod security_wave2_tests {
+    use super::*;
+    use crate::call::invitee::accept_on_own_proof;
+    use crate::core_body::part_b::{
+        checkin as checkin_verbs, grant as grant_verbs, people as people_verbs,
+    };
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_checkin::{ProofKind as AnswerProof, Reply, classes};
+    use core_decls::grant::{Give, GrantKind, Holder, Reach as GrantReach, powers};
+    use core_grant::GrantId;
+    use core_grant::fold::TakeBack;
+    use core_pack::Verdict;
+    use core_pack_api::{
+        ActContext, ActInput, Answer, Audience, BodyForm, CompiledBody, CoreCalls, Declaration,
+        EffectDecl, HookOutcome, HookPoint, Pin, ShownTo, Undo, VerbDecl, Version,
+    };
+    use core_people::{PersonId, PersonKind, Presented};
+    use core_rows::scope::Moment;
+    use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+    use core_secret::{KeyHandle, Keystore};
+    use serde::Serialize;
+    use std::sync::Arc;
+
+    const PLAINPACK: Name = Name::new("plainpack");
+    const PLAIN_NOTE: Name = Name::new("plainpack.note");
+    const PLAIN_SUMMARY: Name = Name::new("plainpack.summary");
+    const PLAIN_STAMP: Name = Name::new("plainpack.stamp");
+    const PLAIN_EFFECT: Name = Name::new("plainpack.effect");
+    const PLAIN_SEED: Name = Name::new("plainpack.seed");
+    const PLAIN_READ_NOTE: Name = Name::new("plainpack.read_note");
+    const PLAIN_SHOW_SUMMARY: Name = Name::new("plainpack.show_summary");
+    const PLAIN_READ_SUMMARY: Name = Name::new("plainpack.read_summary");
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn test_id(tag: &str) -> Id {
+        Id::of(Purpose::new("test.gate.call.wave2"), &[tag.as_bytes()])
+    }
+
+    fn frame<T: Serialize>(args: &T) -> Vec<u8> {
+        ActInput {
+            args: postcard::to_allocvec(args).expect("args encode"),
+            ..ActInput::default()
+        }
+        .encode()
+    }
+
+    fn owner_call_input(
+        gate: &mut Gate,
+        call_name: &str,
+        verb: Name,
+        input: Vec<u8>,
+        for_whom: Option<Holder>,
+        t: Times,
+    ) -> CallAnswer {
+        let call = CallId::of(&[call_name.as_bytes()]);
+        let presented = gate
+            .present_signing_key(call, t)
+            .expect("owner signing key present");
+        gate.call(
+            CallReq {
+                call,
+                verb,
+                input,
+                presented,
+                for_whom,
+                place: vault_place(),
+            },
+            t,
+        )
+    }
+
+    fn owner_done<T: Serialize>(
+        gate: &mut Gate,
+        call_name: &str,
+        verb: Name,
+        args: &T,
+        ms: &mut u64,
+    ) -> Vec<u8> {
+        *ms += 10;
+        match owner_call_input(gate, call_name, verb, frame(args), None, at(*ms)) {
+            CallAnswer::Done { output, .. } => output,
+            CallAnswer::Held { held, .. } => {
+                let (row, _) = read_held(&gate.store.snapshot(), &held).expect("held row");
+                *ms += 10;
+                let a = checkin_verbs::AnswerArgs {
+                    ask: row.ask,
+                    reply: Reply::ApproveOnce,
+                    proof: AnswerProof::ConfirmByHand,
+                    effect: row.effect,
+                };
+                match owner_call_input(
+                    gate,
+                    &format!("{call_name}:confirm"),
+                    checkin_verbs::ANSWER,
+                    frame(&a),
+                    None,
+                    at(*ms),
+                ) {
+                    CallAnswer::Done { .. } => {}
+                    other => panic!("confirm failed: {other:?}"),
+                }
+                *ms += 10;
+                let report = gate.tick(at(*ms), crate::tick::TickBudget::default());
+                assert!(report.refused.is_empty(), "{:?}", report.refused);
+                Vec::new()
+            }
+            other => panic!("owner call {call_name} failed: {other:?}"),
+        }
+    }
+
+    fn dev_call_input(
+        gate: &mut Gate,
+        keys: &Keystore,
+        handle: &KeyHandle,
+        call_name: &str,
+        verb: Name,
+        input: Vec<u8>,
+        t: Times,
+    ) -> CallAnswer {
+        let call = CallId::of(&[call_name.as_bytes()]);
+        let message = gate.challenge_for(call, t).message();
+        let presented = Presented::Key {
+            key: keys.public(handle).expect("dev public key"),
+            signature: keys
+                .sign(handle, core_people::proof::PURPOSE_CALLER_PROOF, &message)
+                .expect("dev signs"),
+        };
+        gate.call(
+            CallReq {
+                call,
+                verb,
+                input,
+                presented,
+                for_whom: None,
+                place: vault_place(),
+            },
+            t,
+        )
+    }
+
+    fn install_pack(gate: &mut Gate, decl: &Declaration, ms: &mut u64) {
+        let (_, batch) =
+            core_pack::install(&gate.store.snapshot(), decl, vault_place()).expect("install");
+        *ms += 10;
+        let actor = Holder::machine(gate.machine);
+        let plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"install", decl.name.as_str().as_bytes(), &ms.to_le_bytes()]),
+                verb: Name::new("test.install"),
+                actor,
+                for_whom: actor,
+                place: vault_place(),
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit::commit_at(gate, plan, at(*ms)).expect("install commit");
+
+        let verdict = Verdict {
+            hash: decl.content_hash(),
+            passed: true,
+        };
+        let batch =
+            core_pack::record_verdict(&gate.store.snapshot(), &decl.name, verdict, vault_place())
+                .expect("verdict");
+        *ms += 10;
+        let plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"verdict", decl.name.as_str().as_bytes(), &ms.to_le_bytes()]),
+                verb: Name::new("test.verdict"),
+                actor,
+                for_whom: actor,
+                place: vault_place(),
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit::commit_at(gate, plan, at(*ms)).expect("verdict commit");
+        *ms += 10;
+        crate::open::rebuild_tables(gate, at(*ms)).expect("rebuild tables");
+    }
+
+    fn invite_person(
+        gate: &mut Gate,
+        label: &str,
+        ms: &mut u64,
+    ) -> (PersonId, Keystore, KeyHandle) {
+        let out = owner_done(
+            gate,
+            &format!("invite-{label}"),
+            people_verbs::INVITE,
+            &people_verbs::InviteArgs {
+                kind: PersonKind::Human,
+                label: label.into(),
+                lasts: 86_400_000,
+                by_link: true,
+                asks_account: false,
+            },
+            ms,
+        );
+        let handed: HandedValue = postcard::from_bytes(&out).expect("handed");
+        let invited: people_verbs::Invited = postcard::from_bytes(&handed.answer).expect("invited");
+        let mut keys = Keystore::in_memory();
+        let handle = keys.generate();
+        *ms += 10;
+        let accepted = accept_on_own_proof(
+            gate,
+            &keys,
+            &handle,
+            invited.invitation,
+            handed.value.as_slice().try_into().expect("32 bytes"),
+            &format!("accept-{label}"),
+            vault_place(),
+            at(*ms),
+        )
+        .expect("accept succeeds");
+        assert!(matches!(accepted, CallAnswer::Done { .. }), "{accepted:?}");
+        (invited.person, keys, handle)
+    }
+
+    fn give_grant(
+        gate: &mut Gate,
+        label: &str,
+        person: PersonId,
+        ps: &[Name],
+        ms: &mut u64,
+    ) -> GrantId {
+        let before: Vec<GrantId> = gate.folded.grant.all().map(|(g, _)| g.id).collect();
+        let give = Give::new(
+            Holder::person(person),
+            None,
+            ps.iter().cloned().collect(),
+            GrantReach::Vault,
+            GrantKind::Ordinary,
+        );
+        owner_done(gate, label, grant_verbs::GIVE, &give, ms);
+        gate.folded
+            .grant
+            .all()
+            .map(|(g, _)| g.id)
+            .find(|id| !before.contains(id))
+            .expect("new grant id present")
+    }
+
+    fn take_back(gate: &mut Gate, label: &str, grant: GrantId, ms: &mut u64) {
+        owner_done(gate, label, grant_verbs::TAKE_BACK, &TakeBack { grant }, ms);
+    }
+
+    fn plainpack_decl() -> Declaration {
+        let mut d = Declaration::new(PLAINPACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![
+            KindDecl::new(PLAIN_NOTE, PLAIN_NOTE, Shape::Table)
+                .read_by(ReaderRule::AnyoneInThePlace),
+            KindDecl::new(PLAIN_SUMMARY, PLAIN_SUMMARY, Shape::Table),
+            KindDecl::new(PLAIN_STAMP, PLAIN_STAMP, Shape::Table),
+        ];
+        d.effects = vec![EffectDecl {
+            name: PLAIN_EFFECT,
+            guarded: false,
+        }];
+        let mk_write = |name: Name| {
+            VerbDecl::write(
+                name,
+                Name::new("plainpack.in"),
+                Name::new("plainpack.out"),
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb { verb: PLAIN_SEED },
+                &[PLAIN_EFFECT],
+            )
+        };
+        let mut show_summary = mk_write(PLAIN_SHOW_SUMMARY);
+        show_summary.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
+        d.verbs = vec![
+            mk_write(PLAIN_SEED),
+            mk_write(PLAIN_READ_NOTE),
+            show_summary,
+            mk_write(PLAIN_READ_SUMMARY),
+        ];
+        d
+    }
+
+    fn note_key() -> RowKey {
+        RowKey::by_id(PLAIN_NOTE, test_id("plain-note-1"))
+    }
+
+    fn summary_key() -> RowKey {
+        RowKey::by_id(PLAIN_SUMMARY, test_id("plain-summary-1"))
+    }
+
+    struct PlainPackBody;
+
+    impl CompiledBody for PlainPackBody {
+        fn pin(&self) -> Pin {
+            plainpack_decl().pin()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            _input: &[u8],
+            _core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if *name == PLAIN_SEED {
+                let batch = Batch::new()
+                    .put(Draft::new(
+                        note_key(),
+                        PLAIN_NOTE,
+                        cx.place,
+                        b"plain-note-secret-payload".to_vec(),
+                    ))
+                    .put(Draft::new(
+                        summary_key(),
+                        PLAIN_SUMMARY,
+                        cx.place,
+                        b"summary-body-for-readers".to_vec(),
+                    ));
+                return Ok(Answer {
+                    output: b"seeded".to_vec(),
+                    batch,
+                    ..Answer::default()
+                });
+            }
+            let target = if *name == PLAIN_READ_NOTE {
+                note_key()
+            } else if *name == PLAIN_SHOW_SUMMARY || *name == PLAIN_READ_SUMMARY {
+                summary_key()
+            } else {
+                return Err(Refusal::new(Name::new("plainpack.unknown"), "unknown verb"));
+            };
+            let row = view
+                .get(&target)
+                .ok_or_else(|| Refusal::new(Name::new("plainpack.missing"), "row not visible"))?;
+            let stamp_key = RowKey::by_id(PLAIN_STAMP, cx.act);
+            Ok(Answer {
+                output: row.body,
+                batch: Batch::new().put(Draft::new(
+                    stamp_key,
+                    PLAIN_STAMP,
+                    cx.place,
+                    b"ok".to_vec(),
+                )),
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn kept_answer_rejects_revoked_plain_row_and_multi_reader_mismatch() {
+        let mut ms = 1_000u64;
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![plainpack_decl()],
+            bodies: vec![Arc::new(PlainPackBody)],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(ms),
+        })
+        .expect("vault opens");
+        install_pack(&mut gate, &plainpack_decl(), &mut ms);
+        owner_done(&mut gate, "seed-plain", PLAIN_SEED, &(), &mut ms);
+
+        let (bob, bob_keys, bob_key) = invite_person(&mut gate, "Bob", &mut ms);
+        let _bob_act = give_grant(
+            &mut gate,
+            "give-bob-plain-verbs",
+            bob,
+            &[PLAIN_READ_NOTE, PLAIN_READ_SUMMARY],
+            &mut ms,
+        );
+        let bob_read_1 = give_grant(&mut gate, "give-bob-read-1", bob, &[powers::READ], &mut ms);
+
+        // --- Part 1: Revoked plain row (non-Memory table, ReaderRule::AnyoneInThePlace) ---
+        ms += 10;
+        let first_plain = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-read-plain-note",
+            PLAIN_READ_NOTE,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for bob reading plain note: {other:?}"),
+        };
+        assert_eq!(first_plain, b"plain-note-secret-payload");
+        let measured = read_measurement(
+            &gate.store.snapshot(),
+            &CallId::of(&[b"bob-read-plain-note"]),
+        )
+        .expect("measurement recorded");
+        assert!(measured.served.contains(&note_key()));
+
+        // Legitimate repeat while read grant stands returns exact kept answer without writing.
+        let seq_before = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_ok = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-read-plain-note",
+            PLAIN_READ_NOTE,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done on authorized repeat: {other:?}"),
+        };
+        assert_eq!(repeat_ok, first_plain);
+        assert_eq!(gate.store.snapshot().seq(), seq_before);
+
+        // Revoke Bob's read grant; the plain row still exists in snapshot, so kept answer MUST be withheld.
+        take_back(&mut gate, "revoke-bob-read-1", bob_read_1, &mut ms);
+        assert!(
+            gate.store.snapshot().get(&note_key()).is_some(),
+            "plain row still exists in snapshot"
+        );
+        let seq_after_revoke = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_revoked = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-read-plain-note",
+            PLAIN_READ_NOTE,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done with withheld output: {other:?}"),
+        };
+        assert!(
+            repeat_revoked.is_empty(),
+            "kept answer over revoked plain row must be withheld, got {repeat_revoked:?}"
+        );
+        assert_eq!(gate.store.snapshot().seq(), seq_after_revoke);
+
+        // --- Part 2: Multi-reader mismatch via audience.readers (Owner + Bob audience) ---
+        let bob_read_2 = give_grant(&mut gate, "give-bob-read-2", bob, &[powers::READ], &mut ms);
+        let audience_input = ActInput {
+            audience: vec![Audience::Person(bob.0)],
+            args: postcard::to_allocvec(&()).expect("unit encodes"),
+            ..ActInput::default()
+        }
+        .encode();
+        ms += 10;
+        let first_aud = match owner_call_input(
+            &mut gate,
+            "owner-show-summary-to-bob",
+            PLAIN_SHOW_SUMMARY,
+            audience_input.clone(),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for show_summary to authorized bob: {other:?}"),
+        };
+        assert_eq!(first_aud, b"summary-body-for-readers");
+
+        // Authorized repeat succeeds.
+        ms += 10;
+        let repeat_aud_ok = match owner_call_input(
+            &mut gate,
+            "owner-show-summary-to-bob",
+            PLAIN_SHOW_SUMMARY,
+            audience_input.clone(),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done on authorized audience repeat: {other:?}"),
+        };
+        assert_eq!(repeat_aud_ok, first_aud);
+
+        // Revoke Bob's read grant; Owner (readers[0]) can still read, but audience reader Bob cannot.
+        take_back(&mut gate, "revoke-bob-read-2", bob_read_2, &mut ms);
+        ms += 10;
+        let repeat_aud_withheld = match owner_call_input(
+            &mut gate,
+            "owner-show-summary-to-bob",
+            PLAIN_SHOW_SUMMARY,
+            audience_input,
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done with withheld output: {other:?}"),
+        };
+        assert!(
+            repeat_aud_withheld.is_empty(),
+            "kept answer must be withheld when an audience reader lacks sight"
+        );
+
+        // --- Part 3: Multi-reader mismatch across judged.readers (`Owner` acting `for_whom: Bob`) ---
+        let bob_read_3 = give_grant(&mut gate, "give-bob-read-3", bob, &[powers::READ], &mut ms);
+        ms += 10;
+        let first_for_bob = match owner_call_input(
+            &mut gate,
+            "owner-for-bob-read-summary",
+            PLAIN_READ_SUMMARY,
+            frame(&()),
+            Some(Holder::person(bob)),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for owner acting for authorized bob: {other:?}"),
+        };
+        assert_eq!(first_for_bob, b"summary-body-for-readers");
+
+        // Authorized repeat succeeds.
+        ms += 10;
+        let repeat_for_bob_ok = match owner_call_input(
+            &mut gate,
+            "owner-for-bob-read-summary",
+            PLAIN_READ_SUMMARY,
+            frame(&()),
+            Some(Holder::person(bob)),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done on authorized multi-holder repeat: {other:?}"),
+        };
+        assert_eq!(repeat_for_bob_ok, first_for_bob);
+
+        // Revoke Bob's read grant; Owner (readers[0]) can still read, but readers[1] (Bob) cannot.
+        take_back(&mut gate, "revoke-bob-read-3", bob_read_3, &mut ms);
+        ms += 10;
+        let repeat_for_bob_withheld = match owner_call_input(
+            &mut gate,
+            "owner-for-bob-read-summary",
+            PLAIN_READ_SUMMARY,
+            frame(&()),
+            Some(Holder::person(bob)),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done with withheld output: {other:?}"),
+        };
+        assert!(
+            repeat_for_bob_withheld.is_empty(),
+            "kept answer must be withheld when any reader in judged.readers lacks sight"
+        );
+    }
+
+    const OUTERPACK: Name = Name::new("outerpack");
+    const OUTER_STAMP: Name = Name::new("outerpack.stamp");
+    const OUTER_EFFECT: Name = Name::new("outerpack.effect");
+    const OUTER_CALL_SUMMARY: Name = Name::new("outerpack.call_summary");
+    const OUTER_CALL_NOTE: Name = Name::new("outerpack.call_note");
+
+    fn outerpack_decl() -> Declaration {
+        let mut d = Declaration::new(OUTERPACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(OUTER_STAMP, OUTER_STAMP, Shape::Table)];
+        d.effects = vec![EffectDecl {
+            name: OUTER_EFFECT,
+            guarded: false,
+        }];
+        let mk_write = |name: Name| {
+            VerbDecl::write(
+                name,
+                Name::new("outerpack.in"),
+                Name::new("outerpack.out"),
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb {
+                    verb: OUTER_CALL_SUMMARY,
+                },
+                &[OUTER_EFFECT],
+            )
+        };
+        d.verbs = vec![mk_write(OUTER_CALL_SUMMARY), mk_write(OUTER_CALL_NOTE)];
+        d.grant_asked
+            .powers
+            .extend([PLAIN_READ_SUMMARY, PLAIN_READ_NOTE, powers::READ]);
+        d
+    }
+
+    struct OuterPackBody;
+
+    impl CompiledBody for OuterPackBody {
+        fn pin(&self) -> Pin {
+            outerpack_decl().pin()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let inner_verb = if *name == OUTER_CALL_SUMMARY {
+                PLAIN_READ_SUMMARY
+            } else if *name == OUTER_CALL_NOTE {
+                PLAIN_READ_NOTE
+            } else {
+                return Err(Refusal::new(Name::new("outerpack.unknown"), "unknown verb"));
+            };
+            let output = match core.call_verb(&inner_verb, &frame(&())) {
+                core_pack_api::InnerCall::Done(bytes) => bytes,
+                other => {
+                    return Err(Refusal::new(
+                        Name::new("outerpack.inner_failed"),
+                        format!("inner call {inner_verb} did not finish with bytes: {other:?}"),
+                    ));
+                }
+            };
+            let stamp_key = RowKey::by_id(OUTER_STAMP, cx.act);
+            Ok(Answer {
+                output,
+                batch: Batch::new().put(Draft::new(
+                    stamp_key,
+                    OUTER_STAMP,
+                    cx.place,
+                    b"outer-ok".to_vec(),
+                )),
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn kept_answer_allows_inner_pack_plain_row_while_enforcing_revocation() {
+        let mut ms = 1_000u64;
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![plainpack_decl(), outerpack_decl()],
+            bodies: vec![Arc::new(PlainPackBody), Arc::new(OuterPackBody)],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(ms),
+        })
+        .expect("vault opens");
+        install_pack(&mut gate, &plainpack_decl(), &mut ms);
+        install_pack(&mut gate, &outerpack_decl(), &mut ms);
+        owner_done(&mut gate, "seed-plain", PLAIN_SEED, &(), &mut ms);
+
+        let give_outer = Give::new(
+            judge::pack_holder(&OUTERPACK),
+            None,
+            [PLAIN_READ_SUMMARY, PLAIN_READ_NOTE, powers::READ]
+                .into_iter()
+                .collect(),
+            GrantReach::Vault,
+            GrantKind::Ordinary,
+        );
+        owner_done(
+            &mut gate,
+            "give-outerpack-powers",
+            grant_verbs::GIVE,
+            &give_outer,
+            &mut ms,
+        );
+
+        let (bob, bob_keys, bob_key) = invite_person(&mut gate, "Bob", &mut ms);
+        let _bob_verbs = give_grant(
+            &mut gate,
+            "give-bob-outer-and-plain-verbs",
+            bob,
+            &[
+                OUTER_CALL_SUMMARY,
+                OUTER_CALL_NOTE,
+                PLAIN_READ_SUMMARY,
+                PLAIN_READ_NOTE,
+            ],
+            &mut ms,
+        );
+        let bob_read = give_grant(&mut gate, "give-bob-read", bob, &[powers::READ], &mut ms);
+
+        // 1. Authorized repeat of outer call whose inner call read PLAIN_SUMMARY (inner pack's
+        //    undeclared plain table) returns the kept answer without committing a new write.
+        ms += 10;
+        let first_owner_summary = match owner_call_input(
+            &mut gate,
+            "owner-outer-summary",
+            OUTER_CALL_SUMMARY,
+            frame(&()),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for owner outer summary: {other:?}"),
+        };
+        assert_eq!(first_owner_summary, b"summary-body-for-readers");
+        let summary_measured = read_measurement(
+            &gate.store.snapshot(),
+            &CallId::of(&[b"owner-outer-summary"]),
+        )
+        .expect("outer summary measurement recorded");
+        assert!(summary_measured.served.contains(&summary_key()));
+
+        let seq_before_owner_repeat = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_owner_summary = match owner_call_input(
+            &mut gate,
+            "owner-outer-summary",
+            OUTER_CALL_SUMMARY,
+            frame(&()),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done on authorized owner outer summary repeat: {other:?}"),
+        };
+        assert_eq!(repeat_owner_summary, first_owner_summary);
+        assert_eq!(gate.store.snapshot().seq(), seq_before_owner_repeat);
+
+        // Bob holding powers::READ also gets the kept answer on repeat of OUTER_CALL_SUMMARY.
+        ms += 10;
+        let first_bob_summary = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-outer-summary",
+            OUTER_CALL_SUMMARY,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for bob outer summary: {other:?}"),
+        };
+        assert_eq!(first_bob_summary, b"summary-body-for-readers");
+
+        let seq_before_bob_summary_repeat = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_bob_summary = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-outer-summary",
+            OUTER_CALL_SUMMARY,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done on authorized bob outer summary repeat: {other:?}"),
+        };
+        assert_eq!(repeat_bob_summary, first_bob_summary);
+        assert_eq!(gate.store.snapshot().seq(), seq_before_bob_summary_repeat);
+
+        // 2. Authorized repeat of outer call whose inner call read PLAIN_NOTE (AnyoneInThePlace)
+        //    returns the kept answer while Bob holds powers::READ, and withholds it once revoked.
+        ms += 10;
+        let first_bob_note = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-outer-note",
+            OUTER_CALL_NOTE,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for bob outer note: {other:?}"),
+        };
+        assert_eq!(first_bob_note, b"plain-note-secret-payload");
+        let note_measured =
+            read_measurement(&gate.store.snapshot(), &CallId::of(&[b"bob-outer-note"]))
+                .expect("outer note measurement recorded");
+        assert!(note_measured.served.contains(&note_key()));
+
+        let seq_before_note_repeat = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_bob_note_ok = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-outer-note",
+            OUTER_CALL_NOTE,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done on authorized bob outer note repeat: {other:?}"),
+        };
+        assert_eq!(repeat_bob_note_ok, first_bob_note);
+        assert_eq!(gate.store.snapshot().seq(), seq_before_note_repeat);
+
+        take_back(&mut gate, "revoke-bob-read", bob_read, &mut ms);
+        assert!(
+            gate.store.snapshot().get(&note_key()).is_some(),
+            "inner plain note row still exists in snapshot"
+        );
+        let seq_after_revoke = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_bob_note_revoked = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-outer-note",
+            OUTER_CALL_NOTE,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done with withheld output for bob outer note: {other:?}"),
+        };
+        assert!(
+            repeat_bob_note_revoked.is_empty(),
+            "kept answer over revoked inner plain note must be withheld, got {repeat_bob_note_revoked:?}"
+        );
+        assert_eq!(gate.store.snapshot().seq(), seq_after_revoke);
+
+        // Revoking Bob's powers::READ also withholds Bob's outer summary repeat via combined shown.
+        ms += 10;
+        let repeat_bob_summary_revoked = match dev_call_input(
+            &mut gate,
+            &bob_keys,
+            &bob_key,
+            "bob-outer-summary",
+            OUTER_CALL_SUMMARY,
+            frame(&()),
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done with withheld output for bob outer summary: {other:?}"),
+        };
+        assert!(
+            repeat_bob_summary_revoked.is_empty(),
+            "kept answer over inner plain summary must be withheld when reader lacks sight, got {repeat_bob_summary_revoked:?}"
+        );
+        assert_eq!(gate.store.snapshot().seq(), seq_after_revoke);
+
+        // 3. Erasing the inner pack's plain row (PLAIN_SUMMARY) withholds the outer act's kept answer.
+        ms += 10;
+        let actor = Holder::machine(gate.machine);
+        let erase_plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"erase-plain-summary"]),
+                verb: Name::new("test.erase_plain_summary"),
+                actor,
+                for_whom: actor,
+                place: vault_place(),
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch: Batch::new().delete(summary_key()),
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit::commit_at(&mut gate, erase_plan, at(ms)).expect("erase plain summary commit");
+        assert!(
+            gate.store.snapshot().get(&summary_key()).is_none(),
+            "inner plain summary row must be erased"
+        );
+
+        let seq_after_erase = gate.store.snapshot().seq();
+        ms += 10;
+        let repeat_owner_summary_erased = match owner_call_input(
+            &mut gate,
+            "owner-outer-summary",
+            OUTER_CALL_SUMMARY,
+            frame(&()),
+            None,
+            at(ms),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done with withheld output after erase: {other:?}"),
+        };
+        assert!(
+            repeat_owner_summary_erased.is_empty(),
+            "kept answer must be withheld after inner plain row is erased, got {repeat_owner_summary_erased:?}"
+        );
+        assert_eq!(gate.store.snapshot().seq(), seq_after_erase);
     }
 }
