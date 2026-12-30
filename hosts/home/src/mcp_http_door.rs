@@ -8,38 +8,180 @@
 //!   and `status["mcp_http_door"]`, reads live `talk.lead.defaults` (`mcp.http_*`) limits and
 //!   `<keys>/mcp-books.json` FRESH on every request, and dispatches every request through
 //!   `host_mcp::http::serve_verified_books_stream` (the landed access rule).
+//! - A connection that sends nothing waits for its first byte beside the workers and takes none of
+//!   them ([`Stage`]); it is still told `408` when its live `mcp.http_io_ms` is over.
+//! - The stop ends every wait on the Owner's door ([`DoorWait`]), also when a supplied listener
+//!   still stands there and nobody accepts on it any more.
 
 use host_mcp::Replies;
 use host_mcp::http::books::BooksAccess;
-use host_mcp::http::{Limits, serve_verified_books_stream};
+use host_mcp::http::{DEFAULT_HTTP_IO_TIMEOUT, Limits, serve_verified_books_stream};
 use host_node::door::{
-    self, ClientConnection, LoopbackListen, McpHttpController, mcp_books_in, mcp_http_door_in,
+    LoopbackListen, McpHttpController, SILENT_AFTER, mcp_books_in, mcp_http_door_in,
 };
 use host_node::forms::Forms;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
 const SETTING_UNKNOWN_KEY: &str = "setting.unknown_key";
 const HTTP_WORKERS: usize = 16;
 
+/// The most connections that wait for their first byte at once: one more closes the oldest.
+const SILENT_ROOM: usize = 256;
+
+/// A silent connection is looked at again after half its age, within these two.
+const LOOK_SOONEST: Duration = Duration::from_micros(50);
+const LOOK_LATEST: Duration = Duration::from_millis(5);
+
+/// How long a connection is silent before the Owner's door is asked for its bound.
+const ASK_BOUND_AFTER: Duration = Duration::from_millis(100);
+
+/// How long one wait on the Owner's door lasts before the stop is looked at again.
+const DOOR_SLICE: Duration = Duration::from_millis(100);
+
+/// What a connection that never spoke is told when its bound is over: what `host_mcp::http`, whose
+/// writer is its own, tells a request that did not come whole in time.
+const REQUEST_TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\n\
+    Content-Type: application/json\r\nContent-Length: 27\r\nCache-Control: no-store\r\n\
+    Connection: close\r\n\r\n{\"error\":\"request_timeout\"}";
+
 static ADDR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 type RepliesPool = Arc<Mutex<BTreeMap<(String, String, String), Replies>>>;
 
+/// A connection whose first byte is there: all that a worker is ever given. Only [`Silent::look`]
+/// makes one.
 struct HttpJob {
     stream: TcpStream,
     actual: SocketAddr,
     seat_door: PathBuf,
+}
+
+/// An accepted connection that sent nothing yet: it costs its socket and no worker.
+struct Silent {
+    stream: TcpStream,
+    actual: SocketAddr,
+    seat_door: PathBuf,
+    since: Instant,
+    look_at: Instant,
+}
+
+/// What a look at a [`Silent`] connection finds.
+enum Look {
+    Spoke(HttpJob),
+    Silent(Silent),
+    /// Its peer closed it, or it broke.
+    Gone,
+}
+
+impl Silent {
+    fn new(stream: TcpStream, actual: SocketAddr, seat_door: PathBuf) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        let since = Instant::now();
+        Ok(Self {
+            stream,
+            actual,
+            seat_door,
+            since,
+            look_at: since + LOOK_SOONEST,
+        })
+    }
+
+    /// Looks for the first byte and leaves it there: the worker reads the request whole.
+    fn look(self) -> Look {
+        match self.stream.peek(&mut [0u8; 1]) {
+            Ok(0) => Look::Gone,
+            Ok(_) if self.stream.set_nonblocking(false).is_ok() => Look::Spoke(HttpJob {
+                stream: self.stream,
+                actual: self.actual,
+                seat_door: self.seat_door,
+            }),
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                Look::Silent(self)
+            }
+            _ => Look::Gone,
+        }
+    }
+
+    /// Tells the peer that its bound is over, and closes. Nothing was written on this socket
+    /// before, so the few bytes find room and nobody waits for them.
+    fn time_out(mut self) {
+        let _ = self.stream.write_all(REQUEST_TIMEOUT);
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// The connections that sent nothing yet, oldest first.
+struct Stage {
+    silent: VecDeque<Silent>,
+    room: usize,
+    /// When `mcp.http_io_ms` was last asked for, and what it was: it holds for each connection that
+    /// had come by then.
+    bound: Option<(Instant, Duration)>,
+    asking: bool,
+    looker: Option<JoinHandle<()>>,
+}
+
+impl Stage {
+    /// How long `silent` may stay so, once that is known: a door that does not tell it in time
+    /// leaves the default.
+    fn bound_of(&self, silent: &Silent) -> Option<Duration> {
+        let (asked_at, bound) = self.bound?;
+        (asked_at >= silent.since).then_some(bound)
+    }
+
+    /// Looks at every connection that is due: those that spoke are given back, those whose bound is
+    /// over are told so.
+    fn look(&mut self, now: Instant) -> Vec<HttpJob> {
+        let mut spoke = Vec::new();
+        for _ in 0..self.silent.len() {
+            let Some(silent) = self.silent.pop_front() else {
+                break;
+            };
+            if silent.look_at > now {
+                self.silent.push_back(silent);
+                continue;
+            }
+            match silent.look() {
+                Look::Spoke(job) => spoke.push(job),
+                Look::Silent(mut silent) => {
+                    let age = now.saturating_duration_since(silent.since);
+                    if self.bound_of(&silent).is_some_and(|bound| age >= bound) {
+                        silent.time_out();
+                    } else {
+                        silent.look_at = now + (age / 2).clamp(LOOK_SOONEST, LOOK_LATEST);
+                        self.silent.push_back(silent);
+                    }
+                }
+                Look::Gone => {}
+            }
+        }
+        spoke
+    }
+
+    /// Whether the Owner's door is to be asked now, for all whose bound is not known: one question
+    /// at a time, and none for a connection that may yet speak at once.
+    fn asks_bound(&mut self, now: Instant) -> bool {
+        let waits = |silent: &Silent| {
+            self.bound_of(silent).is_none()
+                && now.saturating_duration_since(silent.since) >= ASK_BOUND_AFTER
+        };
+        let asks = !self.asking && self.silent.iter().any(waits);
+        self.asking |= asks;
+        asks
+    }
 }
 
 struct PoolState {
@@ -56,6 +198,9 @@ struct WorkerPool {
     forms: Arc<Forms>,
     replies_pool: RepliesPool,
     conn_stop: Arc<AtomicBool>,
+    stage: Mutex<Stage>,
+    /// A connection came to the stage, or the stop did.
+    arrived: Condvar,
     state: Mutex<PoolState>,
     wake: Condvar,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -77,6 +222,14 @@ impl WorkerPool {
             forms,
             replies_pool,
             conn_stop,
+            stage: Mutex::new(Stage {
+                silent: VecDeque::new(),
+                room: SILENT_ROOM,
+                bound: None,
+                asking: false,
+                looker: None,
+            }),
+            arrived: Condvar::new(),
             state: Mutex::new(PoolState {
                 queue: VecDeque::new(),
                 idle: 0,
@@ -86,6 +239,76 @@ impl WorkerPool {
             wake: Condvar::new(),
             threads: Mutex::new(Vec::new()),
         })
+    }
+
+    fn stage(&self) -> MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives an accepted connection to the workers once it spoke: at once when its request is there
+    /// already, else by way of the stage, where the oldest makes room when there is none.
+    fn admit(self: &Arc<Self>, accepted: Silent) {
+        let silent = match accepted.look() {
+            Look::Spoke(job) => return self.enqueue(job),
+            Look::Silent(silent) => silent,
+            Look::Gone => return,
+        };
+        let mut stage = self.stage();
+        let full = stage.silent.len() >= stage.room;
+        let oldest = full.then(|| stage.silent.pop_front()).flatten();
+        stage.silent.push_back(silent);
+        if stage.looker.is_none() {
+            let pool = Arc::clone(self);
+            stage.looker = Some(thread::spawn(move || pool.look_loop()));
+        }
+        drop(stage);
+        self.arrived.notify_one();
+        // Its first byte may have come since it was looked at last.
+        if let Some(Look::Spoke(job)) = oldest.map(Silent::look) {
+            self.enqueue(job);
+        }
+    }
+
+    /// The one thread of the stage: looks at the silent connections until the stop.
+    fn look_loop(self: Arc<Self>) {
+        let pool = &self;
+        thread::scope(|beside| {
+            let mut stage = pool.stage();
+            while !pool.conn_stop.load(Ordering::Acquire) {
+                let now = Instant::now();
+                let Some(due) = stage.silent.iter().map(|silent| silent.look_at).min() else {
+                    let woken = pool.arrived.wait(stage);
+                    stage = woken.unwrap_or_else(PoisonError::into_inner);
+                    continue;
+                };
+                if due > now {
+                    let woken = pool.arrived.wait_timeout(stage, due - now);
+                    stage = woken.unwrap_or_else(PoisonError::into_inner).0;
+                    continue;
+                }
+                let spoke = stage.look(now);
+                let asks = stage.asks_bound(now);
+                drop(stage);
+                for job in spoke {
+                    pool.enqueue(job);
+                }
+                if asks {
+                    beside.spawn(move || pool.ask_bound());
+                }
+                stage = pool.stage();
+            }
+            stage.silent.clear();
+        });
+    }
+
+    /// Asks for the live bound beside the looks and the workers, on a connection of its own.
+    fn ask_bound(&self) {
+        let asked_at = Instant::now();
+        let limits = read_live_limits_on(&mut None, &self.owner_door, &self.conn_stop);
+        let bound = limits.ok().and_then(|limits| limits.io_timeout());
+        let mut stage = self.stage();
+        stage.bound = Some((asked_at, bound.unwrap_or(DEFAULT_HTTP_IO_TIMEOUT)));
+        stage.asking = false;
     }
 
     fn enqueue(self: &Arc<Self>, job: HttpJob) {
@@ -113,10 +336,10 @@ impl WorkerPool {
     }
 
     fn worker_loop(self: Arc<Self>) {
-        // Clone `Forms` ONCE per persistent worker thread and keep a reusable Unix `ClientConnection`
-        // to `owner_door` for `read_live_limits` instead of reconnecting per HTTP request.
+        // Clone `Forms` ONCE per persistent worker thread and keep a reusable Unix connection to
+        // `owner_door` for `read_live_limits_on` instead of reconnecting per HTTP request.
         let mut forms = (*self.forms).clone();
-        let mut owner_conn: Option<ClientConnection> = None;
+        let mut owner_conn: Option<UnixStream> = None;
         loop {
             let job = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -138,7 +361,7 @@ impl WorkerPool {
             let Some(job) = job else {
                 return;
             };
-            let limits = read_live_limits_on(&mut owner_conn, &self.owner_door);
+            let limits = read_live_limits_on(&mut owner_conn, &self.owner_door, &self.conn_stop);
             let mut access = BooksAccess::new_for_bound(
                 self.books_path.clone(),
                 self.keys_dir.clone(),
@@ -160,6 +383,14 @@ impl WorkerPool {
     }
 
     fn shutdown(&self) {
+        // The looker first: once it ended, the workers are given nothing more. It reads the stop
+        // under the stage's lock, so taking that lock behind the store leaves it no wake to miss.
+        self.conn_stop.store(true, Ordering::Release);
+        let looker = self.stage().looker.take();
+        self.arrived.notify_all();
+        if let Some(looker) = looker {
+            let _ = looker.join();
+        }
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.closed = true;
@@ -240,6 +471,11 @@ pub fn start(
     seats_door: Option<&Path>,
     forms: Arc<Forms>,
 ) -> Box<dyn McpHttpController> {
+    Box::new(manager(owner_door, seats_door, forms))
+}
+
+/// The controller that [`start`] hands out, unboxed.
+fn manager(owner_door: &Path, seats_door: Option<&Path>, forms: Arc<Forms>) -> Manager {
     let keys_dir = owner_door
         .parent()
         .map(Path::to_path_buf)
@@ -257,7 +493,7 @@ pub fn start(
         replies_pool,
         Arc::clone(&conn_stop),
     );
-    Box::new(Manager {
+    Manager {
         seat_door,
         addr_file,
         state: ListenState::Unsettled,
@@ -265,7 +501,7 @@ pub fn start(
         pool,
         #[cfg(test)]
         binder: Box::new(|addr| TcpListener::bind(addr)),
-    })
+    }
 }
 
 impl Manager {
@@ -469,11 +705,9 @@ fn accept_loop(
                     drop(stream);
                     continue;
                 }
-                pool.enqueue(HttpJob {
-                    stream,
-                    actual,
-                    seat_door: seat_door.clone(),
-                });
+                if let Ok(accepted) = Silent::new(stream, actual, seat_door.clone()) {
+                    pool.admit(accepted);
+                }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,
@@ -481,29 +715,137 @@ fn accept_loop(
     }
 }
 
-fn read_live_limits_on(
-    conn: &mut Option<ClientConnection>,
-    owner_door: &Path,
-) -> io::Result<Limits> {
-    let params = json!({
-        "verb": "setting.read",
-        "args": LEAD_DEFAULTS_KEY,
-    })
-    .to_string();
-    let reply = match conn.as_ref().map(|c| c.ask("call", &params)) {
-        Some(Ok(reply)) => reply,
-        _ => {
-            *conn = None;
-            match ClientConnection::connect(owner_door) {
-                Ok(fresh) => match fresh.ask("call", &params) {
-                    Ok(reply) => {
-                        *conn = Some(fresh);
-                        reply
-                    }
-                    Err(_) => door::ask_raw(owner_door, "call", &params)?,
-                },
-                Err(_) => door::ask_raw(owner_door, "call", &params)?,
+/// What ends a wait on the Owner's door: the stop of the MCP HTTP door, or `end`.
+struct DoorWait<'a> {
+    stop: &'a AtomicBool,
+    end: Instant,
+}
+
+impl DoorWait<'_> {
+    fn go_on(&self) -> io::Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                ErrorKind::Interrupted,
+                "the MCP HTTP door is stopping",
+            ));
+        }
+        if Instant::now() >= self.end {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "the Owner's door gave no answer in time",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Does `step`, which lasts a [`DOOR_SLICE`] at most, again and again until it is done or the
+    /// wait is over.
+    fn until_done<T>(&self, mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        loop {
+            self.go_on()?;
+            match step() {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) => {}
+                done => return done,
             }
+        }
+    }
+}
+
+/// Connects on a thread of its own, left behind when the wait is over: before a socket whose queue
+/// of callers is full, `connect` stands for as long as nobody accepts there.
+fn connect_owner_door(owner_door: &Path, wait: &DoorWait<'_>) -> io::Result<UnixStream> {
+    wait.go_on()?;
+    let (send, connected) = mpsc::channel();
+    let path = owner_door.to_path_buf();
+    thread::Builder::new().spawn(move || {
+        let _ = send.send(UnixStream::connect(path));
+    })?;
+    let stream = wait.until_done(|| match connected.recv_timeout(DOOR_SLICE) {
+        Ok(connected) => connected,
+        Err(RecvTimeoutError::Timeout) => Err(ErrorKind::TimedOut.into()),
+        Err(RecvTimeoutError::Disconnected) => Err(ErrorKind::NotConnected.into()),
+    })?;
+    stream.set_read_timeout(Some(DOOR_SLICE))?;
+    stream.set_write_timeout(Some(DOOR_SLICE))?;
+    Ok(stream)
+}
+
+/// Sends the one line `question` and reads the one line that answers it.
+fn ask_owner_door(
+    stream: &mut UnixStream,
+    question: &str,
+    wait: &DoorWait<'_>,
+) -> io::Result<Value> {
+    let mut unsent = question.as_bytes();
+    while !unsent.is_empty() {
+        let sent = wait.until_done(|| stream.write(unsent))?;
+        unsent = &unsent[sent..];
+    }
+    let mut answer = Vec::new();
+    let mut chunk = [0u8; 8_192];
+    while !answer.ends_with(b"\n") {
+        match wait.until_done(|| stream.read(&mut chunk))? {
+            0 => return Err(ErrorKind::UnexpectedEof.into()),
+            read => answer.extend_from_slice(&chunk[..read]),
+        }
+    }
+    let answer: Value = serde_json::from_slice(&answer)
+        .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+    if answer["id"] != 1 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "the Owner's door answered another question",
+        ));
+    }
+    Ok(answer)
+}
+
+/// Reads the live limits on the connection kept in `conn`, else on a new one. Only a connection
+/// whose last question was answered whole is kept: the next line on it answers the next question.
+fn read_live_limits_on(
+    conn: &mut Option<UnixStream>,
+    owner_door: &Path,
+    conn_stop: &AtomicBool,
+) -> io::Result<Limits> {
+    let question = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "call",
+        "params": {"verb": "setting.read", "args": LEAD_DEFAULTS_KEY},
+    });
+    let question = format!("{question}\n");
+    let wait = DoorWait {
+        stop: conn_stop,
+        end: Instant::now() + SILENT_AFTER,
+    };
+    let mut lost = false;
+    let reply = loop {
+        let mut stream = match conn.take() {
+            Some(kept) => kept,
+            None => connect_owner_door(owner_door, &wait)?,
+        };
+        match ask_owner_door(&mut stream, &question, &wait) {
+            Ok(reply) => {
+                *conn = Some(stream);
+                break reply;
+            }
+            // The door let go of the connection: a read may be asked again, once, on a new one.
+            Err(err)
+                if !lost
+                    && matches!(
+                        err.kind(),
+                        ErrorKind::UnexpectedEof
+                            | ErrorKind::BrokenPipe
+                            | ErrorKind::ConnectionReset
+                    ) =>
+            {
+                lost = true;
+            }
+            Err(err) => return Err(err),
         }
     };
     parse_live_limits(reply)
@@ -544,6 +886,11 @@ fn now_unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use host_mcp::http::books::Books;
+    use proofs_host::program::wait_for;
+    use proofs_host::seats::at_a_door;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
     use std::sync::atomic::AtomicUsize;
 
     fn start_with_binder(
@@ -724,5 +1071,182 @@ mod tests {
             bound
         );
         prod_seats.shutdown();
+    }
+
+    /// What the Owner's door answers when it is asked for the lead's defaults, `mcp` their group of
+    /// that name.
+    fn lead_defaults(mcp: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "answer": "done",
+                "output": {"key": LEAD_DEFAULTS_KEY, "value": {"Map": {"mcp": {"Map": mcp}}}},
+            },
+        })
+    }
+
+    /// The MCP HTTP door beside the Owner's door at `owner_door`, and the address it serves.
+    fn served(owner_door: &Path) -> (Manager, SocketAddr) {
+        let seats_door = owner_door.with_file_name("seats.door");
+        let mut door = manager(owner_door, Some(&seats_door), Arc::new(Forms::default()));
+        door.reconcile("127.0.0.1:0");
+        let at = door.bound().expect("bound").parse().expect("an address");
+        (door, at)
+    }
+
+    /// A new connection on which `words` were said.
+    fn says(at: SocketAddr, words: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(at).expect("connect");
+        stream.write_all(words.as_bytes()).expect("send");
+        stream
+    }
+
+    /// A whole request that names no bearer: the landed access rule answers it 401.
+    fn request(at: SocketAddr) -> String {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+        let head = "POST /mcp HTTP/1.1\r\nContent-Type: application/json";
+        let length = body.len();
+        format!("{head}\r\nHost: {at}\r\nContent-Length: {length}\r\n\r\n{body}")
+    }
+
+    /// All that comes back on `stream` until the door closes it, which is waited for 2 s.
+    fn answer_on(mut stream: TcpStream) -> String {
+        let patience = Some(Duration::from_secs(2));
+        stream.set_read_timeout(patience).expect("a bound");
+        let mut answer = String::new();
+        let read = stream.read_to_string(&mut answer);
+        read.expect("an answer and its end within 2 s");
+        answer
+    }
+
+    fn is_open_and_unanswered(stream: &TcpStream) -> bool {
+        stream.set_nonblocking(true).expect("a look");
+        let look = stream.peek(&mut [0u8; 1]);
+        look.is_err_and(|err| err.kind() == ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn stop_unblocks_promptly_when_supplied_owner_door_stops_accepting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner_door = dir.path().join("owner.door");
+        // The supplier's socket still listens once the host's acceptors ended: a caller connects
+        // there, and nobody takes it.
+        let _supplied = UnixListener::bind(&owner_door).expect("the supplier's socket");
+        let (mut door, at) = served(&owner_door);
+        let _client = says(at, &request(at));
+        wait_for("a worker that asks for the limits", || {
+            let state = door.pool.state.lock().expect("the pool");
+            (state.spawned == 1 && state.idle == 0 && state.queue.is_empty()).then_some(())
+        });
+        // It took the request, and gets no further without the limits. The pause lets its question
+        // leave, so that the stop finds it waiting for the answer.
+        thread::sleep(DOOR_SLICE / 2);
+
+        let (send, stopped) = mpsc::channel();
+        thread::spawn(move || {
+            door.shutdown();
+            let _ = send.send(());
+        });
+        stopped
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the stop hangs on an Owner's door where nobody accepts");
+    }
+
+    #[test]
+    fn silent_connections_exceeding_worker_cap_do_not_stall_active_request() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let issuer = "https://issuer.example.test".to_owned();
+        let books = Books::new(issuer, "mcp".to_owned(), Vec::new()).expect("books");
+        let kept = books.save_atomic(&mcp_books_in(dir.path()));
+        kept.expect("the file of the books");
+        at_a_door(
+            dir.path(),
+            |_| Some(lead_defaults(json!({}))),
+            |owner_door| {
+                let (mut door, at) = served(owner_door);
+                // More than HTTP_WORKERS, each accepted before the request behind them.
+                let silent: Vec<TcpStream> = (0..24).map(|_| says(at, "")).collect();
+                let asked = Instant::now();
+                let answer = answer_on(says(at, &request(at)));
+                let took = asked.elapsed();
+                assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+                assert!(took < Duration::from_secs(1), "answered after {took:?}");
+                assert!(silent.iter().all(is_open_and_unanswered));
+                door.shutdown();
+            },
+        );
+    }
+
+    #[test]
+    fn a_connection_that_never_speaks_is_told_408_at_its_live_bound_and_takes_no_worker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        at_a_door(
+            dir.path(),
+            |_| Some(lead_defaults(json!({"http_io_ms": {"Int": 300}}))),
+            |owner_door| {
+                let (mut door, at) = served(owner_door);
+                let came = Instant::now();
+                let unspoken = answer_on(says(at, ""));
+                assert!(came.elapsed() >= Duration::from_millis(300));
+                assert!(unspoken.starts_with("HTTP/1.1 408 "), "{unspoken}");
+                let spawned = door.pool.state.lock().expect("the pool").spawned;
+                assert_eq!(spawned, 0);
+                // To a request that stops short, a worker says the same in the server's own words.
+                assert_eq!(unspoken, answer_on(says(at, "POST ")));
+                door.shutdown();
+            },
+        );
+    }
+
+    #[test]
+    fn one_silent_connection_more_than_there_is_room_for_closes_the_oldest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut door, at) = served(&dir.path().join("owner.door"));
+        door.pool.stage().room = 2;
+        let [oldest, older, newest] = [(); 3].map(|()| says(at, ""));
+        assert_eq!(answer_on(oldest), "");
+        assert!(is_open_and_unanswered(&older) && is_open_and_unanswered(&newest));
+        door.shutdown();
+    }
+
+    #[test]
+    fn the_limits_are_read_on_one_kept_connection_and_once_it_is_lost_on_a_new_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner_door = dir.path().join("owner.door");
+        let listener = UnixListener::bind(&owner_door).expect("the Owner's door");
+        // Two answers on the first connection, which the door then lets go of; one more on the next.
+        let answered = thread::spawn(move || {
+            for answers in [2, 1] {
+                let (mut stream, _) = listener.accept().expect("a caller");
+                let lines = stream.try_clone().expect("its lines");
+                let mut lines = BufReader::new(lines).lines();
+                for _ in 0..answers {
+                    let question = lines.next().expect("one more question here");
+                    question.expect("a line");
+                    let answer = lead_defaults(json!({}));
+                    writeln!(stream, "{answer}").expect("the answer");
+                }
+            }
+        });
+        let (mut conn, stop) = (None, AtomicBool::new(false));
+        for _ in 0..3 {
+            read_live_limits_on(&mut conn, &owner_door, &stop).expect("the limits");
+        }
+        answered.join().expect("each question on its connection");
+    }
+
+    #[test]
+    fn an_owner_door_that_never_answers_is_given_up_at_the_end_of_the_wait() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner_door = dir.path().join("owner.door");
+        let _never_accepts = UnixListener::bind(&owner_door).expect("the Owner's door");
+        let stop = AtomicBool::new(false);
+        let end = Instant::now() + DOOR_SLICE;
+        let wait = DoorWait { stop: &stop, end };
+        let asked = connect_owner_door(&owner_door, &wait)
+            .and_then(|mut stream| ask_owner_door(&mut stream, "{}\n", &wait));
+        assert_eq!(asked.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(Instant::now() >= end);
     }
 }
