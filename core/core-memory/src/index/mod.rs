@@ -72,7 +72,7 @@ use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
 use core_scope::ScopeValue;
 use core_rows::store::kinds::{KindDecl, OverLive, Shape};
-use core_rows::store::{Batch, Indexed, RowKey, View};
+use core_rows::store::{Batch, Indexed, ReaderRule, RowKey, View};
 use crate::lineage::{Held, SourceMark, canonical_marks, lineage_held, proved, reader_admits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -506,6 +506,26 @@ pub fn row_admitted_as_held(scope: &ScopeValue, of: &IndexedRow, held: &Held) ->
     of.admitted(scope) && !matches!(held, Held::Unreadable)
 }
 
+/// True when `key` is excluded from shared index admission: held by a holders list or
+/// `ReaderRule::Holders`, or restricted by its own `row.readers` field. Reads `key` at most once.
+fn row_excluded_from_index(view: &dyn View, key: &RowKey) -> bool {
+    crate::holders_of(view, key).is_some()
+        || view.get(key).is_some_and(|row| {
+            row.readers.is_some() || view.kind_of(&row.kind) == Some(ReaderRule::Holders)
+        })
+}
+
+/// True when any lineage source of `held` carries a `row.readers` restriction in `view`.
+fn lineage_source_has_readers(view: &dyn View, held: &Held) -> bool {
+    let Held::Lineage(lineage) = held else {
+        return false;
+    };
+    lineage
+        .sources
+        .keys()
+        .any(|source| view.get(source).is_some_and(|row| row.readers.is_some()))
+}
+
 /// The fetch of the scan layer for [`row_admitted_as_held`]: one read of the lineage row for each
 /// entry of a scoped search; none behind a view the Gate narrowed, nor for an entry of a row
 /// outside the places named.
@@ -514,8 +534,10 @@ pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &Index
         Narrowing::Scope(scope) => {
             let held = lineage_held(view, &of.row);
             // Need G50: an entry of a kept row or of a row written from one counts only where its row is given.
+            // F-T1-09: reject rows carrying `row.readers` or derived from sources carrying it.
             row_admitted_as_held(scope, of, &held)
-                && !crate::is_held(view, &of.row)
+                && !row_excluded_from_index(view, &of.row)
+                && !lineage_source_has_readers(view, &held)
                 && (!crate::kept_readers::names_kept(&of.row, &held)
                     || crate::kept_readers::roster_admits_row(view, scope, &of.row))
         }

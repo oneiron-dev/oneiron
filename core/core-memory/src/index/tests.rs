@@ -620,3 +620,139 @@ fn a_narrowed_search_counts_only_rows_the_reader_may_see() {
     assert_eq!(hits, search(&without, &scope, &query), "a hidden row adds nothing to hits or scores");
     assert_ne!(search(&with, &sees_all(), &query), search(&without, &sees_all(), &query), "the test can tell: a reader who sees the row gets other scores");
 }
+
+#[test]
+fn index_admitted_now_excludes_row_with_row_readers_field() {
+    use crate::lineage::{Lineage, lineage_draft};
+    use core_rows::readers::Readers;
+    use core_rows::store::Draft;
+
+    let (store, mut w) = Store::open_in_memory();
+    let place = room("a");
+    let scope = sees_all();
+
+    let plain_key = key(&NOTE, "plain");
+    let restricted_key = key(&NOTE, "restricted");
+    let derived_plain_key = key(&NOTE, "derived-plain");
+    let derived_restricted_key = key(&NOTE, "derived-restricted");
+
+    let mut derived_plain_lineage = Lineage::default();
+    derived_plain_lineage.written_from.insert(plain_key.clone());
+    derived_plain_lineage.sources.insert(
+        plain_key.clone(),
+        SourceMark::Seen {
+            place,
+            written: Moment(10),
+            level: 0,
+        },
+    );
+
+    let mut derived_restricted_lineage = Lineage::default();
+    derived_restricted_lineage
+        .written_from
+        .insert(restricted_key.clone());
+    derived_restricted_lineage.sources.insert(
+        restricted_key.clone(),
+        SourceMark::Seen {
+            place,
+            written: Moment(10),
+            level: 0,
+        },
+    );
+
+    let batch = Batch::new()
+        .put(Draft::new(
+            plain_key.clone(),
+            NOTE,
+            place,
+            b"plain".to_vec(),
+        ))
+        .put(
+            Draft::new(
+                restricted_key.clone(),
+                NOTE,
+                place,
+                b"restricted".to_vec(),
+            )
+            .with_readers(Some(Readers::named([id("alice")]))),
+        )
+        .put(Draft::new(
+            derived_plain_key.clone(),
+            NOTE,
+            place,
+            b"derived plain".to_vec(),
+        ))
+        .put(lineage_draft(
+            &derived_plain_key,
+            place,
+            &derived_plain_lineage,
+        ))
+        .put(Draft::new(
+            derived_restricted_key.clone(),
+            NOTE,
+            place,
+            b"derived restricted".to_vec(),
+        ))
+        .put(lineage_draft(
+            &derived_restricted_key,
+            place,
+            &derived_restricted_lineage,
+        ));
+    apply(&mut w, batch).expect("fixture rows land");
+
+    let plain_doc = doc(&plain_key, place, 10, 0, "lantern harbour", &[]);
+    let restricted_doc = doc(&restricted_key, place, 10, 0, "lantern harbour", &[]);
+    let mut derived_plain_doc = doc(&derived_plain_key, place, 20, 0, "lantern harbour", &[]);
+    derived_plain_doc.sources = derived_plain_lineage.marks();
+    let mut derived_restricted_doc =
+        doc(&derived_restricted_key, place, 20, 0, "lantern harbour", &[]);
+    derived_restricted_doc.sources = derived_restricted_lineage.marks();
+
+    index(&store, &mut w, &plain_doc);
+    index(&store, &mut w, &restricted_doc);
+    index(&store, &mut w, &derived_plain_doc);
+    index(&store, &mut w, &derived_restricted_doc);
+
+    let snap = store.snapshot();
+    assert!(!crate::is_held(&snap, &plain_key));
+    assert!(!crate::is_held(&snap, &restricted_key));
+    assert!(!crate::is_held(&snap, &derived_plain_key));
+    assert!(!crate::is_held(&snap, &derived_restricted_key));
+
+    let plain_of = IndexedRow::of(&plain_doc);
+    let restricted_of = IndexedRow::of(&restricted_doc);
+    let derived_plain_of = IndexedRow::of(&derived_plain_doc);
+    let derived_restricted_of = IndexedRow::of(&derived_restricted_doc);
+
+    assert!(
+        admitted_now(&snap, Narrowing::Scope(&scope), &plain_of),
+        "non-held indexed row with row.readers == None must be admitted"
+    );
+    assert!(
+        admitted_now(&snap, Narrowing::Scope(&scope), &derived_plain_of),
+        "derived row with unrestricted lineage source must be admitted"
+    );
+    assert!(
+        !admitted_now(&snap, Narrowing::Scope(&scope), &restricted_of),
+        "indexed row with row.readers == Some(...) must be rejected"
+    );
+    assert!(
+        !admitted_now(&snap, Narrowing::Scope(&scope), &derived_restricted_of),
+        "indexed row whose lineage source carries row.readers == Some(...) must be rejected"
+    );
+
+    let query = Query {
+        words: Some("lantern harbour".to_string()),
+        limit: 10,
+        ..Query::default()
+    };
+    let hit_rows: BTreeSet<RowKey> = search(&snap, &scope, &query)
+        .into_iter()
+        .map(|h| h.row)
+        .collect();
+    assert_eq!(
+        hit_rows,
+        BTreeSet::from([plain_key, derived_plain_key]),
+        "scoped search must exclude rows carrying or derived from row.readers"
+    );
+}
