@@ -16,6 +16,9 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::conversation::{
+    MessageBody, SessionBody, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, TurnBody,
+};
 use core_pack_api::rows::memory::{
     ClaimBody, EdgeBody, EntityBody, EntityId, Filter, RecordBody, Seen, TABLE_CLAIM, TABLE_EDGE,
     TABLE_ENTITY, TABLE_RECORD, claim_of_key,
@@ -326,9 +329,8 @@ pub(crate) fn archive_check(act: &Act, args: UploadNamed) -> Result<Answer, Refu
 pub const OKF_ROWS_CEILING: usize = 100_000;
 
 /// `import.okf.write`: what the caller's view gives at the call's place, as an Open Knowledge Format bundle in one
-/// zip. An entity (with its document), a record and a claim are one concept each; an edge is a link of the entity
-/// it starts from, a claim links to what it is about and cites the rows it was written from. The view decides what is in it: nothing is read past it, and
-/// a kept value is never in a row of Memory's, so none is in the bundle.
+/// zip. Each entity (with its document), record, claim, session, turn and message is one concept. An edge
+/// links from its entity; a claim links to its subject and cites the rows it was written from.
 pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
     let filter = Filter {
         inside: Some(act.place),
@@ -421,6 +423,53 @@ pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
             links: vec![("about".to_owned(), body.subject.0.to_hex())],
             citations,
             ..row_of(&seen, claim.0)
+        });
+    }
+    // The keeper's keys end in the row's own stored id, after its conversation and (for a
+    // message) turn. Use only the public forms, never the keeper's opaque `kept` bytes.
+    let kept_id = |seen: &Seen| Id::from_stored(seen.key.key.last_chunk::<33>()?);
+    for seen in rows_of(&TABLE_SESSION)? {
+        let (Some(id), Ok(body)) = (kept_id(&seen), seen.row.read_in_form::<SessionBody>()) else {
+            continue;
+        };
+        let conversation = ("conversation".to_owned(), body.conversation.0.to_hex());
+        rows.push(OkfRow {
+            fields: vec![conversation.clone()],
+            links: vec![conversation],
+            ..row_of(&seen, id)
+        });
+    }
+    for seen in rows_of(&TABLE_TURN)? {
+        let (Some(id), Ok(body)) = (kept_id(&seen), seen.row.read_in_form::<TurnBody>()) else {
+            continue;
+        };
+        let conversation = ("conversation".to_owned(), body.conversation.0.to_hex());
+        let session = ("session".to_owned(), body.session.0.to_hex());
+        rows.push(OkfRow {
+            text: (!body.text.is_empty()).then_some(body.text),
+            fields: vec![
+                ("author".to_owned(), body.author.to_hex()),
+                conversation.clone(),
+                session.clone(),
+            ],
+            links: vec![conversation, session],
+            ..row_of(&seen, id)
+        });
+    }
+    for seen in rows_of(&TABLE_MESSAGE)? {
+        let (Some(id), Ok(body)) = (kept_id(&seen), seen.row.read_in_form::<MessageBody>()) else {
+            continue;
+        };
+        let turn = ("turn".to_owned(), body.turn.0.to_hex());
+        rows.push(OkfRow {
+            text: Some(body.text),
+            fields: vec![
+                turn.clone(),
+                ("conversation".to_owned(), body.conversation.0.to_hex()),
+                ("order".to_owned(), body.order.to_string()),
+            ],
+            links: vec![turn],
+            ..row_of(&seen, id)
         });
     }
     let Some(bundle) = bundle_zip(&rows, act.cx.at.0 / 1000) else {

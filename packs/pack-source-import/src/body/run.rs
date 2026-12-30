@@ -20,10 +20,12 @@ use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::grant::powers::ARCHIVE as MEMORY_ARCHIVE;
+use core_pack_api::rows::conversation::{ConversationId, SessionId, session_key};
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, entity_id};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, RowKey};
-use core_pack_api::{Answer, ContentHash, HeldAct, PortAnswer, PortCall};
+use core_pack_api::{ActInput, Answer, ContentHash, HeldAct, InnerCall, PortAnswer, PortCall};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The fields of a document's Entity: what it was landed from, and its original's large bytes.
@@ -827,6 +829,8 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     // Route shipped agent histories through the same rich adapters and Talk's keeper when installed;
     // keep legacy document-only behavior when running as an isolated pack without Talk.
     let mut keeper_landed_added: Option<u64> = None;
+    // One shipped upload can land at most one session. A known session is not this batch's to undo.
+    let mut keeper_session = None;
     if let (Adapter::Shipped(format), Some(handed)) = (&source.adapter, args.upload)
         && matches!(
             format,
@@ -842,6 +846,9 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             super::session::RunKeeperOutcome::Landed(ingested, session_batch) => {
                 batch = batch.and(session_batch);
                 keeper_landed_added = Some(ingested.added);
+                if ingested.added > 0 {
+                    keeper_session = Some((ingested.conversation, ingested.session));
+                }
                 // Rich parts (tool calls, tool results, reasoning, images, raw) are now retained
                 // in Talk's keeper, so they are not unlanded bytes, and one file is never a
                 // complete standing rescan that retracts unrelated sessions.
@@ -1219,6 +1226,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         counts,
         complete: gathered.complete,
         state: BatchState::Landed,
+        keeper_sessions: keeper_session.into_iter().collect(),
     };
     batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
     Ok(Ok((
@@ -1396,6 +1404,26 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
             ItemState::Superseded => continue,
         };
         batch = act.put_item(batch, stated.source, item, Some(&row), &next)?;
+    }
+    for &(conversation, session) in &stated.keeper_sessions {
+        let sk = session_key(ConversationId(conversation), SessionId(session));
+        let frame = ActInput {
+            place: Some(act.place),
+            args: encode(&sk),
+            ..ActInput::default()
+        }
+        .encode();
+        // On resumption a completed archive has already hidden the session from this view.
+        let outcome = match act.core.inner_outcome(&MEMORY_ARCHIVE, &frame) {
+            Some(outcome) => outcome,
+            None if act.view.get(&sk).is_none() => continue,
+            None => act.core.call_verb(&MEMORY_ARCHIVE, &frame),
+        };
+        match outcome {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => archived += 1,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(refusal) => return Err(refusal),
+        }
     }
     stated.state = BatchState::Undone;
     batch = batch.put(act.row(key, kinds::BATCH, &stated)?);
@@ -1646,6 +1674,7 @@ mod tests {
                     counts: Counts::default(),
                     complete: true,
                     state: BatchState::Landed,
+                    keeper_sessions: Vec::new(),
                 },
             );
             put_form(

@@ -64,11 +64,12 @@ pub fn declaration() -> Declaration {
             .may_be_taken_again()
             .under_power(JOB_RESCAN),
     ];
-    // The Grant it asks for itself: the job, the core's read, and Talk's session ingest keeper.
+    // Undo archives a keeper session through the core, not as a row of this pack's.
     d.grant_asked = GrantAsked {
         powers: [
             JOB_RESCAN,
             core_pack_api::decls::grant::powers::READ,
+            core_pack_api::decls::grant::powers::ARCHIVE,
             Name::new("talk.session.ingest"),
         ]
         .into_iter()

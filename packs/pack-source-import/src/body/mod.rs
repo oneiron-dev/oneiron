@@ -63,6 +63,9 @@ pub(crate) struct BatchRow {
     pub counts: Counts,
     pub complete: bool,
     pub state: BatchState,
+    /// Conversation and session ids where the keeper landed new messages in this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeper_sessions: Vec<(Id, Id)>,
 }
 
 /// The version an item had before the batch that wrote its row last: what that batch's undo brings back.
