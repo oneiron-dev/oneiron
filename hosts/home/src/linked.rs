@@ -266,6 +266,11 @@ fn rest_of_the_tree() -> Linked {
             pack_personal_asr::forms,
         )
         .pack(
+            pack_recall_physics::declaration(),
+            pack_recall_physics::body(),
+            pack_recall_physics::forms,
+        )
+        .pack(
             pack_rented_machine_providers::declaration(),
             pack_rented_machine_providers::body(),
             pack_rented_machine_providers::gce::forms,
@@ -337,4 +342,19 @@ fn rest_of_the_tree() -> Linked {
             pack_model_wire::forms,
         )
     })
+}
+
+#[cfg(test)]
+#[test]
+fn recall_physics_is_linked_opt_in_after_documents() {
+    let physics = "recall_physics";
+    assert!(!STOCK_PACKS.contains(&physics));
+    assert!(linked().compiled.iter().any(|d| d.name.as_str() == physics));
+    let rest = rest_of_the_tree();
+    assert_eq!(rest.compiled[0].name.as_str(), "documents");
+    assert!(
+        rest.compiled[1..]
+            .iter()
+            .any(|d| d.name.as_str() == physics)
+    );
 }

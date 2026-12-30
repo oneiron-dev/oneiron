@@ -2870,6 +2870,7 @@ dependencies = [
  "pack-notes",
  "pack-personal-asr",
  "pack-program",
+ "pack-recall-physics",
  "pack-recall-ranking",
  "pack-rented-machine-providers",
  "pack-room-participation",
@@ -5898,6 +5899,20 @@ dependencies = [
  "proofs-host",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-recall-physics"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "forms-recall-ranking",
+ "pack-recall-ranking",
+ "postcard",
+ "proofs-host",
+ "serde",
 ]
 
 [[package]]
