@@ -5,8 +5,8 @@
 //! every `rpc.request` on it is then one call through the Gate, made by that key's caller.
 //!
 //! THE REQUEST is a JSON object with those params of a line's `call` that mean something here, under their names there:
-//! `verb`; `args`, the JSON of the verb's input form (none is `null`); `place`; `call`, the call's name; and
-//! `acts_raw`, the acts the caller's own device signed for that call, as `hand_signed_acts` takes them. Any other field
+//! `verb`; `args`, the JSON of the verb's input form (none is `null`); `place`; `call`, the call's name;
+//! `acts_raw`, the acts the caller's own device signed for that call; and `omit_raw` and `wire`. Any other field
 //! is refused, so a request can name no caller (`as`), no method, and no bytes in the place of typed arguments
 //! (`args_raw`, `stdin`). The arguments go through the verb's projected binding ([`Forms::rpc_request_bytes`]) and by no
 //! other way: a verb that does not project is refused, as are arguments that are not its form, with the door's word for
@@ -15,7 +15,8 @@
 //! THE ANSWER is made by the function that answers a line's `call`, and it is that line: the JSON-RPC answer to a
 //! request of one call, with its LF, as `host_door_client::ws` reads it. Its `id` is always 1, for the envelope's id
 //! says which call it answers. `output` is the JSON of the projected output form ([`Forms::rpc_result_value`]), or
-//! `null` when the bytes are not that form, and never the bytes: those are in `output_raw`.
+//! `null` when the bytes are not that form. `output_raw` carries the bytes in hex unless the request or its
+//! batch sets `omit_raw: true` or `wire: "compact"`. A subscription keeps that choice for every update.
 //!
 //! THE CALLER is looked at again on the door's loop before each call ([`core_gate::Gate::check_bound`]). Once the key
 //! no longer speaks for the caller it was bound to, the call is refused and the connection is closed. A caller refused
@@ -77,6 +78,10 @@ struct Request {
     call: Option<String>,
     #[serde(default)]
     acts_raw: Vec<String>,
+    #[serde(default)]
+    omit_raw: bool,
+    #[serde(default)]
+    wire: Option<String>,
 }
 
 /// A `sub.open` payload as its caller writes it, with optional bounded coalescing policy.
@@ -97,6 +102,10 @@ struct SubOpenRequest {
     coalesce_ms: Option<u64>,
     #[serde(default)]
     max_wait_ms: Option<u64>,
+    #[serde(default)]
+    omit_raw: bool,
+    #[serde(default)]
+    wire: Option<String>,
 }
 
 /// One subscription element inside `rpc.batch` or `sub.open_batch`.
@@ -118,6 +127,10 @@ struct BatchSubRequest {
     coalesce_ms: Option<u64>,
     #[serde(default)]
     max_wait_ms: Option<u64>,
+    #[serde(default)]
+    omit_raw: bool,
+    #[serde(default)]
+    wire: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -127,12 +140,24 @@ struct RpcBatchEnvelope {
     calls: Vec<Box<RawValue>>,
     #[serde(default)]
     subscriptions: Vec<Box<RawValue>>,
+    #[serde(default)]
+    omit_raw: bool,
+    #[serde(default)]
+    wire: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubOpenBatchEnvelope {
     subscriptions: Vec<Box<RawValue>>,
+    #[serde(default)]
+    omit_raw: bool,
+    #[serde(default)]
+    wire: Option<String>,
+}
+
+fn omits_raw(omit_raw: bool, wire: Option<&str>) -> bool {
+    omit_raw || wire == Some("compact")
 }
 
 pub(super) fn bad_request(why: &str) -> NotDone {
@@ -183,6 +208,7 @@ pub(super) struct Call {
     args: Vec<u8>,
     place: Place,
     acts: Vec<SignedAct>,
+    pub(super) omit_raw: bool,
 }
 
 impl Call {
@@ -210,6 +236,7 @@ impl Call {
             args,
             place: place_of(forms, request.place)?,
             acts: signed_acts(request.acts_raw)?,
+            omit_raw: omits_raw(request.omit_raw, request.wire.as_deref()),
         })
     }
 }
@@ -314,6 +341,7 @@ fn read_sub_open(
         args,
         place: place_of(forms, request.place)?,
         policy,
+        omit_raw: omits_raw(request.omit_raw, request.wire.as_deref()),
         sink,
     })
 }
@@ -323,6 +351,7 @@ fn parse_batch_sub_items(
     key: &BoundKey,
     forms: &Forms,
     raw_subs: &[Box<RawValue>],
+    env_omit_raw: bool,
     registrar: &mut SubRegistrar<'_>,
     sink: &Sink,
 ) -> Result<Vec<SubOpenItem>, NotDone> {
@@ -391,6 +420,7 @@ fn parse_batch_sub_items(
             args,
             place,
             policy,
+            omit_raw: env_omit_raw || omits_raw(req.omit_raw, req.wire.as_deref()),
             sink: sink.clone(),
         }));
     }
@@ -635,10 +665,14 @@ impl DoorHandler for ConnHandler<'_> {
             return complete(line(Err(err)).into_bytes().into());
         }
 
+        let env_omit_raw = omits_raw(envelope.omit_raw, envelope.wire.as_deref());
         let mut calls = Vec::with_capacity(envelope.calls.len());
         for raw in &envelope.calls {
             match Call::read(&self.key, &self.route.forms, raw.get().as_bytes()) {
-                Ok(call) => calls.push(ParsedBatchCall::Ready(call.with_conn(self.conn))),
+                Ok(mut call) => {
+                    call.omit_raw |= env_omit_raw;
+                    calls.push(ParsedBatchCall::Ready(call.with_conn(self.conn)));
+                }
                 Err(not) => calls.push(ParsedBatchCall::Rejected(not)),
             }
         }
@@ -647,6 +681,7 @@ impl DoorHandler for ConnHandler<'_> {
             &self.key,
             &self.route.forms,
             &envelope.subscriptions,
+            env_omit_raw,
             subs,
             &sink,
         ) {
@@ -770,6 +805,7 @@ impl DoorHandler for ConnHandler<'_> {
             &self.key,
             &self.route.forms,
             &envelope.subscriptions,
+            omits_raw(envelope.omit_raw, envelope.wire.as_deref()),
             subs,
             &sink,
         )
@@ -878,11 +914,20 @@ impl Host {
     }
 
     fn rpc_line(&self, call: &Call, answer: CallAnswer) -> String {
-        line(self.call_answer_with(call.verb.clone(), answer, Forms::rpc_result_value))
+        line(self.call_answer_with_raw(
+            call.verb.clone(),
+            answer,
+            Forms::rpc_result_value,
+            call.omit_raw,
+        ))
     }
 
-    fn rpc_value(&self, verb: Name, answer: CallAnswer) -> Value {
-        rpc_item_value(self.call_answer_with(verb, answer, Forms::rpc_result_value))
+    fn rpc_value(&self, item: &ParsedBatchCall, answer: CallAnswer) -> Value {
+        let (verb, omit_raw) = match item {
+            ParsedBatchCall::Ready(call) => (call.verb.clone(), call.omit_raw),
+            ParsedBatchCall::Rejected(_) => (Name::new("rpc.batch"), false),
+        };
+        rpc_item_value(self.call_answer_with_raw(verb, answer, Forms::rpc_result_value, omit_raw))
     }
 
     /// Answers one `rpc.batch` frame on the door's main loop: executes ordered calls (grouping
@@ -903,15 +948,11 @@ impl Host {
             self.gate.begin_line();
             for item in &batch.calls {
                 if let Err(refusal) = self.gate.check_bound(&batch.key, self.clock.now()) {
-                    let verb = match item {
-                        ParsedBatchCall::Ready(call) => call.verb.clone(),
-                        ParsedBatchCall::Rejected(_) => Name::new("rpc.batch"),
-                    };
                     let answer = CallAnswer::Refused {
                         refusal,
                         receipt: None,
                     };
-                    results.push(self.rpc_value(verb, answer));
+                    results.push(self.rpc_value(item, answer));
                     aborted = true;
                     break;
                 }
@@ -924,7 +965,7 @@ impl Host {
                             .with_report_intake::<Infallible>(&call.verb, |host| {
                                 Ok(host.call_as_bound(call))
                             });
-                        results.push(self.rpc_value(call.verb.clone(), answer));
+                        results.push(self.rpc_value(item, answer));
                     }
                     ParsedBatchCall::Rejected(not) => {
                         results.push(rpc_item_value(Err(not.clone())));
@@ -1122,7 +1163,7 @@ pub(in crate::door) mod tests {
     use core_vault::ActBody;
     use host_door_client::Caller;
     use host_door_client::answers::RawAnswer;
-    use host_door_client::ws::Wire as ClientWire;
+    use host_door_client::ws::{Frame as ClientFrame, Wire as ClientWire};
     use serde::Serialize;
     use std::io::Write;
     use std::num::NonZeroUsize;
@@ -1131,6 +1172,7 @@ pub(in crate::door) mod tests {
     use std::thread;
     use std::time::Duration;
     use tungstenite::handshake::server::{Request as Upgrade, Response};
+    use tungstenite::{Message, WebSocket};
 
     /// Longer than any step here takes: past it a test fails and does not hang.
     const PATIENCE: Duration = Duration::from_secs(60);
@@ -1818,6 +1860,170 @@ pub(in crate::door) mod tests {
             let replies = crate::door::ask_batch(&doors.owner, &[notification]).unwrap();
             assert!(replies.is_empty());
             client.wire.close().unwrap();
+        });
+    }
+
+    /// Send JSON options that the typed batch builders do not expose.
+    struct Frames(WebSocket<UnixStream>);
+
+    impl Frames {
+        fn send(&mut self, kind: &str, id: u64, body: Value) {
+            let frame = ClientFrame {
+                kind: kind.into(),
+                id,
+                seq: 0,
+                last: None,
+                payload: serde_json::to_vec(&body).unwrap(),
+            };
+            self.0
+                .send(Message::binary(frame.encode().unwrap()))
+                .unwrap();
+        }
+
+        fn read(&mut self, kind: &str) -> Value {
+            let Message::Binary(raw) = self.0.read().unwrap() else {
+                panic!("expected {kind}");
+            };
+            let frame = ClientFrame::decode(&raw).unwrap();
+            assert_eq!(frame.kind, kind);
+            assert_eq!(frame.last, Some(true));
+            serde_json::from_slice(&frame.payload).unwrap()
+        }
+    }
+
+    fn serve_frames(work: impl FnOnce(&mut Frames, PersonId, Doors) + Send) {
+        let mut bench = Bench::open();
+        let (mia, _, bound) = bench.subscriber();
+        let (peer, wire) = crate::door::ws_sub::tests::socket_pair();
+        bench.serve((wire, bound), move |doors| {
+            let mut frames = Frames(peer);
+            work(&mut frames, mia, doors);
+            frames.0.close(None).unwrap();
+        });
+    }
+
+    #[test]
+    fn ws_rpc_and_batch_honor_omit_raw_and_compact_wire() {
+        serve_frames(|frames, mia, _| {
+            let raw = json!(proofs_host::seats::raw(&mia));
+            let check = |reply: &Value, full: bool| {
+                let result = &reply["result"];
+                proofs_host::shows!(result, {"answer": "done", "output": mia});
+                assert_eq!(receipt(result).actor, Holder::person(mia));
+                assert_eq!(result.get("output_raw"), full.then_some(&raw));
+            };
+            let own = READ_OWN;
+            let verb = own.as_str();
+            for (mut envelope, full) in [
+                (json!({}), true),
+                (json!({"omit_raw": true}), false),
+                (json!({"wire": "compact"}), false),
+                (json!({"wire": "unknown"}), true),
+            ] {
+                let mut request = envelope.clone();
+                request["verb"] = json!(verb);
+                frames.send("rpc.request", 1, request);
+                check(&frames.read("rpc.response"), full);
+
+                envelope["calls"] = json!([
+                    {"verb": verb},
+                    {"verb": verb, "omit_raw": true},
+                    {"verb": verb, "wire": "compact"},
+                    {"verb": verb, "wire": "full", "omit_raw": false},
+                ]);
+                frames.send("rpc.batch", 2, envelope);
+                let reply = frames.read("rpc.batch.response");
+                let results = &reply["result"]["results"];
+                for (i, raw) in [full, false, false, full].into_iter().enumerate() {
+                    check(&results[i], raw);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn ws_sub_open_batch_and_pushes_honor_omit_raw_and_compact_wire() {
+        use core_gate::core_body::part_b::people::READ_INVITATIONS;
+
+        serve_frames(|frames, _, doors| {
+            let read = READ_INVITATIONS;
+            let verb = read.as_str();
+            let check = |data: &Value, full: bool, count: usize| {
+                let result = &data["result"];
+                proofs_host::shows!(result, {"answer": "done", "receipt": null});
+                let waiting = result["output"]["invitations"].as_array().unwrap();
+                assert_eq!(waiting.len(), count);
+                if full {
+                    assert!(result["output_raw"].is_string());
+                } else {
+                    assert!(result.get("output_raw").is_none());
+                }
+                data["commit"].as_u64().unwrap()
+            };
+            let invite = |label: &str| {
+                doors.ann(
+                    INVITE,
+                    InviteArgs {
+                        kind: PersonKind::Agent,
+                        label: label.into(),
+                        lasts: 86_400_000,
+                        by_link: false,
+                        asks_account: false,
+                    },
+                );
+            };
+            let modes = [
+                (json!({}), true),
+                (json!({"omit_raw": true}), false),
+                (json!({"wire": "compact"}), false),
+            ];
+            let mut live = Vec::new();
+            for (mut request, full) in modes.clone() {
+                request["verb"] = json!(verb);
+                frames.send("sub.open", live.len() as u64 + 1, request);
+                let commit = check(&frames.read("sub.data"), full, 0);
+                live.push((full, commit));
+            }
+            invite("Scout");
+            for &(full, commit) in &live {
+                assert!(check(&frames.read("sub.data"), full, 1) > commit);
+            }
+
+            for kind in ["sub.open_batch", "rpc.batch"] {
+                for (mut envelope, full) in modes.clone() {
+                    let id = live.len() + 1;
+                    envelope["subscriptions"] = json!([
+                        {"id": id, "verb": verb},
+                        {"id": id + 1, "verb": verb, "omit_raw": true},
+                        {"id": id + 2, "verb": verb, "wire": "compact"},
+                        {"id": id + 3, "verb": verb, "wire": "full", "omit_raw": false},
+                    ]);
+                    frames.send(kind, id as u64, envelope);
+                    let reply;
+                    let items = if kind == "rpc.batch" {
+                        reply = frames.read("rpc.batch.response");
+                        &reply["result"]["subscriptions"]
+                    } else {
+                        reply = frames.read("sub.batch");
+                        &reply["items"]
+                    };
+                    for (i, raw) in [full, false, false, full].into_iter().enumerate() {
+                        assert_eq!(items[i]["id"], id + i);
+                        let commit = check(&items[i]["data"], raw, 1);
+                        live.push((raw, commit));
+                    }
+                }
+            }
+
+            // All these subscriptions share one evaluation, but not one rendering.
+            invite("Guide");
+            let pushed = frames.read("sub.batch");
+            let items = pushed["items"].as_array().unwrap();
+            assert_eq!(items.len(), live.len());
+            for (i, (full, commit)) in live.into_iter().enumerate() {
+                assert_eq!(items[i]["id"], i + 1);
+                assert!(check(&items[i]["data"], full, 2) > commit);
+            }
         });
     }
 

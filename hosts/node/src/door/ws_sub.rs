@@ -163,6 +163,7 @@ pub(super) struct SubOpen {
     pub(super) args: Vec<u8>,
     pub(super) place: Place,
     pub(super) policy: CoalescePolicy,
+    pub(super) omit_raw: bool,
     pub(super) sink: ws::Sink,
 }
 
@@ -262,7 +263,7 @@ enum SubBody {
     },
 }
 
-struct ActiveSub {
+struct LiveSub {
     generation: u64,
     key: BoundKey,
     verb: Name,
@@ -272,13 +273,14 @@ struct ActiveSub {
     deps: ReadDeps,
     last_sent: SubBody,
     policy: CoalescePolicy,
+    omit_raw: bool,
     dirty: Option<DirtyMark>,
 }
 
 /// All live WebSocket subscriptions currently registered with the serving door loop.
 #[derive(Default)]
 pub(super) struct SubBook {
-    active: BTreeMap<(ConnId, u64), ActiveSub>,
+    active: BTreeMap<(ConnId, u64), LiveSub>,
     // Avoid walking all subscriptions between every pair of lines in a read storm.
     next_due: Option<Instant>,
     stats: CoalesceStats,
@@ -464,7 +466,7 @@ impl Host {
         }
     }
 
-    fn render_sub_body(&self, verb: &Name, body: &SubBody, commit: u64) -> Vec<u8> {
+    fn render_sub_body(&self, verb: &Name, body: &SubBody, commit: u64, omit_raw: bool) -> Vec<u8> {
         let answered = match body {
             SubBody::Done { output, partial } => {
                 let mut map = serde_json::Map::new();
@@ -475,7 +477,9 @@ impl Host {
                         .rpc_result_value(verb, output)
                         .unwrap_or(Value::Null),
                 );
-                map.insert("output_raw".into(), core_base::hex::encode(output).into());
+                if !omit_raw {
+                    map.insert("output_raw".into(), core_base::hex::encode(output).into());
+                }
                 if *partial {
                     map.insert("partial".into(), Value::Bool(true));
                 }
@@ -502,14 +506,14 @@ impl Host {
         let outcome = self.eval_sub_body(&open.key, &open.verb, &open.args, open.place);
         let commit = self.gate.seq();
         commit_seq.store(commit, Ordering::Relaxed);
-        let bytes = self.render_sub_body(&open.verb, &outcome.body, commit);
+        let bytes = self.render_sub_body(&open.verb, &outcome.body, commit, open.omit_raw);
         let id = open.id;
         let generation = open.generation;
         let keep_open = outcome.keep_open && !outcome.disconnect;
         if keep_open {
             subs.active.insert(
                 (open.conn, open.id),
-                ActiveSub {
+                LiveSub {
                     generation: open.generation,
                     key: open.key,
                     verb: open.verb,
@@ -519,6 +523,7 @@ impl Host {
                     deps: outcome.deps,
                     last_sent: outcome.body,
                     policy: open.policy,
+                    omit_raw: open.omit_raw,
                     dirty: None,
                 },
             );
@@ -699,7 +704,7 @@ impl Host {
         &mut self,
         subs: &mut SubBook,
         commit_seq: &AtomicU64,
-        should_flush: impl Fn(ConnId, &ActiveSub) -> bool,
+        should_flush: impl Fn(ConnId, &LiveSub) -> bool,
     ) {
         if !subs.has_dirty() {
             return;
@@ -719,9 +724,9 @@ impl Host {
 
         // Deduplicate read-only subscription evaluations at this single commit across identical
         // `(eval_identity, verb, args, place)` subscriptions, and cache rendered `sub.data` JSON
-        // bytes across any subscribers (even distinct keys) receiving the exact same `Done` body.
+        // bytes across subscribers receiving the same `Done` body in the same wire format.
         let mut eval_cache: HashMap<_, (EvalOutcome, u64)> = HashMap::new();
-        let mut rendered_done: HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>> = HashMap::new();
+        let mut rendered_done = HashMap::new();
 
         for (conn, sub_ids) in by_conn {
             if dead_conns.contains(&conn) {
@@ -734,7 +739,7 @@ impl Host {
                 if dead_conns.contains(&conn) {
                     break;
                 }
-                let Some((generation, key, verb, args, place, sink)) =
+                let Some((generation, key, verb, args, place, sink, omit_raw)) =
                     subs.active.get(&(conn, sub_id)).map(|s| {
                         (
                             s.generation,
@@ -743,6 +748,7 @@ impl Host {
                             s.args.clone(),
                             s.place,
                             s.sink.clone(),
+                            s.omit_raw,
                         )
                     })
                 else {
@@ -760,25 +766,22 @@ impl Host {
                         (outcome, commit)
                     }
                 };
-                let render = |body: &SubBody,
-                              rendered_done: &mut HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>>|
-                 -> Vec<u8> {
+                let mut render = |body: &SubBody| {
+                    let bytes = || self.render_sub_body(&verb, body, commit, omit_raw);
                     if let SubBody::Done { output, partial } = body {
-                        let render_key = (verb.clone(), output.clone(), *partial, commit);
-                        if let Some(cached) = rendered_done.get(&render_key) {
-                            return cached.clone();
-                        }
-                        let bytes = self.render_sub_body(&verb, body, commit);
-                        rendered_done.insert(render_key, bytes.clone());
-                        bytes
+                        let render_key = (verb.clone(), output.clone(), *partial, commit, omit_raw);
+                        rendered_done
+                            .entry(render_key)
+                            .or_insert_with(bytes)
+                            .clone()
                     } else {
-                        self.render_sub_body(&verb, body, commit)
+                        bytes()
                     }
                 };
                 commit_seq.store(commit, Ordering::Relaxed);
                 if outcome.disconnect {
                     // Key revoked: discard buffered pushes, send revocation refusal, and close wire.
-                    let bytes = render(&outcome.body, &mut rendered_done);
+                    let bytes = render(&outcome.body);
                     let _ = sink.push_sub(sub_id, generation, bytes, false, true);
                     subs.stats.pushes_sent += 1;
                     dead_conns.insert(conn);
@@ -791,7 +794,7 @@ impl Host {
                 sub.deps = outcome.deps;
                 sub.dirty = None;
                 if !outcome.keep_open {
-                    let bytes = render(&outcome.body, &mut rendered_done);
+                    let bytes = render(&outcome.body);
                     ready_entries.push(SubBatchEntry {
                         id: sub_id,
                         generation,
@@ -806,7 +809,7 @@ impl Host {
                     continue;
                 }
                 sub.last_sent = outcome.body;
-                let bytes = render(&sub.last_sent, &mut rendered_done);
+                let bytes = render(&sub.last_sent);
                 ready_entries.push(SubBatchEntry {
                     id: sub_id,
                     generation,
@@ -938,7 +941,7 @@ impl Host {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::door) mod tests {
     use super::*;
     use crate::door::ws_rpc::tests::Bench;
     use crate::ws::{Answer, Complete, DoorHandler, Limits, Sink, Wire};
@@ -968,7 +971,7 @@ mod tests {
         }
     }
 
-    fn spawn_sink_pump() -> (WebSocket<UnixStream>, Sink, thread::JoinHandle<()>) {
+    pub(in crate::door) fn socket_pair() -> (WebSocket<UnixStream>, Wire<UnixStream>) {
         let (client_s, server_s) = UnixStream::pair().expect("pair");
         for s in [&client_s, &server_s] {
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -979,12 +982,17 @@ mod tests {
             threshold: 1 << 20,
             chunk: NonZeroUsize::new(64 * 1024).unwrap(),
         };
-        let mut wire = Wire::new(
+        let wire = Wire::new(
             WebSocket::from_raw_socket(server_s, Role::Server, None),
             limits,
             Vec::new(),
         );
-        let mut client = WebSocket::from_raw_socket(client_s, Role::Client, None);
+        let client = WebSocket::from_raw_socket(client_s, Role::Client, None);
+        (client, wire)
+    }
+
+    fn spawn_sink_pump() -> (WebSocket<UnixStream>, Sink, thread::JoinHandle<()>) {
+        let (mut client, mut wire) = socket_pair();
         let (sink_tx, sink_rx) = mpsc::channel();
         struct GrabSink(Option<mpsc::Sender<Sink>>);
         impl DoorHandler for GrabSink {
@@ -1052,6 +1060,7 @@ mod tests {
                 args: Vec::new(),
                 place: core_vault::log::log_place(),
                 policy: CoalescePolicy::from_options(ms, None).unwrap(),
+                omit_raw: false,
                 sink: sink.clone(),
             };
             bench
@@ -1160,6 +1169,7 @@ mod tests {
                 args: Vec::new(),
                 place: core_vault::log::log_place(),
                 policy: CoalescePolicy::default(),
+                omit_raw: false,
                 sink: sink.clone(),
             };
             bench
@@ -1261,6 +1271,7 @@ mod tests {
             args: Vec::new(),
             place: core_vault::log::log_place(),
             policy: CoalescePolicy::from_options(Some(16), None).unwrap(),
+            omit_raw: false,
             sink: sink.clone(),
         };
         bench
