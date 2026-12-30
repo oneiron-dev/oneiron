@@ -501,6 +501,16 @@ pub trait View {
     fn document_admitted(&self, _entity: crate::memory::EntityId) -> bool {
         true
     }
+    /// True when this view does not withhold `entity`'s whole document once `staged` rows are laid
+    /// over it (`None`: this view does not evaluate against a staged overlay; the overlay falls
+    /// back to [`View::document_admitted`]).
+    fn document_admitted_over(
+        &self,
+        _staged: &dyn View,
+        _entity: crate::memory::EntityId,
+    ) -> Option<bool> {
+        None
+    }
     /// A sum over this view's rows that was computed before and handed to [`View::keep`] under the same `what`
     /// (the name of the sum and what was asked of it), where the view keeps such sums and can tell that it would
     /// give the same rows now. `None`: sum the rows, then hand the sum to [`View::keep`]; every read between the

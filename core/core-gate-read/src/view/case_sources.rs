@@ -212,7 +212,7 @@ impl EffectiveCaseExclusion {
 
     /// True when a lineage source row (including a claim, edge, case, or flag referencing an
     /// excluded entity/source) is excluded on `base`.
-    pub fn blocks_source_row(&self, base: &Snapshot, key: &RowKey) -> bool {
+    pub fn blocks_source_row(&self, base: &dyn View, key: &RowKey) -> bool {
         if self.blocks_source_key(key) {
             return true;
         }

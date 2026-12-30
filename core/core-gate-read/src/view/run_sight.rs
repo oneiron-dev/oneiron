@@ -95,7 +95,7 @@ impl FrozenReader {
 
     /// Checks whether a row's `readers` roster terms and kept-table rosters were ALREADY satisfied
     /// at launch (preventing post-launch room/thread additions from opening hidden rows).
-    pub(crate) fn admits_rosters(&self, base: &Snapshot, key: &RowKey, row: &Row) -> bool {
+    pub(crate) fn admits_rosters(&self, base: &dyn View, key: &RowKey, row: &Row) -> bool {
         if self.is_owner() {
             return true;
         }
@@ -125,7 +125,7 @@ impl FrozenReader {
 
     /// Every live room or thread roster currently holding `place` must also have admitted this
     /// holder at launch (if a roster existed or was joined after launch, fail closed).
-    fn kept_place_admits(&self, base: &Snapshot, place: &Place, when: Moment) -> bool {
+    fn kept_place_admits(&self, base: &dyn View, place: &Place, when: Moment) -> bool {
         let mut held_by_any = false;
         for (k, r) in base
             .scan(&core_scope::TABLE_ROOM, b"")
@@ -262,7 +262,7 @@ impl RunSight {
     /// Negative filter for documents (entity + every edit/text-op row + all sources + frozen readers).
     pub(crate) fn admits_document(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         entity: EntityId,
@@ -384,7 +384,7 @@ impl RunSight {
 
     fn admits_document_edits(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         body: &BodyOf,
         entity: EntityId,
@@ -504,7 +504,7 @@ impl RunSight {
 
     fn admits_lineage(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         key: &RowKey,
         excl: Option<&EffectiveCaseExclusion>,
@@ -536,7 +536,7 @@ impl RunSight {
 
     fn admits_source_mark(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         tables: &Tables,
         src: &RowKey,
         place: &Place,
@@ -617,7 +617,7 @@ impl RunSight {
 }
 
 fn admits_lineage_exclusions(
-    base: &Snapshot,
+    base: &dyn View,
     root: &RowKey,
     excl: &EffectiveCaseExclusion,
 ) -> bool {
@@ -651,7 +651,7 @@ fn is_side_table(table: &Name) -> bool {
         || *table == core_memory::shapes::TABLE_ARCHIVED
 }
 
-fn source_needs_scope_check(base: &Snapshot, tables: &Tables, src: &RowKey) -> bool {
+fn source_needs_scope_check(base: &dyn View, tables: &Tables, src: &RowKey) -> bool {
     if src.table.is_under(&MEMORY) {
         return true;
     }

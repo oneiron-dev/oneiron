@@ -341,6 +341,10 @@ pub fn viewer_row_level(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
 
 /// The view a body reads through. It records every row it gives out; interior mutability, since
 /// `View` reads through `&self`. It is made for one body run and dropped after it.
+type ServedAtMap = BTreeMap<(RowKey, Id), Vec<usize>>;
+type DocumentJudgements = BTreeMap<EntityId, Vec<(Reader, HeldFor, bool)>>;
+type DocumentScans = BTreeMap<Vec<u8>, Vec<(Vec<u8>, Row)>>;
+
 pub struct NarrowedView {
     /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
     /// ([`NarrowedView::see_own_inner_commit`]).
@@ -359,7 +363,7 @@ pub struct NarrowedView {
     /// judged beside the first ([`NarrowedView::sources`]).
     served_again: RefCell<Vec<ServedRow>>,
     /// Exact snapshot indices in `earlier` (or `earlier.len()` for `base`) where each `(key, version)` was served.
-    served_at: RefCell<Arc<BTreeMap<(RowKey, Id), Vec<usize>>>>,
+    served_at: RefCell<Arc<ServedAtMap>>,
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
@@ -394,7 +398,7 @@ pub struct NarrowedView {
     /// and a list that judges each row of sixty documents three times reads each document once per reader instead of
     /// once per row and pass. Never asked while a sum is being taken, so the sum notes every table its judgement reads;
     /// it goes when the act sees its own inner commit (`base` changes), as `documents_given` does.
-    document_judgements: RefCell<BTreeMap<EntityId, Vec<(Reader, HeldFor, bool)>>>,
+    document_judgements: RefCell<DocumentJudgements>,
     /// Visibility for this body's ordinary reads of this snapshot. A sum must still
     /// read every table the judgement depends on, even for a previously seen key.
     row_judgements: RefCell<HashMap<RowKey, bool>>,
@@ -405,7 +409,7 @@ pub struct NarrowedView {
     /// whole, its newest edit, its version), and each read judged every row again. A later scan of the same prefix
     /// gives the same rows of the same base and records each as served again, as a scan does. Not kept while a sum is
     /// being taken (its tables are noted by the base's reads); it goes when the act sees its own inner commit.
-    document_scans: RefCell<BTreeMap<Vec<u8>, Vec<(Vec<u8>, Row)>>>,
+    document_scans: RefCell<DocumentScans>,
     /// Optional restrictive negative filter (and its per-view sealed-case exclusion state)
     /// carried into this view under an active run cut. Boxed so plain runs keep `NarrowedView`
     /// small across deep nested calls.
@@ -708,8 +712,37 @@ impl NarrowedView {
     /// Row hole-list-index: `f` over the store this view narrows, for Memory's order of rows by time alone: its
     /// entries are read there and each row an entry names is read back through this view, so a body is given no
     /// row and no entry this view does not give.
+    #[allow(dead_code)]
     pub(crate) fn over_base<T>(&self, f: impl FnOnce(&dyn View) -> T) -> T {
         f(&InTime { store: &self.base.borrow(), act: self })
+    }
+}
+
+/// Effective view combining staged rows from an overlay/batch over the raw base snapshot for
+/// document admission checks without re-entering [`NarrowedView::get`] / [`NarrowedView::scan`].
+struct StagedOverBase<'a> {
+    staged: &'a dyn View,
+    base: &'a Snapshot,
+    tables: &'a Tables,
+}
+
+impl View for StagedOverBase<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.staged.get(key).or_else(|| self.base.get(key))
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> =
+            self.base.scan(table, prefix).into_iter().collect();
+        merged.extend(self.staged.scan(table, prefix));
+        merged.into_iter().collect()
+    }
+    fn seq(&self) -> u64 {
+        self.base.seq()
+    }
+    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+        self.base
+            .kind_of(kind)
+            .or_else(|| self.tables.kinds.get(kind).map(|k| k.readers))
     }
 }
 
@@ -1560,7 +1593,7 @@ impl NarrowedView {
                                 let synthetic = core_rows::store::KindDecl::new(
                                     kind.name.clone(),
                                     kind.table.clone(),
-                                    kind.shape.clone(),
+                                    kind.shape,
                                 )
                                 .read_by(if has_holders {
                                     ReaderRule::Holders
@@ -2268,7 +2301,7 @@ impl NarrowedView {
         if self
             .run_sight
             .as_deref()
-            .is_some_and(|s| !s.sight.admits_reading(&*base, place, at, band))
+            .is_some_and(|s| !s.sight.admits_reading(&base, place, at, band))
         {
             return false;
         }
@@ -2346,23 +2379,109 @@ impl NarrowedView {
     /// for this one reader against `held`.
     fn document_admits_now(&self, reader: &Reader, held: HeldFor, entity: EntityId) -> bool {
         let base = self.base.borrow();
-        let scope = reader.value_for_document_in(&*base, entity);
+        self.document_admits_in_view(&*base, reader, held, entity)
+    }
+
+    fn document_admits_in_view(
+        &self,
+        view: &dyn View,
+        reader: &Reader,
+        held: HeldFor,
+        entity: EntityId,
+    ) -> bool {
+        let scope = reader.value_for_document_in(view, entity);
         match held {
             HeldFor::Itself => {
-                core_memory::read_document_by_one_reader(&*base, &scope, entity).is_some()
+                core_memory::read_document_by_one_reader(view, &scope, entity).is_some()
             }
             HeldFor::Caller => self
                 .readers
                 .first()
-                .map(|caller| caller.value_for_document_in(&*base, entity))
+                .map(|caller| caller.value_for_document_in(view, entity))
                 .is_some_and(|caller| {
-                    core_memory::read_document_for_its_caller(&*base, &scope, &caller, entity)
+                    core_memory::read_document_for_its_caller(view, &scope, &caller, entity)
                         .is_some()
                 }),
             HeldFor::OwnJob => {
-                core_memory::read_document_acting_for_its_holder(&*base, &scope, entity).is_some()
+                core_memory::read_document_acting_for_its_holder(view, &scope, entity).is_some()
             }
         }
+    }
+
+    fn needs_document_admission_check(&self) -> bool {
+        !self.inputs.is_empty()
+            || self.run_sight.is_some()
+            || self.core_rows_seen_by_every_reader
+            || self.readers.iter().any(Reader::has_narrowed_grants)
+    }
+
+    fn document_admitted_in(
+        &self,
+        view: &dyn View,
+        raw_base: &Snapshot,
+        entity: EntityId,
+    ) -> bool {
+        let ekey = core_memory::entity_key(entity);
+        if !self.inputs.names(&ekey) {
+            return false;
+        }
+        if let Some(state) = self.run_sight.as_deref() {
+            let excl = self.effective_case_exclusion(raw_base);
+            if !state
+                .sight
+                .admits_document(view, &self.tables, &self.body, entity, excl.as_deref())
+            {
+                return false;
+            }
+        }
+        if self.core_rows_seen_by_every_reader {
+            if self.readers.is_empty() {
+                return false;
+            }
+            let Some(erow) = view.get(&ekey) else {
+                return false;
+            };
+            let Some(elevel) = core_memory::shapes::level_of(view, &ekey, &erow) else {
+                return false;
+            };
+            for (k, edit) in view.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored())
+            {
+                let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
+                if edit.readers.is_some() {
+                    let values: Vec<ScopeValue> = self
+                        .readers
+                        .iter()
+                        .map(|reader| reader.value_for_row_in(view, &edit_key, &edit))
+                        .collect();
+                    if !values
+                        .iter()
+                        .all(|value| core_memory::readers_field_admits(view, value, &edit))
+                    {
+                        return false;
+                    }
+                }
+                if !self.readers.iter().all(|reader| {
+                    reader.admits_at_in(Some(view), &edit.place, edit.stamp.when, elevel)
+                }) {
+                    return false;
+                }
+            }
+            let every_reader_admits = self.readers.iter().enumerate().all(|(at, reader)| {
+                let held = if self.is_pack(at) && at > 0 && !self.is_pack(0) {
+                    HeldFor::Caller
+                } else {
+                    HeldFor::Itself
+                };
+                self.document_admits_in_view(view, reader, held, entity)
+            });
+            if !every_reader_admits {
+                return false;
+            }
+        }
+        self.readers.iter().all(|r| match r {
+            Reader::Narrowed(n) => !n.narrowing_blocks_document_in(view, entity),
+            _ => true,
+        })
     }
 
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
@@ -2491,10 +2610,8 @@ impl NarrowedView {
         given: impl FnOnce() -> bool,
     ) -> bool {
         let summing = self.summing.borrow().is_some();
-        if !summing {
-            if let Some(given) = self.documents_given.borrow().get(&entity) {
-                return *given;
-            }
+        if !summing && let Some(given) = self.documents_given.borrow().get(&entity) {
+            return *given;
         }
         let now = given();
         self.documents_given.borrow_mut().insert(entity, now);
@@ -2626,10 +2743,8 @@ impl NarrowedView {
     /// computed it is read again, so the tables the sum was read from are noted whole ([`View::kept`]).
     fn index_row_now(&self, row: &RowKey) -> IndexRowNow {
         let summing = self.summing.borrow().is_some();
-        if !summing {
-            if let Some(now) = self.index_rows_now.borrow().get(row) {
-                return *now;
-            }
+        if !summing && let Some(now) = self.index_rows_now.borrow().get(row) {
+            return *now;
         }
         let now = {
             let base = self.base.borrow();
@@ -3207,7 +3322,7 @@ impl View for NarrowedView {
             let names_kept = core_memory::kept_readers::names_kept(key, &lineage);
             let sealed_by_lineage =
                 matches!(&lineage, core_memory::Held::Lineage(lin) if lin.sealed.is_some());
-            let stamped_sealed = viewer_row_level(&*base, key, &row) >= level::SEALED;
+            let stamped_sealed = viewer_row_level(&*base, key, &row) == level::SEALED;
             for other in others {
                 if !core_memory::readers_field_admits(&*base, other, &row) {
                     return Some(ScopeValue::nothing(caller.reader, caller.at));
@@ -3245,7 +3360,7 @@ impl View for NarrowedView {
         Some(
             state
                 .sight
-                .narrow_scope_for_row(&*base, key, &row, combined),
+                .narrow_scope_for_row(&base, key, &row, combined),
         )
     }
 
@@ -3254,14 +3369,24 @@ impl View for NarrowedView {
     }
 
     fn document_admitted(&self, entity: EntityId) -> bool {
-        if !self.readers.iter().any(Reader::has_narrowed_grants) {
+        if !self.needs_document_admission_check() {
             return true;
         }
         let base = self.base.borrow();
-        self.readers.iter().all(|r| match r {
-            Reader::Narrowed(n) => !n.narrowing_blocks_document_in(&*base, entity),
-            _ => true,
-        })
+        self.document_admitted_in(&*base, &base, entity)
+    }
+
+    fn document_admitted_over(&self, staged: &dyn View, entity: EntityId) -> Option<bool> {
+        if !self.needs_document_admission_check() {
+            return Some(true);
+        }
+        let base = self.base.borrow();
+        let merged = StagedOverBase {
+            staged,
+            base: &base,
+            tables: &self.tables,
+        };
+        Some(self.document_admitted_in(&merged, &base, entity))
     }
 
     fn counted(
@@ -3802,7 +3927,7 @@ pub fn version_readable_by(
         core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
         _ => return false,
     };
-    if band >= level::SEALED {
+    if band == level::SEALED {
         return values.iter().all(|v| {
             core_scope::reader::owner_access(v, &version_row.place, version_row.stamp.when)
         });
@@ -4691,7 +4816,7 @@ mod tests {
         let readers = Readers::named([id("ann")]);
         let held =
             Draft::new(key.clone(), NOTE, here, row.body).with_readers(Some(readers.clone()));
-        let lineage = core_memory::lineage_for(&base, &[source.clone()]).unwrap();
+        let lineage = core_memory::lineage_for(&base, std::slice::from_ref(&source)).unwrap();
         let side = Draft::of(
             core_memory::lineage_key(&key),
             core_rows::memory::KIND_LINEAGE,
@@ -6063,27 +6188,27 @@ mod tests {
             version_readable_by(&snap, &v.tables, readers, key, key, &row, judged)
         };
         assert!(
-            !vr(&[pub_reader.clone()], &pk_clean, None),
+            !vr(std::slice::from_ref(&pub_reader), &pk_clean, None),
             "unstamped undeclared plain version is UNSTAMPED (SENSITIVE), never PUBLIC"
         );
         assert!(
-            vr(&[carol_sens.clone()], &pk_clean, None),
+            vr(std::slice::from_ref(&carol_sens), &pk_clean, None),
             "SENSITIVE reader reads unstamped undeclared plain version"
         );
         assert!(
-            !vr(&[pub_reader.clone()], &pk_wb_priv, None),
+            !vr(std::slice::from_ref(&pub_reader), &pk_wb_priv, None),
             "PUBLIC reader denied PRIVATE-stamped undeclared plain version"
         );
         assert!(
-            vr(&[alice.clone()], &pk_wb_priv, None),
+            vr(std::slice::from_ref(&alice), &pk_wb_priv, None),
             "PRIVATE reader reads PRIVATE-stamped undeclared plain version"
         );
         assert!(
-            !vr(&[alice.clone()], &pk_wb_sealed, Some(w)),
+            !vr(std::slice::from_ref(&alice), &pk_wb_sealed, Some(w)),
             "SEALED-stamped undeclared plain version denied to non-owner even inside judged_place"
         );
         assert!(
-            vr(&[own.clone()], &pk_wb_sealed, Some(w)),
+            vr(std::slice::from_ref(&own), &pk_wb_sealed, Some(w)),
             "Owner opens SEALED-stamped undeclared plain version"
         );
         for (label, key) in [
@@ -6094,12 +6219,12 @@ mod tests {
             ("held", &pk_held),
         ] {
             assert!(
-                !vr(&[own.clone()], key, Some(w)),
+                !vr(std::slice::from_ref(&own), key, Some(w)),
                 "version_readable_by must fail closed on {label}"
             );
         }
         assert!(
-            !vr(&[bob.clone()], &pk_kept, Some(room_place)),
+            !vr(std::slice::from_ref(&bob), &pk_kept, Some(room_place)),
             "version_readable_by denies off-roster reader on kept-derived undeclared plain row"
         );
 
@@ -7763,4 +7888,970 @@ mod tests {
         );
     }
 
+    #[test]
+    fn narrowed_hold_claim_on_sealed_or_other_world_or_unknown_lineage_excluded_entity_is_withheld() {
+        use core_rows::memory::{NewClaim, NewEntity, Stake, TABLE_CLAIM};
+        use core_rows::scope::Axis;
+
+        const CLAIM_KIND: Name = Name::new("notes.claim");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        let page = KindDecl::new(
+            PAGE,
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity {
+                document: Some(core_rows::store::DocumentForm::Text),
+            },
+        );
+        let claim_kind = KindDecl::new(CLAIM_KIND, TABLE_CLAIM, Shape::Claim);
+        notes.kinds = vec![note, page.clone(), claim_kind.clone()];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("claim hold test build"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w_a = world("a");
+        let w_b = world("b");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let src_wb = put(&mut v, owner(), w_b, level::PUBLIC, "world b src", "src-wb")
+            .expect("world b source");
+
+        let put_entity = |v: &mut Vault,
+                          origin: &[u8],
+                          place: Place,
+                          lvl: u8,
+                          written_from: Vec<RowKey>,
+                          when: u64|
+         -> EntityId {
+            let (eid, batch) = core_memory::put_entity_with_document(
+                &v.store.snapshot(),
+                &|_: &RowKey| true,
+                &page,
+                &cx,
+                NewEntity {
+                    origin: origin.to_vec(),
+                    place,
+                    label: "ent".into(),
+                    fields: BTreeMap::new(),
+                    level: lvl,
+                    document: None,
+                    source: Source::UserStated,
+                    written_from,
+                },
+            )
+            .expect("put entity");
+            v.write
+                .apply(Change::from_batch(batch, &stamp(when)))
+                .expect("entity lands");
+            eid
+        };
+
+        // (a) PUBLIC excluded entity with World B lineage source.
+        let e_wb = put_entity(&mut v, b"e-wb", proj_b, level::PUBLIC, vec![src_wb.clone()], 20);
+        // (b) SEALED excluded entity written by another actor (owner).
+        let e_sealed = put_entity(&mut v, b"e-sealed", proj_b, level::SEALED, Vec::new(), 21);
+        // (c1) Excluded entity with sealed (redacted) lineage.
+        let e_redacted = put_entity(&mut v, b"e-redacted", proj_b, level::PUBLIC, Vec::new(), 22);
+        // (c2) Excluded entity with SourceMark::Unknown lineage.
+        let e_unknown = put_entity(&mut v, b"e-unknown", proj_b, level::PUBLIC, Vec::new(), 23);
+        // (c3) Unnarrowed Project A entity with SourceMark::Unknown lineage (cannot be verified).
+        let e_open_unknown =
+            put_entity(&mut v, b"e-open-unk", proj_a, level::PUBLIC, Vec::new(), 24);
+        // Legitimate unnarrowed Project A entity with readable ground lineage.
+        let e_open = put_entity(&mut v, b"e-open", proj_a, level::PUBLIC, Vec::new(), 25);
+
+        let put_claim = |v: &mut Vault, subject: EntityId, origin: &[u8], when: u64| {
+            let (cid, batch) = core_memory::state_claim(
+                &v.store.snapshot(),
+                &claim_kind,
+                &cx,
+                NewClaim {
+                    subject,
+                    predicate: Name::new("notes.status"),
+                    value: "active".into(),
+                    holds: Window::ALWAYS,
+                    place: w_a,
+                    source: Source::UserStated,
+                    stake: Stake::Ordinary,
+                    level: level::PUBLIC,
+                    written_from: Vec::new(),
+                    origin: origin.to_vec(),
+                },
+            )
+            .expect("state claim");
+            v.write
+                .apply(Change::from_batch(batch, &stamp(when)))
+                .expect("claim lands");
+            (subject, cid, core_memory::claim_key(subject, cid))
+        };
+
+        let blocked = [
+            ("e_wb", put_claim(&mut v, e_wb, b"c-wb", 30)),
+            ("e_sealed", put_claim(&mut v, e_sealed, b"c-sealed", 31)),
+            ("e_redacted", put_claim(&mut v, e_redacted, b"c-redacted", 32)),
+            ("e_unknown", put_claim(&mut v, e_unknown, b"c-unknown", 33)),
+            ("e_open_unknown", put_claim(&mut v, e_open_unknown, b"c-open-unk", 34)),
+        ];
+        let (open_subj, open_cid, open_key) = put_claim(&mut v, e_open, b"c-open", 35);
+
+        let missing_src =
+            RowKey::by_id(core_rows::memory::TABLE_RECORD, id("missing-unknown-src"));
+        let sealed_lin = core_memory::Lineage {
+            written_from: BTreeSet::from([src_wb.clone()]),
+            sources: BTreeMap::from([(
+                src_wb.clone(),
+                core_memory::SourceMark::Seen {
+                    place: proj_a,
+                    written: Moment(10),
+                    level: level::PUBLIC,
+                },
+            )]),
+            sealed: Some(core_memory::SealCause::SourceRedacted),
+            kept_levels: BTreeMap::new(),
+        };
+        let unknown_lin = core_memory::Lineage {
+            written_from: BTreeSet::from([missing_src.clone()]),
+            sources: BTreeMap::from([(missing_src, core_memory::SourceMark::Unknown)]),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(core_memory::lineage_draft(
+                        &core_memory::entity_key(e_redacted),
+                        proj_b,
+                        &sealed_lin,
+                    ))
+                    .put(core_memory::lineage_draft(
+                        &core_memory::entity_key(e_unknown),
+                        proj_b,
+                        &unknown_lin,
+                    ))
+                    .put(core_memory::lineage_draft(
+                        &core_memory::entity_key(e_open_unknown),
+                        proj_a,
+                        &unknown_lin,
+                    )),
+                &stamp(36),
+            ))
+            .expect("lineages land");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_scope = reader.value_for_core_context(&w_a);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+
+        for (label, (subject, cid, ckey)) in &blocked {
+            assert!(core_view.get(ckey).is_none(), "{label}: claim {ckey:?} must be hidden");
+            assert!(
+                core_memory::read_row(&core_view, &core_scope, ckey).is_none(),
+                "{label}: read_row must withhold claim {ckey:?}"
+            );
+            assert!(
+                core_memory::read_claim(&core_view, &core_scope, *subject, *cid).is_none(),
+                "{label}: read_claim must withhold claim {ckey:?}"
+            );
+            assert!(
+                core_memory::claims_about(&core_view, &core_scope, *subject).is_empty(),
+                "{label}: claims_about must withhold claims on {subject:?}"
+            );
+        }
+
+        let by_place = core_memory::read_by_place(&core_view, &core_scope, &TABLE_CLAIM, w_a, 100);
+        assert_eq!(by_place.len(), 1);
+        assert_eq!(by_place[0].key, open_key);
+
+        let by_kind = core_memory::read_by_kind(&core_view, &core_scope, &claim_kind, 100);
+        assert_eq!(by_kind.len(), 1);
+        assert_eq!(by_kind[0].key, open_key);
+
+        assert!(core_memory::read_claim(&core_view, &core_scope, open_subj, open_cid).is_some());
+        assert_eq!(
+            core_memory::claims_about(&core_view, &core_scope, open_subj).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn narrowed_hold_multi_check_plain_row_and_index_entry_with_other_world_source_is_withheld() {
+        use core_rows::memory::{Holder, Holders};
+        use core_rows::scope::Axis;
+
+        const PLAIN_SRC: Name = Name::new("notes.plain_src");
+        const PLAIN_UNDECL: Name = Name::new("notes.plain_undecl");
+        const PLAIN_TABLE: Name = Name::new("notes.plain");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        let plain_src = KindDecl::new(PLAIN_SRC, PLAIN_TABLE, Shape::Table)
+            .read_by(ReaderRule::ReadersOfSources);
+        let plain_undecl = KindDecl::new(PLAIN_UNDECL, PLAIN_TABLE, Shape::Table);
+        notes.kinds = vec![note, plain_src, plain_undecl];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("plain+idx hold test build"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w_a = world("a");
+        let w_b = world("b");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(20),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let src_a = put(&mut v, owner(), proj_a, level::PUBLIC, "alpha", "s-a").expect("src_a");
+        let src_b = put(&mut v, owner(), proj_b, level::PUBLIC, "bravo", "s-b").expect("src_b");
+        let src_wb = put(&mut v, owner(), w_b, level::PUBLIC, "world b", "s-wb").expect("src_wb");
+        let missing_src =
+            RowKey::by_id(core_rows::memory::TABLE_RECORD, id("plain-missing-src"));
+
+        let seen = |place: Place| core_memory::SourceMark::Seen {
+            place,
+            written: Moment(20),
+            level: level::PUBLIC,
+        };
+        let make_lin = |entries: Vec<(RowKey, core_memory::SourceMark)>| core_memory::Lineage {
+            written_from: entries.iter().map(|(k, _)| k.clone()).collect(),
+            sources: entries.into_iter().collect(),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+
+        let p_b_wb = RowKey::new(PLAIN_TABLE, b"p-b-wb".to_vec());
+        let p_a_b_wb = RowKey::new(PLAIN_TABLE, b"p-a-b-wb".to_vec());
+        let p_a_b_unk = RowKey::new(PLAIN_TABLE, b"p-a-b-unk".to_vec());
+        let p_a_unk = RowKey::new(PLAIN_TABLE, b"p-a-unk".to_vec());
+        let p_undecl_held = RowKey::new(PLAIN_TABLE, b"p-undecl-held".to_vec());
+        let p_ok = RowKey::new(PLAIN_TABLE, b"p-ok".to_vec());
+
+        let holders = Holders {
+            named: vec![Holder::Person(id("bob"))],
+        };
+
+        let idx_row = |tag: &[u8], place: Place, sources: Vec<core_memory::SourceMark>| {
+            let name = format!("r-{}", String::from_utf8_lossy(tag));
+            let target = RowKey::by_id(core_rows::memory::TABLE_RECORD, id(&name));
+            let key = RowKey::new(ix::TABLE_ROW, ix::encode_row_key(&target));
+            let body = ix::RowEntries {
+                of: ix::IndexedRow {
+                    row: target,
+                    place,
+                    written: Moment(20),
+                    level: level::PUBLIC,
+                    sources,
+                },
+                terms: Vec::new(),
+                length: Some(1),
+                edges: Vec::new(),
+                text: false,
+                counted: None,
+            };
+            (key, body)
+        };
+        let idx_post = |tag: &[u8], place: Place, sources: Vec<core_memory::SourceMark>| {
+            let name = format!("p-{}", String::from_utf8_lossy(tag));
+            let target = RowKey::by_id(core_rows::memory::TABLE_RECORD, id(&name));
+            let key = RowKey::new(ix::TABLE_POSTING, tag.to_vec());
+            let body = ix::Posting {
+                of: ix::IndexedRow {
+                    row: target,
+                    place,
+                    written: Moment(20),
+                    level: level::PUBLIC,
+                    sources,
+                },
+                frequency: Default::default(),
+                length: Default::default(),
+            };
+            (key, body)
+        };
+
+        let (ir_b_wb, ir_b_wb_body) = idx_row(b"b-wb", proj_b, vec![seen(w_b)]);
+        let (ir_a_b_wb, ir_a_b_wb_body) = idx_row(b"a-b-wb", proj_a, vec![seen(proj_b), seen(w_b)]);
+        let (ir_a_b_unk, ir_a_b_unk_body) =
+            idx_row(b"a-b-unk", proj_a, vec![seen(proj_b), core_memory::SourceMark::Unknown]);
+        let (ip_a_b_wb, ip_a_b_wb_body) =
+            idx_post(b"a-b-wb", proj_a, vec![seen(proj_b), seen(w_b)]);
+        let (ip_b_unk, ip_b_unk_body) =
+            idx_post(b"b-unk", proj_b, vec![core_memory::SourceMark::Unknown]);
+        let (ir_ok, ir_ok_body) = idx_row(b"ok", proj_a, vec![seen(proj_a)]);
+        let (ip_ok, ip_ok_body) = idx_post(b"ok", proj_a, vec![seen(proj_a)]);
+
+        let batch = Batch::new()
+            .put(Draft::new(p_b_wb.clone(), PLAIN_SRC, proj_b, b"1".to_vec()))
+            .put(core_memory::lineage_draft(
+                &p_b_wb,
+                proj_b,
+                &make_lin(vec![(src_wb.clone(), seen(w_b))]),
+            ))
+            .put(Draft::new(p_a_b_wb.clone(), PLAIN_SRC, proj_a, b"2".to_vec()))
+            .put(core_memory::lineage_draft(
+                &p_a_b_wb,
+                proj_a,
+                &make_lin(vec![(src_b.clone(), seen(proj_b)), (src_wb.clone(), seen(w_b))]),
+            ))
+            .put(Draft::new(p_a_b_unk.clone(), PLAIN_SRC, proj_a, b"3".to_vec()))
+            .put(core_memory::lineage_draft(
+                &p_a_b_unk,
+                proj_a,
+                &make_lin(vec![
+                    (src_b.clone(), seen(proj_b)),
+                    (missing_src.clone(), core_memory::SourceMark::Unknown),
+                ]),
+            ))
+            .put(Draft::new(p_a_unk.clone(), PLAIN_SRC, proj_a, b"4".to_vec()))
+            .put(core_memory::lineage_draft(
+                &p_a_unk,
+                proj_a,
+                &make_lin(vec![(missing_src, core_memory::SourceMark::Unknown)]),
+            ))
+            .put(Draft::new(p_undecl_held.clone(), PLAIN_UNDECL, proj_a, b"6".to_vec()))
+            .put(Draft::of(
+                core_memory::holders_key(&p_undecl_held),
+                core_rows::memory::KIND_HOLDERS,
+                proj_a,
+                &holders,
+            ))
+            .put(core_memory::lineage_draft(
+                &p_undecl_held,
+                proj_a,
+                &make_lin(vec![(src_b.clone(), seen(proj_b)), (src_wb.clone(), seen(w_b))]),
+            ))
+            .put(Draft::new(p_ok.clone(), PLAIN_SRC, proj_a, b"ok".to_vec()))
+            .put(core_memory::lineage_draft(
+                &p_ok,
+                proj_a,
+                &make_lin(vec![(src_a.clone(), seen(proj_a))]),
+            ))
+            .put(Draft::of(ir_b_wb.clone(), ix::TABLE_ROW, proj_b, &ir_b_wb_body))
+            .put(Draft::of(ir_a_b_wb.clone(), ix::TABLE_ROW, proj_a, &ir_a_b_wb_body))
+            .put(Draft::of(ir_a_b_unk.clone(), ix::TABLE_ROW, proj_a, &ir_a_b_unk_body))
+            .put(Draft::of(ip_a_b_wb.clone(), ix::TABLE_POSTING, proj_a, &ip_a_b_wb_body))
+            .put(Draft::of(ip_b_unk.clone(), ix::TABLE_POSTING, proj_b, &ip_b_unk_body))
+            .put(Draft::of(ir_ok.clone(), ix::TABLE_ROW, proj_a, &ir_ok_body))
+            .put(Draft::of(ip_ok.clone(), ix::TABLE_POSTING, proj_a, &ip_ok_body));
+
+        v.write
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("plain and index rows land");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+
+        for key in [
+            &p_b_wb,
+            &p_a_b_wb,
+            &p_a_b_unk,
+            &p_a_unk,
+            &p_undecl_held,
+            &ir_b_wb,
+            &ir_a_b_wb,
+            &ir_a_b_unk,
+            &ip_a_b_wb,
+            &ip_b_unk,
+        ] {
+            assert!(
+                core_view.get(key).is_none(),
+                "multi-check excluded/unknown row {key:?} must be withheld"
+            );
+        }
+
+        let Reader::Narrowed(ref nr) = narrowed_world_reader("bob", w_a, vec![proj_b]) else {
+            panic!("expected Reader::Narrowed");
+        };
+        let snap = v.store.snapshot();
+        let undecl_row = snap.get(&p_undecl_held).expect("held undeclared plain row");
+        assert!(nr.narrowing_blocks_plain_row_in(
+            &snap,
+            ReaderRule::Holders,
+            &p_undecl_held,
+            &undecl_row
+        ));
+        assert!(core_view.get(&p_ok).is_some(), "unnarrowed plain row stays visible");
+        assert!(core_view.get(&ir_ok).is_some(), "unnarrowed TABLE_ROW entry stays visible");
+        assert!(core_view.get(&ip_ok).is_some(), "unnarrowed TABLE_POSTING entry stays visible");
+    }
+
+    #[test]
+    fn narrowed_hold_document_admitted_respects_run_sight_and_returns_none_not_empty() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let src_b = put(&mut v, owner(), proj_b, level::PUBLIC, "secret b", "rs-src-b")
+            .expect("proj_b source");
+        let (e_hidden_edit, b1) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"rs-hidden-edit".to_vec(),
+                place: proj_a,
+                label: "doc-rs".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("alpha".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_hidden_edit");
+        v.write.apply(Change::from_batch(b1, &stamp(10))).expect("doc lands");
+        let edit_b = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_hidden_edit,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " + bravo".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b],
+            },
+        )
+        .expect("edit from proj_b");
+        v.write.apply(Change::from_batch(edit_b, &stamp(20))).expect("edit lands");
+
+        // Genuinely empty admitted document at Project A (zero edits).
+        let (e_empty, b2) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"rs-empty".to_vec(),
+                place: proj_a,
+                label: "empty-doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: None,
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_empty");
+        v.write.apply(Change::from_batch(b2, &stamp(30))).expect("empty lands");
+
+        let bob_narrowed = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let owner_scope = owner().value_over(&BTreeSet::from([w_a.world]));
+
+        let view_frozen_narrowed =
+            NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new()).with_run_sight(
+                run_sight::RunSight {
+                    places: None,
+                    frozen_readers: vec![run_sight::FrozenReader::from_reader(
+                        &bob_narrowed,
+                        Vec::new(),
+                    )],
+                    incarnation: id("inc-rs-narrowed"),
+                    case_sources: None,
+                },
+            );
+        let view_places_cut =
+            NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new()).with_run_sight(
+                run_sight::RunSight {
+                    places: Some(BTreeSet::from([proj_a])),
+                    frozen_readers: vec![run_sight::FrozenReader::from_reader(
+                        &owner(),
+                        Vec::new(),
+                    )],
+                    incarnation: id("inc-rs-places"),
+                    case_sources: None,
+                },
+            );
+
+        for (label, cv) in [
+            ("frozen_narrowed", &view_frozen_narrowed),
+            ("places_cut", &view_places_cut),
+        ] {
+            assert!(
+                cv.get(&core_memory::entity_key(e_hidden_edit)).is_some(),
+                "{label}: entity row itself remains visible"
+            );
+            assert!(
+                !cv.document_admitted(e_hidden_edit),
+                "{label}: document_admitted must reject when RunSight hides edits"
+            );
+            assert_eq!(
+                core_memory::read_document(cv, &owner_scope, e_hidden_edit),
+                None,
+                "{label}: read_document must return None, never Some(\"\")"
+            );
+            assert_eq!(
+                core_memory::read_document_at(
+                    cv,
+                    &owner_scope,
+                    DocumentId::head(e_hidden_edit),
+                    None,
+                ),
+                None,
+                "{label}: read_document_at must return None, never empty DocumentRead"
+            );
+
+            assert!(
+                cv.document_admitted(e_empty),
+                "{label}: genuinely empty admitted document stays admitted"
+            );
+            assert_eq!(
+                core_memory::read_document(cv, &owner_scope, e_empty).as_deref(),
+                Some(""),
+                "{label}: genuinely empty admitted document reads as Some(\"\")"
+            );
+            assert_eq!(
+                core_memory::read_document_at(cv, &owner_scope, DocumentId::head(e_empty), None)
+                    .map(|d| d.text)
+                    .as_deref(),
+                Some(""),
+                "{label}: genuinely empty admitted read_document_at reads as empty text"
+            );
+        }
+    }
+
+    #[test]
+    fn narrowed_hold_document_admitted_respects_every_reader_when_all_readers_enabled() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let w_b = world("b");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        // Entity at Project A with an edit placed in World B (outside bob's positive reach).
+        let (e_wb_edit, b1) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"all-readers-wb".to_vec(),
+                place: proj_a,
+                label: "doc-wb-edit".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("alpha".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_wb_edit");
+        v.write.apply(Change::from_batch(b1, &stamp(10))).expect("doc lands");
+        let mut edit_wb = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_wb_edit,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " + wb".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("wb edit");
+        for want in &mut edit_wb.wants {
+            if let core_rows::store::Want::Put(draft) = want
+                && draft.key.table == core_memory::shapes::TABLE_DOCUMENT
+            {
+                draft.place = w_b;
+            }
+        }
+        v.write.apply(Change::from_batch(edit_wb, &stamp(20))).expect("wb edit lands");
+
+        // Genuinely empty admitted document at Project A.
+        let (e_empty, b2) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"all-readers-empty".to_vec(),
+                place: proj_a,
+                label: "empty".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: None,
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_empty");
+        v.write.apply(Change::from_batch(b2, &stamp(30))).expect("empty lands");
+
+        let owner_scope = owner().value_over(&BTreeSet::from([w_a.world, w_b.world]));
+        let bob_value = person("bob", &[w_a], level::RESTRICTED);
+        let bob_narrowed = narrowed_world_reader("bob", w_a, vec![proj_b]);
+
+        let view_value = NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![bob_value])
+            .core_rows_seen_by_every_reader();
+        let view_narrowed = NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![bob_narrowed])
+            .core_rows_seen_by_every_reader();
+
+        for (label, cv) in [("bob_value", &view_value), ("bob_narrowed", &view_narrowed)] {
+            assert!(
+                cv.get(&core_memory::entity_key(e_wb_edit)).is_some(),
+                "{label}: entity row at Project A stays visible"
+            );
+            assert!(
+                !cv.document_admitted(e_wb_edit),
+                "{label}: document_admitted must reject when an edit sits outside bob's reach"
+            );
+            assert_eq!(
+                core_memory::read_document(cv, &owner_scope, e_wb_edit),
+                None,
+                "{label}: read_document must return None, never Some(\"\")"
+            );
+            assert_eq!(
+                core_memory::read_document_at(cv, &owner_scope, DocumentId::head(e_wb_edit), None),
+                None,
+                "{label}: read_document_at must return None, never empty DocumentRead"
+            );
+
+            assert!(
+                cv.document_admitted(e_empty),
+                "{label}: genuinely empty admitted document stays admitted"
+            );
+            assert_eq!(
+                core_memory::read_document(cv, &owner_scope, e_empty).as_deref(),
+                Some(""),
+                "{label}: genuinely empty admitted document reads as Some(\"\")"
+            );
+        }
+    }
+
+    #[test]
+    fn narrowed_hold_overlay_staged_new_entity_document_admitted_and_excluded_staged_denied() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let src_b = put(&mut v, owner(), proj_b, level::PUBLIC, "secret b", "ov-src-b")
+            .expect("proj_b source");
+
+        // Pre-existing admitted entity at Project A.
+        let (e_existing, b_exist) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"ov-ent-1".to_vec(),
+                place: proj_a,
+                label: "existing".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("base text".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_existing");
+        v.write.apply(Change::from_batch(b_exist, &stamp(10))).expect("existing lands");
+
+        // Pre-existing entity at Project A that ALREADY has an excluded Project B edit in base.
+        let (e_pre_bad, b_pre) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"ov-ent-2".to_vec(),
+                place: proj_a,
+                label: "pre-bad".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("public".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_pre_bad");
+        v.write.apply(Change::from_batch(b_pre, &stamp(15))).expect("pre_bad lands");
+        let pre_bad_edit = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_pre_bad,
+            core_memory::DocumentChange {
+                offset: 6,
+                remove: 0,
+                insert: " + secret".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b.clone()],
+            },
+        )
+        .expect("pre_bad edit");
+        v.write
+            .apply(Change::from_batch(pre_bad_edit, &stamp(16)))
+            .expect("pre_bad edit lands");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_scope = reader.value_for_core_context(&w_a);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+
+        // 1. Newly staged entity at unnarrowed Project A: readable through Overlay.
+        let (e_new, b_new) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"ov-ent-3".to_vec(),
+                place: proj_a,
+                label: "staged-open".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("staged alpha".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_new");
+        let mut over_new = crate::overlay::Overlay::new(&core_view);
+        over_new.take_in(b_new.clone());
+        assert!(!core_view.document_admitted(e_new));
+        assert!(over_new.document_admitted(e_new));
+        assert_eq!(
+            core_memory::read_document(&over_new, &core_scope, e_new).as_deref(),
+            Some("staged alpha")
+        );
+        assert_eq!(
+            core_memory::read_document_at(&over_new, &core_scope, DocumentId::head(e_new), None)
+                .map(|d| d.text)
+                .as_deref(),
+            Some("staged alpha")
+        );
+
+        // 2. Newly staged entity at EXCLUDED Project B: denied through Overlay.
+        let (e_excl, b_excl) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"ov-ent-4".to_vec(),
+                place: proj_b,
+                label: "staged-excl".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("staged secret".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("e_excl");
+        let mut over_excl = crate::overlay::Overlay::new(&core_view);
+        over_excl.take_in(b_excl.clone());
+        assert!(!over_excl.document_admitted(e_excl));
+        assert_eq!(core_memory::read_document(&over_excl, &core_scope, e_excl), None);
+        assert_eq!(
+            core_memory::read_document_at(&over_excl, &core_scope, DocumentId::head(e_excl), None),
+            None
+        );
+
+        // 3. Newly staged entity at Project A sourced from EXCLUDED Project B: denied.
+        let (e_mixed, b_mixed) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"ov-ent-5".to_vec(),
+                place: proj_a,
+                label: "staged-mixed".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("leaked bravo".into()),
+                source: Source::UserStated,
+                written_from: vec![src_b.clone()],
+            },
+        )
+        .expect("e_mixed");
+        let mut over_mixed = crate::overlay::Overlay::new(&core_view);
+        over_mixed.take_in(b_mixed);
+        assert!(!over_mixed.document_admitted(e_mixed));
+        assert_eq!(core_memory::read_document(&over_mixed, &core_scope, e_mixed), None);
+
+        // 4. Existing admitted entity with a newly staged edit sourced from EXCLUDED Project B: denied.
+        let b_bad_edit = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_existing,
+            core_memory::DocumentChange {
+                offset: 9,
+                remove: 0,
+                insert: " + bravo".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b],
+            },
+        )
+        .expect("bad staged edit");
+        let mut over_bad_edit = crate::overlay::Overlay::new(&core_view);
+        over_bad_edit.take_in(b_bad_edit);
+        assert!(!over_bad_edit.document_admitted(e_existing));
+        assert_eq!(core_memory::read_document(&over_bad_edit, &core_scope, e_existing), None);
+
+        // 5. Pre-existing entity with hidden Project B edit in base stays denied even with benign staged edit.
+        let b_benign = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_pre_bad,
+            core_memory::DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "prefix ".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("benign edit");
+        let mut over_pre_bad = crate::overlay::Overlay::new(&core_view);
+        over_pre_bad.take_in(b_benign);
+        assert!(!over_pre_bad.document_admitted(e_pre_bad));
+        assert_eq!(core_memory::read_document(&over_pre_bad, &core_scope, e_pre_bad), None);
+
+        // 6. RunSight places cut on Overlay: staged at Project A admitted, staged at Project B denied.
+        let rs_view = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new())
+            .with_run_sight(run_sight::RunSight {
+                places: Some(BTreeSet::from([proj_a])),
+                frozen_readers: vec![run_sight::FrozenReader::from_reader(&owner(), Vec::new())],
+                incarnation: id("inc-ov-rs"),
+                case_sources: None,
+            });
+        let owner_scope = owner().value_over(&BTreeSet::from([w_a.world]));
+        let mut over_rs_ok = crate::overlay::Overlay::new(&rs_view);
+        over_rs_ok.take_in(b_new);
+        assert!(over_rs_ok.document_admitted(e_new));
+        assert_eq!(
+            core_memory::read_document(&over_rs_ok, &owner_scope, e_new).as_deref(),
+            Some("staged alpha")
+        );
+        let mut over_rs_excl = crate::overlay::Overlay::new(&rs_view);
+        over_rs_excl.take_in(b_excl);
+        assert!(!over_rs_excl.document_admitted(e_excl));
+        assert_eq!(core_memory::read_document(&over_rs_excl, &owner_scope, e_excl), None);
+    }
 }

@@ -15,13 +15,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The purpose of the id of no one that stamps an overlay's rows.
 pub const PURPOSE_OVERLAY: Purpose = Purpose::new("gate.open_overlay");
 
+type FiledIndexKeys = BTreeSet<(Vec<u8>, Vec<u8>)>;
+
 #[derive(Clone)]
 pub struct Overlay<'a> {
     base: &'a dyn View,
     rows: BTreeMap<RowKey, Option<Row>>,
     /// The index kept for the rows laid over the view too ([`Overlay::keeping`]), and what it files: a key of the
     /// index, then the key of a row.
-    kept: Option<(RowIndex, BTreeSet<(Vec<u8>, Vec<u8>)>)>,
+    kept: Option<(RowIndex, FiledIndexKeys)>,
 }
 
 impl<'a> Overlay<'a> {
@@ -134,7 +136,40 @@ impl View for Overlay<'_> {
         self.base.kind_of(kind)
     }
     fn document_admitted(&self, entity: core_rows::memory::EntityId) -> bool {
-        self.base.document_admitted(entity)
+        let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
+        if matches!(self.rows.get(&ekey), Some(None)) {
+            return false;
+        }
+        let staged = StagedRows {
+            rows: &self.rows,
+            above: None,
+        };
+        self.base
+            .document_admitted_over(&staged, entity)
+            .unwrap_or_else(|| {
+                if self.rows.get(&ekey).is_some_and(Option::is_some)
+                    && self.base.get(&ekey).is_none()
+                {
+                    true
+                } else {
+                    self.base.document_admitted(entity)
+                }
+            })
+    }
+    fn document_admitted_over(
+        &self,
+        above: &dyn View,
+        entity: core_rows::memory::EntityId,
+    ) -> Option<bool> {
+        let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
+        if above.get(&ekey).is_none() && matches!(self.rows.get(&ekey), Some(None)) {
+            return Some(false);
+        }
+        let combined = StagedRows {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        self.base.document_admitted_over(&combined, entity)
     }
     /// Of the one index kept here ([`Overlay::keeping`]): what the base files under the key and what was filed as it was
     /// laid, each row as it stands in this view.
@@ -151,6 +186,39 @@ impl View for Overlay<'_> {
             (index.keys)(&row).contains(under).then_some((key, row))
         };
         Some(keys.into_iter().filter_map(stands).collect())
+    }
+}
+
+struct StagedRows<'a> {
+    rows: &'a BTreeMap<RowKey, Option<Row>>,
+    above: Option<&'a dyn View>,
+}
+
+impl View for StagedRows<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if let Some(above) = self.above
+            && let Some(row) = above.get(key)
+        {
+            return Some(row);
+        }
+        self.rows.get(key).and_then(Option::as_ref).cloned()
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> = BTreeMap::new();
+        let from = RowKey::new(table.clone(), prefix);
+        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
+        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
+            if let Some(row) = row {
+                merged.insert(at.key.clone(), row.clone());
+            }
+        }
+        if let Some(above) = self.above {
+            merged.extend(above.scan(table, prefix));
+        }
+        merged.into_iter().collect()
+    }
+    fn seq(&self) -> u64 {
+        0
     }
 }
 

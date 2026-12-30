@@ -819,11 +819,13 @@ fn depths_hash<T: Caused>(ops: &HashMap<OpId, T>) -> Option<HashMap<OpId, u64>> 
 /// Returns `None` when any generation invariant fails; returns `Some((len, None))` for a single
 /// generation (identity walk) or `Some((len, Some(gens)))` when two or more generations must be
 /// walked newest-first.
+type RedactionRanges = Vec<(u32, u32)>;
+
 fn build_generations(
     emptied: u32,
     insert_len: u32,
     redaction_splits: &[u32],
-) -> Option<(u32, Option<Vec<(u32, u32)>>)> {
+) -> Option<(u32, Option<RedactionRanges>)> {
     if insert_len > MOST_CHARS_OF_ONE_OP || redaction_splits.len() > MAX_REDACTIONS_PER_OP {
         return None;
     }
@@ -973,8 +975,8 @@ fn fold_places_need(
         .map(|s| (s.op, s.from, s.to))
         .collect();
     spans.sort_unstable();
-    let (mut merged, mut hidden): (Vec<(OpId, u32, u32)>, HashMap<OpId, u32>) =
-        (Vec::with_capacity(spans.len()), HashMap::new());
+    let mut merged: Vec<(OpId, u32, u32)> = Vec::with_capacity(spans.len());
+    let mut hidden: HashMap<OpId, u32> = HashMap::new();
     let mut prior_hidden: HashMap<OpId, Vec<u32>> = HashMap::new();
     let mut walked: Option<(OpId, u32)> = None;
     for (op, from, to) in spans {
@@ -1023,7 +1025,7 @@ fn fold_places_need(
             }
         }
     }
-    let mut runs: Vec<(OpId, RunData<'_>, Option<Vec<(u32, u32)>>)> =
+    let mut runs: Vec<(OpId, RunData<'_>, Option<RedactionRanges>)> =
         Vec::with_capacity(placed.len());
     let mut run_of: HashMap<OpId, usize> = HashMap::with_capacity(placed.len());
     let mut kids: HashMap<Option<CharId>, Vec<(u64, OpId, usize)>> = HashMap::new();
@@ -1452,6 +1454,9 @@ impl View for ScannedOnce<'_> {
     fn document_admitted(&self, entity: EntityId) -> bool {
         self.view.document_admitted(entity)
     }
+    fn document_admitted_over(&self, staged: &dyn View, entity: EntityId) -> Option<bool> {
+        self.view.document_admitted_over(staged, entity)
+    }
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         self.view.kept(what)
     }
@@ -1516,7 +1521,47 @@ impl View for Written<'_> {
         self.view.seq()
     }
     fn document_admitted(&self, entity: EntityId) -> bool {
-        self.view.document_admitted(entity)
+        let staged = StagedPuts { puts: &self.puts, above: None };
+        self.view.document_admitted_over(&staged, entity).unwrap_or_else(|| {
+            let ekey = crate::entity_key(entity);
+            if self.puts.contains_key(&ekey) && self.view.get(&ekey).is_none() {
+                true
+            } else {
+                self.view.document_admitted(entity)
+            }
+        })
+    }
+    fn document_admitted_over(&self, above: &dyn View, entity: EntityId) -> Option<bool> {
+        let combined = StagedPuts { puts: &self.puts, above: Some(above) };
+        self.view.document_admitted_over(&combined, entity)
+    }
+}
+
+struct StagedPuts<'a> {
+    puts: &'a BTreeMap<RowKey, Row>,
+    above: Option<&'a dyn View>,
+}
+
+impl View for StagedPuts<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.above
+            .and_then(|above| above.get(key))
+            .or_else(|| self.puts.get(key).cloned())
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> = self
+            .puts
+            .iter()
+            .filter(|(key, _)| key.table == *table && key.key.starts_with(prefix))
+            .map(|(key, row)| (key.key.clone(), row.clone()))
+            .collect();
+        if let Some(above) = self.above {
+            merged.extend(above.scan(table, prefix));
+        }
+        merged.into_iter().collect()
+    }
+    fn seq(&self) -> u64 {
+        0
     }
 }
 
@@ -1993,3 +2038,218 @@ pub(crate) fn rows_of_ops(
 pub fn entity_of(view: &dyn View, document: DocumentId) -> Option<(Row, EntityBody)> {
     crate::read_entity(view, &document.entity)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_rows::memory::{NewEntity, Writer, WriterClass};
+    use core_rows::scope::{Axis, Place, ScopeValue, Sight, Window, level};
+    use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Shape, Stamp};
+    use core_store::Store;
+
+    const TEST_PURPOSE: Purpose = Purpose::new("memory.test.written_narrowed_hold");
+
+    fn test_id(label: &str) -> Id {
+        Id::of(TEST_PURPOSE, &[label.as_bytes()])
+    }
+
+    struct MissingRejectingView<'a> {
+        inner: &'a dyn View,
+        denied: BTreeSet<EntityId>,
+    }
+
+    impl View for MissingRejectingView<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.inner.get(key)
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.inner.scan(table, prefix)
+        }
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+        fn document_admitted(&self, entity: EntityId) -> bool {
+            if self.denied.contains(&entity) {
+                return false;
+            }
+            self.inner.get(&crate::entity_key(entity)).is_some()
+        }
+    }
+
+    struct OverlayAwarePlaceView<'a> {
+        inner: &'a dyn View,
+        excluded: Place,
+    }
+
+    impl View for OverlayAwarePlaceView<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.inner.get(key)
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.inner.scan(table, prefix)
+        }
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+        fn document_admitted(&self, entity: EntityId) -> bool {
+            self.inner
+                .get(&crate::entity_key(entity))
+                .is_some_and(|row| !row.place.is_inside(&self.excluded))
+        }
+        fn document_admitted_over(&self, staged: &dyn View, entity: EntityId) -> Option<bool> {
+            let ekey = crate::entity_key(entity);
+            let erow = staged.get(&ekey).or_else(|| self.inner.get(&ekey));
+            Some(erow.is_some_and(|row| !row.place.is_inside(&self.excluded)))
+        }
+    }
+
+    #[test]
+    fn narrowed_hold_written_staged_new_entity_document_reads_under_narrowed_view() {
+        let w_a = Place::whole_world(test_id("world-a"));
+        let proj_a = Place { project: Axis::One(test_id("proj-a")), ..w_a };
+        let proj_b = Place { project: Axis::One(test_id("proj-b")), ..w_a };
+        let kind = KindDecl::new(
+            Name::new("notes.page"),
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity { document: Some(DocumentForm::Text) },
+        );
+        let cx = WriteContext {
+            writer: Writer { id: test_id("owner"), class: WriterClass::Human },
+            at: Moment(10),
+        };
+        let stamp = Stamp {
+            who: test_id("owner"),
+            when: Moment(10),
+            basis: test_id("receipt"),
+            machine: test_id("machine"),
+        };
+        let scope = ScopeValue {
+            reader: test_id("bob"),
+            at: Moment(100),
+            sights: vec![Sight {
+                place: w_a,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+
+        let (store, mut write) = Store::open_in_memory();
+        let (e_denied, b_denied) = crate::put_entity_with_document(
+            &store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"existing-denied".to_vec(),
+                place: proj_a,
+                label: "denied".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("existing hidden".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("existing denied entity");
+        write
+            .apply(Change::from_batch(b_denied, &stamp))
+            .expect("existing denied entity lands");
+        let snap = store.snapshot();
+
+        // Newly staged entity at admitted Project A.
+        let (e_new, b_new) = crate::put_entity_with_document(
+            &snap,
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"staged-new".to_vec(),
+                place: proj_a,
+                label: "new".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("staged written body".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("staged new entity");
+
+        let view = MissingRejectingView {
+            inner: &snap,
+            denied: BTreeSet::from([e_denied]),
+        };
+        assert!(!view.document_admitted(e_new));
+        let written_new = Written::over(&view, &b_new, e_new);
+        assert!(written_new.document_admitted(e_new));
+        assert_eq!(
+            crate::read_document(&written_new, &scope, e_new).as_deref(),
+            Some("staged written body")
+        );
+        assert_eq!(
+            crate::read_document_at(&written_new, &scope, DocumentId::head(e_new), None)
+                .map(|d| d.text)
+                .as_deref(),
+            Some("staged written body")
+        );
+
+        // Existing denied entity remains denied both untouched and with a staged edit.
+        let empty = Batch::new();
+        let written_denied = Written::over(&view, &empty, e_denied);
+        assert!(!written_denied.document_admitted(e_denied));
+        assert_eq!(crate::read_document(&written_denied, &scope, e_denied), None);
+        assert_eq!(
+            crate::read_document_at(&written_denied, &scope, DocumentId::head(e_denied), None),
+            None
+        );
+
+        let b_edit = crate::edit_document(
+            &snap,
+            &kind,
+            &cx,
+            e_denied,
+            crate::DocumentChange {
+                offset: 0,
+                remove: 0,
+                insert: "extra ".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit on denied entity");
+        let written_denied_edit = Written::over(&view, &b_edit, e_denied);
+        assert!(!written_denied_edit.document_admitted(e_denied));
+        assert_eq!(crate::read_document(&written_denied_edit, &scope, e_denied), None);
+
+        // Overlay-aware view rejects a newly staged entity placed in an excluded sub-place.
+        let (e_excl, b_excl) = crate::put_entity_with_document(
+            &snap,
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"staged-excl".to_vec(),
+                place: proj_b,
+                label: "excl".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("secret staged".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("staged excl entity");
+        let aware = OverlayAwarePlaceView { inner: &snap, excluded: proj_b };
+        let written_ok = Written::over(&aware, &b_new, e_new);
+        assert!(written_ok.document_admitted(e_new));
+        assert_eq!(
+            crate::read_document(&written_ok, &scope, e_new).as_deref(),
+            Some("staged written body")
+        );
+        let written_excl = Written::over(&aware, &b_excl, e_excl);
+        assert!(!written_excl.document_admitted(e_excl));
+        assert_eq!(crate::read_document(&written_excl, &scope, e_excl), None);
+    }
+}
+

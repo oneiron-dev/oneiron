@@ -656,12 +656,14 @@ fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitte
 /// The judgement of [`document_where`] alone, with no fold: `Some` where the entity is given and every edit and
 /// text operation of its document admits the reader, returning the decoded entity body and raw `memory.document` scan
 /// so callers reuse the single scan without re-scanning `TABLE_DOCUMENT`.
+type DocumentAdmittedRows = (EntityBody, Vec<(Vec<u8>, Row)>);
+
 fn document_admitted_rows(
     view: &dyn View,
     entity: EntityId,
     given: Option<Row>,
     admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool,
-) -> Option<(EntityBody, Vec<(Vec<u8>, Row)>)> {
+) -> Option<DocumentAdmittedRows> {
     if !view.document_admitted(entity) {
         return None;
     }

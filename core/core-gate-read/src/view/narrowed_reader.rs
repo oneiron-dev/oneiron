@@ -222,18 +222,19 @@ impl NarrowedReader {
             || (level <= level::RESTRICTED && self.grants.iter().any(|g| g.covers_place(place)))
     }
 
-    /// True when `entity`, any edit/operation of its document, or any seen lineage source of them
-    /// would be admitted by the positive reaches alone yet is blocked by Grant sub-place
-    /// exclusions. Used by `BodyOf::Core` so a narrowing-excluded edit withholds the document
-    /// whole instead of disappearing from `TABLE_DOCUMENT` scans and reading back as empty text,
-    /// while non-narrowing checks (such as a sealed edit) remain for `core_memory` to refuse.
+    /// True when `entity`, any edit/operation of its document, or any lineage source of them is
+    /// excluded by Grant sub-place exclusions or cannot be verified (missing entity/level,
+    /// unreadable/sealed/unknown lineage). Used by `BodyOf::Core` so a narrowing-excluded edit
+    /// withholds the document whole instead of disappearing from `TABLE_DOCUMENT` scans and
+    /// reading back as empty text, while non-narrowing checks (such as a sealed edit at an
+    /// unexcluded place) remain for `core_memory` to refuse.
     pub(crate) fn narrowing_blocks_document_in(&self, base: &dyn View, entity: EntityId) -> bool {
         let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
         let Some(erow) = base.get(&ekey) else {
             return true;
         };
         let Some(elevel) = core_memory::shapes::level_of(base, &ekey, &erow) else {
-            return false;
+            return true;
         };
         let effective = |r: &Row| {
             if elevel == level::SEALED && r.stamp.who == self.base.reader {
@@ -242,34 +243,14 @@ impl NarrowedReader {
                 elevel
             }
         };
-        let blocked = |place: &Place, written: Moment, level: u8| {
-            self.admits_place_unexcluded_at(place, written, level)
-                && !self.admits_place_at_in(Some(base), place, written, level)
-        };
-        let lineage_blocked = |key: &RowKey| match core_memory::lineage_held(base, key) {
-            core_memory::Held::Lineage(lin) if lin.sealed.is_none() => {
-                lin.sources.values().any(|mark| match mark {
-                    SourceMark::Seen {
-                        place,
-                        written,
-                        level,
-                    } => blocked(place, *written, *level),
-                    SourceMark::Unknown => false,
-                })
-            }
-            _ => false,
-        };
-        if blocked(&erow.place, erow.stamp.when, effective(&erow)) || lineage_blocked(&ekey) {
-            return true;
-        }
+        let mut checks = vec![(erow.place, erow.stamp.when, effective(&erow))];
+        let mut complete = Self::collect_lineage_checks(base, &ekey, &mut checks);
         for (k, edit) in base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
             let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
-            if blocked(&edit.place, edit.stamp.when, effective(&edit)) || lineage_blocked(&edit_key)
-            {
-                return true;
-            }
+            checks.push((edit.place, edit.stamp.when, effective(&edit)));
+            complete &= Self::collect_lineage_checks(base, &edit_key, &mut checks);
         }
-        false
+        !complete || self.narrowing_blocks_checks_in(base, &checks)
     }
 
     pub(crate) fn admits_place_any_time_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
@@ -313,8 +294,8 @@ impl NarrowedReader {
             .all(|&(p, w, l)| self.admits_place_at_in(view, &p, w, l))
     }
 
-    /// True only when positive unexcluded reaches admit every check yet Grant sub-place exclusions
-    /// reject at least one check.
+    /// True when Grant sub-place exclusions reject ANY check in `checks`, regardless of whether
+    /// another check fails for a non-narrowing reason (such as another world or `level::SEALED`).
     pub(crate) fn narrowing_blocks_checks_in(
         &self,
         base: &dyn View,
@@ -322,10 +303,13 @@ impl NarrowedReader {
     ) -> bool {
         checks
             .iter()
-            .all(|&(p, w, l)| self.admits_place_unexcluded_at(&p, w, l))
-            && !self.admits_checks(Some(base), checks)
+            .any(|&(p, w, l)| self.narrowing_blocks_place_at_in(base, &p, w, l))
     }
 
+    /// True when Grant sub-place exclusions reject `(place, written, level)`. Capping `level` at
+    /// `level::RESTRICTED` ensures a `level::SEALED` row or target entity sitting inside an
+    /// excluded sub-place is still blocked by narrowing, while a `level::SEALED` row at an
+    /// unexcluded sibling place remains unblocked here so `core_memory` handles its band check.
     pub(crate) fn narrowing_blocks_place_at_in(
         &self,
         base: &dyn View,
@@ -333,8 +317,9 @@ impl NarrowedReader {
         written: Moment,
         level: u8,
     ) -> bool {
-        self.admits_place_unexcluded_at(place, written, level)
-            && !self.admits_place_at_in(Some(base), place, written, level)
+        let check_level = level.min(level::RESTRICTED);
+        self.admits_place_unexcluded_at(place, written, check_level)
+            && !self.admits_place_at_in(Some(base), place, written, check_level)
     }
 
     /// Resolves `self` into a [`ScopeValue`] for an exact conjunction of `(place, written, level)`
@@ -420,9 +405,7 @@ impl NarrowedReader {
             core_memory::Held::Ground => true,
             core_memory::Held::Unreadable => false,
             core_memory::Held::Lineage(lin) => {
-                if lin.sealed.is_some() {
-                    return false;
-                }
+                let mut complete = lin.sealed.is_none();
                 for mark in lin.sources.values() {
                     match mark {
                         SourceMark::Seen {
@@ -430,12 +413,37 @@ impl NarrowedReader {
                             written,
                             level,
                         } => checks.push((*place, *written, *level)),
-                        SourceMark::Unknown => return false,
+                        SourceMark::Unknown => complete = false,
                     }
                 }
-                true
+                complete
             }
         }
+    }
+
+    fn append_claim_target_checks(
+        &self,
+        base: &dyn View,
+        key: &RowKey,
+        checks: &mut Vec<(Place, Moment, u8)>,
+    ) -> bool {
+        let Some((entity, _)) = core_rows::memory::claim_of_key(key) else {
+            return true;
+        };
+        let ekey = core_memory::entity_key(entity);
+        let Some(erow) = base.get(&ekey) else {
+            return true;
+        };
+        let Some(elevel) = core_memory::shapes::level_of(base, &ekey, &erow) else {
+            return false;
+        };
+        let effective_elevel = if elevel == level::SEALED && erow.stamp.who == self.base.reader {
+            level::PUBLIC
+        } else {
+            elevel
+        };
+        checks.push((erow.place, erow.stamp.when, effective_elevel));
+        Self::collect_lineage_checks(base, &ekey, checks)
     }
 
     fn content_row_checks(
@@ -454,21 +462,8 @@ impl NarrowedReader {
         if !Self::collect_lineage_checks(base, key, &mut checks) {
             return None;
         }
-        if let Some((entity, _)) = core_rows::memory::claim_of_key(key) {
-            let ekey = core_memory::entity_key(entity);
-            if let Some(erow) = base.get(&ekey) {
-                let elevel = core_memory::shapes::level_of(base, &ekey, &erow)?;
-                let effective_elevel =
-                    if elevel == level::SEALED && erow.stamp.who == self.base.reader {
-                        level::PUBLIC
-                    } else {
-                        elevel
-                    };
-                checks.push((erow.place, erow.stamp.when, effective_elevel));
-                if !Self::collect_lineage_checks(base, &ekey, &mut checks) {
-                    return None;
-                }
-            }
+        if !self.append_claim_target_checks(base, key, &mut checks) {
+            return None;
         }
         Some(checks)
     }
@@ -496,8 +491,18 @@ impl NarrowedReader {
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        self.content_row_checks(base, key, row)
-            .is_some_and(|checks| self.narrowing_blocks_checks_in(base, &checks))
+        let Some(row_level) = core_memory::shapes::level_of(base, key, row) else {
+            return true;
+        };
+        let effective_level = if row_level == level::SEALED && row.stamp.who == self.base.reader {
+            level::PUBLIC
+        } else {
+            row_level
+        };
+        let mut checks = vec![(row.place, row.stamp.when, effective_level)];
+        let own_complete = Self::collect_lineage_checks(base, key, &mut checks);
+        let target_complete = self.append_claim_target_checks(base, key, &mut checks);
+        !own_complete || !target_complete || self.narrowing_blocks_checks_in(base, &checks)
     }
 
     fn document_checks(
@@ -536,7 +541,11 @@ impl NarrowedReader {
         }
     }
 
-    fn index_entry_checks(of: &IndexedRow) -> Option<Vec<(Place, Moment, u8)>> {
+    fn index_entry_checks(
+        &self,
+        base: &dyn View,
+        of: &IndexedRow,
+    ) -> Option<Vec<(Place, Moment, u8)>> {
         let mut checks = Vec::with_capacity(1 + of.sources.len());
         checks.push((of.place, of.written, of.level));
         for s in &of.sources {
@@ -549,23 +558,65 @@ impl NarrowedReader {
                 SourceMark::Unknown => return None,
             }
         }
+        if !self.append_claim_target_checks(base, &of.row, &mut checks) {
+            return None;
+        }
         Some(checks)
     }
 
     pub(crate) fn value_for_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> ScopeValue {
-        match Self::index_entry_checks(of) {
+        match self.index_entry_checks(base, of) {
             Some(checks) => self.scope_for_checks(Some(base), &checks),
             None => ScopeValue::nothing(self.base.reader, self.base.at),
         }
     }
 
     pub(crate) fn admits_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> bool {
-        Self::index_entry_checks(of).is_some_and(|checks| self.admits_checks(Some(base), &checks))
+        self.index_entry_checks(base, of)
+            .is_some_and(|checks| self.admits_checks(Some(base), &checks))
     }
 
     pub(crate) fn narrowing_blocks_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> bool {
-        Self::index_entry_checks(of)
-            .is_some_and(|checks| self.narrowing_blocks_checks_in(base, &checks))
+        let mut checks = Vec::with_capacity(1 + of.sources.len());
+        checks.push((of.place, of.written, of.level));
+        let mut complete = true;
+        for s in &of.sources {
+            match s {
+                SourceMark::Seen {
+                    place,
+                    written,
+                    level,
+                } => checks.push((*place, *written, *level)),
+                SourceMark::Unknown => complete = false,
+            }
+        }
+        let target_complete = self.append_claim_target_checks(base, &of.row, &mut checks);
+        !complete || !target_complete || self.narrowing_blocks_checks_in(base, &checks)
+    }
+
+    fn plain_row_band(base: &dyn View, rule: ReaderRule, key: &RowKey, row: &Row) -> Option<u8> {
+        if key.table == core_scope::TABLE_RELEASE {
+            match row.read::<core_scope::placement::ReleaseRecord>() {
+                Some(rec) if core_memory::word_band::is_valid_band(rec.target_band) => {
+                    Some(rec.target_band)
+                }
+                _ => None,
+            }
+        } else {
+            match core_memory::word_band::plain_band_of(base, key, row) {
+                core_memory::word_band::PlainBand::Stamped(band)
+                    if core_memory::word_band::is_valid_band(band) =>
+                {
+                    if rule.is_undeclared() {
+                        Some(band)
+                    } else {
+                        Some(level::UNSTAMPED.max(band))
+                    }
+                }
+                core_memory::word_band::PlainBand::Unstamped => Some(level::UNSTAMPED),
+                _ => None,
+            }
+        }
     }
 
     fn plain_row_checks(
@@ -575,28 +626,7 @@ impl NarrowedReader {
         key: &RowKey,
         row: &Row,
     ) -> Option<Vec<(Place, Moment, u8)>> {
-        let own_band = if key.table == core_scope::TABLE_RELEASE {
-            match row.read::<core_scope::placement::ReleaseRecord>() {
-                Some(rec) if core_memory::word_band::is_valid_band(rec.target_band) => {
-                    rec.target_band
-                }
-                _ => return None,
-            }
-        } else {
-            match core_memory::word_band::plain_band_of(base, key, row) {
-                core_memory::word_band::PlainBand::Stamped(band)
-                    if core_memory::word_band::is_valid_band(band) =>
-                {
-                    if rule.is_undeclared() {
-                        band
-                    } else {
-                        level::UNSTAMPED.max(band)
-                    }
-                }
-                core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
-                _ => return None,
-            }
-        };
+        let own_band = Self::plain_row_band(base, rule, key, row)?;
         if own_band == level::SEALED {
             return None;
         }
@@ -640,8 +670,13 @@ impl NarrowedReader {
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        self.plain_row_checks(base, rule, key, row)
-            .is_some_and(|checks| self.narrowing_blocks_checks_in(base, &checks))
+        let Some(own_band) = Self::plain_row_band(base, rule, key, row) else {
+            return true;
+        };
+        let mut checks = vec![(row.place, row.stamp.when, own_band)];
+        let lineage_complete = !matches!(rule, ReaderRule::ReadersOfSources | ReaderRule::Holders)
+            || Self::collect_lineage_checks(base, key, &mut checks);
+        !lineage_complete || self.narrowing_blocks_checks_in(base, &checks)
     }
 
     /// Scope value for checking only a row's own `(place, written, band)` (without requiring its
