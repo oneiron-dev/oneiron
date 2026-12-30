@@ -517,6 +517,7 @@ pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result
 ///   for nobody yet; it is the key the accept binds.
 /// - with their account at our host (card T23, `core_people::invitee::prove_invitee_by_vouch`): our host vouches
 ///   that the invited person signed in to that account to accept this invitation.
+///
 /// Either proves the right to accept this invitation and nothing else. Arguments and a proof that do not go
 /// together prove nobody.
 fn prove_invitee(
@@ -830,6 +831,82 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
         value_in_force(now, &read.tables.keys, &KEY_ROLE_TABLE, &at)
             .map(|f| core_grant::with_presets_ordinary(f.value, read.verbs.ordinary_role_presets()))
     })
+}
+
+/// Effective `grant.delegation.max_hops` along `chain`: Vault default met with any stricter
+/// per-place override along `chain` via Setting's `value_in_force` (cached beside the store).
+/// Falls back to `read.folded.grant.policy().max_hops` only when `MAX_HOPS` is undeclared in
+/// `read.tables.keys`; fails closed to `0` on unreadable or refused Setting rows.
+fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
+    let key = core_decls::grant::keys::MAX_HOPS;
+    if read.tables.keys.get(&key).is_none() {
+        return read.folded.grant.policy().max_hops;
+    }
+    let at = ReadAt {
+        chain: chain.clone(),
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
+    let what = kept_name(b"gate.max_hops", &at);
+    kept_setting(read, &what, |now| {
+        value_in_force(now, &read.tables.keys, &key, &at)
+            .map(|f| f.value.as_int().unwrap_or(0).max(0) as usize)
+    })
+    .unwrap_or(0)
+}
+
+fn grant_with_max_hops<'a>(
+    read: &'a ReadState,
+    chain: &ParentChain,
+) -> std::borrow::Cow<'a, core_grant::GrantPart> {
+    let base: &core_grant::GrantPart = &read.folded.grant;
+    let hops = max_hops_in_force(read, chain);
+    if hops == base.policy().max_hops {
+        std::borrow::Cow::Borrowed(base)
+    } else {
+        let mut cloned = base.clone();
+        let mut policy = cloned.policy().clone();
+        policy.max_hops = hops;
+        cloned.resolve_policy(policy);
+        std::borrow::Cow::Owned(cloned)
+    }
+}
+
+/// Every project with a stored value or pin row for `grant.delegation.max_hops` (empty whenever
+/// `MAX_HOPS` is undeclared or does not admit `PlaceKind::Project`).
+fn max_hops_override_projects(read: &ReadState) -> Vec<ProjectId> {
+    let key = core_decls::grant::keys::MAX_HOPS;
+    let Some(decl) = read.tables.keys.get(&key) else {
+        return Vec::new();
+    };
+    if !decl.admits(core_setting::PlaceKind::Project) {
+        return Vec::new();
+    }
+    let table = if decl.retired {
+        core_setting::TABLE_SHAPE
+    } else {
+        core_setting::TABLE_VALUE
+    };
+    let val_prefix = [key.as_str().as_bytes(), &[0, 1]].concat();
+    let pin_prefix = [b"\0pin\0".as_slice(), key.as_str().as_bytes(), &[0, 1]].concat();
+    let mut out = BTreeSet::new();
+    for (raw_key, _) in read.snapshot.scan(&table, &val_prefix) {
+        if let Some(slot) = core_setting::slot_of_row_key(&RowKey::new(table.clone(), raw_key))
+            && let core_setting::SettingPlace::Project(pid) = slot.place
+        {
+            out.insert(ProjectId(pid));
+        }
+    }
+    for (raw_key, _) in read.snapshot.scan(&table, &pin_prefix) {
+        if let Some(slot) = core_setting::pin_of_row_key(&RowKey::new(table.clone(), raw_key))
+            && let core_setting::SettingPlace::Project(pid) = slot.place
+        {
+            out.insert(ProjectId(pid));
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// The name a value read from Setting is kept under: what it is, and where, for whom and on which machine it is read.
@@ -1424,11 +1501,12 @@ fn judge_power_asking(
         });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
+    let effective_grant = grant_with_max_hops(read, &chain);
     let allowed = judge_all(
         &asked,
         power,
         &reach,
-        &read.folded.grant,
+        &effective_grant,
         &role_table,
         &read.folded.people,
         &chain,
@@ -1815,6 +1893,7 @@ pub fn settings_in_force(
 /// none. It can NOT read a key of another pack, nor a row of a kind the key does not name, nor ANOTHER person's own
 /// value: for `person: Some`, `fits` is asked of the row and the slot, and the caller hands Setting's one rule
 /// (`core_setting::slot_fits`) with the act's actor and the one it is for, as the core's verb `setting.read_at_row` does.
+#[allow(clippy::too_many_arguments)]
 pub fn setting_at_row(
     view: &NarrowedView,
     machine: Id,
@@ -1966,9 +2045,10 @@ fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) 
     }
     let pack_name = read
         .tables
-        .verbs
+        .pins
         .iter()
-        .map(|d| &d.owner)
+        .map(|p| &p.name)
+        .chain(read.tables.verbs.iter().map(|d| &d.owner))
         .chain(
             read.tables
                 .kinds
@@ -1978,14 +2058,19 @@ fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) 
         .find(|owner| pack_holder(owner) == *holder);
     let Some(name) = pack_name else {
         let (rows, _) = core_pack::catalogue::read_catalogue(&read.snapshot);
-        if let Some(cat) = rows.iter().find(|cat| pack_holder(cat.name()) == *holder) {
-            return core_pack::grant_counts(cat, grant_id);
-        }
-        return true;
+        return rows
+            .iter()
+            .find(|cat| pack_holder(cat.name()) == *holder)
+            .is_some_and(|cat| {
+                cat.state == core_pack::catalogue::PackState::Active
+                    && core_pack::grant_counts(cat, grant_id)
+            });
     };
     matches!(
         core_pack::read_row(&read.snapshot, name),
-        Ok(Some((_, row))) if core_pack::grant_counts(&row, grant_id)
+        Ok(Some((_, row)))
+            if row.state == core_pack::catalogue::PackState::Active
+                && core_pack::grant_counts(&row, grant_id)
     )
 }
 
@@ -1993,7 +2078,8 @@ fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) 
 /// reader, separate from every other Grant or membership that gives sight.
 pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
     let at = read.times.authority;
-    let (grant, people) = (&read.folded.grant, &read.folded.people);
+    let grant: &core_grant::GrantPart = &read.folded.grant;
+    let people: &core_people::PeoplePart = &read.folded.people;
     if let Some(p) = holder.as_person()
         && !people.is_in(&p)
     {
@@ -2029,7 +2115,13 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
     } else {
         read_narrowings(grant, &standing)
     };
+    let max_hops_projects = if standing.is_empty() {
+        Vec::new()
+    } else {
+        max_hops_override_projects(read)
+    };
     let mut table = None;
+    let mut grants_by_hops: BTreeMap<usize, core_grant::GrantPart> = BTreeMap::new();
     let mut sights = Vec::new();
     let mut narrowed_grants = Vec::new();
     let mut project_links: Option<core_project::graph::Links> = None;
@@ -2047,13 +2139,25 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         // Judge this Grant, not just this holder. A second, write-only Grant
         // at the same place must not turn a narrowed read into a whole sight.
         let table = table.get_or_insert_with(|| core_grant::RoleTable::read(role_table));
-        let judge = |reach: &Reach, parents: &ParentChain| {
+        let mut judge = |reach: &Reach, parents: &ParentChain| {
+            let hops = max_hops_in_force(read, parents);
+            let effective_grant: &core_grant::GrantPart = if hops == grant.policy().max_hops {
+                grant
+            } else {
+                grants_by_hops.entry(hops).or_insert_with(|| {
+                    let mut g_part = grant.clone();
+                    let mut policy = g_part.policy().clone();
+                    policy.max_hops = hops;
+                    g_part.resolve_policy(policy);
+                    g_part
+                })
+            };
             core_grant::judge_under(
                 g.id,
                 holder,
                 &powers::READ,
                 reach,
-                grant,
+                effective_grant,
                 table.as_ref(),
                 people,
                 parents,
@@ -2072,15 +2176,25 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         {
             continue;
         }
-        let (excluded, ancestry_suppressed) = if candidates.is_empty() {
+        let (mut excluded, ancestry_suppressed) = if candidates.is_empty() {
             (Vec::new(), false)
         } else {
             let links =
                 project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
-            excluded_places(read, g.reach, &candidates, links, judge)
+            excluded_places(read, g.reach, &candidates, links, &mut judge)
         };
         if ancestry_suppressed {
             continue;
+        }
+        if !max_hops_projects.is_empty() {
+            let links =
+                project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
+            excluded.extend(excluded_max_hops_places(
+                g.reach,
+                &max_hops_projects,
+                links,
+                &mut judge,
+            ));
         }
         if !excluded.is_empty() {
             if let Some(ng) = crate::view::NarrowedGrantSight::new(g.reach, excluded) {
@@ -2180,7 +2294,7 @@ fn excluded_places(
     reach: Reach,
     candidates: &BTreeSet<Place>,
     links: &core_project::graph::Links,
-    judge: impl Fn(&Reach, &ParentChain) -> bool,
+    mut judge: impl FnMut(&Reach, &ParentChain) -> bool,
 ) -> (Vec<Place>, bool) {
     let chain_for = |target: Place| match target.project {
         Axis::One(id) if links.contains_key(&ProjectId(id)) => {
@@ -2239,6 +2353,53 @@ fn excluded_places(
         }
     }
     (excluded, ancestry_suppressed)
+}
+
+/// Sub-places covered by `reach` where a stricter per-project `MAX_HOPS` override denies `judge`.
+fn excluded_max_hops_places(
+    reach: Reach,
+    projects: &[ProjectId],
+    links: &core_project::graph::Links,
+    mut judge: impl FnMut(&Reach, &ParentChain) -> bool,
+) -> Vec<Place> {
+    let chain_for = |target: Place| match target.project {
+        Axis::One(id) if links.contains_key(&ProjectId(id)) => {
+            core_project::graph::chain_from_links(ProjectId(id), links).ok()
+        }
+        _ => Some(ParentChain::alone(target)),
+    };
+    let mut excluded = Vec::new();
+    for pid in projects {
+        let Some(link) = links.get(pid) else {
+            continue;
+        };
+        let place = link.place;
+        let overlap = match reach {
+            Reach::Vault => Some(place),
+            Reach::At(outer) => outer.stricter(&place),
+        };
+        if let Some(target) = overlap {
+            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
+                excluded.push(target);
+                expand_excluded_descendant_projects(links, &place, &mut excluded);
+            }
+            continue;
+        }
+        let mut descendants = Vec::new();
+        expand_excluded_descendant_projects(links, &place, &mut descendants);
+        for desc_place in descendants {
+            let Some(target) = (match reach {
+                Reach::Vault => Some(desc_place),
+                Reach::At(outer) => outer.stricter(&desc_place),
+            }) else {
+                continue;
+            };
+            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
+                excluded.push(target);
+            }
+        }
+    }
+    excluded
 }
 
 /// Adds the `Place` of every project whose own place or ancestor project's place sits inside
@@ -2515,18 +2676,128 @@ pub fn covering_thread_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row
     found.into_iter().collect()
 }
 
-/// The roster of the destination at `place`: a private thread or a room whose place it is, from
-/// Scope's own rows; else an empty roster. They are found by the place's key where `view` keeps
-/// [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table where it does not.
-// TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
-fn destination_roster(view: &dyn View, place: &Place) -> Roster {
-    destination_roster_with_people(view, place, None)
+/// Every stored room roster row whose place covers `place` (`place.is_inside(room.place())`),
+/// looked up through [`ROOMS_BY_PLACE`] at the at-most-8 ancestor places so unrelated rooms are
+/// never scanned or recorded as served; falls back to scanning `scope.room` when `view` keeps no
+/// index.
+pub fn covering_room_rows(view: &dyn View, place: &Place) -> Vec<(Vec<u8>, Row)> {
+    let mut found = BTreeMap::new();
+    for ancestor in covering_places(place) {
+        let Some(rows) = view.indexed(&ROOMS_BY_PLACE, &place_key(&ancestor)) else {
+            return view
+                .scan(&core_scope::TABLE_ROOM, b"")
+                .into_iter()
+                .filter(|(_, row)| {
+                    RoomRoster::from_bytes(&row.body)
+                        .is_ok_and(|room| place.is_inside(room.place()))
+                })
+                .collect();
+        };
+        for (key, row) in rows {
+            if RoomRoster::from_bytes(&row.body).is_ok_and(|room| place.is_inside(room.place())) {
+                found.entry(key).or_insert(row);
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
-/// Live destination roster (private thread or room, including implicit house agents and excluding
-/// removed people) at `place` on `read`.
+/// If `a` and `b` overlap or touch without a gap (or either is empty), returns their exact
+/// set-theoretic union.
+fn windows_union_if_contiguous(a: Window, b: Window) -> Option<Window> {
+    let is_empty = |w: Window| matches!((w.from, w.until), (Some(f), Some(u)) if u <= f);
+    if is_empty(a) || a.is_inside(&b) {
+        return Some(b);
+    }
+    if is_empty(b) || b.is_inside(&a) {
+        return Some(a);
+    }
+    let touches_or_overlaps = |first: Window, second: Window| {
+        let start_ok = match (first.from, second.from) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(f1), Some(f2)) => f1 <= f2,
+        };
+        if !start_ok {
+            return false;
+        }
+        match (first.until, second.from) {
+            (None, _) | (_, None) => true,
+            (Some(u1), Some(f2)) => f2 <= u1,
+        }
+    };
+    if !(touches_or_overlaps(a, b) || touches_or_overlaps(b, a)) {
+        return None;
+    }
+    let from = match (a.from, b.from) {
+        (None, _) | (_, None) => None,
+        (Some(fa), Some(fb)) => Some(fa.min(fb)),
+    };
+    let until = match (a.until, b.until) {
+        (None, _) | (_, None) => None,
+        (Some(ua), Some(ub)) => Some(ua.max(ub)),
+    };
+    Some(Window { from, until })
+}
+
+/// Merges `incoming` into `members` without letting an earlier inactive/ended window drop or
+/// shadow an active or wider membership for the same person. Coalesces overlapping/touching
+/// intervals so entries for one person stay pairwise disjoint (preventing duplicate active
+/// readers) and orders any entry active at `at` first so `Roster::member(&who)` observes it.
+fn merge_roster_member(members: &mut Vec<Member>, mut incoming: Member, at: Option<Moment>) {
+    let mut first_pos: Option<usize> = None;
+    let mut idx = 0;
+    while idx < members.len() {
+        if members[idx].who != incoming.who {
+            idx += 1;
+            continue;
+        }
+        if first_pos.is_none() {
+            first_pos = Some(idx);
+        }
+        if let Some(merged) = windows_union_if_contiguous(members[idx].window, incoming.window) {
+            let role = members[idx].role.clone().or(incoming.role);
+            incoming = Member {
+                who: incoming.who,
+                window: merged,
+                role,
+            };
+            members.remove(idx);
+        } else {
+            idx += 1;
+        }
+    }
+    let prefer_first = match at {
+        Some(now) => incoming.window.contains(now),
+        None => incoming.window.until.is_none(),
+    };
+    let insert_at = match first_pos {
+        Some(pos) if prefer_first || pos >= members.len() || members[pos].who != incoming.who => {
+            pos
+        }
+        _ => members.len(),
+    };
+    members.insert(insert_at.min(members.len()), incoming);
+}
+
+/// The roster of the destination at `place`: a private thread, room, or project covering `place`,
+/// from Scope's and Project's own rows; else an empty roster. They are found by the place's key
+/// where `view` keeps [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table
+/// where it does not.
+// TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
+fn destination_roster(view: &dyn View, place: &Place) -> Roster {
+    destination_roster_with_people_at(view, place, None, None)
+}
+
+/// Live destination roster (covering private threads, rooms, and projects, including implicit
+/// house agents and excluding removed people) at `place` on `read`.
 pub fn destination_roster_for_read(read: &ReadState, place: &Place) -> Roster {
-    destination_roster_with_people(&read.snapshot, place, Some(&read.folded.people))
+    destination_roster_with_people_at(
+        &read.snapshot,
+        place,
+        Some(&read.folded.people),
+        Some(read.times.authority),
+    )
 }
 
 fn destination_roster_with_people(
@@ -2534,14 +2805,35 @@ fn destination_roster_with_people(
     place: &Place,
     people: Option<&core_people::PeoplePart>,
 ) -> Roster {
+    destination_roster_with_people_at(view, place, people, None)
+}
+
+fn destination_roster_with_people_at(
+    view: &dyn View,
+    place: &Place,
+    people: Option<&core_people::PeoplePart>,
+    at: Option<Moment>,
+) -> Roster {
     let threads: Vec<PrivateThread> = covering_thread_rows(view, place)
         .into_iter()
         .filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok())
+        .filter(|thread| place.is_inside(thread.place()))
         .collect();
     let mut combined: Option<Roster> = core_scope::thread::destination_at(&threads, place);
-    for (_, row) in rows_filed_at(view, &ROOMS_BY_PLACE, place) {
+    for thread in &threads {
+        let thread_roster = thread.roster();
+        match combined.as_mut() {
+            None => combined = Some(thread_roster),
+            Some(existing) => {
+                for member in thread_roster.members {
+                    merge_roster_member(&mut existing.members, member, at);
+                }
+            }
+        }
+    }
+    for (_, row) in covering_room_rows(view, place) {
         if let Ok(room) = RoomRoster::from_bytes(&row.body)
-            && room.place() == place
+            && place.is_inside(room.place())
         {
             let implicit = people
                 .map(|p| crate::folded::house_room_agents(room.place(), p))
@@ -2551,16 +2843,23 @@ fn destination_roster_with_people(
                 None => combined = Some(room_roster),
                 Some(existing) => {
                     for member in room_roster.members {
-                        if existing.member(&member.who).is_none() {
-                            existing.members.push(member);
-                        }
+                        merge_roster_member(&mut existing.members, member, at);
                     }
                 }
             }
         }
     }
+    let root_project = core_project::read::root_project(view);
     for (project, link) in core_project::read::links(view) {
-        if link.place != *place {
+        // The vault's root project sits at `vault_place()` (`project: Axis::Whole`) with the
+        // Owner seated from `first_commit` (`TRIAL[gate-g6-4]`); treating it as an enclosing
+        // project of every room in the default world would force Owner presence into rooms the
+        // Owner explicitly left (`OwnerPresentTierB`). Keep exact-place matching for the root
+        // project and enclosing `place.is_inside(&link.place)` for every other project.
+        if Some(project) == root_project && link.place != *place {
+            continue;
+        }
+        if !place.is_inside(&link.place) {
             continue;
         }
         let Some(proj_roster) = core_project::roster(view, project) else {
@@ -2568,9 +2867,7 @@ fn destination_roster_with_people(
         };
         let target = combined.get_or_insert_with(|| nobody_at(place));
         for m in proj_roster.members {
-            if target.member(&m.who).is_none() {
-                target.members.push(m);
-            }
+            merge_roster_member(&mut target.members, m, at);
         }
     }
     let mut roster = combined.unwrap_or_else(|| nobody_at(place));
@@ -2619,8 +2916,12 @@ pub fn audience_and_route(
         });
     }
     let now = read.times.authority;
-    let mut destination =
-        destination_roster_with_people(&read.snapshot, &input.place, Some(&read.folded.people));
+    let mut destination = destination_roster_with_people_at(
+        &read.snapshot,
+        &input.place,
+        Some(&read.folded.people),
+        Some(now),
+    );
     let proved_members: BTreeSet<Id> = destination
         .members
         .iter()
@@ -2631,13 +2932,15 @@ pub fn audience_and_route(
     for named in &input.audience {
         match named {
             Named::Person(who) => {
-                if destination.member(who).is_none() {
-                    destination.members.push(Member {
+                merge_roster_member(
+                    &mut destination.members,
+                    Member {
                         who: *who,
                         window: Window::ALWAYS,
                         role: None,
-                    });
-                }
+                    },
+                    Some(now),
+                );
             }
             Named::Contact(c) => contacts.push(*c),
         }
@@ -3657,7 +3960,7 @@ pub fn wait_facts_reaching(
         class,
         reaches,
         undo,
-        reach: power.reach.clone(),
+        reach: power.reach,
         place: power.place,
         reads_only,
         // An invitee's answer is about their own invitation: "A person's own data: that person
@@ -4648,6 +4951,7 @@ fn ladder_for(
 // ---------------------------------------------------------------------------------------------
 
 /// What Line says of the money of an act, with the values a hold needs.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Money {
     /// The verb makes no money leave and quotes nothing.
@@ -5451,11 +5755,12 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         }
         fresh.under
     } else {
+        let effective_grant = grant_with_max_hops(read, &chain);
         let verdict = judge_all(
             &judged.power.asked,
             &judged.power.power,
             &judged.power.reach,
-            &read.folded.grant,
+            &effective_grant,
             &role_table,
             people,
             &chain,
@@ -5902,10 +6207,11 @@ pub fn audience_epoch(
     destination_place: &Place,
 ) -> core_scope::audience::AudienceEpoch {
     let mut membership_bytes = Vec::new();
-    let roster = destination_roster_with_people(
+    let roster = destination_roster_with_people_at(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(read.times.authority),
     );
     membership_bytes.extend_from_slice(&roster.of.to_stored());
     let mut member_ids: Vec<Id> = roster
@@ -5915,6 +6221,7 @@ pub fn audience_epoch(
         .map(|m| m.who)
         .collect();
     member_ids.sort();
+    member_ids.dedup();
     let mut subjects: BTreeSet<Id> = member_ids.iter().copied().collect();
     for id in &member_ids {
         membership_bytes.extend_from_slice(&id.to_stored());
@@ -5925,17 +6232,33 @@ pub fn audience_epoch(
         subjects.insert(person.0);
         membership_bytes.extend_from_slice(&person.0.to_stored());
     }
-    for (_, row) in rows_filed_at(&read.snapshot, &ROOMS_BY_PLACE, destination_place) {
-        if let Ok(r) = RoomRoster::from_bytes(&row.body) {
+    let mut covering_rooms = covering_room_rows(&read.snapshot, destination_place);
+    covering_rooms.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (key, row) in covering_rooms {
+        if let Ok(r) = RoomRoster::from_bytes(&row.body)
+            && destination_place.is_inside(r.place())
+        {
+            membership_bytes.extend_from_slice(&key);
+            membership_bytes.extend_from_slice(&row.version().to_stored());
             membership_bytes.extend_from_slice(&(r.log().len() as u64).to_le_bytes());
         }
     }
-    for (_, row) in thread_rows_at_place(&read.snapshot, destination_place) {
-        if let Ok(t) = PrivateThread::from_bytes(&row.body) {
+    let mut covering_threads = covering_thread_rows(&read.snapshot, destination_place);
+    covering_threads.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (key, row) in covering_threads {
+        if let Ok(t) = PrivateThread::from_bytes(&row.body)
+            && destination_place.is_inside(t.place())
+        {
+            membership_bytes.extend_from_slice(&key);
+            membership_bytes.extend_from_slice(&row.version().to_stored());
             membership_bytes.extend_from_slice(&(t.log().len() as u64).to_le_bytes());
         }
     }
+    let root_project = core_project::read::root_project(&read.snapshot);
     for (project, link) in core_project::read::links(&read.snapshot) {
+        if Some(project) == root_project && link.place != *destination_place {
+            continue;
+        }
         if destination_place.is_inside(&link.place)
             && let Some(roster) = core_project::roster(&read.snapshot, project)
         {
@@ -5990,6 +6313,7 @@ pub fn audience_epoch(
     {
         grant_bytes.extend_from_slice(&rt_bytes);
     }
+    grant_bytes.extend_from_slice(&(max_hops_in_force(read, &dest_chain) as u64).to_le_bytes());
     let mut grant_entries: Vec<(Id, u8, u8, u8, usize, usize)> =
         read.folded
             .grant
@@ -6054,10 +6378,11 @@ pub fn project_audience(
     contacts: &[Id],
     profile: core_scope::disclosure::DisclosureProfile,
 ) -> core_scope::audience::ProjectedAudience {
-    let destination = destination_roster_with_people(
+    let destination = destination_roster_with_people_at(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(read.times.authority),
     );
     let epoch = audience_epoch(read, destination_place);
     core_scope::audience::ProjectedAudience::project(
@@ -6169,10 +6494,11 @@ pub fn revalidate_projected_audience_with_clamp(
 ) -> Result<(AudienceBound, core_scope::disclosure::DisclosureVerdict), Refusal> {
     let live_epoch = audience_epoch(read, destination_place);
     let live_profile = disclosure_profile_in_force(read);
-    let live_destination = destination_roster_with_people(
+    let live_destination = destination_roster_with_people_at(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(read.times.authority),
     );
     let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
     let live_clamp = live_clamp_for_destination(
@@ -6256,10 +6582,11 @@ pub fn revalidate_projected_audience(
 ) -> Result<AudienceBound, Refusal> {
     let live_epoch = audience_epoch(read, destination_place);
     let live_profile = disclosure_profile_in_force(read);
-    let live_destination = destination_roster_with_people(
+    let live_destination = destination_roster_with_people_at(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(read.times.authority),
     );
     let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
     let live_clamp = live_clamp_for_destination(
@@ -6443,6 +6770,7 @@ pub fn dispatch_open_point(
 }
 
 #[cfg(test)]
+#[allow(clippy::cloned_ref_to_slice_refs)]
 mod tests {
     //! A hand-made read state over `Store::open_in_memory()` and a hand-made `Folded`, its parts
     //! made through the lower crates' own functions (Grant's fold of signed acts, Setting's first
@@ -6797,14 +7125,8 @@ mod tests {
         apply(core_setting::first_commit(&tables.keys));
         for (key, place, value) in settings {
             apply(
-                core_setting::set(
-                    &store.snapshot(),
-                    &tables.keys,
-                    key,
-                    place.clone(),
-                    value.clone(),
-                )
-                .expect("the Setting is set"),
+                core_setting::set(&store.snapshot(), &tables.keys, key, *place, value.clone())
+                    .expect("the Setting is set"),
             );
         }
         for row in mode_rows {
@@ -11380,7 +11702,14 @@ mod tests {
             core_scope::TABLE_ROOM,
             Shape::Table,
         ));
-        core.keys.extend(core_grant::access::setting_keys());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
         let tables =
             Arc::new(put_together(&core, &[notes(), mail()]).expect("scope_of test tables build"));
         let verbs = Arc::new(VerbTable::from_rows(
@@ -11828,7 +12157,33 @@ mod tests {
             "active pack grant with matching hash counts in scope_of"
         );
 
-        // `max_hops`: 1-hop Delegate fails when max_hops == 0, succeeds when max_hops == 1.
+        // `max_hops`: 1-hop Delegate fails when max_hops == 0, succeeds when max_hops == 1,
+        // and obeys per-place overrides along `chain` on production `reader_at` / `scope_now` /
+        // `role_table_in_force` paths without relying on `read.folded.role_value()`.
+        use core_scope::ScopeValueRules;
+        let make_read_stale_folded = |people: &PeoplePart, grants: &GrantPart, rec: u64| {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: Times {
+                    recording: Moment(rec),
+                    authority: Moment(100),
+                },
+            }
+        };
         apply(
             core_setting::set(
                 &store.snapshot(),
@@ -11840,15 +12195,29 @@ mod tests {
             .expect("set max_hops = 0"),
             "set-max-hops-0",
         );
-        let read_hop0 = make_read(&p.grants, 50);
+        let read_hop0 = make_read_stale_folded(&p.people, &p.grants, 50);
+        let rt_hop0 =
+            role_table_in_force(&read_hop0, &ParentChain::alone(w_b)).expect("role table at w_b");
         assert!(
-            !scope_of(&read_hop0, &d2, read_hop0.folded.role_value()).admits_at_in(
+            !scope_of(&read_hop0, &d2, &rt_hop0).admits_at_in(
                 Some(&read_hop0.snapshot),
                 &w_b,
                 Moment(10),
                 level::PRIVATE
             ),
-            "delegate grant exceeding max_hops must give no sight"
+            "delegate grant exceeding Vault max_hops must give no sight via role_table_in_force"
+        );
+        assert!(
+            !reader_at(&read_hop0, &d2, &w_b)
+                .expect("reader_at w_b")
+                .admits_at_in(Some(&read_hop0.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "delegate grant exceeding Vault max_hops must give no sight via reader_at"
+        );
+        assert!(
+            !scope_now(&read_hop0, &d2, &w_b)
+                .expect("scope_now w_b")
+                .admits(&w_b, Moment(10), level::PRIVATE),
+            "delegate grant exceeding Vault max_hops must give no sight via scope_now"
         );
         apply(
             core_setting::set(
@@ -11861,15 +12230,78 @@ mod tests {
             .expect("set max_hops = 1"),
             "set-max-hops-1",
         );
-        let read_hop1 = make_read(&p.grants, 50);
+        let read_hop1 = make_read_stale_folded(&p.people, &p.grants, 50);
         assert!(
-            scope_of(&read_hop1, &d2, read_hop1.folded.role_value()).admits_at_in(
-                Some(&read_hop1.snapshot),
-                &w_b,
-                Moment(10),
-                level::PRIVATE
-            ),
-            "delegate grant within max_hops keeps its sight"
+            reader_at(&read_hop1, &d2, &w_b)
+                .expect("reader_at w_b")
+                .admits_at_in(Some(&read_hop1.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "delegate grant within Vault max_hops keeps its sight via reader_at"
+        );
+        assert!(
+            scope_now(&read_hop1, &d2, &w_b)
+                .expect("scope_now w_b")
+                .admits(&w_b, Moment(10), level::PRIVATE),
+            "delegate grant within Vault max_hops keeps its sight via scope_now"
+        );
+        // Per-place override on `parent_pid` (`MAX_HOPS = 0`) denies a 1-hop Delegate at
+        // `child_place` along `parent_chain_of(child_place)` even while Vault `MAX_HOPS == 1`.
+        p.give(d1, &[powers::READ, powers::GIVE], Reach::At(child_place));
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: d2,
+                role: None,
+                powers: [powers::READ].into_iter().collect(),
+                reach: Reach::At(child_place),
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("d1 delegates child_place to d2");
+        let read_child_ok = make_read_stale_folded(&p.people, &p.grants, 50);
+        assert!(
+            reader_at(&read_child_ok, &d2, &child_place)
+                .expect("reader_at child_place before override")
+                .admits_at_in(
+                    Some(&read_child_ok.snapshot),
+                    &child_place,
+                    Moment(10),
+                    level::PRIVATE
+                ),
+            "delegate grant at child_place succeeds before per-place max_hops override"
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(parent_pid.0),
+                Value::Int(0),
+            )
+            .expect("set parent_pid max_hops = 0"),
+            "set-parent-max-hops-0",
+        );
+        let read_child_denied = make_read_stale_folded(&p.people, &p.grants, 50);
+        assert!(
+            !reader_at(&read_child_denied, &d2, &child_place)
+                .expect("reader_at child_place after override")
+                .admits_at_in(
+                    Some(&read_child_denied.snapshot),
+                    &child_place,
+                    Moment(10),
+                    level::PRIVATE
+                ),
+            "per-place parent max_hops = 0 must deny child_place delegate grant via reader_at"
+        );
+        assert!(
+            !scope_now(&read_child_denied, &d2, &child_place)
+                .expect("scope_now child_place after override")
+                .admits(&child_place, Moment(10), level::PRIVATE),
+            "per-place parent max_hops = 0 must deny child_place delegate grant via scope_now"
         );
     }
 
@@ -12536,5 +12968,1244 @@ mod tests {
                 .any(|m| m.label.as_deref() == Some(secret_label)),
             "Owner viewer still identifies private labels when not a stranger"
         );
+    }
+
+    #[test]
+    fn judge_hold_pack_grant_counts_fails_closed_for_absent_uninstalled_or_corrupt_pack() {
+        use core_scope::ScopeValueRules;
+
+        let mut core = core_declaration();
+        core.keys.extend(core_grant::access::setting_keys());
+        let tables = Arc::new(
+            put_together(&core, &[notes(), mail()]).expect("pack fail-closed test tables"),
+        );
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann"], &[]);
+        let ann_id = p.person("ann").0;
+        let w_a = world("a");
+
+        // Pack holders:
+        // - `ghost`: never installed, absent from both `read.tables` and `TABLE_CATALOGUE`.
+        // - `removed`: installed as active, then removed (`PackState::Removed`), absent from `read.tables`.
+        // - `corrupt_absent`: absent from `read.tables`, corrupted undecodable bytes in `TABLE_CATALOGUE`.
+        // - `misfiled`: absent from `read.tables`, row keyed under `misfiled` but body names `mail`.
+        // - `notes`: present in `read.tables`, corrupted undecodable bytes in `TABLE_CATALOGUE`.
+        // - `mail`: present in `read.tables` and active in `TABLE_CATALOGUE` (positive control).
+        let ghost_pack = pack_holder(&n("ghost"));
+        let removed_pack = pack_holder(&n("removed"));
+        let corrupt_absent_pack = pack_holder(&n("corrupt_absent"));
+        let misfiled_pack = pack_holder(&n("misfiled"));
+        let notes_pack = pack_holder(&n("notes"));
+        let mail_pack = pack_holder(&n("mail"));
+
+        p.give(ghost_pack, &[powers::READ], Reach::At(w_a));
+        let g_removed_install = p.give(removed_pack, &[powers::READ], Reach::At(w_a));
+        p.give(removed_pack, &[powers::READ], Reach::At(w_a));
+        p.give(corrupt_absent_pack, &[powers::READ], Reach::At(w_a));
+        p.give(misfiled_pack, &[powers::READ], Reach::At(w_a));
+        p.give(notes_pack, &[powers::READ], Reach::At(w_a));
+        let g_mail = p.give(mail_pack, &[powers::READ], Reach::At(w_a));
+
+        let stamp = Stamp {
+            who: ann_id,
+            when: Moment(10),
+            basis: id("pack-hold-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+
+        // Install active `mail`.
+        let mail_decl = mail();
+        let (_, mail_batch) =
+            core_pack::install(&store.snapshot(), &mail_decl, w_a).expect("install mail");
+        apply(
+            core_pack::grant_came_with(
+                mail_batch,
+                &mail_decl.name,
+                mail_decl.content_hash(),
+                g_mail.0,
+            ),
+            "install-mail",
+        );
+
+        // Install and then remove `removed` pack.
+        let removed_decl = Declaration::new(n("removed"), Version::new(1, 0, 0));
+        let (_, rem_batch) =
+            core_pack::install(&store.snapshot(), &removed_decl, w_a).expect("install removed");
+        apply(
+            core_pack::grant_came_with(
+                rem_batch,
+                &removed_decl.name,
+                removed_decl.content_hash(),
+                g_removed_install.0,
+            ),
+            "install-removed",
+        );
+        apply(
+            core_pack::remove(&store.snapshot(), &removed_decl.name, w_a).expect("remove pack"),
+            "remove-removed",
+        );
+
+        // Plant corrupted bytes for `corrupt_absent` and `notes`, plus a misfiled row for `misfiled`.
+        let mail_raw = store
+            .snapshot()
+            .get(&core_pack::catalogue::row_key(&n("mail")))
+            .expect("mail catalogue row")
+            .body;
+        apply(
+            Batch::new()
+                .put(Draft::new(
+                    core_pack::catalogue::row_key(&n("corrupt_absent")),
+                    core_pack::catalogue::KIND_CATALOGUE,
+                    w_a,
+                    vec![0xff, 0x00, 0xde, 0xad, 0xbe, 0xef],
+                ))
+                .put(Draft::new(
+                    core_pack::catalogue::row_key(&n("notes")),
+                    core_pack::catalogue::KIND_CATALOGUE,
+                    w_a,
+                    vec![0x01, 0x02, 0x03],
+                ))
+                .put(Draft::new(
+                    core_pack::catalogue::row_key(&n("misfiled")),
+                    core_pack::catalogue::KIND_CATALOGUE,
+                    w_a,
+                    mail_raw,
+                )),
+            "plant-corrupt-and-misfiled",
+        );
+
+        let snapshot = store.snapshot();
+        let mut folded = Folded::empty();
+        folded.people = p.people.clone().into();
+        folded.grant = p.grants.clone().into();
+        folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+        folded.store_seq = snapshot.seq();
+        let read = ReadState {
+            snapshot,
+            folded: Arc::new(folded),
+            tables: tables.clone(),
+            verbs,
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: at(),
+        };
+        let rt = role_table_in_force(&read, &ParentChain::alone(w_a)).expect("role table");
+
+        for (label, holder) in [
+            ("never-installed absent pack", ghost_pack),
+            ("uninstalled/removed pack", removed_pack),
+            (
+                "corrupt catalogue row absent from tables",
+                corrupt_absent_pack,
+            ),
+            ("misfiled catalogue row absent from tables", misfiled_pack),
+            ("corrupt catalogue row present in tables", notes_pack),
+        ] {
+            let scope = scope_of(&read, &holder, &rt);
+            assert!(
+                !scope.admits_at_in(Some(&read.snapshot), &w_a, Moment(10), level::PRIVATE),
+                "{label} must get ZERO read scope via scope_of"
+            );
+            assert!(
+                !scope_now(&read, &holder, &w_a).expect("scope_now").admits(
+                    &w_a,
+                    Moment(10),
+                    level::PRIVATE
+                ),
+                "{label} must get ZERO read scope via scope_now"
+            );
+        }
+
+        // Positive control: active installed pack with matching hash keeps its read scope.
+        assert!(
+            reader_at(&read, &mail_pack, &w_a)
+                .expect("reader_at mail")
+                .admits_at_in(Some(&read.snapshot), &w_a, Moment(10), level::PRIVATE),
+            "active pack with verified catalogue row must keep read scope"
+        );
+    }
+
+    #[test]
+    fn judge_hold_scope_of_enforces_vault_and_per_place_max_hops_via_production_reader_at() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::ScopeValueRules;
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let tables = Arc::new(put_together(&core, &[]).expect("max_hops test tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "d1", "d2", "d3", "ord"], &[]);
+        let ann_p = p.person("ann");
+        let d1 = p.holder("d1");
+        let d2 = p.holder("d2");
+        let d3 = p.holder("d3");
+        let ord = p.holder("ord");
+
+        let w_b = world("b");
+        let parent_pid = ProjectId(id("mh-parent"));
+        let child_pid = ProjectId(id("mh-child"));
+        let parent_place = Place {
+            project: Axis::One(parent_pid.0),
+            ..w_b
+        };
+        let child_place = Place {
+            project: Axis::One(child_pid.0),
+            ..w_b
+        };
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("mh-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let parent_rev = SignedRevision::unsigned(
+            Revision {
+                project: parent_pid,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p],
+                    parents: Vec::new(),
+                },
+                goal: None,
+                home_room: id("mh-parent-home"),
+                place: parent_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &parent_rev, &handed)
+                .expect("parent proj"),
+            "mh-parent",
+        );
+        let child_rev = SignedRevision::unsigned(
+            Revision {
+                project: child_pid,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p],
+                    parents: vec![parent_pid],
+                },
+                goal: None,
+                home_room: id("mh-child-home"),
+                place: child_place,
+                slice: Slice::whole(),
+                at: Moment(11),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &child_rev, &handed)
+                .expect("child proj"),
+            "mh-child",
+        );
+
+        // 0-hop ordinary Grant at `child_place`, 1-hop Delegate `ann -> d1 -> d2` at wider `w_b`,
+        // and 1-hop Delegate `ann -> d1 -> d3` directly at `child_place` (whose chain includes
+        // `parent_pid`).
+        p.give(ord, &[powers::READ], Reach::At(child_place));
+        p.give(d1, &[powers::READ, powers::GIVE], Reach::At(w_b));
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: d2,
+                role: None,
+                powers: [powers::READ].into_iter().collect(),
+                reach: Reach::At(w_b),
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("d1 delegates w_b to d2");
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: d3,
+                role: None,
+                powers: [powers::READ].into_iter().collect(),
+                reach: Reach::At(child_place),
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("d1 delegates child_place to d3");
+
+        // Deliberately DO NOT call `folded.refresh_role_table(...)`: `folded.grant.policy().max_hops`
+        // remains at its default (8), proving production paths enforce live `value_in_force`.
+        let make_live_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = p.grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            assert_eq!(
+                folded.grant.policy().max_hops,
+                core_grant::access::DEFAULT_HOPS as usize,
+                "sanity: folded policy stays unrefreshed at DEFAULT_HOPS"
+            );
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        // 1. Vault MAX_HOPS = 0: blocks both 1-hop (`d2`) and 2-hop (`d3`) on `reader_at`,
+        //    `scope_now`, `role_table_in_force`, and `readers_of`.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(0),
+            )
+            .expect("vault max_hops = 0"),
+            "vault-mh-0",
+        );
+        let r0 = make_live_read();
+        let rt0 = role_table_in_force(&r0, &ParentChain::alone(w_b)).expect("rt0");
+        assert!(
+            !reader_at(&r0, &d2, &w_b)
+                .expect("reader_at d2")
+                .admits_at_in(Some(&r0.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "Vault max_hops = 0 must deny 1-hop delegate via reader_at"
+        );
+        assert!(
+            !scope_now(&r0, &d2, &w_b).expect("scope_now d2").admits(
+                &w_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "Vault max_hops = 0 must deny 1-hop delegate via scope_now"
+        );
+        let r0_readers = readers_of(&r0, &[Named::Person(p.person("d2").0)], &rt0, &[]);
+        assert!(
+            !r0_readers[0].admits_at_in(Some(&r0.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "Vault max_hops = 0 must deny 1-hop delegate via readers_of(role_table_in_force)"
+        );
+
+        // Also confirm `d3` at `child_place` is denied under Vault MAX_HOPS = 0.
+        assert!(
+            !reader_at(&r0, &d3, &child_place)
+                .expect("reader_at d3")
+                .admits_at_in(Some(&r0.snapshot), &child_place, Moment(10), level::PRIVATE),
+            "Vault max_hops = 0 must deny child_place delegate via reader_at"
+        );
+
+        // 2. Vault MAX_HOPS = 1: admits both 1-hop Delegates (`d2` at `w_b`, `d3` at `child_place`).
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault max_hops = 1"),
+            "vault-mh-1",
+        );
+        let r1 = make_live_read();
+        assert!(
+            reader_at(&r1, &d2, &w_b)
+                .expect("reader_at d2")
+                .admits_at_in(Some(&r1.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "Vault max_hops = 1 admits 1-hop delegate d2 at w_b"
+        );
+        assert!(
+            reader_at(&r1, &d3, &child_place)
+                .expect("reader_at d3")
+                .admits_at_in(Some(&r1.snapshot), &child_place, Moment(10), level::PRIVATE),
+            "Vault max_hops = 1 admits 1-hop delegate d3 at child_place"
+        );
+
+        // 3. Vault MAX_HOPS = 1 with stricter per-place override `parent_pid MAX_HOPS = 0`:
+        //    - `d2` (1-hop at wider `w_b`) keeps sight at `w_b` outside `parent_pid`, while
+        //      denied at `parent_place` and at `child_place` via `reader_at`, `scope_now`, and
+        //      `role_table_in_force`.
+        //    - `d3` (1-hop directly at `child_place`, whose `chain` includes `parent_pid`) is
+        //      denied at `child_place` via `reader_at`, `scope_now`, and `audience_and_route`.
+        //    - 0-hop ordinary Grant (`ord`) at `child_place` stays admitted.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(parent_pid.0),
+                Value::Int(0),
+            )
+            .expect("parent max_hops = 0"),
+            "parent-mh-0",
+        );
+        let r2 = make_live_read();
+        assert!(
+            reader_at(&r2, &d2, &w_b)
+                .expect("reader_at w_b")
+                .admits_at_in(Some(&r2.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "1-hop d2 stays admitted at w_b outside overridden parent_pid"
+        );
+        for (place_label, target) in [("parent_place", parent_place), ("child_place", child_place)]
+        {
+            assert!(
+                !reader_at(&r2, &d2, &target)
+                    .expect("reader_at d2 target")
+                    .admits_at_in(Some(&r2.snapshot), &target, Moment(10), level::PRIVATE),
+                "1-hop d2 must be denied at {place_label} under parent_pid max_hops = 0 via reader_at"
+            );
+            assert!(
+                !scope_now(&r2, &d2, &target)
+                    .expect("scope_now d2 target")
+                    .admits(&target, Moment(10), level::PRIVATE),
+                "1-hop d2 must be denied at {place_label} under parent_pid max_hops = 0 via scope_now"
+            );
+        }
+        assert!(
+            !reader_at(&r2, &d3, &child_place)
+                .expect("reader_at d3 child_place")
+                .admits_at_in(Some(&r2.snapshot), &child_place, Moment(10), level::PRIVATE),
+            "1-hop d3 at child_place must be denied under parent_pid max_hops = 0 via reader_at"
+        );
+        assert!(
+            !scope_now(&r2, &d3, &child_place)
+                .expect("scope_now d3 child_place")
+                .admits(&child_place, Moment(10), level::PRIVATE),
+            "1-hop d3 at child_place must be denied under parent_pid max_hops = 0 via scope_now"
+        );
+        let child_chain = parent_chain_of(&r2, &child_place).expect("child chain");
+        let rt_child = role_table_in_force(&r2, &child_chain).expect("rt child");
+        let mut show_verb = VerbDecl::read(n("notes.show"), n("notes.query"), n("notes.items"));
+        show_verb.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
+        let aud = audience_and_route(
+            &r2,
+            &show_verb,
+            &InputRead {
+                place: child_place,
+                audience: vec![
+                    Named::Person(p.person("d2").0),
+                    Named::Person(p.person("d3").0),
+                ],
+                money: None,
+                args: Vec::new(),
+                recipients: Vec::new(),
+            },
+            &rt_child,
+            None,
+            &[],
+        )
+        .expect("audience_and_route at child_place");
+        for (label, who) in [("d2", p.person("d2").0), ("d3", p.person("d3").0)] {
+            let reader = aud
+                .readers
+                .iter()
+                .find(|r| r.id() == who)
+                .expect("delegate reader in audience");
+            assert!(
+                !reader.admits_at_in(Some(&r2.snapshot), &child_place, Moment(10), level::PRIVATE),
+                "audience_and_route must enforce per-place max_hops = 0 for {label}"
+            );
+        }
+        assert!(
+            scope_now(&r2, &ord, &child_place)
+                .expect("scope_now ord")
+                .admits(&child_place, Moment(10), level::PRIVATE),
+            "0-hop ordinary Grant at child_place remains admitted when max_hops = 0"
+        );
+    }
+
+    #[test]
+    fn judge_hold_destination_roster_and_audience_epoch_include_enclosing_rooms_and_projects() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        for indexed in [false, true] {
+            let mut core = core_declaration();
+            core.kinds.extend(core_project::kinds());
+            core.kinds.extend(core_grant::kinds());
+            for sk in core_scope::kinds() {
+                core.kinds
+                    .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+            }
+            core.keys.extend(core_grant::access::setting_keys());
+            let tables = Arc::new(put_together(&core, &[]).expect("enclosing test tables"));
+            let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+            let (store, mut write) = Store::open_in_memory();
+            write.set_kinds(&tables.kinds).expect("kinds set");
+            if indexed {
+                write.keep_index(ROOMS_BY_PLACE);
+                write.keep_index(THREADS_BY_PLACE);
+            }
+
+            let p = People::new(
+                &[
+                    "ann",
+                    "room_m",
+                    "proj_m",
+                    "world_proj_m",
+                    "thread_m",
+                    "extra",
+                ],
+                &["bot"],
+            );
+            let ann_p = p.person("ann");
+            let room_m = p.person("room_m");
+            let proj_m = p.person("proj_m");
+            let world_proj_m = p.person("world_proj_m");
+            let thread_m = p.person("thread_m");
+            let extra = p.person("extra");
+            let bot_p = p.person("bot");
+
+            let w_a = world("a");
+            let enc_proj_id = ProjectId(id("enclosing-proj"));
+            let enc_proj_place = Place {
+                project: Axis::One(enc_proj_id.0),
+                ..w_a
+            };
+            let sub_in_proj = Place {
+                facet: Axis::One(id("sub-facet-in-proj")),
+                relationship: Axis::One(id("sub-rel-in-proj")),
+                ..enc_proj_place
+            };
+            let enc_room_place = Place {
+                relationship: Axis::One(id("enclosing-room-rel")),
+                ..w_a
+            };
+            let sub_in_room = Place {
+                facet: Axis::One(id("sub-facet-in-room")),
+                ..enc_room_place
+            };
+            let enc_thread_place = Place {
+                relationship: Axis::One(id("enclosing-thread-rel")),
+                ..w_a
+            };
+            let sub_in_thread = Place {
+                facet: Axis::One(id("sub-facet-in-thread")),
+                ..enc_thread_place
+            };
+            let house_place = crate::folded::house_room_place();
+            let sub_in_house = Place {
+                facet: Axis::One(id("sub-facet-in-house")),
+                ..house_place
+            };
+
+            let stamp = Stamp {
+                who: ann_p.0,
+                when: Moment(10),
+                basis: id("enc-setup"),
+                machine: id("this machine"),
+            };
+            let mut apply = |b: Batch, tag: &str, when: u64| {
+                write
+                    .apply(Change::from_batch(
+                        b,
+                        &Stamp {
+                            when: Moment(when),
+                            basis: id(tag),
+                            ..stamp
+                        },
+                    ))
+                    .expect("apply batch");
+            };
+            apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+            let ann_actor = Actor {
+                who: ann_p.0,
+                kind: ActorKind::Human,
+            };
+
+            // Enclosing room at `enc_room_place` with `room_m`.
+            let enc_room_id = id("enc-room");
+            let enc_room = RoomRoster::make(
+                enc_room_id,
+                enc_room_place,
+                RoomRoles::shipped(),
+                &ann_actor,
+                Moment(10),
+            )
+            .expect("make enc room")
+            .roster
+            .add(&ann_actor, room_m.0, History::Full, None, Moment(11))
+            .expect("add room_m")
+            .roster;
+
+            // House room at `house_place` (implicit house agent `bot_p`).
+            let house_room_id = id("enc-house-room");
+            let house_room = RoomRoster::make(
+                house_room_id,
+                house_place,
+                RoomRoles::shipped(),
+                &ann_actor,
+                Moment(10),
+            )
+            .expect("make house room")
+            .roster;
+
+            // Enclosing private thread at `enc_thread_place` with `thread_m`.
+            let enc_thread_id = id("enc-thread");
+            let enc_thread = PrivateThread::start(
+                enc_thread_id,
+                enc_room_id,
+                enc_thread_place,
+                &ann_actor,
+                Moment(10),
+            )
+            .expect("start enc thread")
+            .roster
+            .add(&ann_actor, thread_m.0, History::Full, Moment(11))
+            .expect("add thread_m")
+            .roster;
+
+            apply(
+                Batch::new()
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, enc_room_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        enc_room_place,
+                        enc_room.to_bytes(),
+                    ))
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, house_room_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        house_place,
+                        house_room.to_bytes(),
+                    ))
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_THREAD, enc_thread_id),
+                        core_scope::KIND_THREAD_AUDIENCE,
+                        enc_thread_place,
+                        enc_thread.to_bytes(),
+                    )),
+                "put-enclosing-rosters",
+                12,
+            );
+
+            // Enclosing project at `enc_proj_place` with `proj_m`, plus a world-level enclosing
+            // project covering a child project place.
+            let handed = Handed::from_grant(&p.people, &p.grants, false);
+            let proj_rev1 = SignedRevision::unsigned(
+                Revision {
+                    project: enc_proj_id,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: core_project::normalized(&Seats {
+                        lead: Some(ann_p),
+                        board: vec![ann_p],
+                        members: vec![ann_p, proj_m],
+                        parents: Vec::new(),
+                    }),
+                    goal: None,
+                    home_room: id("enc-proj-home"),
+                    place: enc_proj_place,
+                    slice: Slice::whole(),
+                    at: Moment(10),
+                },
+                ann_p,
+            );
+            let proj_birth_id = proj_rev1.id();
+            apply(
+                core_project::moves::receive(&store.snapshot(), &proj_rev1, &handed)
+                    .expect("enclosing project"),
+                "put-enc-proj",
+                12,
+            );
+            let w_p = world("p");
+            let world_proj_id = ProjectId(id("enclosing-world-proj"));
+            let child_proj_id = ProjectId(id("child-proj-inside-world-proj"));
+            let child_proj_place = Place {
+                project: Axis::One(child_proj_id.0),
+                ..w_p
+            };
+            let world_proj_rev = SignedRevision::unsigned(
+                Revision {
+                    project: world_proj_id,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: core_project::normalized(&Seats {
+                        lead: Some(ann_p),
+                        board: vec![ann_p],
+                        members: vec![ann_p, world_proj_m],
+                        parents: Vec::new(),
+                    }),
+                    goal: None,
+                    home_room: id("enc-world-proj-home"),
+                    place: w_p,
+                    slice: Slice::whole(),
+                    at: Moment(10),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &world_proj_rev, &handed)
+                    .expect("world enclosing project"),
+                "put-world-enc-proj",
+                12,
+            );
+            let child_proj_rev = SignedRevision::unsigned(
+                Revision {
+                    project: child_proj_id,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: core_project::normalized(&Seats {
+                        lead: Some(ann_p),
+                        board: vec![ann_p],
+                        members: vec![ann_p],
+                        parents: vec![world_proj_id],
+                    }),
+                    goal: None,
+                    home_room: id("child-proj-home"),
+                    place: child_proj_place,
+                    slice: Slice::whole(),
+                    at: Moment(11),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &child_proj_rev, &handed)
+                    .expect("child project"),
+                "put-child-proj",
+                13,
+            );
+
+            let make_read = || {
+                let snapshot = store.snapshot();
+                let mut folded = Folded::empty();
+                folded.people = p.people.clone().into();
+                folded.grant = p.grants.clone().into();
+                folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+                folded.store_seq = snapshot.seq();
+                ReadState {
+                    snapshot,
+                    folded: Arc::new(folded),
+                    tables: tables.clone(),
+                    verbs: verbs.clone(),
+                    copy: CopyState {
+                        storage: id("copy"),
+                        joined: true,
+                    },
+                    machine: id("this machine"),
+                    times: at(),
+                }
+            };
+
+            let read0 = make_read();
+
+            // 1. Sub-place inside enclosing room includes `room_m`.
+            let room_sub_roster = destination_roster_for_read(&read0, &sub_in_room);
+            assert!(
+                room_sub_roster.member(&room_m.0).is_some(),
+                "indexed={indexed}: enclosing room member must appear in sub-place destination_roster"
+            );
+
+            // 2. Sub-place inside house room includes implicit house agent `bot_p`.
+            let house_sub_roster = destination_roster_for_read(&read0, &sub_in_house);
+            assert!(
+                house_sub_roster.member(&bot_p.0).is_some(),
+                "indexed={indexed}: enclosing house room implicit agent must appear in sub-place roster"
+            );
+
+            // 3. Sub-place inside enclosing project includes `proj_m`, and child project inside
+            //    world-scoped enclosing project includes `world_proj_m`.
+            let proj_sub_roster = destination_roster_for_read(&read0, &sub_in_proj);
+            assert!(
+                proj_sub_roster.member(&proj_m.0).is_some(),
+                "indexed={indexed}: enclosing project member must appear in sub-place destination_roster"
+            );
+            let child_proj_roster = destination_roster_for_read(&read0, &child_proj_place);
+            assert!(
+                child_proj_roster.member(&world_proj_m.0).is_some(),
+                "indexed={indexed}: enclosing project member must appear in child project destination_roster"
+            );
+
+            // 4. Sub-place inside enclosing thread includes `thread_m`.
+            let thread_sub_roster = destination_roster_for_read(&read0, &sub_in_thread);
+            assert!(
+                thread_sub_roster.member(&thread_m.0).is_some(),
+                "indexed={indexed}: covering thread member must appear in sub-place destination_roster"
+            );
+
+            // 5. `audience_epoch` advances when enclosing room, covering thread, or enclosing
+            //    project changes.
+            let ep_room0 = audience_epoch(&read0, &sub_in_room);
+            let ep_thread0 = audience_epoch(&read0, &sub_in_thread);
+            let ep_proj0 = audience_epoch(&read0, &sub_in_proj);
+
+            let enc_room2 = enc_room
+                .add(&ann_actor, extra.0, History::Full, None, Moment(20))
+                .expect("add extra to enc room")
+                .roster;
+            apply(
+                Batch::new().put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, enc_room_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    enc_room_place,
+                    enc_room2.to_bytes(),
+                )),
+                "update-enc-room",
+                20,
+            );
+            let ep_room1 = audience_epoch(&make_read(), &sub_in_room);
+            assert_ne!(
+                ep_room1.membership_rev, ep_room0.membership_rev,
+                "indexed={indexed}: enclosing room change must advance sub-place audience_epoch"
+            );
+
+            let enc_thread2 = enc_thread
+                .add(&ann_actor, extra.0, History::Full, Moment(21))
+                .expect("add extra to enc thread")
+                .roster;
+            apply(
+                Batch::new().put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_THREAD, enc_thread_id),
+                    core_scope::KIND_THREAD_AUDIENCE,
+                    enc_thread_place,
+                    enc_thread2.to_bytes(),
+                )),
+                "update-enc-thread",
+                21,
+            );
+            let ep_thread1 = audience_epoch(&make_read(), &sub_in_thread);
+            assert_ne!(
+                ep_thread1.membership_rev, ep_thread0.membership_rev,
+                "indexed={indexed}: covering thread change must advance sub-place audience_epoch"
+            );
+
+            let proj_rev2 = SignedRevision::unsigned(
+                Revision {
+                    project: enc_proj_id,
+                    kind: RevisionKind::Change,
+                    follows: Some(proj_birth_id),
+                    seats: core_project::normalized(&Seats {
+                        lead: Some(ann_p),
+                        board: vec![ann_p],
+                        members: vec![ann_p, proj_m, extra],
+                        parents: Vec::new(),
+                    }),
+                    goal: None,
+                    home_room: id("enc-proj-home"),
+                    place: enc_proj_place,
+                    slice: Slice::whole(),
+                    at: Moment(22),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &proj_rev2, &handed)
+                    .expect("update enc proj"),
+                "update-enc-proj",
+                22,
+            );
+            let ep_proj1 = audience_epoch(&make_read(), &sub_in_proj);
+            assert_ne!(
+                ep_proj1.membership_rev, ep_proj0.membership_rev,
+                "indexed={indexed}: enclosing project change must advance sub-place audience_epoch"
+            );
+        }
+    }
+
+    #[test]
+    fn judge_hold_destination_roster_merge_preserves_active_membership_over_ended_window() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        // 1. Direct ended-window merge proof: an ended window `[10, 50)` in an earlier roster
+        //    must NEVER hide or drop an active window `[80, ∞)` from a later roster at `Moment(100)`.
+        let bob_id = id("merge-bob");
+        let ended = Window {
+            from: Some(Moment(10)),
+            until: Some(Moment(50)),
+        };
+        let active = Window {
+            from: Some(Moment(80)),
+            until: None,
+        };
+        let mut merged_members = vec![Member {
+            who: bob_id,
+            window: ended,
+            role: None,
+        }];
+        merge_roster_member(
+            &mut merged_members,
+            Member {
+                who: bob_id,
+                window: active,
+                role: None,
+            },
+            Some(Moment(100)),
+        );
+        let probe_roster = Roster {
+            of: id("probe-dest"),
+            members: merged_members,
+        };
+        let first = probe_roster.member(&bob_id).expect("bob present");
+        assert!(
+            first.window.contains(Moment(100)),
+            "Roster::member must return the active window ahead of an ended window, got {:?}",
+            first.window
+        );
+        let active_matches: Vec<_> = probe_roster
+            .members
+            .iter()
+            .filter(|m| m.window.contains(Moment(100)))
+            .collect();
+        assert_eq!(
+            active_matches.len(),
+            1,
+            "active filter must observe bob exactly once"
+        );
+
+        // 2. End-to-end proof across thread (inactive at authority=100) + later room/project
+        //    (active at authority=100): `destination_roster_for_read`, `audience_and_route`,
+        //    `Audience::active_reader_ids`, `audience_epoch`, and `project_audience` all preserve
+        //    `bob` as active.
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        core.keys.extend(core_grant::access::setting_keys());
+        let tables = Arc::new(put_together(&core, &[]).expect("window merge test tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let p = People::new(&["ann", "bob", "cy"], &[]);
+        let ann_p = p.person("ann");
+        let bob_p = p.person("bob");
+        let cy_p = p.person("cy");
+
+        let w_a = world("a");
+        let proj_id = ProjectId(id("win-proj"));
+        let dest_place = Place {
+            project: Axis::One(proj_id.0),
+            ..w_a
+        };
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("win-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        let ann_actor = Actor {
+            who: ann_p.0,
+            kind: ActorKind::Human,
+        };
+
+        // Earlier thread at `dest_place`: `bob` and `cy` added with `History::FromNow` at
+        // `Moment(200)` -> inactive at `authority = Moment(100)`.
+        let room1_id = id("win-room-1");
+        let room1 = RoomRoster::make(
+            room1_id,
+            dest_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room1")
+        .roster
+        .add(&ann_actor, bob_p.0, History::FromNow, None, Moment(200))
+        .expect("add bob future room1")
+        .roster
+        .add(&ann_actor, cy_p.0, History::FromNow, None, Moment(200))
+        .expect("add cy future room1")
+        .roster;
+
+        let thread_id = id("win-thread");
+        let thread = PrivateThread::start(thread_id, room1_id, dest_place, &ann_actor, Moment(10))
+            .expect("thread")
+            .roster
+            .add(&ann_actor, bob_p.0, History::FromNow, Moment(200))
+            .expect("add bob future thread")
+            .roster
+            .add(&ann_actor, cy_p.0, History::FromNow, Moment(200))
+            .expect("add cy future thread")
+            .roster;
+
+        apply(
+            Batch::new()
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_THREAD, thread_id),
+                    core_scope::KIND_THREAD_AUDIENCE,
+                    dest_place,
+                    thread.to_bytes(),
+                ))
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, room1_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    dest_place,
+                    room1.to_bytes(),
+                )),
+            "put-inactive-thread-and-room1",
+            15,
+        );
+
+        let make_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = p.grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: Times {
+                    recording: Moment(100),
+                    authority: Moment(100),
+                },
+            }
+        };
+
+        let read_before = make_read();
+        let ep_before = audience_epoch(&read_before, &dest_place);
+        assert!(
+            !destination_roster_for_read(&read_before, &dest_place)
+                .member(&bob_p.0)
+                .expect("bob in inactive thread")
+                .window
+                .contains(Moment(100)),
+            "sanity: bob starts inactive at authority=100"
+        );
+
+        // Later Room 2 adds `bob` with active `History::FromNow` at `Moment(50)`, and Project
+        // includes `cy` with `Window::ALWAYS`.
+        let room2_id = id("win-room-2");
+        let room2 = RoomRoster::make(
+            room2_id,
+            dest_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room2")
+        .roster
+        .add(&ann_actor, bob_p.0, History::FromNow, None, Moment(50))
+        .expect("add bob active room2")
+        .roster;
+        apply(
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, room2_id),
+                core_scope::KIND_ROOM_ROSTER,
+                dest_place,
+                room2.to_bytes(),
+            )),
+            "put-active-room2",
+            20,
+        );
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let proj_rev = SignedRevision::unsigned(
+            Revision {
+                project: proj_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p, cy_p],
+                    parents: Vec::new(),
+                }),
+                goal: None,
+                home_room: id("win-proj-home"),
+                place: dest_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &proj_rev, &handed)
+                .expect("active project"),
+            "put-active-proj",
+            21,
+        );
+
+        let read_after = make_read();
+        let now = read_after.times.authority;
+        let roster = destination_roster_for_read(&read_after, &dest_place);
+        for (label, who) in [
+            ("bob (active in room2)", bob_p.0),
+            ("cy (active in project)", cy_p.0),
+        ] {
+            let m = roster.member(&who).expect("member present");
+            assert!(
+                m.window.contains(now),
+                "{label} must have an active window in destination_roster_for_read, got {:?}",
+                m.window
+            );
+            assert_eq!(
+                roster
+                    .members
+                    .iter()
+                    .filter(|entry| entry.who == who && entry.window.contains(now))
+                    .count(),
+                1,
+                "{label} must appear exactly once among active roster members"
+            );
+        }
+
+        let mut show_verb = VerbDecl::read(n("notes.show"), n("notes.query"), n("notes.items"));
+        show_verb.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
+        let input = InputRead {
+            place: dest_place,
+            audience: Vec::new(),
+            money: None,
+            args: Vec::new(),
+            recipients: Vec::new(),
+        };
+        let chain = parent_chain_of(&read_after, &dest_place).expect("chain");
+        let rt = role_table_in_force(&read_after, &chain).expect("role table");
+        let audience =
+            audience_and_route(&read_after, &show_verb, &input, &rt, None, &[]).expect("audience");
+        let active_ids = audience.active_reader_ids(now);
+        let named = audience.named(now);
+        for (label, who) in [("bob", bob_p.0), ("cy", cy_p.0)] {
+            assert!(
+                audience.proved_members.contains(&who),
+                "{label} must be in audience.proved_members"
+            );
+            assert!(
+                active_ids.contains(&who),
+                "{label} must be in Audience::active_reader_ids"
+            );
+            assert_eq!(
+                named.iter().filter(|n| **n == Named::Person(who)).count(),
+                1,
+                "{label} must appear once in Audience::named"
+            );
+            assert!(
+                audience.readers.iter().any(|r| r.id() == who),
+                "{label} must have a Reader in audience.readers"
+            );
+        }
+
+        let ep_after = audience_epoch(&read_after, &dest_place);
+        assert_ne!(
+            ep_after.membership_rev, ep_before.membership_rev,
+            "activating bob and cy via later room/project rosters must advance audience_epoch"
+        );
+        let projected = project_audience(
+            &read_after,
+            &dest_place,
+            &[],
+            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
+        );
+        assert!(projected.readers.contains(&bob_p.0));
+        assert!(projected.readers.contains(&cy_p.0));
     }
 }
