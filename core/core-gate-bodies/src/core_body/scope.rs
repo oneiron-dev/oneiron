@@ -1968,15 +1968,18 @@ fn sink_present_readers(
     }
 
     // A release names a place, not a thread. Keep every present reader in every
-    // covering thread, giving them only the windows common to all covering threads.
-    let threads: Vec<_> = view
+    // covering thread, intersecting their thread sights across ALL vault threads so
+    // narrower subplace and cross-axis overlapping threads cannot be bypassed.
+    let all_threads: Vec<_> = view
         .scan(&TABLE_THREAD, b"")
         .into_iter()
         .filter_map(|(key, row)| PrivateThread::of_thread(&Id::from_stored(&key)?, &row.body).ok())
-        .filter(|thread| sink.is_inside(thread.place()))
         .collect();
     let mut present = std::collections::BTreeSet::new();
-    for thread in &threads {
+    for thread in all_threads
+        .iter()
+        .filter(|thread| sink.is_inside(thread.place()))
+    {
         for member in thread.roster().members {
             if member.window.contains(at) && !is_out(member.who) {
                 present.insert(member.who);
@@ -1987,7 +1990,10 @@ fn sink_present_readers(
         by_reader
             .entry(who)
             .or_default()
-            .extend(core_scope::thread::sights_of_every_thread(&threads, &who));
+            .extend(core_scope::thread::sights_of_every_thread(
+                &all_threads,
+                &who,
+            ));
     }
 
     for project in core_project::read::links(view).keys() {
@@ -4120,11 +4126,13 @@ mod tests {
     fn contact_scope_outside_place_requires_vault_authority_and_release_checks_lineage_and_archive()
     {
         use core_decls::grant::{GrantBasis, GrantId, Holder, Reach};
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
         use core_memory::holders::holders_key;
         use core_memory::lineage::{Lineage, SealCause, SourceMark, lineage_key};
         use core_memory::marks::{ArchiveMark, Mark, archive_key_of, mark_key_of};
         use core_memory::shapes::{
-            KIND_ARCHIVE_MARK, KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK, TABLE_RECORD,
+            KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK,
+            TABLE_RECORD,
         };
         use core_pack_api::PowerRequirement;
         use core_people::{PersonId, PersonKind};
@@ -4135,7 +4143,18 @@ mod tests {
         use core_scope::placement::{DerivativeSpec, Placement, SourceDependency};
         use std::collections::{BTreeMap, BTreeSet};
 
-        let mut b = Bench::new();
+        let mut bench_decl = super::super::testing::core_declaration();
+        bench_decl.keys.push(
+            KeyDecl::new(
+                core_scope::KEY_DISCLOSURE_PROFILE,
+                Value::Text("meet_all_readers".into()),
+                Value::Text("meet_all_readers".into()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        let mut b = Bench::of(&bench_decl);
         let owner = b.person("owner", PersonKind::Human);
         let helper = b.person("helper", PersonKind::Human);
         let outsider = b.person("outsider", PersonKind::Human);
@@ -4173,7 +4192,11 @@ mod tests {
                 seats: core_project::normalized(&Seats {
                     lead: Some(PersonId(owner.id)),
                     board: vec![PersonId(owner.id)],
-                    members: vec![PersonId(owner.id), PersonId(proj_member.id)],
+                    members: vec![
+                        PersonId(owner.id),
+                        PersonId(proj_member.id),
+                        PersonId(out_member.id),
+                    ],
                     parents: vec![],
                 }),
                 goal: None,
@@ -4518,7 +4541,39 @@ mod tests {
             "archived source",
         );
 
-        // 4b. Redacted (marked) source is refused with uniform wording.
+        // 4b. Marked sources are refused with uniform wording by the `mark_state` check
+        //     (both match `store_placement` so only `mark_state != None` catches them):
+        //     (1) `MarkState::ManualDelete` (`KIND_DELETE_MARK`, `by_retention: false`)
+        //         does not elevate `stored_row_level`.
+        let src_manual_del = write_rec(&mut b, "manual-del-src", place_a, level::PRIVATE, owner.id);
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                mark_key_of(&src_manual_del.source_key),
+                KIND_DELETE_MARK,
+                world(),
+                &Mark::Deleted {
+                    at: b.now(),
+                    by_retention: false,
+                    parts: vec![],
+                    kind: None,
+                },
+            )),
+        )
+        .unwrap();
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_manual_del, place_a),
+                &owner_basis,
+            ),
+            "manually deleted (marked) source",
+        );
+
+        //     (2) `MarkState::Redacted` elevates `stored_row_level` to `SEALED`; Owner
+        //         declaring `band: level::SEALED` still fails solely on `mark_state`.
         let src_marked = write_rec(&mut b, "marked-src", place_a, level::PRIVATE, owner.id);
         b.apply(
             owner.id,
@@ -4530,15 +4585,22 @@ mod tests {
             )),
         )
         .unwrap();
+        let src_marked_sealed = SourceDependency {
+            placement: Placement {
+                place: place_a,
+                band: level::SEALED,
+            },
+            ..src_marked
+        };
         assert_uniform_denied(
             call_release(
                 &mut b,
                 owner,
                 world(),
-                &rel_req(src_marked, place_a),
+                &rel_req(src_marked_sealed, place_a),
                 &owner_basis,
             ),
-            "marked source",
+            "redacted (marked) source declaring matching SEALED band",
         );
 
         // 4c. Unreadable lineage is refused with uniform wording.
@@ -4763,11 +4825,31 @@ mod tests {
             "non-owner refused by kept_readers roster_admits_row",
         );
 
-        // 4h. Sink audience scans covering rooms, covering threads, AND covering in-force projects.
-        // Add `outsider` to `room_a` (at `place_a`) and release into strict subplace `sink_sub` (inside `place_a`):
-        // `room_a` covers `sink_sub` (`sink_sub.is_inside(&place_a)`), so Role member release of a source
-        // `outsider` cannot read (at `place_b`) MUST be clamped and refused!
-        let src_place_b = write_rec(&mut b, "place-b-src", place_b, level::PRIVATE, owner.id);
+        // 4h. Sink audience scans covering rooms, covering threads, AND covering in-force projects
+        //     (all tested with same-place sources so `has_cross_boundary_source == false` and each
+        //     scan in `sink_present_readers` is exercised non-vacuously).
+        let role_basis = GrantBasis::Role {
+            role: core_decls::grant::roles::MEMBER,
+            membership_grant: GrantId(id("role-grant")),
+            giver: None,
+            from_default: false,
+        };
+
+        // Covering room (`room_a` at `place_a`, sink = `sink_sub` inside `place_a`):
+        let src_sink_sub = write_rec(&mut b, "sink-sub-src", sink_sub, level::PRIVATE, owner.id);
+        b.scope = Some(helper_scope.clone());
+        let room_before_ok: ReleaseOutput = output(
+            &call_release(
+                &mut b,
+                helper,
+                world(),
+                &rel_req(src_sink_sub.clone(), sink_sub),
+                &role_basis,
+            )
+            .expect("same-place release into sink_sub succeeds before outsider joins room_a"),
+        );
+        assert!(room_before_ok.permitted);
+
         b.call(
             &ADD_TO_ROOM,
             owner,
@@ -4775,46 +4857,27 @@ mod tests {
             &RoomAdd {
                 room: room_a,
                 who: outsider.id,
-                history: History::Full,
+                history: History::FromNow,
                 role: None,
             },
         )
         .unwrap();
-        let role_basis = GrantBasis::Role {
-            role: core_decls::grant::roles::MEMBER,
-            membership_grant: GrantId(id("role-grant")),
-            giver: None,
-            from_default: false,
-        };
+        assert!(
+            b.now() > src_sink_sub.written,
+            "outsider must join room_a strictly after src_sink_sub was written"
+        );
         b.scope = Some(helper_scope.clone());
         let err_room_cover = call_release(
             &mut b,
             helper,
             world(),
-            &rel_req(src_place_b.clone(), sink_sub),
+            &rel_req(src_sink_sub, sink_sub),
             &role_basis,
         )
-        .expect_err("covering room at wider place_a must clamp release into sink_sub");
+        .expect_err("covering room at wider place_a must clamp same-place release into sink_sub");
         assert_eq!(err_room_cover.word, core_scope::words::RELEASE_UNAUTHORIZED);
 
-        // Covering in-force project (`proj_outside` at `proj_outside_place` with `proj_member` active and `out_member` Out):
-        // releasing a `place_b` source into a strict subplace of `proj_outside_place` is clamped by `proj_member`!
-        let proj_sub_sink = Place {
-            project: Axis::One(proj_outside.0),
-            facet: Axis::One(id("proj-sub-sink")),
-            ..world()
-        };
-        let err_proj_cover = call_release(
-            &mut b,
-            helper,
-            world(),
-            &rel_req(src_place_b.clone(), proj_sub_sink),
-            &role_basis,
-        )
-        .expect_err("covering in-force project member must clamp release into project subplace");
-        assert_eq!(err_proj_cover.word, core_scope::words::RELEASE_UNAUTHORIZED);
-
-        // Covering private thread at wider place clamps release into strict subplace sink.
+        // Covering private thread (`thread_wide`, sink = `thread_sub_sink` inside `thread_wide`):
         let thread_wide = Place {
             relationship: Axis::One(id("hardening-thread-wide")),
             ..world()
@@ -4825,6 +4888,26 @@ mod tests {
             ..world()
         };
         let thread_id: Id = output(&b.call(&START_THREAD, owner, thread_wide, &room_a).unwrap());
+        let src_thread_sub = write_rec(
+            &mut b,
+            "thread-sub-src",
+            thread_sub_sink,
+            level::PRIVATE,
+            owner.id,
+        );
+        b.scope = Some(helper_scope.clone());
+        let thread_before_ok: ReleaseOutput = output(
+            &call_release(
+                &mut b,
+                helper,
+                world(),
+                &rel_req(src_thread_sub.clone(), thread_sub_sink),
+                &role_basis,
+            )
+            .expect("same-place release into thread_sub_sink succeeds before outsider joins"),
+        );
+        assert!(thread_before_ok.permitted);
+
         b.call(
             &ADD_TO_THREAD,
             owner,
@@ -4832,22 +4915,456 @@ mod tests {
             &ThreadAdd {
                 thread: thread_id,
                 who: outsider.id,
-                history: History::Full,
+                history: History::FromNow,
             },
         )
         .unwrap();
+        assert!(
+            b.now() > src_thread_sub.written,
+            "outsider must join thread_wide strictly after src_thread_sub was written"
+        );
+        b.scope = Some(helper_scope.clone());
         let err_thread_cover = call_release(
             &mut b,
             helper,
             world(),
-            &rel_req(src_place_b, thread_sub_sink),
+            &rel_req(src_thread_sub, thread_sub_sink),
             &role_basis,
         )
-        .expect_err("covering private thread at wider place must clamp release into subplace sink");
+        .expect_err("covering thread must clamp same-place release into subplace sink");
         assert_eq!(
             err_thread_cover.word,
             core_scope::words::RELEASE_UNAUTHORIZED
         );
+
+        // Covering in-force projects (`proj_outside` has active `proj_member` and
+        // `out_member` Out; `proj_out_only` has only `owner` and `out_member` Out):
+        let proj_sub_sink = Place {
+            project: Axis::One(proj_outside.0),
+            facet: Axis::One(id("proj-sub-sink")),
+            ..world()
+        };
+        let proj_out_only = ProjectId::of(&[b"hardening-proj-out-only"]);
+        let proj_out_only_place = Place {
+            project: Axis::One(proj_out_only.0),
+            ..world()
+        };
+        let proj_out_only_sub = Place {
+            project: Axis::One(proj_out_only.0),
+            facet: Axis::One(id("proj-out-only-sub")),
+            ..world()
+        };
+        let rev_out_only = SignedRevision::unsigned(
+            Revision {
+                project: proj_out_only,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(PersonId(owner.id)),
+                    board: vec![PersonId(owner.id)],
+                    members: vec![PersonId(owner.id), PersonId(out_member.id)],
+                    parents: vec![],
+                }),
+                goal: None,
+                home_room: id("hardening-proj-out-only-home"),
+                place: proj_out_only_place,
+                slice: Slice::whole(),
+                at: Moment(1),
+            },
+            PersonId(owner.id),
+        );
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                core_project::read::revision_key(proj_out_only, rev_out_only.id()),
+                core_project::KIND_REVISION,
+                proj_out_only_place,
+                &rev_out_only,
+            )),
+        )
+        .unwrap();
+        let handed = core_project::Handed::new(&b.folded.people, [PersonId(owner.id)], false);
+        let refresh_out_only =
+            core_project::moves::refresh(&b.view(), proj_out_only, &handed).unwrap();
+        b.apply(owner.id, refresh_out_only).unwrap();
+
+        let src_proj_sub = write_rec(
+            &mut b,
+            "proj-sub-src",
+            proj_sub_sink,
+            level::PRIVATE,
+            owner.id,
+        );
+        let src_proj_out_only = write_rec(
+            &mut b,
+            "proj-out-only-src",
+            proj_out_only_sub,
+            level::PRIVATE,
+            owner.id,
+        );
+
+        let opt_in_batch = core_setting::set(
+            &b.store.snapshot(),
+            &b.tables.keys,
+            &core_scope::KEY_DISCLOSURE_PROFILE,
+            core_setting::SettingPlace::Vault,
+            core_decls::setting::Value::Text("owner_present_tier_b".into()),
+        )
+        .expect("set owner_present_tier_b");
+        b.apply(owner.id, opt_in_batch)
+            .expect("apply opt-in profile");
+
+        b.scope = Some(owner_scope.clone());
+        let proj_sub_out: ReleaseOutput = output(
+            &call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_proj_sub, proj_sub_sink),
+                &owner_basis,
+            )
+            .expect("owner preview into proj_sub_sink succeeds"),
+        );
+        assert!(
+            proj_sub_out.presence_notice,
+            "active proj_member in covering proj_outside must produce presence_notice == true"
+        );
+
+        let proj_out_only_out: ReleaseOutput = output(
+            &call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_proj_out_only, proj_out_only_sub),
+                &owner_basis,
+            )
+            .expect("owner preview into proj_out_only_sub succeeds"),
+        );
+        assert!(
+            !proj_out_only_out.presence_notice,
+            "Standing::Out member in proj_out_only must be filtered (presence_notice == false)"
+        );
+
+        let snap = b.store.snapshot();
+        let live_held_of =
+            |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+        let facts = CoreFacts {
+            grant_basis: owner_basis.clone(),
+            live_held_of: &live_held_of,
+            ..b.facts()
+        };
+        let proj_readers = sink_present_readers(
+            &snap,
+            &proj_sub_sink,
+            &world(),
+            owner.id,
+            &owner_scope,
+            b.now(),
+            &facts,
+        );
+        let proj_reader_ids: BTreeSet<Id> = proj_readers.iter().map(|r| r.scope.reader).collect();
+        assert!(
+            proj_reader_ids.contains(&proj_member.id),
+            "sink_present_readers on proj_sub_sink must contain active proj_member"
+        );
+        assert!(
+            !proj_reader_ids.contains(&out_member.id),
+            "sink_present_readers on proj_sub_sink must filter out Standing::Out out_member"
+        );
+    }
+
+    #[test]
+    fn release_sink_present_readers_intersects_narrower_overlapping_thread() {
+        use core_decls::grant::{GrantBasis, GrantId, Holder};
+        use core_memory::shapes::{KIND_RECORD, TABLE_RECORD};
+        use core_people::PersonKind;
+        use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
+        use core_rows::scope::{Axis, Place, ScopeValue, level};
+        use core_scope::placement::{DerivativeSpec, Placement, SourceDependency};
+        use std::collections::BTreeMap;
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let alice = b.person("alice", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        b.owner(owner);
+
+        let parent_place = Place {
+            relationship: Axis::One(id("narrow-thread-parent")),
+            ..world()
+        };
+        let sub_place = Place {
+            relationship: Axis::One(id("narrow-thread-parent")),
+            facet: Axis::One(id("narrow-thread-sub")),
+            ..world()
+        };
+        assert!(sub_place.is_inside(&parent_place));
+        assert!(!parent_place.is_inside(&sub_place));
+
+        let parent_place_2 = Place {
+            relationship: Axis::One(id("narrow-thread-parent-2")),
+            ..world()
+        };
+        let cross_place = Place {
+            project: Axis::One(id("narrow-thread-cross-project")),
+            ..world()
+        };
+        assert!(!parent_place_2.is_inside(&cross_place));
+        assert!(cross_place.stricter(&parent_place_2).is_some());
+
+        // Disjoint host room so all four test threads can be started without overlapping the room.
+        let host_place = Place {
+            relationship: Axis::One(id("narrow-thread-host-rel")),
+            project: Axis::One(id("narrow-thread-host-proj")),
+            ..world()
+        };
+        let world_room: Id = output(&b.call(&MAKE_ROOM, alice, world(), &Nothing).unwrap());
+        let host_room: Id = output(&b.call(&MAKE_ROOM, alice, host_place, &Nothing).unwrap());
+
+        let write_rec =
+            |b: &mut Bench, tag: &str, place: Place, band: u8, writer: Id| -> SourceDependency {
+                let rec_id = id(tag);
+                let key = RowKey::by_id(TABLE_RECORD, rec_id);
+                let body = postcard::to_allocvec(&RecordBody {
+                    text: format!("rec-{tag}"),
+                    fields: BTreeMap::new(),
+                    writer: Writer {
+                        id: writer,
+                        class: WriterClass::Human,
+                    },
+                    source: Source::UserStated,
+                    level: band,
+                    occurred: None,
+                })
+                .unwrap();
+                b.apply(
+                    writer,
+                    Batch::new().put(Draft::new(key.clone(), KIND_RECORD, place, body)),
+                )
+                .unwrap();
+                let stored = b.view().get(&key).unwrap();
+                SourceDependency {
+                    source_key: key,
+                    source_id: rec_id,
+                    content_hash: stored.version(),
+                    placement: Placement { place, band },
+                    written: stored.stamp.when,
+                }
+            };
+
+        let call_release = |b: &mut Bench,
+                            actor: Holder,
+                            at_place: Place,
+                            req: &ReleaseInput,
+                            grant_basis: &GrantBasis|
+         -> Result<CoreAnswer, Refusal> {
+            let v = CoreVerb {
+                decl: release_decl(),
+                run: release,
+            };
+            let args_bytes = postcard::to_allocvec(req).unwrap();
+            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let facts = CoreFacts {
+                grant_basis: grant_basis.clone(),
+                live_held_of: &live_held_of,
+                ..b.facts()
+            };
+            let out = release(&cx, &snap, &frame, &facts)?;
+            b.apply(actor.id, out.batch.clone())?;
+            Ok(out)
+        };
+
+        let rel_req = |tag: &str, src: SourceDependency, sink: Place| ReleaseInput {
+            derivative: DerivativeSpec::bind(
+                id(tag),
+                id(&format!("{tag}-hash")),
+                vec![src.clone()],
+                sink,
+            ),
+            sources: vec![src],
+            sink,
+            preview: true,
+        };
+
+        // Write both `PRIVATE` sources at `t0` BEFORE `bob` joins the `world()` room.
+        let src_s = write_rec(
+            &mut b,
+            "narrow-src-s",
+            parent_place,
+            level::PRIVATE,
+            alice.id,
+        );
+        let src_s2 = write_rec(
+            &mut b,
+            "narrow-src-s2",
+            parent_place_2,
+            level::PRIVATE,
+            alice.id,
+        );
+
+        // Add `bob` to the `world()` room with `History::FromNow` strictly after `t0`:
+        // `bob` is present at `t_now`, yet his room sight cannot read `S` or `S2` at `t0`.
+        b.call(
+            &ADD_TO_ROOM,
+            alice,
+            world(),
+            &RoomAdd {
+                room: world_room,
+                who: bob.id,
+                history: History::FromNow,
+                role: None,
+            },
+        )
+        .unwrap();
+        assert!(b.now() > src_s.written);
+        assert!(b.now() > src_s2.written);
+
+        // Covering thread `T_wide` at `parent_place`: `alice` (Full) + `bob` (Full).
+        let t_wide: Id = output(
+            &b.call(&START_THREAD, alice, parent_place, &host_room)
+                .unwrap(),
+        );
+        b.call(
+            &ADD_TO_THREAD,
+            alice,
+            parent_place,
+            &ThreadAdd {
+                thread: t_wide,
+                who: bob.id,
+                history: History::Full,
+            },
+        )
+        .unwrap();
+
+        let alice_scope = ScopeValue {
+            reader: alice.id,
+            at: b.now(),
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+        let role_basis = GrantBasis::Role {
+            role: core_decls::grant::roles::MEMBER,
+            membership_grant: GrantId(id("narrow-role-grant")),
+            giver: None,
+            from_default: false,
+        };
+
+        // Positive control (before adding `T_narrow`): `T_wide` gives `bob` `History::Full` at
+        // `parent_place`, so `bob` already reads `S` and `alice`'s Role release succeeds.
+        b.scope = Some(alice_scope.clone());
+        let before_narrow: ReleaseOutput = output(
+            &call_release(
+                &mut b,
+                alice,
+                world(),
+                &rel_req("before-narrow", src_s.clone(), parent_place),
+                &role_basis,
+            )
+            .expect("positive control: release succeeds while T_wide gives bob Full history"),
+        );
+        assert!(before_narrow.permitted);
+
+        // Narrower subplace thread `T_narrow` at `sub_place` (`alice` Full, `bob` absent):
+        // `sights_of_every_thread(&all_threads, &bob)` meets `T_wide` with `T_narrow`, preventing
+        // `bob` from reading `S` at `(parent_place, t0)`.
+        let t_narrow: Id = output(&b.call(&START_THREAD, alice, sub_place, &host_room).unwrap());
+        b.scope = Some(alice_scope.clone());
+        let err_narrow_absent = call_release(
+            &mut b,
+            alice,
+            world(),
+            &rel_req("narrow-absent", src_s.clone(), parent_place),
+            &role_basis,
+        )
+        .expect_err("narrower overlapping thread excluding bob must clamp Role release");
+        assert_eq!(
+            err_narrow_absent.word,
+            core_scope::words::RELEASE_UNAUTHORIZED
+        );
+
+        // Second subcase: `bob` joins `T_narrow` with `History::FromNow` strictly after `t0`:
+        // meeting `T_wide` with `T_narrow` still blocks `bob` from `S` at `(parent_place, t0)`.
+        b.call(
+            &ADD_TO_THREAD,
+            alice,
+            sub_place,
+            &ThreadAdd {
+                thread: t_narrow,
+                who: bob.id,
+                history: History::FromNow,
+            },
+        )
+        .unwrap();
+        assert!(b.now() > src_s.written);
+        b.scope = Some(alice_scope.clone());
+        let err_narrow_from_now = call_release(
+            &mut b,
+            alice,
+            world(),
+            &rel_req("narrow-from-now", src_s, parent_place),
+            &role_basis,
+        )
+        .expect_err("narrower overlapping thread with bob FromNow must still clamp Role release");
+        assert_eq!(
+            err_narrow_from_now.word,
+            core_scope::words::RELEASE_UNAUTHORIZED
+        );
+
+        // Cross-axis overlapping thread restriction on disjoint `parent_place_2`:
+        // `T_wide_2` sits at `parent_place_2` (`alice` Full, `bob` Full).
+        let t_wide_2: Id = output(
+            &b.call(&START_THREAD, alice, parent_place_2, &host_room)
+                .unwrap(),
+        );
+        b.call(
+            &ADD_TO_THREAD,
+            alice,
+            parent_place_2,
+            &ThreadAdd {
+                thread: t_wide_2,
+                who: bob.id,
+                history: History::Full,
+            },
+        )
+        .unwrap();
+
+        // Positive control (before `T_cross`): `T_wide_2` does not overlap `T_wide`/`T_narrow`,
+        // so `bob` reads `S2` and same-place Role release succeeds.
+        b.scope = Some(alice_scope.clone());
+        let before_cross: ReleaseOutput = output(
+            &call_release(
+                &mut b,
+                alice,
+                world(),
+                &rel_req("before-cross", src_s2.clone(), parent_place_2),
+                &role_basis,
+            )
+            .expect("positive control: release at parent_place_2 succeeds before T_cross"),
+        );
+        assert!(before_cross.permitted);
+
+        // Start cross-axis thread `T_cross` at `cross_place` (`alice` Full, `bob` absent):
+        // `!parent_place_2.is_inside(&cross_place)` while `cross_place.stricter(...)` is Some.
+        let _t_cross: Id = output(
+            &b.call(&START_THREAD, alice, cross_place, &host_room)
+                .unwrap(),
+        );
+        b.scope = Some(alice_scope);
+        let err_cross = call_release(
+            &mut b,
+            alice,
+            world(),
+            &rel_req("after-cross", src_s2, parent_place_2),
+            &role_basis,
+        )
+        .expect_err("cross-axis overlapping thread excluding bob must clamp Role release");
+        assert_eq!(err_cross.word, core_scope::words::RELEASE_UNAUTHORIZED);
     }
 }
 
