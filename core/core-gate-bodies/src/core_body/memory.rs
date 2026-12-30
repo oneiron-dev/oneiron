@@ -2654,22 +2654,28 @@ fn search_hits_over_probe(
     scope: &core_rows::scope::ScopeValue,
     cut: &Query,
 ) -> Vec<core_rows::memory::Hit> {
-    if cut.limit == 0 {
-        return Vec::new();
-    }
+    let effective_cut = if cut.limit == 0 {
+        Query {
+            limit: usize::MAX,
+            ..cut.clone()
+        }
+    } else {
+        cut.clone()
+    };
     let probe_view = SearchIndexProbeView {
         inner: filtered,
         scope,
     };
-    let may_use_hnsw = cut.vector.is_some()
-        && cut.inside.is_empty()
-        && cut.limit <= 128
-        && !cut
+    let may_use_hnsw = effective_cut.vector.is_some()
+        && effective_cut.inside.is_empty()
+        && effective_cut.limit <= 128
+        && !effective_cut.tables.is_empty()
+        && !effective_cut
             .tables
             .iter()
             .any(|t| core_rows::conversation::KEPT_TABLES.contains(t));
     if may_use_hnsw {
-        let space = cut
+        let space = effective_cut
             .vector_space
             .unwrap_or_else(core_memory::index::unnamed_space);
         let prefix = space.to_stored();
@@ -2683,10 +2689,10 @@ fn search_hits_over_probe(
             )
             .is_empty()
         {
-            return core_memory::index::search(&probe_view, scope, cut);
+            return core_memory::index::search(&probe_view, scope, &effective_cut);
         }
     }
-    core_memory::index::search_narrowed(&probe_view, cut)
+    core_memory::index::search_narrowed(&probe_view, &effective_cut)
 }
 
 /// `memory.search`, given what embeds a question in the space of the bound embedder: words that come with no vector of
@@ -6005,5 +6011,847 @@ mod tests {
             score_bits(&raw_hits_without),
             "raw Snapshot fallback BM25 scores and order must match store without withheld rows"
         );
+    }
+
+    struct ProbeSpyView<'a> {
+        inner: &'a dyn View,
+        vector_node_probes: std::cell::Cell<usize>,
+    }
+
+    impl<'a> ProbeSpyView<'a> {
+        fn new(inner: &'a dyn View) -> Self {
+            Self {
+                inner,
+                vector_node_probes: std::cell::Cell::new(0),
+            }
+        }
+
+        fn note_probe(&self, table: &Name) {
+            if *table == core_memory::index::TABLE_VECTOR_NODE {
+                self.vector_node_probes
+                    .set(self.vector_node_probes.get() + 1);
+            }
+        }
+    }
+
+    impl View for ProbeSpyView<'_> {
+        fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
+            self.inner.word_index()
+        }
+
+        fn find_words(
+            &self,
+            query: &Query,
+            scope: Option<&core_rows::scope::ScopeValue>,
+            each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
+        ) -> Option<()> {
+            self.inner.find_words(query, scope, each)
+        }
+
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.inner.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.inner.scan(table, prefix)
+        }
+
+        fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+            self.inner.scan_in_time(table, prefix, each)
+        }
+
+        fn scan_range(
+            &self,
+            table: &Name,
+            from: &[u8],
+            to: Option<&[u8]>,
+            limit: usize,
+        ) -> Vec<(Vec<u8>, Row)> {
+            self.inner.scan_range(table, from, to, limit)
+        }
+
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+
+        fn fault(&self) -> Option<Refusal> {
+            self.inner.fault()
+        }
+
+        fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
+            self.inner.callers_value(key)
+        }
+
+        fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+            self.inner.kind_of(kind)
+        }
+
+        fn document_admitted(&self, entity: EntityId) -> bool {
+            self.inner.document_admitted(entity)
+        }
+
+        fn document_admitted_over(
+            &self,
+            staged: &dyn core_rows::store::StagedView,
+            entity: EntityId,
+        ) -> Option<bool> {
+            self.inner.document_admitted_over(staged, entity)
+        }
+
+        fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+            self.inner.row_admitted_for_all_holders(key)
+        }
+
+        fn row_admitted_for_all_holders_over(
+            &self,
+            staged: &dyn core_rows::store::StagedView,
+            key: &RowKey,
+        ) -> Option<bool> {
+            self.inner.row_admitted_for_all_holders_over(staged, key)
+        }
+
+        fn probe_search_index_get(&self, key: &RowKey) -> Option<Row> {
+            self.note_probe(&key.table);
+            self.inner.probe_search_index_get(key)
+        }
+
+        fn probe_search_index_get_over(
+            &self,
+            staged: &dyn core_rows::store::StagedView,
+            key: &RowKey,
+        ) -> Option<Option<Row>> {
+            self.note_probe(&key.table);
+            self.inner.probe_search_index_get_over(staged, key)
+        }
+
+        fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.note_probe(table);
+            self.inner.probe_search_index_scan(table, prefix)
+        }
+
+        fn probe_search_index_scan_over(
+            &self,
+            staged: &dyn core_rows::store::StagedView,
+            table: &Name,
+            prefix: &[u8],
+        ) -> Option<Vec<(Vec<u8>, Row)>> {
+            self.note_probe(table);
+            self.inner
+                .probe_search_index_scan_over(staged, table, prefix)
+        }
+
+        fn probe_search_index_scan_in_time(
+            &self,
+            table: &Name,
+            prefix: &[u8],
+            each: &mut dyn FnMut(Row),
+        ) -> bool {
+            self.note_probe(table);
+            self.inner
+                .probe_search_index_scan_in_time(table, prefix, each)
+        }
+
+        fn probe_search_index_scan_in_time_over(
+            &self,
+            staged: &dyn core_rows::store::StagedView,
+            table: &Name,
+            prefix: &[u8],
+            each: &mut dyn FnMut(Row),
+        ) -> Option<bool> {
+            self.note_probe(table);
+            self.inner
+                .probe_search_index_scan_in_time_over(staged, table, prefix, each)
+        }
+
+        fn probe_search_index_scan_range(
+            &self,
+            table: &Name,
+            from: &[u8],
+            to: Option<&[u8]>,
+            limit: usize,
+        ) -> Vec<(Vec<u8>, Row)> {
+            self.note_probe(table);
+            self.inner
+                .probe_search_index_scan_range(table, from, to, limit)
+        }
+
+        fn probe_search_index_scan_range_over(
+            &self,
+            staged: &dyn core_rows::store::StagedView,
+            table: &Name,
+            from: &[u8],
+            to: Option<&[u8]>,
+            limit: usize,
+        ) -> Option<Vec<(Vec<u8>, Row)>> {
+            self.note_probe(table);
+            self.inner
+                .probe_search_index_scan_range_over(staged, table, from, to, limit)
+        }
+
+        fn weighs(&self, begins: bool) -> bool {
+            self.inner.weighs(begins)
+        }
+
+        fn returns(&self, key: &RowKey) {
+            self.inner.returns(key);
+        }
+
+        fn ahead(&self, keys: &[RowKey]) {
+            self.inner.ahead(keys);
+        }
+
+        fn past_deadline(&self) -> bool {
+            self.inner.past_deadline()
+        }
+
+        fn has_time_for(&self, looked: usize) -> bool {
+            self.inner.has_time_for(looked)
+        }
+    }
+
+    #[test]
+    fn search_probe_limit_zero_returns_all_visible_hits() {
+        use core_gate_read::overlay::Overlay;
+        use core_gate_read::types::{ReadState, Times};
+        use core_gate_read::verbs::VerbTable;
+        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
+        use core_memory::index::{
+            IndexedRow, NodeEntry, TABLE_VECTOR, TABLE_VECTOR_NODE, VectorEntry, encode_row_key,
+            node_key, text_fingerprint, unnamed_space, vector_key,
+        };
+        use core_rows::scope::{ScopeValue, Sight, Window, level};
+        use core_rows::store::{Batch, Change, Stamp};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        b.owner(alice);
+
+        let (store, mut write) = core_store::Store::open_in_memory();
+        write.set_kinds(&b.tables.kinds).expect("kinds set");
+
+        let put_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == PUT_RECORD)
+            .expect("memory.put_record exists");
+        let search_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == SEARCH)
+            .expect("memory.search exists");
+
+        let write_when = Moment(2);
+        let space = unnamed_space();
+        let empty_snap = store.snapshot();
+        let facts = b.facts();
+        let mut batch = Batch::new();
+
+        let make_vec = |key: &RowKey, lvl: u8, text: &str| {
+            let entry = VectorEntry {
+                of: IndexedRow {
+                    row: key.clone(),
+                    place: world(),
+                    written: write_when,
+                    level: lvl,
+                    sources: Vec::new(),
+                },
+                vector: vec![1.0, 0.0],
+                text: text_fingerprint(text),
+                space,
+            };
+            core_memory::stored::draft(
+                vector_key(&encode_row_key(key)),
+                TABLE_VECTOR,
+                world(),
+                &entry,
+            )
+        };
+
+        let stage_record = |origin: &str, text: &str, lvl: u8| -> (RowKey, Batch) {
+            let mut input = record_input(text, Source::Observed);
+            input.level = lvl;
+            input.origin = origin.as_bytes().to_vec();
+            let (frame, mut cx) = b.framed(
+                &put_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&input).unwrap(),
+            );
+            cx.at = write_when;
+            cx.scope.at = write_when;
+            let ans = put_record(&cx, &empty_snap, &frame, &facts).unwrap();
+            let key: RowKey = output(&ans);
+            let rec_batch = ans.batch.put(make_vec(&key, lvl, text));
+            (key, rec_batch)
+        };
+
+        // 130 > 128 (BEAM_SEARCH) proves limit == 0 is neither empty nor truncated to HNSW.
+        let mut visible_keys = BTreeSet::new();
+        let mut visible_list = Vec::with_capacity(130);
+        for i in 0..130usize {
+            let (key, rec_batch) = stage_record(
+                &format!("limit-zero-vis-{i:03}"),
+                &format!("amber probe item {i:03}"),
+                level::PUBLIC,
+            );
+            batch = batch.and(rec_batch);
+            visible_keys.insert(key.clone());
+            visible_list.push(key);
+        }
+        let (rk_private, priv_batch) = stage_record(
+            "limit-zero-private",
+            "amber probe private secret",
+            level::PRIVATE,
+        );
+        batch = batch.and(priv_batch);
+        let (rk_sealed, sealed_batch) = stage_record(
+            "limit-zero-sealed",
+            "amber probe sealed secret",
+            level::SEALED,
+        );
+        batch = batch.and(sealed_batch);
+
+        let enc_0 = encode_row_key(&visible_list[0]);
+        let enc_1 = encode_row_key(&visible_list[1]);
+        batch = batch
+            .put(core_memory::stored::draft(
+                node_key(&space, &enc_0),
+                TABLE_VECTOR_NODE,
+                world(),
+                &NodeEntry {
+                    neighbours: vec![enc_1.clone()],
+                },
+            ))
+            .put(core_memory::stored::draft(
+                node_key(&space, &enc_1),
+                TABLE_VECTOR_NODE,
+                world(),
+                &NodeEntry {
+                    neighbours: vec![enc_0],
+                },
+            ));
+
+        write
+            .apply(Change::from_batch(
+                batch,
+                &Stamp {
+                    who: alice.id,
+                    when: write_when,
+                    basis: id("limit-zero-seed"),
+                    machine: b.machine,
+                },
+            ))
+            .expect("seed batch applies");
+
+        let now = Moment(10);
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(b.folded.clone()),
+            tables: Arc::new(b.tables.clone()),
+            verbs: Arc::new(VerbTable::default()),
+            copy: core_rows::replica::CopyState {
+                storage: b.copy,
+                joined: true,
+            },
+            machine: b.machine,
+            times: Times {
+                recording: now,
+                authority: now,
+            },
+        };
+        let bob_scope = ScopeValue {
+            reader: bob.id,
+            at: now,
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::PUBLIC,
+            }],
+        };
+
+        let make_narrowed = || {
+            NarrowedView::new(
+                &read,
+                BodyOf::Core,
+                Reader::Value(bob_scope.clone()),
+                Vec::new(),
+            )
+        };
+
+        // 1. Direct search_hits_over_probe and AllHoldersSearchView::find_words with Query.limit == 0
+        // over Overlay<NarrowedView> (no packed word index) with TABLE_VECTOR_NODE present.
+        let direct_narrowed = make_narrowed();
+        let direct_overlay = Overlay::new(&direct_narrowed);
+        let direct_spy = ProbeSpyView::new(&direct_overlay);
+        let (_, mut cx_direct) = b.framed(&search_verb, bob, world(), Vec::new());
+        cx_direct.at = now;
+        cx_direct.scope = bob_scope.clone();
+        let filtered = AllHoldersSearchView::new(&direct_spy, &cx_direct);
+        assert!(
+            filtered.has_narrowed_probe,
+            "Overlay over NarrowedView must expose the narrowed search-index probe seam"
+        );
+
+        let direct_queries = [
+            Query {
+                words: Some("amber".into()),
+                vector: None,
+                vector_space: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 0,
+                inside: Vec::new(),
+            },
+            Query {
+                words: None,
+                vector: Some(vec![1.0, 0.0]),
+                vector_space: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 0,
+                inside: Vec::new(),
+            },
+            Query {
+                words: Some("amber".into()),
+                vector: Some(vec![1.0, 0.0]),
+                vector_space: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 0,
+                inside: Vec::new(),
+            },
+        ];
+
+        for cut in &direct_queries {
+            direct_spy.vector_node_probes.set(0);
+            let hits = search_hits_over_probe(&filtered, &bob_scope, cut);
+            let hit_keys: BTreeSet<RowKey> = hits.into_iter().map(|h| h.row).collect();
+            assert_eq!(
+                hit_keys, visible_keys,
+                "direct search_hits_over_probe(limit=0) must return all 130 visible rows and withhold private/sealed rows"
+            );
+            assert!(!hit_keys.contains(&rk_private));
+            assert!(!hit_keys.contains(&rk_sealed));
+            assert_eq!(
+                direct_spy.vector_node_probes.get(),
+                0,
+                "limit == 0 must never route into bounded HNSW"
+            );
+
+            let mut via_find_words = BTreeSet::new();
+            let ran = filtered.find_words(cut, Some(&bob_scope), &mut |hit| {
+                via_find_words.insert(hit.row);
+                true
+            });
+            assert!(
+                ran.is_some(),
+                "AllHoldersSearchView::find_words must answer via probe seam"
+            );
+            assert_eq!(
+                via_find_words, visible_keys,
+                "AllHoldersSearchView::find_words(limit=0) must return all 130 visible rows"
+            );
+            assert_eq!(
+                direct_spy.vector_node_probes.get(),
+                0,
+                "find_words with limit == 0 must never route into bounded HNSW"
+            );
+        }
+        assert!(
+            direct_narrowed.served().is_empty(),
+            "phase-1 probe calls must not record rows into served()"
+        );
+
+        // 2. End-to-end memory.search (search_by_meaning) with SearchQuery.limit == 0 over
+        // Overlay<NarrowedView> (no packed word index) for words-only, vector-only, and hybrid.
+        let e2e_queries = [
+            SearchQuery {
+                words: Some("amber".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 0,
+                inside: Vec::new(),
+            },
+            SearchQuery {
+                words: None,
+                vector: Some(vec![1.0, 0.0]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 0,
+                inside: Vec::new(),
+            },
+            SearchQuery {
+                words: Some("amber".into()),
+                vector: Some(vec![1.0, 0.0]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 0,
+                inside: Vec::new(),
+            },
+            SearchQuery {
+                words: Some("amber".into()),
+                vector: Some(vec![1.0, 0.0]),
+                tables: Vec::new(),
+                limit: 0,
+                inside: Vec::new(),
+            },
+        ];
+
+        for query in &e2e_queries {
+            let narrowed = make_narrowed();
+            let overlay = Overlay::new(&narrowed);
+            let spy = ProbeSpyView::new(&overlay);
+            let (frame, mut cx) = b.framed(
+                &search_verb,
+                bob,
+                world(),
+                postcard::to_allocvec(query).unwrap(),
+            );
+            cx.at = now;
+            cx.scope = bob_scope.clone();
+            let hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &spy, &frame, |_| None).unwrap());
+            let hit_keys: BTreeSet<RowKey> = hits.into_iter().map(|h| h.key).collect();
+            assert_eq!(
+                hit_keys, visible_keys,
+                "memory.search(limit=0) must return all 130 visible rows and withhold private/sealed rows"
+            );
+            assert!(!hit_keys.contains(&rk_private));
+            assert!(!hit_keys.contains(&rk_sealed));
+            assert_eq!(
+                spy.vector_node_probes.get(),
+                0,
+                "memory.search(limit=0) must never route into bounded HNSW"
+            );
+            let served: BTreeSet<RowKey> = narrowed.served().into_iter().map(|s| s.key).collect();
+            assert_eq!(
+                served, visible_keys,
+                "memory.search(limit=0) must record only returned visible hits in served()"
+            );
+        }
+    }
+
+    #[test]
+    fn search_probe_empty_tables_preserves_non_owner_kept_conversation_hits() {
+        use core_decls::grant::Holder;
+        use core_gate_read::types::{ReadState, Times};
+        use core_gate_read::verbs::VerbTable;
+        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
+        use core_memory::index::{
+            IndexDoc, IndexedRow, NodeEntry, TABLE_VECTOR, TABLE_VECTOR_NODE, VectorEntry,
+            encode_row_key, entries_for, node_key, text_fingerprint, unnamed_space, vector_key,
+        };
+        use core_rows::conversation::{
+            ConversationBody, ConversationId, SessionId, TABLE_CONVERSATION, TABLE_TURN, TurnBody,
+            TurnId, Within, conversation_key, turn_key,
+        };
+        use core_rows::scope::{ScopeValue, Sight, Window, level};
+        use core_rows::store::{Batch, Change, Draft, Indexed, Stamp};
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_scope::{Actor, ActorKind, KIND_ROOM_ROSTER, TABLE_ROOM};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let carol = b.person("carol", PersonKind::Human);
+        b.owner(alice);
+
+        let (store, mut write) = core_store::Store::open_in_memory();
+        write.set_kinds(&b.tables.kinds).expect("kinds set");
+
+        let put_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == PUT_RECORD)
+            .expect("memory.put_record exists");
+        let search_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == SEARCH)
+            .expect("memory.search exists");
+
+        let room_place = project("studio");
+        let alice_actor = Actor {
+            who: alice.id,
+            kind: ActorKind::Human,
+        };
+        let room = RoomRoster::make_at(room_place, RoomRoles::shipped(), &alice_actor, Moment(1))
+            .expect("room created")
+            .roster;
+        let room = room
+            .add(&alice_actor, bob.id, History::Full, None, Moment(2))
+            .expect("bob admitted to room")
+            .roster;
+
+        let write_when = Moment(3);
+        let space = unnamed_space();
+        let conv_id = ConversationId::of(&[b"kept-probe-conv"]);
+        let session_id = SessionId::of(&[b"kept-probe-session"]);
+        let turn_id = TurnId::of(&[b"kept-probe-turn"]);
+        let conv_key = conversation_key(conv_id);
+        let turn_row_key = turn_key(conv_id, turn_id);
+        let conv_body = ConversationBody {
+            person: alice.id,
+            at: write_when,
+            level: level::PUBLIC,
+            within: Some(Within::Room(room.room())),
+            kept: Vec::new(),
+        };
+        let turn_text = "cobalt lantern room conversation";
+        let turn_body = TurnBody {
+            conversation: conv_id,
+            session: session_id,
+            author: alice.id,
+            at: write_when,
+            follows: None,
+            thread: None,
+            text: turn_text.into(),
+            level: level::PUBLIC,
+            kept: Vec::new(),
+        };
+
+        let rec_text = "cobalt lantern ordinary record";
+        let mut rec_input = record_input(rec_text, Source::Observed);
+        rec_input.level = level::PUBLIC;
+        rec_input.origin = b"kept-probe-ordinary-record".to_vec();
+        let (put_frame, mut put_cx) = b.framed(
+            &put_verb,
+            alice,
+            room_place,
+            postcard::to_allocvec(&rec_input).unwrap(),
+        );
+        put_cx.at = write_when;
+        put_cx.scope.at = write_when;
+        let empty_snap = store.snapshot();
+        let facts = b.facts();
+        let rec_ans = put_record(&put_cx, &empty_snap, &put_frame, &facts).unwrap();
+        let rk_record: RowKey = output(&rec_ans);
+
+        let turn_doc = IndexDoc {
+            text: Some(turn_text.into()),
+            ..IndexDoc::new(turn_row_key.clone(), room_place, write_when, level::PUBLIC)
+        };
+        let turn_word_idx = entries_for(
+            &empty_snap,
+            &turn_doc,
+            &Indexed {
+                words: true,
+                vector: false,
+                graph: false,
+            },
+        );
+
+        let make_vec = |key: &RowKey, text: &str| {
+            let entry = VectorEntry {
+                of: IndexedRow {
+                    row: key.clone(),
+                    place: room_place,
+                    written: write_when,
+                    level: level::PUBLIC,
+                    sources: Vec::new(),
+                },
+                vector: vec![1.0, 0.0],
+                text: text_fingerprint(text),
+                space,
+            };
+            core_memory::stored::draft(
+                vector_key(&encode_row_key(key)),
+                TABLE_VECTOR,
+                room_place,
+                &entry,
+            )
+        };
+
+        let enc_turn = encode_row_key(&turn_row_key);
+        let enc_record = encode_row_key(&rk_record);
+
+        let batch = Batch::new()
+            .put(Draft::new(
+                RowKey::by_id(TABLE_ROOM, room.room()),
+                KIND_ROOM_ROSTER,
+                room_place,
+                room.to_bytes(),
+            ))
+            .put(
+                Draft::in_form(conv_key.clone(), TABLE_CONVERSATION, room_place, &conv_body)
+                    .expect("conversation draft"),
+            )
+            .put(
+                Draft::in_form(turn_row_key.clone(), TABLE_TURN, room_place, &turn_body)
+                    .expect("turn draft"),
+            )
+            .and(rec_ans.batch)
+            .and(turn_word_idx)
+            .put(make_vec(&turn_row_key, turn_text))
+            .put(make_vec(&rk_record, rec_text))
+            .put(core_memory::stored::draft(
+                node_key(&space, &enc_turn),
+                TABLE_VECTOR_NODE,
+                room_place,
+                &NodeEntry {
+                    neighbours: vec![enc_record.clone()],
+                },
+            ))
+            .put(core_memory::stored::draft(
+                node_key(&space, &enc_record),
+                TABLE_VECTOR_NODE,
+                room_place,
+                &NodeEntry {
+                    neighbours: vec![enc_turn.clone()],
+                },
+            ));
+
+        write
+            .apply(Change::from_batch(
+                batch,
+                &Stamp {
+                    who: alice.id,
+                    when: write_when,
+                    basis: id("kept-probe-seed"),
+                    machine: b.machine,
+                },
+            ))
+            .expect("kept probe seed applies");
+
+        let now = Moment(10);
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(b.folded.clone()),
+            tables: Arc::new(b.tables.clone()),
+            verbs: Arc::new(VerbTable::default()),
+            copy: core_rows::replica::CopyState {
+                storage: b.copy,
+                joined: true,
+            },
+            machine: b.machine,
+            times: Times {
+                recording: now,
+                authority: now,
+            },
+        };
+
+        let bob_sights = room.sights_of(&bob.id);
+        assert!(
+            !bob_sights.is_empty(),
+            "admitted room member must hold room sights"
+        );
+        let bob_scope = ScopeValue {
+            reader: bob.id,
+            at: now,
+            sights: bob_sights,
+        };
+        let carol_scope = ScopeValue {
+            reader: carol.id,
+            at: now,
+            sights: vec![Sight {
+                place: room_place,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+
+        let run_search = |who: Holder,
+                          scope: &ScopeValue,
+                          query: &SearchQuery|
+         -> (BTreeSet<RowKey>, usize, BTreeSet<RowKey>) {
+            let narrowed = NarrowedView::new(
+                &read,
+                BodyOf::Core,
+                Reader::Value(scope.clone()),
+                Vec::new(),
+            );
+            let spy = ProbeSpyView::new(&narrowed);
+            let (frame, mut cx) = b.framed(
+                &search_verb,
+                who,
+                room_place,
+                postcard::to_allocvec(query).unwrap(),
+            );
+            cx.at = now;
+            cx.scope = scope.clone();
+            let hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &spy, &frame, |_| None).unwrap());
+            let hit_keys: BTreeSet<RowKey> = hits.into_iter().map(|h| h.key).collect();
+            let served_keys: BTreeSet<RowKey> =
+                narrowed.served().into_iter().map(|s| s.key).collect();
+            (hit_keys, spy.vector_node_probes.get(), served_keys)
+        };
+
+        let both_expected = BTreeSet::from([turn_row_key.clone(), rk_record.clone()]);
+        let record_only = BTreeSet::from([rk_record.clone()]);
+
+        // 1. Vector-only and hybrid searches with empty tables (all tables, including KEPT_TABLES)
+        // and 1 <= limit <= 128 must return the conversation hit for admitted non-owner bob.
+        let empty_table_queries = [
+            SearchQuery {
+                words: None,
+                vector: Some(vec![1.0, 0.0]),
+                tables: Vec::new(),
+                limit: 10,
+                inside: Vec::new(),
+            },
+            SearchQuery {
+                words: Some("cobalt".into()),
+                vector: Some(vec![1.0, 0.0]),
+                tables: Vec::new(),
+                limit: 10,
+                inside: Vec::new(),
+            },
+        ];
+
+        for query in &empty_table_queries {
+            let (bob_hits, bob_probes, _) = run_search(bob, &bob_scope, query);
+            assert_eq!(
+                bob_hits, both_expected,
+                "admitted non-owner must see KEPT_TABLES conversation hit alongside TABLE_RECORD when tables is empty"
+            );
+            assert_eq!(
+                bob_probes, 0,
+                "empty tables includes KEPT_TABLES and must bypass HNSW in favor of search_narrowed"
+            );
+
+            // Unauthorized non-member carol (even with place sight) must never see the conversation row.
+            let (carol_hits, carol_probes, carol_served) = run_search(carol, &carol_scope, query);
+            assert_eq!(
+                carol_hits, record_only,
+                "unauthorized non-member must receive zero hits for KEPT_TABLES conversation row"
+            );
+            assert_eq!(carol_probes, 0);
+            assert!(!carol_served.contains(&turn_row_key));
+            assert!(!carol_served.contains(&conv_key));
+            assert!(
+                !carol_served.iter().any(|k| k.key.ends_with(&enc_turn)),
+                "no index row for withheld conversation turn may appear in non-member served()"
+            );
+        }
+
+        // 2. Explicit non-kept tables: vec![TABLE_RECORD] with 1 <= limit <= 128 still uses the
+        // HNSW path cleanly and returns the visible TABLE_RECORD hit.
+        let explicit_record_queries = [
+            SearchQuery {
+                words: None,
+                vector: Some(vec![1.0, 0.0]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 10,
+                inside: Vec::new(),
+            },
+            SearchQuery {
+                words: Some("cobalt".into()),
+                vector: Some(vec![1.0, 0.0]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 10,
+                inside: Vec::new(),
+            },
+        ];
+
+        for query in &explicit_record_queries {
+            let (bob_hits, bob_probes, _) = run_search(bob, &bob_scope, query);
+            assert_eq!(
+                bob_hits, record_only,
+                "explicit TABLE_RECORD search must return the visible TABLE_RECORD hit"
+            );
+            assert!(
+                bob_probes >= 1,
+                "explicit non-kept TABLE_RECORD search with 1 <= limit <= 128 must still use the HNSW path"
+            );
+        }
     }
 }
