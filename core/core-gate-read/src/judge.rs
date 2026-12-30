@@ -2851,12 +2851,13 @@ fn destination_roster_with_people_at(
     }
     let root_project = core_project::read::root_project(view);
     for (project, link) in core_project::read::links(view) {
-        // The vault's root project sits at `vault_place()` (`project: Axis::Whole`) with the
-        // Owner seated from `first_commit` (`TRIAL[gate-g6-4]`); treating it as an enclosing
-        // project of every room in the default world would force Owner presence into rooms the
-        // Owner explicitly left (`OwnerPresentTierB`). Keep exact-place matching for the root
-        // project and enclosing `place.is_inside(&link.place)` for every other project.
-        if Some(project) == root_project && link.place != *place {
+        // The vault's synthetic root project (`core_project::read::root_project`, PJ-6, seated
+        // at `vault_place()` with the Owner from `first_commit`, `TRIAL[gate-g6-4]`) is the
+        // vault's root ownership anchor and is never a proved destination roster — neither at
+        // `vault_place()` itself nor as an enclosing project of sub-places. Every real non-root
+        // project still matches at its linked place and every enclosed sub-place
+        // (`place.is_inside(&link.place)`).
+        if Some(project) == root_project {
             continue;
         }
         if !place.is_inside(&link.place) {
@@ -6256,7 +6257,7 @@ pub fn audience_epoch(
     }
     let root_project = core_project::read::root_project(&read.snapshot);
     for (project, link) in core_project::read::links(&read.snapshot) {
-        if Some(project) == root_project && link.place != *destination_place {
+        if Some(project) == root_project {
             continue;
         }
         if destination_place.is_inside(&link.place)
@@ -14207,5 +14208,403 @@ mod tests {
         );
         assert!(projected.readers.contains(&bob_p.0));
         assert!(projected.readers.contains(&cy_p.0));
+    }
+
+    #[test]
+    fn root_project_vault_place_never_supplies_destination_roster_or_epoch() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        core.keys.extend(core_grant::access::setting_keys());
+        let tables = Arc::new(put_together(&core, &[]).expect("root project test tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let p = People::new(
+            &[
+                "owner",
+                "guest",
+                "root_extra",
+                "real_member",
+                "real_extra",
+                "vault_non_root_member",
+            ],
+            &[],
+        );
+        let owner_p = p.person("owner");
+        let guest_p = p.person("guest");
+        let root_extra = p.person("root_extra");
+        let real_member = p.person("real_member");
+        let real_extra = p.person("real_extra");
+        let vault_non_root_member = p.person("vault_non_root_member");
+
+        let vault_place = core_vault::log::log_place();
+        let sub_room_in_vault = Place {
+            relationship: Axis::One(id("root-proj-sub-room-rel")),
+            ..vault_place
+        };
+        assert!(
+            sub_room_in_vault.is_inside(&vault_place),
+            "sub-room must sit inside vault_place()"
+        );
+
+        let stamp = Stamp {
+            who: owner_p.0,
+            when: Moment(10),
+            basis: id("root-proj-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        // Seed the vault's synthetic root project (PJ-6) at `vault_place()` with Owner seated.
+        let (root_id, root_batch) = core_project::moves::first_commit(
+            &store.snapshot(),
+            owner_p,
+            PersonKind::Human,
+            vault_place,
+            Moment(10),
+        )
+        .expect("seed vault root project");
+        apply(root_batch, "put-root-project", 10);
+        assert_eq!(
+            core_project::read::root_project(&store.snapshot()),
+            Some(root_id),
+            "root_key marker must point to the seeded root project"
+        );
+        assert!(
+            core_project::roster(&store.snapshot(), root_id)
+                .expect("root project roster")
+                .member(&owner_p.0)
+                .is_some(),
+            "root project itself seats the Owner"
+        );
+
+        // Sub-room inside `vault_place()` where only `guest` is seated (no Owner).
+        let guest_actor = Actor {
+            who: guest_p.0,
+            kind: ActorKind::Human,
+        };
+        let sub_room_id = id("vault-sub-room");
+        let sub_room = RoomRoster::make(
+            sub_room_id,
+            sub_room_in_vault,
+            RoomRoles::shipped(),
+            &guest_actor,
+            Moment(11),
+        )
+        .expect("make vault sub-room")
+        .roster;
+        apply(
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, sub_room_id),
+                core_scope::KIND_ROOM_ROSTER,
+                sub_room_in_vault,
+                sub_room.to_bytes(),
+            )),
+            "put-vault-sub-room",
+            11,
+        );
+
+        // Real non-root project linked at its own place plus an enclosed sub-place.
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let real_world = world("real-proj-world");
+        let real_proj_id = ProjectId(id("real-non-root-project"));
+        let real_proj_place = Place {
+            project: Axis::One(real_proj_id.0),
+            ..real_world
+        };
+        let real_sub_place = Place {
+            facet: Axis::One(id("real-proj-sub-facet")),
+            relationship: Axis::One(id("real-proj-sub-rel")),
+            ..real_proj_place
+        };
+        let real_birth = SignedRevision::unsigned(
+            Revision {
+                project: real_proj_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(real_member),
+                    board: vec![real_member],
+                    members: vec![real_member],
+                    parents: vec![root_id],
+                }),
+                goal: None,
+                home_room: id("real-proj-home"),
+                place: real_proj_place,
+                slice: Slice::whole(),
+                at: Moment(12),
+            },
+            owner_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &real_birth, &handed)
+                .expect("seed real non-root project"),
+            "put-real-project",
+            12,
+        );
+
+        let make_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = p.grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        // 1. Neither `vault_place()` nor a sub-room inside it inherits the Owner from `root_project`,
+        //    and untrusted caller audience naming Owner at `vault_place()` cannot manufacture proved
+        //    Owner presence.
+        let read0 = make_read();
+        let vault_roster0 =
+            destination_roster_with_people(&read0.snapshot, &vault_place, Some(&p.people));
+        assert!(
+            vault_roster0.member(&owner_p.0).is_none(),
+            "root_project must not inject Owner into destination_roster_with_people at vault_place()"
+        );
+        assert!(
+            vault_roster0.members.is_empty(),
+            "vault_place() with only root_project must have no proved destination members"
+        );
+        let sub_room_roster0 =
+            destination_roster_with_people(&read0.snapshot, &sub_room_in_vault, Some(&p.people));
+        assert!(
+            sub_room_roster0.member(&guest_p.0).is_some(),
+            "sub-room inside vault_place() must keep its own room member"
+        );
+        assert!(
+            sub_room_roster0.member(&owner_p.0).is_none(),
+            "root_project must not inject Owner into a sub-room inside vault_place()"
+        );
+
+        let mut show_verb = VerbDecl::read(n("notes.show"), n("notes.query"), n("notes.items"));
+        show_verb.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
+        let spoof_input = InputRead {
+            place: vault_place,
+            audience: vec![Named::Person(owner_p.0), Named::Person(guest_p.0)],
+            money: None,
+            args: Vec::new(),
+            recipients: Vec::new(),
+        };
+        let vault_chain = parent_chain_of(&read0, &vault_place).expect("vault chain");
+        let rt = role_table_in_force(&read0, &vault_chain).expect("role table");
+        let spoof_aud =
+            audience_and_route(&read0, &show_verb, &spoof_input, &rt, None, &[]).expect("audience");
+        assert!(
+            !spoof_aud.proved_members.contains(&owner_p.0),
+            "untrusted audience at vault_place() must not gain proved Owner presence from root_project"
+        );
+
+        // 2. Mutating `root_project`'s seats must not change `audience_epoch` at `vault_place()`
+        //    or at the sub-room inside it.
+        let ep_vault0 = audience_epoch(&read0, &vault_place);
+        let ep_sub_room0 = audience_epoch(&read0, &sub_room_in_vault);
+
+        let mut root_change =
+            core_project::moves::draft_change(&store.snapshot(), root_id, Moment(20))
+                .expect("draft root_project seat change");
+        root_change.seats = core_project::normalized(&Seats {
+            lead: None,
+            board: vec![owner_p],
+            members: vec![owner_p, root_extra],
+            parents: Vec::new(),
+        });
+        let root_change_signed = SignedRevision::unsigned(root_change, owner_p);
+        apply(
+            core_project::moves::receive(&store.snapshot(), &root_change_signed, &handed)
+                .expect("apply root_project seat change"),
+            "update-root-project-seats",
+            20,
+        );
+        assert!(
+            core_project::roster(&store.snapshot(), root_id)
+                .expect("root roster after update")
+                .member(&root_extra.0)
+                .is_some(),
+            "root_project seat mutation must take effect in project state"
+        );
+
+        let read1 = make_read();
+        let vault_roster1 =
+            destination_roster_with_people(&read1.snapshot, &vault_place, Some(&p.people));
+        assert!(
+            vault_roster1.member(&owner_p.0).is_none()
+                && vault_roster1.member(&root_extra.0).is_none(),
+            "mutated root_project seats must still be excluded at vault_place()"
+        );
+        let sub_room_roster1 =
+            destination_roster_with_people(&read1.snapshot, &sub_room_in_vault, Some(&p.people));
+        assert!(
+            sub_room_roster1.member(&owner_p.0).is_none()
+                && sub_room_roster1.member(&root_extra.0).is_none(),
+            "mutated root_project seats must still be excluded in sub-room inside vault_place()"
+        );
+        assert_eq!(
+            audience_epoch(&read1, &vault_place),
+            ep_vault0,
+            "mutating root_project seats must not change audience_epoch at vault_place()"
+        );
+        assert_eq!(
+            audience_epoch(&read1, &sub_room_in_vault),
+            ep_sub_room0,
+            "mutating root_project seats must not change audience_epoch at a sub-room inside vault_place()"
+        );
+
+        // 3. Real non-root projects still supply destination_roster_with_people and advance
+        //    audience_epoch at both their exact linked place and enclosed sub-places.
+        let real_exact0 =
+            destination_roster_with_people(&read1.snapshot, &real_proj_place, Some(&p.people));
+        assert!(
+            real_exact0.member(&real_member.0).is_some(),
+            "real non-root project member must appear at its exact linked place"
+        );
+        let real_sub0 =
+            destination_roster_with_people(&read1.snapshot, &real_sub_place, Some(&p.people));
+        assert!(
+            real_sub0.member(&real_member.0).is_some(),
+            "real non-root project member must appear at enclosed sub-places"
+        );
+        let ep_real_exact0 = audience_epoch(&read1, &real_proj_place);
+        let ep_real_sub0 = audience_epoch(&read1, &real_sub_place);
+
+        let mut real_change =
+            core_project::moves::draft_change(&store.snapshot(), real_proj_id, Moment(25))
+                .expect("draft real project change");
+        real_change.seats = core_project::normalized(&Seats {
+            lead: Some(real_member),
+            board: vec![real_member],
+            members: vec![real_member, real_extra],
+            parents: vec![root_id],
+        });
+        let real_change_signed = SignedRevision::unsigned(real_change, owner_p);
+        apply(
+            core_project::moves::receive(&store.snapshot(), &real_change_signed, &handed)
+                .expect("apply real project change"),
+            "update-real-project-seats",
+            25,
+        );
+        let read2 = make_read();
+        assert!(
+            destination_roster_with_people(&read2.snapshot, &real_proj_place, Some(&p.people))
+                .member(&real_extra.0)
+                .is_some(),
+            "updated real non-root project member must appear at its exact place"
+        );
+        assert!(
+            destination_roster_with_people(&read2.snapshot, &real_sub_place, Some(&p.people))
+                .member(&real_extra.0)
+                .is_some(),
+            "updated real non-root project member must appear at enclosed sub-places"
+        );
+        assert_ne!(
+            audience_epoch(&read2, &real_proj_place).membership_rev,
+            ep_real_exact0.membership_rev,
+            "mutating a real non-root project must advance audience_epoch at its exact place"
+        );
+        assert_ne!(
+            audience_epoch(&read2, &real_sub_place).membership_rev,
+            ep_real_sub0.membership_rev,
+            "mutating a real non-root project must advance audience_epoch at enclosed sub-places"
+        );
+
+        // 4. A real non-root project linked at `vault_place()` still contributes its own members
+        //    and advances `audience_epoch`, while `root_project`'s Owner remains excluded.
+        let vault_non_root_id = ProjectId(id("vault-place-non-root-project"));
+        let vault_non_root_birth = SignedRevision::unsigned(
+            Revision {
+                project: vault_non_root_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(vault_non_root_member),
+                    board: vec![vault_non_root_member],
+                    members: vec![vault_non_root_member],
+                    parents: vec![root_id],
+                }),
+                goal: None,
+                home_room: id("vault-non-root-home"),
+                place: vault_place,
+                slice: Slice::whole(),
+                at: Moment(30),
+            },
+            owner_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &vault_non_root_birth, &handed)
+                .expect("seed non-root project at vault_place()"),
+            "put-vault-non-root-project",
+            30,
+        );
+        let read3 = make_read();
+        let vault_roster3 =
+            destination_roster_with_people(&read3.snapshot, &vault_place, Some(&p.people));
+        assert!(
+            vault_roster3.member(&vault_non_root_member.0).is_some(),
+            "non-root project linked at vault_place() must supply its members at vault_place()"
+        );
+        assert!(
+            vault_roster3.member(&owner_p.0).is_none()
+                && vault_roster3.member(&root_extra.0).is_none(),
+            "root_project members must remain excluded at vault_place()"
+        );
+        let sub_room_roster3 =
+            destination_roster_with_people(&read3.snapshot, &sub_room_in_vault, Some(&p.people));
+        assert!(
+            sub_room_roster3.member(&guest_p.0).is_some()
+                && sub_room_roster3.member(&vault_non_root_member.0).is_some(),
+            "sub-room inside vault_place() must include its room member and non-root enclosing project member"
+        );
+        assert!(
+            sub_room_roster3.member(&owner_p.0).is_none()
+                && sub_room_roster3.member(&root_extra.0).is_none(),
+            "root_project members must remain excluded in sub-room inside vault_place()"
+        );
+        assert_ne!(
+            audience_epoch(&read3, &vault_place).membership_rev,
+            ep_vault0.membership_rev,
+            "adding a non-root project at vault_place() must advance audience_epoch at vault_place()"
+        );
+        assert_ne!(
+            audience_epoch(&read3, &sub_room_in_vault).membership_rev,
+            ep_sub_room0.membership_rev,
+            "adding an enclosing non-root project at vault_place() must advance audience_epoch at sub-room"
+        );
     }
 }
