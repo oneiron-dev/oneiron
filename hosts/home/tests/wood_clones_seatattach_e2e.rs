@@ -144,3 +144,55 @@ fn seatattach_refuses_foreign_actor_result_or_detach() {
     let detached = home.owner("seatattach.detach", agent);
     assert_eq!(detached["ended"], child);
 }
+
+#[test]
+fn wood_clone_reattach_and_result_without_ack_with_stream_succeed() {
+    let (mut home, _) = Home::of_a_making(&["--stock"]);
+    home.never_ask();
+    let lead = attach(&home);
+    let child = fork(&home, &lead, "Check the joinery.");
+    let row = json!({"table": "dispatch.child", "key": key_of(&child)});
+    let wait_for_wake = |kind: &str| {
+        let cause = json!({"kind": kind, "row": row});
+        wait_for(kind, || {
+            let inbox = home.by(&lead, "dispatch.inbox", json!({"agent": lead.id}));
+            inbox["wakes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["cause"] == cause)
+                .map(|w| w["wake"].clone())
+        })
+    };
+    let spawn = wait_for_wake("dispatch.spawn");
+    let again = json!({"agent": lead.id, "harness": "house"});
+    let attached = home.owner("seatattach.attach", again.clone());
+    assert_eq!(attached["agent"], lead.id);
+    let page = take(&home, &lead, &child, 0);
+    assert_eq!(page["wakes"], json!([spawn]));
+    let args = json!({"agent": lead.id, "run": child});
+    assert_eq!(home.owner("seatattach.alive", args)["result"], false);
+    let streams = json!([{
+        "label": "tool.report", "bytes": b"good fit".to_vec(), "used_a_secret": false
+    }]);
+    let post = with(&result(&lead, &child), json!({"streams": streams}));
+    assert_eq!(home.owner("seatattach.result", post)["first"], true);
+    wait_for_wake("dispatch.child");
+    assert_eq!(home.owner("seatattach.attach", again)["agent"], lead.id);
+
+    // Find the settled try rather than assuming a particular number of polls.
+    home.stop();
+    let rows = home.machine.stored_rows();
+    let attempt = rows
+        .iter()
+        .find(|(key, _)| key.table == pack_agent_dispatch::kinds::EXHAUST)
+        .expect("dispatch recorded the unacknowledged wake and stream")
+        .1
+        .field_in_form::<pack_agent_dispatch::forms::ExhaustArgs>("attempt")
+        .unwrap();
+    assert_eq!(json!(attempt.run), child);
+    home.open();
+    let exhaust = home.owner("dispatch.exhaust", json!(attempt));
+    assert_eq!(exhaust["streams"], streams);
+    assert_eq!(exhaust["undone"], page["wakes"]);
+}

@@ -9,6 +9,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use forms_dispatch::{InboxArgs, InboxMark, InboxShown, WakeShown};
 use pack_seat_attach::forms::names as form;
 use pack_seat_attach::forms::{Cause, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried};
 use pack_seat_attach::{declaration, outside};
@@ -52,15 +53,73 @@ pub fn dispatch() -> Declaration {
     d
 }
 
-pub struct Dispatch(Declaration);
+const INBOX: Name = Name::new("dispatch.inbox");
+
+pub struct Dispatch(Declaration, std::sync::Mutex<Vec<(Id, WakeShown)>>);
+
+impl Dispatch {
+    // Like dispatch.step, publish the wake at the first park and retire it
+    // when the dispatcher hears a terminal answer, not when result lands.
+    fn step(&self, cx: &ActContext, request: SeatRun, answer: SeatEnded) {
+        if request.child.is_none() {
+            return;
+        }
+        let mut pending = self.1.lock().unwrap();
+        let wake = &request.wakes[0];
+        if matches!(answer.end, SeatEnd::Ended | SeatEnd::Failed { .. }) {
+            pending.retain(|(_, w)| w.wake != wake.wake);
+        } else if request.landed == 0 {
+            let shown = WakeShown {
+                wake: wake.wake,
+                cause: wake.cause.clone(),
+                class: wake.class,
+                from: None,
+                at: cx.at,
+                place: cx.place,
+            };
+            pending.push((request.agent, shown));
+        }
+    }
+
+    fn inbox(&self, args: InboxArgs) -> Answer {
+        let pending = self.1.lock().unwrap();
+        let mut cursor = args.cursor;
+        let next = pending.iter().find(|(agent, w)| {
+            *agent == args.agent && cursor.first().is_none_or(|m| w.at > m.at)
+        });
+        let mut wakes = Vec::new();
+        if let Some((_, w)) = next {
+            wakes.push(w.clone());
+            cursor = vec![InboxMark {
+                machine: id("machine"),
+                at: w.at,
+                given: vec![w.wake],
+            }];
+        }
+        Answer {
+            output: postcard::to_allocvec(&InboxShown { wakes, cursor }).unwrap(),
+            ..Answer::default()
+        }
+    }
+}
 
 impl CompiledBody for Dispatch {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
 
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| Refusal::new(Name::new("dispatch.unreadable"), "the frame does not read"))?.args;
+        if name == &INBOX {
+            return Ok(self.inbox(proofs_host::decode(&request)));
+        }
         let filled = PortCall::new(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN).filled_by(pack_seat_attach::PACK);
         match core.call_port(&filled, &request, None) {
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
@@ -70,12 +129,13 @@ impl CompiledBody for Dispatch {
             }
             other => {
                 let output = other.answered()?;
-                postcard::from_bytes::<SeatEnded>(&output).map_err(|_| {
+                let answer = postcard::from_bytes::<SeatEnded>(&output).map_err(|_| {
                     Refusal::new(
                         Name::new("dispatch.unreadable"),
                         "the seat's answer does not read",
                     )
                 })?;
+                self.step(cx, proofs_host::decode(&request), answer);
                 Ok(Answer { output, ..Answer::default() })
             }
         }
@@ -88,15 +148,35 @@ impl CompiledBody for Dispatch {
 
 /// The stand-in dispatcher's body.
 pub fn dispatcher(_: OutsidePark) -> Dispatch {
-    Dispatch(dispatch())
+    Dispatch(dispatch(), Default::default())
 }
 
 /// A rooted vault with this pack and the stand-in dispatcher installed (the core's verb and one tick each), and the
 /// Owner's row "reversible work never asks".
 pub fn installed(park: OutsidePark) -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), pack_seat_attach::body()).with_pack(dispatch(), dispatcher(park)));
+    install(dispatcher(park))
+}
+
+/// The same port, with a one-wake page of dispatch.inbox for the child tests.
+pub fn with_children(park: OutsidePark) -> Vault {
+    let mut body = dispatcher(park);
+    body.0.verbs.push(VerbDecl::read(
+        INBOX,
+        Name::new("dispatch.form.inbox"),
+        Name::new("dispatch.form.inbox_shown"),
+    ));
+    install(body)
+}
+
+fn install(body: Dispatch) -> Vault {
+    let d = body.0.clone();
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(declaration(), pack_seat_attach::body())
+            .with_pack(d.clone(), body),
+    );
     vault.install(&declaration());
-    vault.install(&dispatch());
+    vault.install(&d);
     vault.never_ask_for_reversible_work();
     vault
 }

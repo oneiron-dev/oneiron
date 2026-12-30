@@ -64,8 +64,27 @@ pub fn undone(wakes: &[Id], taken: &BTreeSet<Id>) -> Vec<Id> {
 pub fn attach(stored: Option<&AttachmentRow>, agent: Id, by: Id, harness: String, place: Place, at: Moment) -> Result<AttachmentRow, Refusal> {
     match stored {
         Some(a) if a.attached && a.by != by => Err(Refusal::new(words::ATTACHED_BY_ANOTHER, "another person's attachment of that agent stands here: it detaches first")),
-        Some(a) if a.carried.is_some() => Err(Refusal::new(words::TRY_CARRIED, "the standing attachment carries a try: its result, its lease or a detach ends it first")),
-        Some(a) => Ok(AttachmentRow { by, harness, place, attached: true, at, ..a.clone() }),
+        Some(a) if a.carried.as_ref().is_some_and(|c| c.run.is_some() || c.end.is_none()) => {
+            Err(Refusal::new(
+                words::TRY_CARRIED,
+                "the standing attachment carries a try: its result, its lease or a detach ends it first",
+            ))
+        }
+        Some(a) => {
+            let mut row = AttachmentRow {
+                by,
+                harness,
+                place,
+                attached: true,
+                at: if a.attached { a.at } else { at },
+                ..a.clone()
+            };
+            // The child fill cannot write back. Keep its exact answer until dispatch hears it.
+            if let Some(child) = row.carried.take() {
+                close_unanswered(&mut row, child);
+            }
+            Ok(row)
+        }
         None => Ok(AttachmentRow { agent, by, harness, place, attached: true, at, handed: 0, carried: None, ended: None, unanswered: Vec::new() }),
     }
 }
@@ -76,6 +95,7 @@ fn close(a: &mut AttachmentRow, c: CarriedTry, end: SeatEnd, landed: u32) -> End
     a.handed += c.wakes.len() as u64;
     EndedTry {
         id: c.id,
+        child: c.run.is_none(),
         landed,
         answer: MarkedEnd {
             end,
@@ -119,6 +139,13 @@ pub fn detach(a: &mut AttachmentRow) -> Option<Id> {
     let gone_now = c.end.is_none().then_some(c.id);
     close_unanswered(a, c);
     gone_now
+}
+
+/// A finished run must neither hold the seat by its heartbeats nor be offered again.
+pub(crate) fn has_ended(a: &AttachmentRow, id: Id) -> bool {
+    a.ended.as_ref().is_some_and(|e| e.id == id)
+        || a.unanswered.iter().any(|e| e.id == id)
+        || a.carried.as_ref().is_some_and(|c| c.id == id && c.end.is_some())
 }
 
 /// The port's "not now": the seat did not start the try, and nothing changed.
@@ -185,10 +212,10 @@ pub fn result(
     Ok(true)
 }
 
-/// The answer of `dispatch.seat.run` for `request`, and whether the row changed. `last_alive`: the newest recorded
-/// `alive` of the agent (a read the Gate logs), which renews the lease as an ack does. A new try is carried and parked
-/// for the lease; a later try of the same run answers the harness's end, "seat gone" once the lease lapsed or the
-/// run's `wrap_at` passed, or parks again. A try of the run this seat last answered with an end (the entry's commit
+/// The answer of `dispatch.seat.run` for `request`, and whether the row changed. `last_alive` is
+/// the carried run's newest heartbeat. A new try is carried and parked for the lease; a later try
+/// of the same run answers the harness's end, "seat gone" once the lease lapsed or the run's
+/// `wrap_at` passed, or parks again. A try of the run this seat last answered (the entry's commit
 /// landed and the try's own was lost) is answered the same and changes nothing; an older try of it is refused. A try
 /// of a run that ended here unanswered (`unanswered`) is answered with its kept end, which is then the last answered:
 /// one carry, one end, never carried again. A carried try of another run that ended (its result landed, its lease

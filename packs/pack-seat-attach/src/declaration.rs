@@ -109,6 +109,7 @@ pub fn declaration() -> Declaration {
     // A bound dispatch seat cannot write rows. The harness reads pending child wakes
     // through dispatch.inbox as the caller, never with a Grant of this pack.
     d.runs_caller_program = vec![
+        verbs::ATTACH,
         verbs::TAKE,
         verbs::ALIVE,
         verbs::ACK,

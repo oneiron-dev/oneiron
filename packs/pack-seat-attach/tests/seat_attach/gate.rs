@@ -235,3 +235,125 @@ fn s7_what_a_harness_returns_keeps_no_byte_in_the_packs_rows_and_the_pack_spends
     assert!(d.effects.iter().all(|e| !e.guarded), "the pack's one effect is unguarded");
     assert!(d.grant_asked.powers.iter().all(|p| p.as_str().starts_with("seatattach.")), "the pack asks no power of another pack (none of Grant, People or Machine)");
 }
+
+/// Hand the first try to the seat and return its next request with the parked clock.
+fn queued(vault: &mut Vault, agent: Id, n: u64) -> SeatRun {
+    let mut request = the_try(agent, n, 0, Vec::new());
+    let child = request.id;
+    request.run = RunRef::Child { asker: agent, child };
+    request.child = Some(ChildStart {
+        definition: id("definition"),
+        version: 1,
+        need: Name::new("review"),
+        prompt: RowKey::by_id(Name::new("memory.entity"), id("prompt")),
+        narrowing: None,
+        parent: None,
+    });
+    request.wakes.push(WakeCarried {
+        wake: id(&format!("spawn {n}")),
+        cause: Cause {
+            kind: Name::new("dispatch.spawn"),
+            row: RowKey::by_id(Name::new("dispatch.child"), child),
+        },
+        class: MessageClass::FollowUp,
+        caused_by: agent,
+    });
+    let answer = hand(vault, &request);
+    let SeatEnd::Parked { left, .. } = answer.end else {
+        panic!("expected a parked child, got {answer:?}");
+    };
+    request.landed = 1;
+    request.left = Some(left);
+    request
+}
+
+#[test]
+fn queued_child_waits_past_lease_while_carried_child_stays_alive() {
+    let lease = pack_seat_attach::declaration::LEASE_MS as u64;
+    for ack in [false, true] {
+        let mut vault = with_children(LIVE);
+        let agent = vault.let_in_agent("agent", Some(home())).person.into();
+        attach(&mut vault, agent);
+        let first = queued(&mut vault, agent, 1);
+        let second = queued(&mut vault, agent, 2);
+        let page = take(&mut vault, agent, 0);
+        let run = first.id;
+        assert_eq!(page.run, Some(run));
+        if ack {
+            let args = AckArgs { agent, run, wakes: page.wakes };
+            let acked: Acked = vault.owner(verbs::ACK, &args, home());
+            assert_eq!(acked.marked, 1);
+        }
+        vault.tick_after(lease * 3 / 4);
+        let alive: Alive = vault.owner(verbs::ALIVE, &AliveArgs { agent, run }, home());
+        assert!(!alive.result);
+        vault.tick_after(lease / 2);
+        assert_eq!(hand(&mut vault, &second).end, SeatEnd::GaveBack, "ack={ack}");
+        assert!(matches!(hand(&mut vault, &first).end, SeatEnd::Parked { .. }));
+        let a = stored_attachment(&mut vault, agent).unwrap();
+        assert_eq!(a.carried.map(|c| c.id), ack.then_some(run));
+    }
+}
+
+#[test]
+fn reattach_by_same_person_still_offers_pending_child_wakes() {
+    let mut vault = with_children(LIVE);
+    let agent = vault.let_in_agent("agent", Some(home())).person.into();
+    let attached = attach(&mut vault, agent);
+    let pending = queued(&mut vault, agent, 1);
+    assert!(attach(&mut vault, agent).at > attached.at);
+    let page = take(&mut vault, agent, 0);
+    assert_eq!(page.run, Some(pending.id));
+    assert_eq!(page.wakes, [pending.wakes[0].wake]);
+}
+
+#[test]
+fn ended_or_detached_child_does_not_block_reattach_or_ended_kept_one() {
+    let mut vault = with_children(LIVE);
+    vault.put_setting(keys::ENDED_KEPT, SettingValue::Int(1));
+    let agent = vault.let_in_agent("agent", Some(home())).person.into();
+    attach(&mut vault, agent);
+    for (n, before) in [(1, true), (2, false)] {
+        let child = queued(&mut vault, agent, n);
+        let page = take(&mut vault, agent, 0);
+        assert_eq!(page.run, Some(child.id));
+        let result = ResultArgs {
+            agent,
+            run: child.id,
+            end: HarnessEnd::Ended,
+            streams: vec![StreamLeft {
+                label: Name::new("tool.report"),
+                bytes: b"child's private output".to_vec(),
+                used_a_secret: true,
+            }],
+        };
+        let taken: ResultTaken = vault.owner(verbs::RESULT, &result, home());
+        assert!(taken.first);
+        if before {
+            attach(&mut vault, agent);
+            let row = stored_attachment(&mut vault, agent).unwrap();
+            assert!(row.carried.is_none());
+            assert_eq!(row.unanswered.len(), 1);
+            assert!(row.unanswered[0].child);
+            assert_eq!(take(&mut vault, agent, 0).run, None);
+        }
+        let heard = hand(&mut vault, &child);
+        assert_eq!(heard.end, SeatEnd::Ended);
+        assert_eq!(heard.streams, result.streams);
+        assert_eq!(heard.undone, page.wakes);
+        attach(&mut vault, agent);
+        let row = stored_attachment(&mut vault, agent).unwrap();
+        assert!(row.carried.is_none() && row.unanswered.is_empty());
+        assert_eq!(row.handed, n);
+    }
+    let interrupted = queued(&mut vault, agent, 3);
+    assert_eq!(take(&mut vault, agent, 2).run, Some(interrupted.id));
+    let detached: Detached = vault.owner(verbs::DETACH, &AgentArgs { agent }, home());
+    assert_eq!(detached.ended, Some(interrupted.id));
+    let heard = hand(&mut vault, &interrupted);
+    assert_eq!(heard.end, SeatEnd::Failed { word: words::SEAT_GONE });
+    attach(&mut vault, agent);
+    assert!(stored_attachment(&mut vault, agent).unwrap().unanswered.is_empty());
+    let next = queued(&mut vault, agent, 4);
+    assert_eq!(take(&mut vault, agent, 3).run, Some(next.id));
+}

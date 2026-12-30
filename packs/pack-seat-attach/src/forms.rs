@@ -213,4 +213,7 @@ pub struct EndedTry {
     pub id: Id,
     pub landed: u32,
     pub answer: MarkedEnd,
+    /// Only a child's end can be retired by the disappearance of its spawn wake.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub child: bool,
 }

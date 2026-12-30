@@ -168,45 +168,55 @@ fn hydrate(
     })
 }
 
-/// The recorded `alive` calls of `a`'s agent (rows the Gate left in `seatattach.alive_log`, keyed by the act): ALL
-/// their keys, to delete in the attachment's write, and the newest moment. An `alive` is recorded only when answered,
-/// so only while a try of the agent is carried here; and every hand-over and detach deletes them, so the table holds
-/// the calls of one hand-over interval for each carried try. One before this attachment's own `at` belongs to an earlier one.
+/// Scan the log once. A heartbeat renews only its own run, even when several
+/// children of this agent have outstanding tries. Keep old keys for cleanup.
 fn recorded_alive(
     view: &dyn View,
     a: &AttachmentRow,
     run: Option<Id>,
-) -> (Vec<RowKey>, Option<Moment>) {
+) -> (Vec<RowKey>, BTreeMap<Id, Moment>) {
     let mut keys = Vec::new();
-    let mut newest: Option<Moment> = None;
+    let mut newest = BTreeMap::new();
     for (key, row) in view.scan(&kinds::ALIVE_LOG, &[]) {
         let Some(logged) = ReadLogged::read(&row).filter(|l| l.verb == verbs::ALIVE) else {
             continue;
         };
-        if postcard::from_bytes::<AliveArgs>(&logged.asked)
-            .is_ok_and(|t| t.agent == a.agent && run.is_none_or(|id| id == t.run))
-        {
-            keys.push(RowKey::new(kinds::ALIVE_LOG, key));
-            newest = newest.max(Some(logged.at).filter(|at| *at >= a.at));
+        let Ok(t) = postcard::from_bytes::<AliveArgs>(&logged.asked) else {
+            continue;
+        };
+        if t.agent != a.agent || run.is_some_and(|id| id != t.run) {
+            continue;
+        }
+        keys.push(RowKey::new(kinds::ALIVE_LOG, key));
+        if logged.at >= a.at {
+            let last = newest.entry(t.run).or_insert(logged.at);
+            *last = (*last).max(logged.at);
         }
     }
     (keys, newest)
 }
 
-/// The Gate forbids a bound child seat fill from writing rows. Its dispatch.step
-/// therefore owns the pending wake. Project the oldest such wake into the carry
-/// at the harness door; only an actual write (ack, result, detach) persists it.
-/// The attachment check *precedes* this read under the caller's own powers.
-fn pull_child(core: &dyn CoreCalls, a: &mut AttachmentRow) -> Result<(), Refusal> {
-    if a.carried.as_ref().is_some_and(|c| c.run.is_some()) {
-        return Ok(());
-    }
+fn ended_kept(cx: &ActContext) -> usize {
+    lease::kept_of(match cx.settings.get(&keys::ENDED_KEPT) {
+        None | Some(Value::Absent) => None,
+        Some(kept) => Some(kept.as_int().unwrap_or(1)),
+    })
+}
+
+/// A bound child fill cannot write rows. Dispatch retires its spawn wake in
+/// the same commit that hears its end. Check every page before pruning, even
+/// wakes too old to offer on this attachment. Only the harness reads the inbox.
+fn prune_and_find_child(
+    core: &dyn CoreCalls,
+    a: &mut AttachmentRow,
+) -> Result<(Option<CarriedTry>, bool), Refusal> {
     let mut args = InboxArgs {
         agent: a.agent,
         cursor: Vec::new(),
         size: None,
     };
-    let mut pending = None;
+    let mut pending = BTreeSet::new();
+    let mut first = None;
     loop {
         let frame = ActInput {
             args: encode(&args),
@@ -214,8 +224,8 @@ fn pull_child(core: &dyn CoreCalls, a: &mut AttachmentRow) -> Result<(), Refusal
         };
         let read = match core.read_as_viewer(&Name::new("dispatch.inbox"), &frame.encode()) {
             Ok(read) => read,
-            // A seat can also be installed beside a dispatcher offering only the port.
-            Err(r) if r.word.as_str() == "gate.no_such_verb" => return Ok(()),
+            // A dispatcher offering only the port gives no evidence of retirement.
+            Err(r) if r.word.as_str() == "gate.no_such_verb" => return Ok((None, false)),
             Err(r) => return Err(r),
         };
         let page: InboxShown = decode(&read.output)?;
@@ -225,26 +235,34 @@ fn pull_child(core: &dyn CoreCalls, a: &mut AttachmentRow) -> Result<(), Refusal
         for w in page.wakes {
             if w.cause.kind.as_str() != "dispatch.spawn"
                 || w.cause.row.table.as_str() != "dispatch.child"
-                || !w.place.is_inside(&a.place)
-                || w.at < a.at
             {
                 continue;
             }
             let id = Id::from_stored(&w.cause.row.key).ok_or_else(lease::not_this_try)?;
-            if a.carried.as_ref().is_some_and(|c| c.id == id) {
-                return Ok(());
+            pending.insert(id);
+            if first.is_none()
+                && w.place.is_inside(&a.place)
+                && w.at >= a.at
+                && !lease::has_ended(a, id)
+            {
+                first = Some((id, w.wake, w.at));
             }
-            pending.get_or_insert((id, w.wake, w.at));
-        }
-        if pending.is_some() && a.carried.is_none() {
-            break;
         }
         args.cursor = page.cursor;
     }
-    if let Some(previous) = a.carried.take() {
-        a.handed += previous.wakes.len() as u64;
+    let before = a.unanswered.len();
+    a.unanswered.retain(|e| !e.child || pending.contains(&e.id));
+    let mut pruned = a.unanswered.len() != before;
+    if let Some(c) = &a.carried {
+        if c.run.is_some() || pending.contains(&c.id) {
+            return Ok((None, pruned));
+        }
+        // Dispatch heard the child's result (or its lease expired at the port).
+        a.handed += c.wakes.len() as u64;
+        a.carried = None;
+        pruned = true;
     }
-    a.carried = pending.map(|(id, wake, at)| CarriedTry {
+    let next = first.map(|(id, wake, at)| CarriedTry {
         run: None,
         id,
         wakes: vec![wake],
@@ -254,7 +272,21 @@ fn pull_child(core: &dyn CoreCalls, a: &mut AttachmentRow) -> Result<(), Refusal
         streams: Vec::new(),
         wrap_at: None,
     });
-    Ok(())
+    Ok((next, pruned))
+}
+
+/// Project the oldest eligible wake only at take/alive/ack/result or detach.
+/// An attach prunes too, but must not start carrying a new try.
+fn pull_child(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    a: &mut AttachmentRow,
+) -> Result<bool, Refusal> {
+    let (next, pruned) = prune_and_find_child(core, a)?;
+    if a.carried.is_none() && a.unanswered.len() < ended_kept(cx) {
+        a.carried = next;
+    }
+    Ok(pruned)
 }
 
 impl SeatAttach {
@@ -275,7 +307,7 @@ impl SeatAttach {
         view: &dyn View,
         core: &dyn CoreCalls,
         agent: &Id,
-    ) -> Result<(Row, AttachmentRow), Refusal> {
+    ) -> Result<(Row, AttachmentRow, bool), Refusal> {
         let caller = cx.actor.person_id();
         match attachment(view, agent)? {
             Some((row, mut a))
@@ -284,8 +316,8 @@ impl SeatAttach {
                 if caller == Some(a.agent)
                     || (caller == Some(a.by) && core.grant_basis().is_granted())
                 {
-                    pull_child(core, &mut a)?;
-                    Ok((row, a))
+                    let pruned = pull_child(cx, core, &mut a)?;
+                    Ok((row, a, pruned))
                 } else {
                     Err(not_attached())
                 }
@@ -317,7 +349,7 @@ impl SeatAttach {
             ));
         }
         let read = attachment(view, &args.agent)?;
-        let row = lease::attach(
+        let mut row = lease::attach(
             read.as_ref().map(|(_, a)| a),
             args.agent,
             by,
@@ -325,6 +357,7 @@ impl SeatAttach {
             cx.place.clone(),
             cx.at,
         )?;
+        prune_and_find_child(core, &mut row)?;
         let batch = put(view, core, read.as_ref().map(|(r, _)| r), &row, &[])?;
         Ok(Answer {
             output: encode(&Attached {
@@ -355,8 +388,9 @@ impl SeatAttach {
         if caller != Some(a.by) && caller != Some(a.agent) && !core.grant_basis().is_granted() {
             return Err(not_attached());
         }
-        pull_child(core, &mut a)?;
-        let (calls, newest) = recorded_alive(view, &a, None);
+        pull_child(cx, core, &mut a)?;
+        let (calls, alive) = recorded_alive(view, &a, None);
+        let newest = a.carried.as_ref().and_then(|c| alive.get(&c.id).copied());
         lease::renew(&mut a, newest);
         let ended = lease::detach(&mut a);
         let written = put(view, core, Some(&read), &a, &[])?;
@@ -381,7 +415,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: TakeArgs,
     ) -> Result<Answer, Refusal> {
-        let (_, a) = self.bound(cx, view, core, &args.agent)?;
+        let (_, a, _) = self.bound(cx, view, core, &args.agent)?;
         let taken = match a
             .carried
             .as_ref()
@@ -423,7 +457,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: AliveArgs,
     ) -> Result<Answer, Refusal> {
-        let (_, a) = self.bound(cx, view, core, &args.agent)?;
+        let (_, a, _) = self.bound(cx, view, core, &args.agent)?;
         let c = a
             .carried
             .as_ref()
@@ -447,9 +481,9 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: AckArgs,
     ) -> Result<Answer, Refusal> {
-        let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
+        let (read, mut a, pruned) = self.bound(cx, view, core, &args.agent)?;
         let (out, changed) = lease::ack(&mut a, &args.run, &args.wakes, cx.at)?;
-        let batch = if changed {
+        let batch = if changed || pruned {
             put(view, core, Some(&read), &a, &[])?
         } else {
             Batch::new()
@@ -470,7 +504,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: ResultArgs,
     ) -> Result<Answer, Refusal> {
-        let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
+        let (read, mut a, pruned) = self.bound(cx, view, core, &args.agent)?;
         let carried = a
             .carried
             .as_ref()
@@ -489,6 +523,8 @@ impl SeatAttach {
             let (calls, _) = recorded_alive(view, &a, Some(args.run));
             let written = put(view, core, Some(&read), &a, &marks)?;
             calls.into_iter().fold(written, Batch::delete)
+        } else if pruned {
+            put(view, core, Some(&read), &a, &[])?
         } else {
             Batch::new()
         };
@@ -521,15 +557,11 @@ impl SeatAttach {
         };
         let child = request.child.is_some();
         let run = request.id;
-        let (calls, newest) = recorded_alive(view, &a, child.then_some(run));
-        let ended_kept = match cx.settings.get(&keys::ENDED_KEPT) {
-            None | Some(Value::Absent) => None,
-            Some(kept) => Some(kept.as_int().unwrap_or(1)),
-        };
-        let (lease, kept) = (
-            lease::lease_of(self.int(cx, &keys::LEASE_MS)),
-            lease::kept_of(ended_kept),
-        );
+        let (calls, alive) = recorded_alive(view, &a, None);
+        let carried_newest = a.carried.as_ref().and_then(|c| alive.get(&c.id).copied());
+        let run_newest = alive.get(&run).copied();
+        let lease = lease::lease_of(self.int(cx, &keys::LEASE_MS));
+        let kept = ended_kept(cx);
         let waiting_since = if child {
             request
                 .left
@@ -540,7 +572,18 @@ impl SeatAttach {
         } else {
             None
         };
-        let (marked, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
+        // Before ack the first child exists only in the inbox and the alive log.
+        // Give back a queued child without running its waiting clock, but never
+        // let a heartbeat delay the delivery of an already recorded end.
+        let (marked, changed) = if child
+            && !lease::has_ended(&a, run)
+            && alive.iter().any(|(&id, &at)| {
+                id != run && !lease::gone(at, cx.at, lease) && !lease::has_ended(&a, id)
+            }) {
+            (lease::gave_back(), false)
+        } else {
+            lease::hand_over(&mut a, request, cx.at, lease, kept, carried_newest)?
+        };
         let key = attachment_key(&a.agent);
         let mut answer = SeatEnded {
             end: marked.end,
@@ -561,7 +604,7 @@ impl SeatAttach {
                     .as_ref()
                     .filter(|c| c.id == run && c.run.is_none())
                     .map_or(since, |c| c.last_call);
-                if lease::gone(newest.unwrap_or(last).max(last), cx.at, lease) {
+                if lease::gone(run_newest.unwrap_or(last).max(last), cx.at, lease) {
                     answer.end = SeatEnd::Failed {
                         word: words::SEAT_GONE,
                     };
