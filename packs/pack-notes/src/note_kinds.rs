@@ -1,5 +1,5 @@
 // PORTED FROM crates/oneiron-store/src/note_kind.rs @ fc850abbb26
-//! The kinds of note as rows, not enum arms: the six kinds that ship and their defaults, the
+//! The kinds of note as rows, not enum arms: the seven kinds that ship and their defaults, the
 //! syntax of a kind's name, the check a registered kind meets, a note's own overrides of its
 //! kind's defaults (FIX 2418), and the defaults in force for one note. Also ported from
 //! `crates/oneiron/src/note/kinds.rs` (registration and the listing) and

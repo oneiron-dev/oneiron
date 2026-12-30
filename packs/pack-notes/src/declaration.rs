@@ -198,9 +198,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::PAD_RECALL, form::PAD_RECALL_ARGS, form::PAD_RECALLED),
         work(verbs::KIND_REGISTER, form::KIND_ARGS, form::KIND_NAMED, by(verbs::KIND_ARCHIVE)),
         work(verbs::KIND_ARCHIVE, form::KIND_NAMED, form::KIND_NAMED, by(verbs::KIND_REGISTER)),
-        VerbDecl::read(verbs::KIND_LIST, form::NOTHING, form::KINDS),
         VerbDecl {
-            power: verbs::KIND_LIST,
+            power: verbs::CREATE,
+            ..VerbDecl::read(verbs::KIND_LIST, form::NOTHING, form::KINDS)
+        },
+        VerbDecl {
+            power: verbs::CREATE,
             ..VerbDecl::read(verbs::KINDS, form::NOTHING, form::KINDS)
         },
         VerbDecl::read(verbs::TOMBSTONE_PROPOSED, form::NOTHING, form::PROPOSED),
@@ -305,7 +308,6 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::PAD_LINE,
         verbs::PAD_MARK,
         verbs::PAD_RECALL,
-        verbs::KIND_LIST,
         verbs::LIST,
         verbs::FIND,
     ];
