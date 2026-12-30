@@ -276,6 +276,7 @@ type Answer<T> = Result<T, &'static str>;
 enum Body {
     Complete(Vec<u8>),
     Download(Download),
+    Redirect,
     NotModified,
 }
 
@@ -307,6 +308,7 @@ fn serve(mut stream: TcpStream, site: Site, pages: &Pages) -> io::Result<()> {
         ),
     };
     let (status, length) = match &reply.body {
+        Body::Redirect => ("307 Temporary Redirect", "Content-Length: 0\r\n".into()),
         Body::NotModified => ("304 Not Modified", String::new()),
         Body::Complete(bytes) => (status, format!("Content-Length: {}\r\n", bytes.len())),
         Body::Download(file) => (status, format!("Content-Length: {}\r\n", file.first.total)),
@@ -318,7 +320,7 @@ fn serve(mut stream: TcpStream, site: Site, pages: &Pages) -> io::Result<()> {
         reply.headers
     )?;
     match reply.body {
-        Body::NotModified => Ok(()),
+        Body::Redirect | Body::NotModified => Ok(()),
         Body::Complete(bytes) => stream.write_all(&bytes),
         Body::Download(file) => file.send(pages, &mut stream),
     }
@@ -549,8 +551,10 @@ impl Pages {
     /// version asked by its number. Each verb judges the pointer's tier for this key, and a
     /// version that no pointer names is never read in their place.
     fn content(&self, target: &str) -> Answer<Reply> {
+        let has_slash = target.contains('/');
         let (file, path) = target.split_once('/').unwrap_or((target, ""));
-        let artifact = file_key(id(file)?);
+        let file_id = id(file)?;
+        let artifact = file_key(file_id);
         let path = tree_path(path)?;
         let entry = if path.is_empty() { "index.html" } else { &path };
         let pointers = [forms::Pointer::Published, forms::Pointer::Preview];
@@ -566,6 +570,13 @@ impl Pages {
             .map(|(verb, args)| Download::start(self, verb, args))
             .find(|found| !matches!(found, Err(MISSING)))
             .unwrap_or(Err(MISSING))?;
+        // Relative links in a tree's index need the directory URL as their base.
+        if !has_slash && file.verb == verbs::TREE_READ {
+            return Ok(Reply {
+                headers: format!("{ISOLATED}{PRIVATE}Location: /u/{}/\r\n", file_id.to_hex()),
+                body: Body::Redirect,
+            });
+        }
         let mut kind = match &file.first.media_type {
             Some(raw) => media_type(raw),
             None => tree_type(entry).to_owned(),

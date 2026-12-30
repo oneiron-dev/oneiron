@@ -275,6 +275,73 @@ fn review_uses_the_configured_place_and_only_the_shell_can_call_it() {
 }
 
 #[test]
+fn tree_root_redirects_to_trailing_slash_so_relative_paths_resolve() {
+    let home = Home::with(&["artifacts"]);
+    let single = upload(&home, "text/html", b"single page");
+    publish(&home, &single, "Published");
+    let missing = upload(&home, "text/html", b"unpublished");
+    let file = home.first_person();
+    let key = artifact(file);
+    let index = br#"<img src="img/a%20b.png"><a href="two.html">Next</a>"#;
+    let png = b"\x89PNG\r\n\x1a\n picture";
+    let two = b"<p>Second page</p>";
+    let between = Between::new(&home.seats, move |call| {
+        let args = &call["args"];
+        if call["verb"] != "artifacts.tree.read"
+            || args["artifact"] != key
+            || args["at"] != json!({"Pointer":"Published"})
+        {
+            return None;
+        }
+        let bytes: &[u8] = match args["path"].as_str()? {
+            "index.html" => index,
+            "img/a b.png" => png,
+            "two.html" => two,
+            _ => return None,
+        };
+        Some(json!({"result":{"answer":"done","output":{
+            "version":1,"path":args["path"],"bytes":bytes,
+            "total":bytes.len(),"hash":BlobHash::of(bytes)
+        }}}))
+    });
+    let mut config = PagesConfig::new(&between.door, home.owner_key("reader").folder);
+    config.place = home.place.clone();
+    let host = PagesHost::start(config).unwrap();
+    let content = reviewer(host.content_addr);
+
+    let redirect = content.get(&format!("/u/{}", text(file)));
+    assert_eq!(redirect.status, 307);
+    let location = &redirect.headers["location"];
+    assert_eq!(location, &format!("/u/{}/", text(file)));
+    assert_eq!(redirect.headers["cache-control"], "private, no-store");
+    assert_eq!(redirect.headers["x-content-type-options"], "nosniff");
+    assert_eq!(redirect.headers["referrer-policy"], "no-referrer");
+    assert_eq!(redirect.headers["connection"], "close");
+    let csp = &redirect.headers["content-security-policy"];
+    assert!(csp.contains("sandbox allow-scripts"));
+    assert!(redirect.body.is_empty());
+
+    let root = content.get(location);
+    assert_eq!(root.status, 200);
+    assert_eq!(root.headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(root.body, index);
+    let image = content.get(&format!("{location}img/a%20b.png"));
+    assert_eq!(image.status, 200);
+    assert_eq!(image.headers["content-type"], "image/png");
+    assert_eq!(image.body, png);
+    let next = content.get(&format!("{location}two.html"));
+    assert_eq!(next.status, 200);
+    assert_eq!(next.headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(next.body, two);
+
+    let page = content.get(&format!("/u/{}", text(&single["file"])));
+    assert_eq!(page.status, 200);
+    assert_eq!(page.body, b"single page");
+    let unpublished = content.get(&format!("/u/{}", text(&missing["file"])));
+    assert_eq!(unpublished.status, 404);
+}
+
+#[test]
 fn content_reads_only_normalized_paths_under_the_published_tree() {
     let home = Home::with(&["artifacts"]);
     let file = home.first_person();
