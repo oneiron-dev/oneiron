@@ -49,9 +49,12 @@ use std::sync::Arc;
 
 pub mod case_sources;
 pub mod inputs;
+mod narrowed_reader;
 pub mod run_sight;
 mod word_sources;
 
+pub(crate) use narrowed_reader::NarrowedGrantSight;
+pub use narrowed_reader::NarrowedReader;
 pub use word_sources::WordSources;
 
 /// The prefix of the tables Memory keeps: a row under it is given by Memory's read rule, reader by reader.
@@ -107,6 +110,9 @@ pub enum Reader {
     EveryWorld { reader: Id, at: Moment },
     /// Everyone else: the value `judge::scope_of` made at one moment.
     Value(ScopeValue),
+    /// A non-Owner holder with at least one read Grant narrowed on a child sub-place: carries the
+    /// unnarrowed base sights alongside each narrowed Grant's own reach and excluded sub-places.
+    Narrowed(Box<NarrowedReader>),
 }
 
 impl Reader {
@@ -114,12 +120,15 @@ impl Reader {
         match self {
             Reader::Everything { reader, .. } | Reader::EveryWorld { reader, .. } => *reader,
             Reader::Value(v) => v.reader,
+            Reader::Narrowed(n) => n.base.reader,
         }
     }
 
     /// The scope value of this reader for rows in `worlds`. For a [`Reader::Value`] it is the value
     /// itself; `worlds` is read only for a reader over every world. Scope's `reader_scope` makes the
-    /// value: the Owner's reaches the sealed band, nobody else's does.
+    /// value: the Owner's reaches the sealed band, nobody else's does. For a [`Reader::Narrowed`],
+    /// this projection is fail-closed: a Grant sight is included only when no exclusion overlaps
+    /// that world or place.
     pub fn value_over(&self, worlds: &BTreeSet<Id>) -> ScopeValue {
         match self {
             Reader::Value(v) => v.clone(),
@@ -138,12 +147,17 @@ impl Reader {
                     .collect();
                 reader_scope(*reader, *at, Proved::Sights(&sights))
             }
+            Reader::Narrowed(n) => n.value_over(worlds),
         }
     }
 
     /// True for a reader whose value is made per row from the worlds the row sits in.
-    fn over_every_world(&self) -> bool {
-        !matches!(self, Reader::Value(_))
+    pub(crate) fn over_every_world(&self) -> bool {
+        match self {
+            Reader::Everything { .. } | Reader::EveryWorld { .. } => true,
+            Reader::Value(_) => false,
+            Reader::Narrowed(n) => n.has_vault_grant(),
+        }
     }
 }
 
@@ -156,10 +170,24 @@ pub fn erase_word_seen(
     kind: Option<&Name>,
     place: &Place,
 ) -> bool {
-    let worlds = [place.world].into_iter().collect();
+    erase_word_seen_in(None, readers, pack, kind, place)
+}
+
+fn erase_word_seen_in(
+    view: Option<&dyn View>,
+    readers: &[Reader],
+    pack: &Name,
+    kind: Option<&Name>,
+    place: &Place,
+) -> bool {
     !readers.is_empty()
         && readers.iter().all(|reader| {
-            core_memory::could_see_erased(&reader.value_over(&worlds), pack, kind, place)
+            core_memory::could_see_erased(
+                &reader.scope_for_place_any_time(view, place),
+                pack,
+                kind,
+                place,
+            )
         })
 }
 
@@ -200,9 +228,22 @@ impl ViewerDisclosure {
     /// `caller_scope`; only `proved_audience` `Reader::Everything` entries set `is_owner: true`;
     /// every `narrowing_audience` entry always receives `is_owner: false`.
     pub fn clamp_over(&self, worlds: &BTreeSet<Id>) -> core_scope::disclosure::Clamp {
-        use core_scope::disclosure::{Clamp, PresentReader, ReaderClass};
-        let holder_scopes: Vec<ScopeValue> =
-            self.holders.iter().map(|r| r.value_over(worlds)).collect();
+        self.clamp_for_target(None, worlds, &[])
+    }
+
+    fn clamp_for_target(
+        &self,
+        view: Option<&dyn View>,
+        worlds: &BTreeSet<Id>,
+        checks: &[(Place, Moment, u8)],
+    ) -> core_scope::disclosure::Clamp {
+        use core_scope::disclosure::{Clamp, DisclosureProfile, PresentReader, ReaderClass};
+        let meet_all = self.profile == DisclosureProfile::MeetAllReaders;
+        let holder_scopes: Vec<ScopeValue> = self
+            .holders
+            .iter()
+            .map(|r| r.scope_for_shown_checks(view, worlds, checks, true))
+            .collect();
         let caller_scope = match holder_scopes.split_first() {
             Some((first, rest)) => core_scope::reader::met_into_one(first, rest),
             None => ScopeValue::nothing(self.scope_of, self.at),
@@ -211,14 +252,14 @@ impl ViewerDisclosure {
             Vec::with_capacity(self.proved_audience.len() + self.narrowing_audience.len());
         for r in &self.proved_audience {
             present.push(PresentReader {
-                scope: r.value_over(worlds),
+                scope: r.scope_for_shown_checks(view, worlds, checks, meet_all),
                 class: ReaderClass::Present,
                 is_owner: matches!(r, Reader::Everything { .. }),
             });
         }
         for r in &self.narrowing_audience {
             present.push(PresentReader {
-                scope: r.value_over(worlds),
+                scope: r.scope_for_shown_checks(view, worlds, checks, meet_all),
                 class: ReaderClass::Present,
                 is_owner: false,
             });
@@ -384,6 +425,50 @@ struct RunSightState {
 struct IndexRowNow {
     reads_now: bool,
     names_kept: bool,
+}
+
+/// The reusable counts and corpus sums are keyed only by positive sights. Never
+/// turn a reader with exceptions into a cache key by dropping those exceptions.
+struct KeptScope<'a> {
+    body: &'a BodyOf,
+    readers: Vec<KeptReader<'a>>,
+    kept_from: Option<Place>,
+}
+
+#[derive(serde::Serialize)]
+enum KeptReader<'a> {
+    Everything { reader: Id },
+    EveryWorld { reader: Id },
+    Value(KeptSights<'a>),
+}
+
+#[derive(serde::Serialize)]
+struct KeptSights<'a> {
+    reader: Id,
+    sights: &'a [Sight],
+}
+
+impl KeptScope<'_> {
+    /// The name a sum is kept under: what was asked, whose body reads, each reader (the moment its value was
+    /// made left out: no rule that gives a row reads it) and the bound of the kept kinds.
+    fn kept_name(&self, what: &[u8]) -> Vec<u8> {
+        use KeptReader as Reader;
+        let readers: Vec<(u8, Id, &[Sight])> = self
+            .readers
+            .iter()
+            .map(|reader| match reader {
+                Reader::Everything { reader, .. } => (0, *reader, &[][..]),
+                Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
+                Reader::Value(value) => (2, value.reader, &value.sights[..]),
+            })
+            .collect();
+        let mut name = what.to_vec();
+        name.push(0);
+        name.extend_from_slice(
+            format!("{:?} {:?} {:?}", self.body, readers, self.kept_from).as_bytes(),
+        );
+        name
+    }
 }
 
 /// A sum a view keeps beside the store (`core_store::Snapshot::keep`), under a name that says who reads: the
@@ -742,24 +827,29 @@ impl NarrowedView {
         self.searched.get()
     }
 
-    /// The name a sum is kept under: what was asked, whose body reads, each reader (the moment its value was
-    /// made left out: no rule that gives a row reads it) and the bound of the kept kinds.
-    fn kept_name(&self, what: &[u8]) -> Vec<u8> {
-        let readers: Vec<(u8, Id, &[Sight])> = self
+    fn kept_scope(&self) -> Option<KeptScope<'_>> {
+        let readers = self
             .readers
             .iter()
             .map(|reader| match reader {
-                Reader::Everything { reader, .. } => (0, *reader, &[][..]),
-                Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
-                Reader::Value(value) => (2, value.reader, &value.sights[..]),
+                Reader::Everything { reader, .. } => {
+                    Some(KeptReader::Everything { reader: *reader })
+                }
+                Reader::EveryWorld { reader, .. } => {
+                    Some(KeptReader::EveryWorld { reader: *reader })
+                }
+                Reader::Value(value) => Some(KeptReader::Value(KeptSights {
+                    reader: value.reader,
+                    sights: &value.sights,
+                })),
+                Reader::Narrowed(_) => None,
             })
-            .collect();
-        let mut name = what.to_vec();
-        name.push(0);
-        name.extend_from_slice(
-            format!("{:?} {:?} {:?}", self.body, readers, self.kept_from).as_bytes(),
-        );
-        name
+            .collect::<Option<_>>()?;
+        Some(KeptScope {
+            body: &self.body,
+            readers,
+            kept_from: self.kept_from,
+        })
     }
 
     /// The view whose core writes are judged by every reader `judges` marks (in the order of the readers, the caller
@@ -1330,14 +1420,15 @@ impl NarrowedView {
         }
         match body {
             BodyOf::Core => {
-                !self.core_rows_seen_by_every_reader
+                (!self.core_rows_seen_by_every_reader
                     || (self.core_field_admits(key, row)
                         && self.sees_reading(
                             &row.place,
                             row.stamp.when,
                             level_of(&self.base.borrow(), key, row),
                         )
-                        && self.core_memory_admits(key, row))
+                        && self.core_memory_admits(key, row)))
+                    && self.core_narrowed_admits(key, row)
             }
             // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
             // Own-job access to held rows belongs only to the act's own pack, never to a borrowed pack's reader rules.
@@ -1444,6 +1535,90 @@ impl NarrowedView {
         }
     }
 
+    /// Core Memory reads also use the act's positive-only context. Before
+    /// serving content or index entries, enforce each reader's exceptions
+    /// here. Leave marks, lineage and holders intact for Memory's own checks.
+    fn core_narrowed_admits(&self, key: &RowKey, row: &Row) -> bool {
+        if !self.readers.iter().any(Reader::has_narrowed_grants) {
+            return true;
+        }
+        let base = self.base.borrow();
+        let t = &key.table;
+        if *t == core_memory::shapes::TABLE_DOCUMENT {
+            let Some(entity) = core_memory::keys::entity_of_document_row(key, row)
+                .or_else(|| core_memory::keys::entity_of_document_key(key))
+            else {
+                return false;
+            };
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => !n.narrowing_blocks_document_in(&*base, entity),
+                _ => true,
+            });
+        }
+        if *t == core_rows::memory::TABLE_ENTITY {
+            let entity = Id::from_stored(&key.key).map(EntityId);
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => {
+                    n.admits_content_row_in(&*base, key, row)
+                        && entity.is_some_and(|e| !n.narrowing_blocks_document_in(&*base, e))
+                }
+                _ => true,
+            });
+        }
+        if core_memory::shapes::is_content_table(t) {
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => n.admits_content_row_in(&*base, key, row),
+                _ => true,
+            });
+        }
+        if t.is_under(&INDEX_PREFIX) {
+            let Some(of) = core_memory::index::entry_of(key, row) else {
+                return false;
+            };
+            if *t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW {
+                let Some(about_row) = base.get(&of.row) else {
+                    return false;
+                };
+                drop(base);
+                return self.core_narrowed_admits(&of.row, &about_row);
+            }
+            if !INDEX_TABLES.contains(t) {
+                return false;
+            }
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => n.admits_index_entry_in(&*base, &of),
+                _ => true,
+            });
+        }
+        if *t == core_replica::TABLE_THIN_INDEX {
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => {
+                    n.admits_place_at_in(Some(&*base), &row.place, row.stamp.when, level::PUBLIC)
+                }
+                _ => true,
+            });
+        }
+        if *t == core_scope::TABLE_RELEASE {
+            let level = viewer_row_level(&*base, key, row);
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => {
+                    n.admits_place_at_in(Some(&*base), &row.place, row.stamp.when, level)
+                }
+                _ => true,
+            });
+        }
+        if !t.is_under(&MEMORY)
+            && let Some(kind) = self.tables.kinds.get(&row.kind)
+            && !kind.readers.is_undeclared()
+        {
+            return self.readers.iter().all(|reader| match reader {
+                Reader::Narrowed(n) => n.admits_plain_row_in(&*base, kind.readers, key, row),
+                _ => true,
+            });
+        }
+        true
+    }
+
     /// The row's own readers field (decision D1), for EVERY reader of the act, each with its own value
     /// (`core_memory::readers_field_admits`): true for a row that names none. A pack's own Grant on the way of an act
     /// a person started ([`HeldFor::Caller`]) is judged by every term, those that name people against that caller
@@ -1501,7 +1676,7 @@ impl NarrowedView {
                 return false;
             }
             if let Some(writer) = self.heard_row_writer_with(key, row, extra) {
-                let writer_scope = writer.value_over(&self.worlds_of_row(writer, key, row));
+                let writer_scope = writer.value_for_row_in(&*self.base.borrow(), key, row);
                 return values.iter().all(|value| {
                     core_memory::readers_field_admits_as(
                         &*self.base.borrow(),
@@ -1511,8 +1686,10 @@ impl NarrowedView {
                     )
                 });
             }
-            values.iter().enumerate().all(|(at, value)| {
-                match self.held_for(at, pack, key, row) {
+            values
+                .iter()
+                .enumerate()
+                .all(|(at, value)| match self.held_for(at, pack, key, row) {
                     HeldFor::Itself => {
                         core_memory::readers_field_admits(&*self.base.borrow(), value, row)
                     }
@@ -1525,8 +1702,7 @@ impl NarrowedView {
                     HeldFor::OwnJob => {
                         core_memory::readers_field_admits_acting_for_its_holder(value, row)
                     }
-                }
-            })
+                })
         }
     }
 
@@ -1566,13 +1742,6 @@ impl NarrowedView {
             true => HeldFor::OwnJob,
             false => HeldFor::Itself,
         }
-    }
-
-    /// The act's caller (its first reader) valued over `worlds`: whom a pack's Grant on its way is judged against.
-    fn caller_over(&self, worlds: impl Fn(&Reader) -> BTreeSet<Id>) -> Option<ScopeValue> {
-        self.readers
-            .first()
-            .map(|caller| caller.value_over(&worlds(caller)))
     }
 
     /// Resolves `(target_key, target_place, target_when, target_level)` for a side/index row or
@@ -1632,13 +1801,19 @@ impl NarrowedView {
         if let Some(ref tk) = target_key {
             add_source_worlds(&*snap, tk, &mut worlds);
         }
-        let verdict = vd.clamp_over(&worlds).admits_row(
-            core_scope::disclosure::DisclosureSurface::ViewerRead,
-            core_scope::disclosure::Tier::B,
-            &target_place,
-            target_when,
-            target_level,
-        );
+        let verdict = vd
+            .clamp_for_target(
+                Some(&*snap),
+                &worlds,
+                &[(target_place, target_when, target_level)],
+            )
+            .admits_row(
+                core_scope::disclosure::DisclosureSurface::ViewerRead,
+                core_scope::disclosure::Tier::B,
+                &target_place,
+                target_when,
+                target_level,
+            );
         (verdict.admitted && verdict.presence_notice).then_some(vd)
     }
 
@@ -1711,9 +1886,10 @@ impl NarrowedView {
                 let Some(entity_id) = Id::from_stored(&key.key).map(EntityId) else {
                     return false;
                 };
-                for (k, edit_row) in
-                    snap.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity_id.0.to_stored())
-                {
+                for (k, edit_row) in snap.scan(
+                    &core_memory::shapes::TABLE_DOCUMENT,
+                    &entity_id.0.to_stored(),
+                ) {
                     let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
                     if edit_row.readers.is_some()
                         || core_memory::word_band::checked_document_entity(&edit_key, &edit_row)
@@ -1904,7 +2080,7 @@ impl NarrowedView {
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        let values = self.values_for_row(key, row);
+        let values = self.values_for_plain_row(kind.readers, key, row);
         if values.len() == 1
             && self.viewer_tier_b_disclosure(key, row).is_none()
             && matches!(self.held_for(0, pack, key, row), HeldFor::OwnJob)
@@ -1921,7 +2097,7 @@ impl NarrowedView {
     }
 
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        let values = self.values_for_row(key, row);
+        let values = self.values_for_plain_row(kind.readers, key, row);
         if let Some(vd) = self.viewer_tier_b_disclosure(key, row) {
             let mut refs = Vec::with_capacity(values.len());
             let mut packs = Vec::with_capacity(values.len());
@@ -1961,31 +2137,61 @@ impl NarrowedView {
                 .run_sight
                 .as_deref()
                 .is_none_or(|s| s.sight.admits_erase_word(pack, kind, place))
-            && erase_word_seen(&self.readers, pack, kind, place)
+            && erase_word_seen_in(Some(&*self.base.borrow()), &self.readers, pack, kind, place)
     }
 
     /// True when EVERY reader of the act is shown a reading written at `place`, at `at`, in the band `band`: what
     /// `core_memory::put_table_row_in_batch_judged` asks before it hands an older reading of a rewritten source.
     pub(crate) fn sees_reading(&self, place: &Place, at: Moment, band: u8) -> bool {
+        let base = self.base.borrow();
         if self
             .run_sight
             .as_deref()
-            .is_some_and(|s| !s.sight.admits_reading(place, at, band))
+            .is_some_and(|s| !s.sight.admits_reading(&*base, place, at, band))
         {
             return false;
         }
-        let worlds = [place.world].into_iter().collect();
         !self.readers.is_empty()
-            && self.readers.iter().all(|reader| {
-                core_scope::ScopeValueRules::admits(&reader.value_over(&worlds), place, at, band)
-            })
+            && self
+                .readers
+                .iter()
+                .all(|reader| reader.admits_at_in(Some(&*base), place, at, band))
+    }
+
+    /// Each reader's own scope value for `(key, row)`'s own placement and band (without lineage
+    /// sources), used by `ActMemory::sources_seen`.
+    pub(crate) fn values_for_own_row(&self, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
+        let base = self.base.borrow();
+        self.readers
+            .iter()
+            .map(|reader| reader.value_for_own_row_in(&*base, key, row))
+            .collect()
     }
 
     /// Each reader's own scope value for the row at `key`, the caller first: what Memory's rules for one row take.
     pub(crate) fn values_for_row(&self, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
+        let base = self.base.borrow();
         self.readers
             .iter()
-            .map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row)))
+            .map(|reader| reader.value_for_row_in(&*base, key, row))
+            .collect()
+    }
+
+    fn values_for_plain_row(&self, rule: ReaderRule, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
+        let base = self.base.borrow();
+        self.readers
+            .iter()
+            .map(|reader| reader.value_for_plain_row_in(&*base, rule, key, row))
+            .collect()
+    }
+
+    /// Each reader's own scope value for the document of `entity`, checking entity + every edit +
+    /// every lineage source under Grant-level sub-place exclusions.
+    pub(crate) fn values_for_document(&self, entity: EntityId) -> Vec<ScopeValue> {
+        let base = self.base.borrow();
+        self.readers
+            .iter()
+            .map(|reader| reader.value_for_document_in(&*base, entity))
             .collect()
     }
 
@@ -1996,10 +2202,14 @@ impl NarrowedView {
             return false;
         };
         let summing = self.summing.borrow().is_some();
-        let judged = |(who, against, _): &&(Reader, HeldFor, bool)| who == reader && *against == held;
+        let judged =
+            |(who, against, _): &&(Reader, HeldFor, bool)| who == reader && *against == held;
         if !summing
-            && let Some((_, _, admits)) =
-                self.document_judgements.borrow().get(&entity).and_then(|all| all.iter().find(judged))
+            && let Some((_, _, admits)) = self
+                .document_judgements
+                .borrow()
+                .get(&entity)
+                .and_then(|all| all.iter().find(judged))
         {
             return *admits;
         }
@@ -2014,29 +2224,23 @@ impl NarrowedView {
     /// [`NarrowedView::document_admits`] judged now: the entity's document read whole over the base, by Memory's rule
     /// for this one reader against `held`.
     fn document_admits_now(&self, reader: &Reader, held: HeldFor, entity: EntityId) -> bool {
-        let scope = reader.value_over(&self.worlds_of_document(reader, entity));
+        let base = self.base.borrow();
+        let scope = reader.value_for_document_in(&*base, entity);
         match held {
             HeldFor::Itself => {
-                core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity)
-                    .is_some()
+                core_memory::read_document_by_one_reader(&*base, &scope, entity).is_some()
             }
             HeldFor::Caller => self
-                .caller_over(|caller| self.worlds_of_document(caller, entity))
+                .readers
+                .first()
+                .map(|caller| caller.value_for_document_in(&*base, entity))
                 .is_some_and(|caller| {
-                    core_memory::read_document_for_its_caller(
-                        &*self.base.borrow(),
-                        &scope,
-                        &caller,
-                        entity,
-                    )
-                    .is_some()
+                    core_memory::read_document_for_its_caller(&*base, &scope, &caller, entity)
+                        .is_some()
                 }),
-            HeldFor::OwnJob => core_memory::read_document_acting_for_its_holder(
-                &*self.base.borrow(),
-                &scope,
-                entity,
-            )
-            .is_some(),
+            HeldFor::OwnJob => {
+                core_memory::read_document_acting_for_its_holder(&*base, &scope, entity).is_some()
+            }
         }
     }
 
@@ -2061,37 +2265,28 @@ impl NarrowedView {
     ) -> bool {
         let t = &key.table;
         if content(t) {
-            let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
+            let base = self.base.borrow();
+            let scope = reader.value_for_row_in(&*base, key, row);
             if let Some(writer) = self.heard_row_writer_with(key, row, extra) {
-                let writer_scope = writer.value_over(&self.worlds_of_row(writer, key, row));
-                return core_memory::read_row_for_its_caller(
-                    &*self.base.borrow(),
-                    &scope,
-                    &writer_scope,
-                    key,
-                )
-                .is_some();
+                let writer_scope = writer.value_for_row_in(&*base, key, row);
+                return core_memory::read_row_for_its_caller(&*base, &scope, &writer_scope, key)
+                    .is_some();
             }
             // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it. A
             // pack's Grant on a person's way is asked the holders term against that caller, never skipped.
             return match held {
                 HeldFor::Itself => {
-                    core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some()
+                    core_memory::read_row_by_one_reader(&*base, &scope, key).is_some()
                 }
                 HeldFor::Caller => self
-                    .caller_over(|caller| self.worlds_of_row(caller, key, row))
+                    .readers
+                    .first()
+                    .map(|caller| caller.value_for_row_in(&*base, key, row))
                     .is_some_and(|caller| {
-                        core_memory::read_row_for_its_caller(
-                            &*self.base.borrow(),
-                            &scope,
-                            &caller,
-                            key,
-                        )
-                        .is_some()
+                        core_memory::read_row_for_its_caller(&*base, &scope, &caller, key).is_some()
                     }),
                 HeldFor::OwnJob => {
-                    core_memory::read_row_acting_for_its_holder(&*self.base.borrow(), &scope, key)
-                        .is_some()
+                    core_memory::read_row_acting_for_its_holder(&*base, &scope, key).is_some()
                 }
             };
         }
@@ -2139,15 +2334,6 @@ impl NarrowedView {
                     self.memory_admits_with_heard(reader, held, &of.row, &about_row, extra)
                 });
             }
-            // For a reader over every world, the worlds the entry's marks name: its row's place and every seen source.
-            let mut worlds = BTreeSet::new();
-            if reader.over_every_world() {
-                worlds.insert(of.place.world);
-                worlds.extend(of.sources.iter().filter_map(|source| match source {
-                    SourceMark::Seen { place, .. } => Some(place.world),
-                    SourceMark::Unknown => None,
-                }));
-            }
             // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
@@ -2158,34 +2344,18 @@ impl NarrowedView {
             if !now.reads_now {
                 return false;
             }
-            let value = reader.value_over(&worlds);
+            let base = self.base.borrow();
+            let value = reader.value_for_index_entry_in(&*base, &of);
             let roster_ok = !now.names_kept
                 || match held {
                     HeldFor::Caller => self
-                        .caller_over(|caller| {
-                            if caller.over_every_world() {
-                                let mut w = BTreeSet::from([of.place.world]);
-                                w.extend(of.sources.iter().filter_map(|source| match source {
-                                    SourceMark::Seen { place, .. } => Some(place.world),
-                                    SourceMark::Unknown => None,
-                                }));
-                                w
-                            } else {
-                                BTreeSet::new()
-                            }
-                        })
+                        .readers
+                        .first()
+                        .map(|caller| caller.value_for_index_entry_in(&*base, &of))
                         .is_some_and(|caller| {
-                            core_memory::kept_readers::roster_admits_row(
-                                &*self.base.borrow(),
-                                &caller,
-                                &of.row,
-                            )
+                            core_memory::kept_readers::roster_admits_row(&*base, &caller, &of.row)
                         }),
-                    _ => core_memory::kept_readers::roster_admits_row(
-                        &*self.base.borrow(),
-                        &value,
-                        &of.row,
-                    ),
+                    _ => core_memory::kept_readers::roster_admits_row(&*base, &value, &of.row),
                 };
             return of.admitted(&value) && roster_ok;
         }
@@ -2213,14 +2383,10 @@ impl NarrowedView {
     /// Ignore bands, windows and sources here: one sight covering the place is necessary,
     /// not sufficient. A partially visible ground still needs the full document scan.
     pub(crate) fn possible_word_ground(&self, place: &Place) -> bool {
-        let worlds = BTreeSet::from([place.world]);
-        self.readers.iter().all(|reader| {
-            reader
-                .value_over(&worlds)
-                .sights
-                .iter()
-                .any(|s| place.is_inside(&s.place))
-        })
+        let base = self.base.borrow();
+        self.readers
+            .iter()
+            .all(|reader| reader.admits_place_any_time_in(Some(&*base), place))
     }
 
     /// The search by words of this view, over the counts its snapshot keeps ([`core_memory::index::walk_words`]): for a
@@ -2241,10 +2407,27 @@ impl NarrowedView {
                 walk_words(&base, self, query, None, &possible, &whole, each)
             }
             (BodyOf::Core, Some(scope)) => {
-                let whole = |facet: &core_rows::words::Facet| {
-                    whole_sight(scope, facet) && self.counts_word_facet(&base, facet)
-                };
-                walk_words(&base, self, query, Some(scope), &sights_reach(scope), &whole, each)
+                if self.readers.iter().any(Reader::has_narrowed_grants) {
+                    let reach = sights_reach(scope);
+                    let possible = |place: &Place| reach(place) && self.possible_word_ground(place);
+                    let whole = |facet: &core_rows::words::Facet| {
+                        whole_sight(scope, facet) && self.whole_word_facet(&base, facet)
+                    };
+                    walk_words(&base, self, query, Some(scope), &possible, &whole, each)
+                } else {
+                    let whole = |facet: &core_rows::words::Facet| {
+                        whole_sight(scope, facet) && self.counts_word_facet(&base, facet)
+                    };
+                    walk_words(
+                        &base,
+                        self,
+                        query,
+                        Some(scope),
+                        &sights_reach(scope),
+                        &whole,
+                        each,
+                    )
+                }
             }
             _ => None,
         }
@@ -2257,10 +2440,7 @@ impl NarrowedView {
         base: &Snapshot,
         facet: &core_rows::words::Facet,
     ) -> bool {
-        let (_, place, _) = &facet.ground;
-        let mut worlds = BTreeSet::from([place.world]);
-        worlds.extend(facet.sources.iter().map(|(p, _)| p.world));
-        let sees = |r: &Reader| core_memory::index::whole_sight(&r.value_over(&worlds), facet);
+        let sees = |r: &Reader| r.admits_whole_facet_in(Some(base), facet);
         self.readers.iter().all(sees) && self.counts_word_facet(base, facet)
     }
 
@@ -2272,7 +2452,7 @@ impl NarrowedView {
             || self
                 .run_sight
                 .as_deref()
-                .is_some_and(|s| !s.sight.admits_word_facet(facet, excl.as_deref()))
+                .is_some_and(|s| !s.sight.admits_word_facet(base, facet, excl.as_deref()))
         {
             return false;
         }
@@ -2335,39 +2515,6 @@ impl NarrowedView {
         };
         self.index_rows_now.borrow_mut().insert(row.clone(), now);
         now
-    }
-
-    fn worlds_of_row(&self, reader: &Reader, key: &RowKey, row: &Row) -> BTreeSet<Id> {
-        let mut worlds = BTreeSet::new();
-        if reader.over_every_world() {
-            worlds.insert(row.place.world);
-            add_source_worlds(&*self.base.borrow(), key, &mut worlds);
-        }
-        worlds
-    }
-
-    fn worlds_of_document(&self, reader: &Reader, entity: EntityId) -> BTreeSet<Id> {
-        let mut worlds = BTreeSet::new();
-        if reader.over_every_world() {
-            let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
-            if let Some(row) = self.base.borrow().get(&ekey) {
-                worlds.insert(row.place.world);
-                add_source_worlds(&*self.base.borrow(), &ekey, &mut worlds);
-            }
-            for (k, edit) in self
-                .base
-                .borrow()
-                .scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored())
-            {
-                worlds.insert(edit.place.world);
-                add_source_worlds(
-                    &*self.base.borrow(),
-                    &RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k),
-                    &mut worlds,
-                );
-            }
-        }
-        worlds
     }
 
     /// One page of `MemoryCalls::read_rows` / `read_rows_after`: rows of a content table selected
@@ -2823,7 +2970,7 @@ impl View for NarrowedView {
             .iter()
             .zip(&self.judges_writes)
             .filter(|(_, judges)| **judges)
-            .map(|(reader, _)| reader.value_over(&self.worlds_of_row(reader, key, &row)))
+            .map(|(reader, _)| reader.value_for_row_in(&*base, key, &row))
             .collect();
         let (caller, others) = judges.split_first()?;
         if !self.run_sight_admits_row(key, &row) {
@@ -2896,9 +3043,11 @@ impl View for NarrowedView {
         let Some(state) = self.run_sight.as_deref() else {
             return Some(combined);
         };
-        let mut worlds = BTreeSet::from([row.place.world]);
-        add_source_worlds(&*base, key, &mut worlds);
-        Some(state.sight.narrow_scope(combined, &worlds))
+        Some(
+            state
+                .sight
+                .narrow_scope_for_row(&*base, key, &row, combined),
+        )
     }
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
@@ -2933,16 +3082,10 @@ impl View for NarrowedView {
         // One slot per pack, not one large proof per possible query. Compare full
         // reader identities and sights, including the packs acting for the caller.
         let slot = [b"gate.count/".as_slice(), pack.as_str().as_bytes()].concat();
-        let readers: Vec<(u8, Id, &[Sight])> = self
-            .readers
-            .iter()
-            .map(|reader| match reader {
-                Reader::Everything { reader, .. } => (0, *reader, &[][..]),
-                Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
-                Reader::Value(value) => (2, value.reader, &value.sights[..]),
-            })
-            .collect();
-        let query = postcard::to_allocvec(&(what, self.kept_from, &self.packs, readers))
+        let Some(scope) = self.kept_scope() else {
+            return count();
+        };
+        let query = postcard::to_allocvec(&(what, scope.kept_from, &self.packs, scope.readers))
             .expect("reader scopes encode");
         if let Some(hit) = self
             .base
@@ -3000,7 +3143,7 @@ impl View for NarrowedView {
         let kept = self
             .base
             .borrow()
-            .kept(&self.kept_name(what))
+            .kept(&self.kept_scope()?.kept_name(what))
             .and_then(|value| value.downcast::<KeptSum>().ok())
             .filter(|kept| Arc::ptr_eq(&kept.tables, &self.tables));
         match kept {
@@ -3040,8 +3183,11 @@ impl View for NarrowedView {
         if self.cut.get() {
             return;
         }
+        let Some(scope) = self.kept_scope() else {
+            return;
+        };
         self.base.borrow().keep(
-            &self.kept_name(what),
+            &scope.kept_name(what),
             &read,
             Arc::new(KeptSum {
                 tables: self.tables.clone(),
@@ -3222,7 +3368,7 @@ impl<'a> VersionOverlay<'a> {
     }
 
     /// Each reader's own value over the worlds this version speaks of: a row of a document speaks of its whole document's.
-    fn values(&self, readers: &[Reader]) -> Vec<ScopeValue> {
+    fn values(&self, tables: &Tables, readers: &[Reader]) -> Vec<ScopeValue> {
         let mut extra_worlds = BTreeSet::from([self.version_row.place.world]);
         add_source_worlds(self, self.row_key, &mut extra_worlds);
         if let Some((entity, _)) = core_rows::memory::claim_of_key(self.row_key)
@@ -3230,13 +3376,42 @@ impl<'a> VersionOverlay<'a> {
         {
             extra_worlds.insert(erow.place.world);
         }
-        if let Some(entity) = core_memory::entity_of_document_key(self.row_key) {
+        let doc_entity = core_memory::keys::entity_of_document_row(self.row_key, self.version_row)
+            .or_else(|| core_memory::entity_of_document_key(self.row_key));
+        if let Some(entity) = doc_entity {
             extra_worlds.extend(run_sight::worlds_of_document(self, true, entity));
         }
+        let plain_rule = (!self.row_key.table.is_under(&MEMORY)).then(|| {
+            let rule = tables
+                .kinds
+                .get(&self.version_row.kind)
+                .map(|k| k.readers)
+                .or_else(|| self.kind_of(&self.version_row.kind))
+                .unwrap_or(ReaderRule::Undeclared);
+            if rule.is_undeclared() && core_memory::holders_of(self, self.row_key).is_some() {
+                ReaderRule::Holders
+            } else {
+                rule
+            }
+        });
         let empty_worlds = BTreeSet::new();
         readers
             .iter()
             .map(|reader| {
+                if let Reader::Narrowed(n) = reader {
+                    return match doc_entity {
+                        Some(entity) => n.value_for_document_in(self, entity),
+                        None => match plain_rule {
+                            Some(rule) => n.value_for_plain_row_in(
+                                self,
+                                rule,
+                                self.row_key,
+                                self.version_row,
+                            ),
+                            None => n.value_for_row_in(self, self.row_key, self.version_row),
+                        },
+                    };
+                }
                 let worlds = if reader.over_every_world() {
                     &extra_worlds
                 } else {
@@ -3314,7 +3489,7 @@ pub fn version_readable_by(
         return false;
     }
     let overlay = VersionOverlay::of(snapshot, row_key, storage_key, version_row);
-    let values = overlay.values(readers);
+    let values = overlay.values(tables, readers);
 
     if version_row.readers.is_some()
         && !values
@@ -3435,7 +3610,11 @@ pub fn version_text(
     }
     let entity = EntityId(Id::from_stored(&row_key.key)?);
     let overlay = VersionOverlay::of(snapshot, row_key, storage_key, version_row);
-    core_memory::read_named_text_by_each_reader(&overlay, &overlay.values(readers), entity)
+    let values: Vec<ScopeValue> = readers
+        .iter()
+        .map(|reader| reader.value_for_document_in(&overlay, entity))
+        .collect();
+    core_memory::read_named_text_by_each_reader(&overlay, &values, entity)
 }
 
 /// The band of a served row, for Scope's `Shown`. A row of a pack's plain table carries none and is
@@ -4795,6 +4974,397 @@ mod tests {
         .with_viewer_disclosure(vd_meet);
         assert!(view_meet.get(&rk_fam_b).is_none());
         assert!(view_meet.get(&rk_room_b).is_some());
+    }
+
+    fn narrowed_world_reader(name: &str, parent: Place, excluded: Vec<Place>) -> Reader {
+        let base = ScopeValue::nothing(id(name), Moment(100));
+        let grant = NarrowedGrantSight::new(core_decls::grant::Reach::At(parent), excluded)
+            .expect("valid narrowed grant sight");
+        NarrowedReader::into_reader(base, vec![grant])
+    }
+
+    #[test]
+    fn core_narrowed_document_withholds_narrowed_edit_whole_and_keeps_sealed_edit_entity_visible() {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("the page kind").clone();
+        let w_a = world("a");
+        let proj_a = Place { project: Axis::One(id("proj-a")), ..w_a };
+        let proj_b = Place { project: Axis::One(id("proj-b")), ..w_a };
+        let cx = WriteContext {
+            writer: Writer { id: id("owner"), class: WriterClass::Human },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        // Doc 1: entity at Project A, edited with a source from narrowed Project B.
+        let (e_narrowed, b1) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"doc-narrowed".to_vec(),
+                place: proj_a,
+                label: "narrowed-edit-doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("public intro".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("doc 1 entity");
+        v.write.apply(Change::from_batch(b1, &stamp(10))).expect("doc 1 lands");
+        let src_b = put(&mut v, owner(), proj_b, level::PUBLIC, "secret bravo", "src-b")
+            .expect("proj_b source");
+        let edit_narrowed = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_narrowed,
+            core_memory::DocumentChange {
+                offset: 12,
+                remove: 0,
+                insert: " + bravo".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b.clone()],
+            },
+        )
+        .expect("doc 1 edit");
+        v.write.apply(Change::from_batch(edit_narrowed, &stamp(20))).expect("doc 1 edit lands");
+
+        // Doc 2: entity at Project A, edited with a SEALED source at Project A (not narrowed).
+        let (e_sealed, b2) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"doc-sealed".to_vec(),
+                place: proj_a,
+                label: "sealed-edit-doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("public intro".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("doc 2 entity");
+        v.write.apply(Change::from_batch(b2, &stamp(30))).expect("doc 2 lands");
+        let src_sealed = put(&mut v, owner(), proj_a, level::SEALED, "sealed alpha", "src-sealed")
+            .expect("sealed source");
+        let edit_sealed = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_sealed,
+            core_memory::DocumentChange {
+                offset: 12,
+                remove: 0,
+                insert: " + sealed".into(),
+                source: Source::UserStated,
+                written_from: vec![src_sealed],
+            },
+        )
+        .expect("doc 2 edit");
+        v.write.apply(Change::from_batch(edit_sealed, &stamp(40))).expect("doc 2 edit lands");
+
+        // Doc 3: entity and edit both unnarrowed at Project A.
+        let (e_open, b3) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"doc-open".to_vec(),
+                place: proj_a,
+                label: "open-doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("visible text".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("doc 3 entity");
+        v.write.apply(Change::from_batch(b3, &stamp(50))).expect("doc 3 lands");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_scope = reader.value_for_core_context(&w_a);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+
+        // Doc 1 (narrowed edit source): NEVER returned as empty string; withheld whole.
+        assert_eq!(
+            core_memory::read_document(&core_view, &core_scope, e_narrowed),
+            None
+        );
+        assert_eq!(
+            core_memory::read_document_at(
+                &core_view,
+                &core_scope,
+                DocumentId::head(e_narrowed),
+                None,
+            ),
+            None
+        );
+
+        // Doc 2 (sealed edit at Project A): entity stays visible, document withheld whole.
+        assert!(
+            core_memory::read_row(&core_view, &core_scope, &core_memory::entity_key(e_sealed))
+                .is_some()
+        );
+        assert_eq!(
+            core_memory::read_document(&core_view, &core_scope, e_sealed),
+            None
+        );
+        assert_eq!(
+            core_memory::read_document_at(
+                &core_view,
+                &core_scope,
+                DocumentId::head(e_sealed),
+                None,
+            ),
+            None
+        );
+
+        // Doc 3 (unnarrowed): readable in full.
+        assert_eq!(
+            core_memory::read_document(&core_view, &core_scope, e_open).as_deref(),
+            Some("visible text")
+        );
+
+        // `callers_value` enforces Grant sub-place exclusions per row: excluded sub-place collapses
+        // to empty sights while unnarrowed sibling retains visibility.
+        let excluded_cv = core_view
+            .callers_value(&src_b)
+            .expect("callers_value returns Some for existing row");
+        assert!(
+            excluded_cv.sights.is_empty(),
+            "callers_value must collapse excluded sub-place to empty sights: {excluded_cv:?}"
+        );
+        let open_key = core_memory::entity_key(e_open);
+        let open_cv = core_view
+            .callers_value(&open_key)
+            .expect("callers_value returns Some for unnarrowed row");
+        assert!(
+            !open_cv.sights.is_empty(),
+            "callers_value must keep unnarrowed sibling visible"
+        );
+
+        // `version_text` checks every edit and lineage source even when the entity stands at the
+        // unnarrowed parent place (never leaking a narrowed child edit through parent sight).
+        let (e_parent_narrowed, b4) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"doc-parent-narrowed".to_vec(),
+                place: w_a,
+                label: "parent-with-narrowed-edit".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("parent intro".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("doc 4 entity");
+        v.write
+            .apply(Change::from_batch(b4, &stamp(60)))
+            .expect("doc 4 lands");
+        let edit_parent_narrowed = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_parent_narrowed,
+            core_memory::DocumentChange {
+                offset: 12,
+                remove: 0,
+                insert: " + bravo".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b],
+            },
+        )
+        .expect("doc 4 edit");
+        v.write
+            .apply(Change::from_batch(edit_parent_narrowed, &stamp(70)))
+            .expect("doc 4 edit lands");
+        let snap = v.store.snapshot();
+        let parent_key = core_memory::entity_key(e_parent_narrowed);
+        let parent_row = snap.get(&parent_key).expect("parent entity row");
+        let open_row = snap.get(&open_key).expect("open entity row");
+        let vt_reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        assert!(
+            version_text(
+                &snap,
+                &v.tables,
+                &[owner()],
+                &parent_key,
+                &parent_key,
+                &parent_row,
+            )
+            .is_some(),
+            "owner reads parent entity version_text"
+        );
+        assert_eq!(
+            version_text(
+                &snap,
+                &v.tables,
+                std::slice::from_ref(&vt_reader),
+                &parent_key,
+                &parent_key,
+                &parent_row,
+            ),
+            None,
+            "version_text must withhold parent entity whose document edit cites narrowed sub-place"
+        );
+        assert_eq!(
+            version_text(
+                &snap,
+                &v.tables,
+                &[vt_reader],
+                &open_key,
+                &open_key,
+                &open_row,
+            )
+            .as_deref(),
+            Some("visible text"),
+            "version_text keeps unnarrowed document visible"
+        );
+    }
+
+    #[test]
+    fn core_narrowed_view_blocks_release_rows_at_excluded_sub_place() {
+        use core_rows::scope::Axis;
+        use core_scope::disclosure::DisclosureProfile;
+        use core_scope::placement::ReleaseRecord;
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        core.kinds.push(KindDecl::new(
+            core_scope::KIND_RELEASE,
+            core_scope::TABLE_RELEASE,
+            Shape::Table,
+        ));
+        let tables = Arc::new(put_together(&core, &[]).expect("release tables put together"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("the kinds are set");
+        let mut v = Vault { store, write, tables };
+        let w_a = world("a");
+        let proj_a = Place { project: Axis::One(id("proj-a")), ..w_a };
+        let proj_b = Place { project: Axis::One(id("proj-b")), ..w_a };
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(50),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        let put_release = |v: &mut Vault, tag: &str, place: Place| {
+            let deriv = id(tag);
+            let key = RowKey::by_id(core_scope::TABLE_RELEASE, deriv);
+            let rec = ReleaseRecord {
+                derivative_id: deriv,
+                content_hash: id("hash"),
+                bound_digest: id("digest"),
+                sink: place,
+                target_band: level::PUBLIC,
+                sources: Vec::new(),
+                disclosure_profile: DisclosureProfile::MeetAllReaders,
+                presence_notice: false,
+            };
+            let draft = Draft::of(key.clone(), core_scope::KIND_RELEASE, place, &rec);
+            let batch = Batch::new().put(draft);
+            v.write.apply(Change::from_batch(batch, &stamp)).expect("release row lands");
+            key
+        };
+
+        let k_a = put_release(&mut v, "rel-a", proj_a);
+        let k_b = put_release(&mut v, "rel-b", proj_b);
+
+        let owner_view = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new());
+        assert!(owner_view.get(&k_b).is_some(), "owner sees release row at proj_b");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new());
+        assert!(
+            core_view.get(&k_a).is_some(),
+            "unnarrowed release row stays visible"
+        );
+        assert!(
+            core_view.get(&k_b).is_none(),
+            "narrowed release row is hidden from BodyOf::Core"
+        );
+    }
+
+    #[test]
+    fn sources_seen_reports_withheld_for_row_sourced_from_narrowed_sub_place() {
+        use core_rows::memory::{MemoryCalls, SourcesSeen};
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let w_a = world("a");
+        let proj_a = Place { project: Axis::One(id("proj-a")), ..w_a };
+        let proj_b = Place { project: Axis::One(id("proj-b")), ..w_a };
+
+        let src_a =
+            put(&mut v, owner(), proj_a, level::PUBLIC, "alpha source", "s-a").expect("src a");
+        let src_b =
+            put(&mut v, owner(), proj_b, level::PUBLIC, "bravo source", "s-b").expect("src b");
+
+        let kind = v.tables.kinds.get(&NOTE).expect("note kind").clone();
+        let cx = WriteContext {
+            writer: Writer { id: id("owner"), class: WriterClass::Human },
+            at: Moment(60),
+        };
+        let (rid, batch) = core_memory::put_record(
+            &view(&v, owner()),
+            &kind,
+            &cx,
+            NewRecord {
+                place: proj_a,
+                text: "derived note".into(),
+                fields: BTreeMap::new(),
+                source: Source::UserStated,
+                level: level::PUBLIC,
+                written_from: vec![src_a, src_b],
+                origin: b"derived-note".to_vec(),
+                occurred: None,
+            },
+        )
+        .expect("derived note");
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(60),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        v.write.apply(Change::from_batch(batch, &stamp)).expect("derived lands");
+        let derived_key = RowKey::by_id(core_rows::memory::TABLE_RECORD, rid.0);
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let pack_view = view(&v, reader);
+        assert!(pack_view.get(&derived_key).is_none(), "derived row itself stays hidden");
+        let snap = v.store.snapshot();
+        assert_eq!(
+            pack_view.memory().sources_seen(&snap, &derived_key),
+            Some(SourcesSeen {
+                shown: 1,
+                withheld: 1,
+                gone: 0,
+            }),
+            "sources_seen reports narrowed Project B source as withheld"
+        );
     }
 
     #[test]

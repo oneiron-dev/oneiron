@@ -1,0 +1,842 @@
+//! Grant-level sub-place read narrowing (`TRIAL[gate-g3-11]`): represents read Grants that hold
+//! over a reach (`Reach::Vault` or `Reach::At(parent)`) EXCEPT one or more narrowed sub-places
+//! (`excluded`), evaluated per Grant so a narrowing on Grant A never leaks through Grant A and
+//! never suppresses an independent unnarrowed Grant or room/thread/project sight.
+
+use super::{Reader, add_source_worlds, run_sight};
+use core_base::fingerprint::Id;
+use core_decls::grant::Reach;
+use core_memory::SourceMark;
+use core_memory::index::IndexedRow;
+use core_project::ProjectId;
+use core_rows::memory::EntityId;
+use core_rows::scope::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
+use core_rows::store::{ReaderRule, Row, RowKey, View};
+use core_scope::ScopeValueRules;
+use core_scope::reader::{Proved, reader_scope};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// A positive reach with exceptions local to this Grant. Vault-wide removals
+/// are already rejected by Grant at the reach and cannot be stored here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NarrowedGrantSight {
+    reach: Reach,
+    excluded: Vec<Place>,
+}
+
+impl NarrowedGrantSight {
+    pub(crate) fn new(reach: Reach, mut excluded: Vec<Place>) -> Option<Self> {
+        if excluded.is_empty()
+            || matches!(reach, Reach::At(place) if place.is_inside_one_of(&excluded))
+        {
+            return None;
+        }
+        excluded.sort_unstable();
+        excluded.dedup();
+        Some(Self { reach, excluded })
+    }
+
+    fn covers_place(&self, place: &Place) -> bool {
+        match self.reach {
+            Reach::Vault => true,
+            Reach::At(outer) => place.is_inside(&outer),
+        }
+    }
+
+    fn excludes_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        if place.is_inside_one_of(&self.excluded) {
+            return true;
+        }
+        // Descendants were frozen with this sight. Also walk only this project's
+        // live parent links so a newly reparented child still fails closed without
+        // scanning every project in the vault.
+        if let (Some(view), Axis::One(id)) = (view, place.project) {
+            let start = ProjectId(id);
+            if let Some(first) = core_project::read_in_force(view, start) {
+                if first.place.is_inside_one_of(&self.excluded) {
+                    return true;
+                }
+                if first.seats.parents.is_empty() {
+                    return false;
+                }
+                let mut seen = BTreeSet::from([start]);
+                let mut stack = first.seats.parents;
+                while let Some(parent) = stack.pop() {
+                    if parent == start {
+                        return true;
+                    }
+                    if !seen.insert(parent) {
+                        continue;
+                    }
+                    let Some(in_force) = core_project::read_in_force(view, parent) else {
+                        return true;
+                    };
+                    if in_force.place.is_inside_one_of(&self.excluded) {
+                        return true;
+                    }
+                    stack.extend(in_force.seats.parents);
+                }
+            }
+        }
+        false
+    }
+
+    fn admits_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        self.covers_place(place) && !self.excludes_place_in(view, place)
+    }
+
+    /// A standalone sight can only express an entire subtree, not a point.
+    fn admits_subtree(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        self.admits_place_in(view, place)
+            && !self.excluded.iter().any(|p| p.stricter(place).is_some())
+    }
+
+    /// Widest place inside `self.reach ∩ place` when that overlap is not excluded by `self`.
+    pub(crate) fn overlap_with_place(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+    ) -> Option<Place> {
+        let overlap = match self.reach {
+            Reach::Vault => *place,
+            Reach::At(outer) => outer.stricter(place)?,
+        };
+        (!self.excludes_place_in(view, &overlap)).then_some(overlap)
+    }
+}
+
+/// Non-Owner read scope carrying at least one narrowed read Grant alongside its unnarrowed base
+/// `ScopeValue` (from unnarrowed Grants, rooms, private threads, and project seats).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NarrowedReader {
+    pub(crate) base: ScopeValue,
+    grants: Vec<NarrowedGrantSight>,
+}
+
+impl NarrowedReader {
+    /// Builds [`Reader::Narrowed`] when `grants` is non-empty, or [`Reader::Value`] otherwise so
+    /// an empty-grants [`Reader::Narrowed`] is impossible to construct.
+    pub(crate) fn into_reader(base: ScopeValue, grants: Vec<NarrowedGrantSight>) -> Reader {
+        if grants.is_empty() {
+            Reader::Value(base)
+        } else {
+            Reader::Narrowed(Box::new(Self { base, grants }))
+        }
+    }
+
+    pub(crate) fn has_vault_grant(&self) -> bool {
+        self.grants.iter().any(|g| matches!(g.reach, Reach::Vault))
+    }
+
+    /// Fail-closed projection into a standalone [`ScopeValue`] over `worlds`: keeps every
+    /// unnarrowed base sight and adds a Grant sight ONLY for worlds/places that have ZERO
+    /// overlapping exclusions.
+    pub(crate) fn value_over(&self, worlds: &BTreeSet<Id>) -> ScopeValue {
+        let mut sights = self.base.sights.clone();
+        for g in &self.grants {
+            match g.reach {
+                Reach::Vault => {
+                    for &w in worlds {
+                        let whole = Place::whole_world(w);
+                        if g.admits_subtree(None, &whole) {
+                            sights.push(Sight {
+                                place: whole,
+                                window: Window::ALWAYS,
+                                floor: level::RESTRICTED,
+                            });
+                        }
+                    }
+                }
+                Reach::At(place) => {
+                    if g.admits_subtree(None, &place) {
+                        sights.push(Sight {
+                            place,
+                            window: Window::ALWAYS,
+                            floor: level::RESTRICTED,
+                        });
+                    }
+                }
+            }
+        }
+        reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
+    }
+
+    /// Fail-closed projection for one specific `place`: includes [`Self::value_over`] over
+    /// `place.world`, plus `place` itself if some narrowed Grant admits ALL of `place` with no
+    /// overlapping sub-place exclusion.
+    pub(crate) fn value_for_place_fail_closed(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+    ) -> ScopeValue {
+        let mut sights = self.value_over(&BTreeSet::from([place.world])).sights;
+        if self.grants.iter().any(|g| g.admits_subtree(view, place)) {
+            sights.push(Sight {
+                place: *place,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            });
+        }
+        reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
+    }
+
+    /// Context scope value for core verbs (`BodyOf::Core`) that execute paired with a
+    /// [`super::NarrowedView`] enforcing per-Grant exclusions on every read: emits the unnarrowed
+    /// reach of each narrowed Grant that does NOT exclude `act_place` itself so core Memory reads
+    /// at parent/sibling places can return unnarrowed rows while [`super::NarrowedView`] strictly
+    /// blocks every narrowed sub-place and its descendants.
+    pub(crate) fn value_for_core_context(&self, act_place: &Place) -> ScopeValue {
+        let mut sights = self.base.sights.clone();
+        for g in &self.grants {
+            if g.excludes_place_in(None, act_place) {
+                continue;
+            }
+            match g.reach {
+                Reach::Vault => sights.push(Sight {
+                    place: Place::whole_world(act_place.world),
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                }),
+                Reach::At(reach_place) => sights.push(Sight {
+                    place: reach_place,
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                }),
+            }
+        }
+        reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
+    }
+
+    pub(crate) fn admits_place_at_in(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+        written: Moment,
+        level: u8,
+    ) -> bool {
+        ScopeValueRules::admits(&self.base, place, written, level)
+            || (level <= level::RESTRICTED
+                && self.grants.iter().any(|g| g.admits_place_in(view, place)))
+    }
+
+    fn admits_place_unexcluded_at(&self, place: &Place, written: Moment, level: u8) -> bool {
+        ScopeValueRules::admits(&self.base, place, written, level)
+            || (level <= level::RESTRICTED && self.grants.iter().any(|g| g.covers_place(place)))
+    }
+
+    /// True when `entity`, any edit/operation of its document, or any seen lineage source of them
+    /// would be admitted by the positive reaches alone yet is blocked by Grant sub-place
+    /// exclusions. Used by `BodyOf::Core` so a narrowing-excluded edit withholds the document
+    /// whole instead of disappearing from `TABLE_DOCUMENT` scans and reading back as empty text,
+    /// while non-narrowing checks (such as a sealed edit) remain for `core_memory` to refuse.
+    pub(crate) fn narrowing_blocks_document_in(&self, base: &dyn View, entity: EntityId) -> bool {
+        let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
+        let Some(erow) = base.get(&ekey) else {
+            return true;
+        };
+        let Some(elevel) = core_memory::shapes::level_of(base, &ekey, &erow) else {
+            return false;
+        };
+        let effective = |r: &Row| {
+            if elevel == level::SEALED && r.stamp.who == self.base.reader {
+                level::PUBLIC
+            } else {
+                elevel
+            }
+        };
+        let blocked = |place: &Place, written: Moment, level: u8| {
+            self.admits_place_unexcluded_at(place, written, level)
+                && !self.admits_place_at_in(Some(base), place, written, level)
+        };
+        let lineage_blocked = |key: &RowKey| match core_memory::lineage_held(base, key) {
+            core_memory::Held::Lineage(lin) if lin.sealed.is_none() => {
+                lin.sources.values().any(|mark| match mark {
+                    SourceMark::Seen {
+                        place,
+                        written,
+                        level,
+                    } => blocked(place, *written, *level),
+                    SourceMark::Unknown => false,
+                })
+            }
+            _ => false,
+        };
+        if blocked(&erow.place, erow.stamp.when, effective(&erow)) || lineage_blocked(&ekey) {
+            return true;
+        }
+        for (k, edit) in base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
+            let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
+            if blocked(&edit.place, edit.stamp.when, effective(&edit)) || lineage_blocked(&edit_key)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn admits_place_any_time_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        self.base.sights.iter().any(|s| place.is_inside(&s.place))
+            || self.grants.iter().any(|g| g.admits_place_in(view, place))
+    }
+
+    pub(crate) fn admits_whole_place_in(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+        level: u8,
+    ) -> bool {
+        self.base
+            .sights
+            .iter()
+            .any(|s| s.window == Window::ALWAYS && level <= s.floor && place.is_inside(&s.place))
+            || (level <= level::RESTRICTED
+                && self.grants.iter().any(|g| g.admits_place_in(view, place)))
+    }
+
+    pub(crate) fn admits_whole_facet_in(
+        &self,
+        view: Option<&dyn View>,
+        facet: &core_rows::words::Facet,
+    ) -> bool {
+        self.admits_whole_place_in(view, &facet.ground.1, facet.ground.2)
+            && facet
+                .sources
+                .iter()
+                .all(|(p, b)| self.admits_whole_place_in(view, p, *b))
+    }
+
+    pub(crate) fn admits_checks(
+        &self,
+        view: Option<&dyn View>,
+        checks: &[(Place, Moment, u8)],
+    ) -> bool {
+        checks
+            .iter()
+            .all(|&(p, w, l)| self.admits_place_at_in(view, &p, w, l))
+    }
+
+    /// Resolves `self` into a [`ScopeValue`] for an exact conjunction of `(place, written, level)`
+    /// checks (e.g., a row plus all its lineage sources, or an entity plus all its document edits
+    /// and their sources). If ANY check fails under both `self.base` and every narrowed Grant,
+    /// returns [`ScopeValue::nothing`] so an admitted parent place in the same call can never
+    /// accidentally admit an excluded child place inside `core_memory`.
+    pub(crate) fn scope_for_checks(
+        &self,
+        view: Option<&dyn View>,
+        checks: &[(Place, Moment, u8)],
+    ) -> ScopeValue {
+        let mut extra_places: Vec<Place> = Vec::new();
+        for &(place, written, level) in checks {
+            if ScopeValueRules::admits(&self.base, &place, written, level) {
+                continue;
+            }
+            if level <= level::RESTRICTED
+                && self.grants.iter().any(|g| g.admits_place_in(view, &place))
+            {
+                if !extra_places.contains(&place) {
+                    extra_places.push(place);
+                }
+            } else {
+                return ScopeValue::nothing(self.base.reader, self.base.at);
+            }
+        }
+        if extra_places.is_empty() {
+            return self.base.clone();
+        }
+        let mut sights = self.base.sights.clone();
+        for place in extra_places {
+            sights.push(Sight {
+                place,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            });
+        }
+        reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
+    }
+
+    pub(crate) fn scope_for_place_any_time(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+    ) -> ScopeValue {
+        if self.base.sights.iter().any(|s| place.is_inside(&s.place)) {
+            return self.base.clone();
+        }
+        if self.grants.iter().any(|g| g.admits_place_in(view, place)) {
+            let mut sights = self.base.sights.clone();
+            sights.push(Sight {
+                place: *place,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            });
+            reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
+        } else {
+            ScopeValue::nothing(self.base.reader, self.base.at)
+        }
+    }
+
+    pub(crate) fn overlaps_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        self.base
+            .sights
+            .iter()
+            .any(|s| s.place.stricter(place).is_some())
+            || self
+                .grants
+                .iter()
+                .any(|g| g.overlap_with_place(view, place).is_some())
+    }
+
+    pub(crate) fn scope_for_overlap_candidates(&self, place: &Place) -> ScopeValue {
+        let mut sights = self.base.sights.clone();
+        for g in &self.grants {
+            if let Some(overlap) = g.overlap_with_place(None, place) {
+                sights.push(Sight {
+                    place: overlap,
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                });
+            }
+        }
+        reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
+    }
+
+    fn collect_lineage_checks(
+        base: &dyn View,
+        key: &RowKey,
+        checks: &mut Vec<(Place, Moment, u8)>,
+    ) -> bool {
+        match core_memory::lineage_held(base, key) {
+            core_memory::Held::Ground => true,
+            core_memory::Held::Unreadable => false,
+            core_memory::Held::Lineage(lin) => {
+                if lin.sealed.is_some() {
+                    return false;
+                }
+                for mark in lin.sources.values() {
+                    match mark {
+                        SourceMark::Seen {
+                            place,
+                            written,
+                            level,
+                        } => checks.push((*place, *written, *level)),
+                        SourceMark::Unknown => return false,
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    fn content_row_checks(
+        &self,
+        base: &dyn View,
+        key: &RowKey,
+        row: &Row,
+    ) -> Option<Vec<(Place, Moment, u8)>> {
+        let row_level = core_memory::shapes::level_of(base, key, row)?;
+        let effective_level = if row_level == level::SEALED && row.stamp.who == self.base.reader {
+            level::PUBLIC
+        } else {
+            row_level
+        };
+        let mut checks = vec![(row.place, row.stamp.when, effective_level)];
+        if !Self::collect_lineage_checks(base, key, &mut checks) {
+            return None;
+        }
+        Some(checks)
+    }
+
+    pub(crate) fn value_for_content_row_in(
+        &self,
+        base: &dyn View,
+        key: &RowKey,
+        row: &Row,
+    ) -> ScopeValue {
+        match self.content_row_checks(base, key, row) {
+            Some(checks) => self.scope_for_checks(Some(base), &checks),
+            None => ScopeValue::nothing(self.base.reader, self.base.at),
+        }
+    }
+
+    pub(crate) fn admits_content_row_in(&self, base: &dyn View, key: &RowKey, row: &Row) -> bool {
+        self.content_row_checks(base, key, row)
+            .is_some_and(|checks| self.admits_checks(Some(base), &checks))
+    }
+
+    fn document_checks(
+        &self,
+        base: &dyn View,
+        entity: EntityId,
+    ) -> Option<Vec<(Place, Moment, u8)>> {
+        let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
+        let erow = base.get(&ekey)?;
+        let elevel = core_memory::shapes::level_of(base, &ekey, &erow)?;
+        let effective = |r: &Row| {
+            if elevel == level::SEALED && r.stamp.who == self.base.reader {
+                level::PUBLIC
+            } else {
+                elevel
+            }
+        };
+        let mut checks = vec![(erow.place, erow.stamp.when, effective(&erow))];
+        if !Self::collect_lineage_checks(base, &ekey, &mut checks) {
+            return None;
+        }
+        for (k, edit) in base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
+            let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
+            checks.push((edit.place, edit.stamp.when, effective(&edit)));
+            if !Self::collect_lineage_checks(base, &edit_key, &mut checks) {
+                return None;
+            }
+        }
+        Some(checks)
+    }
+
+    pub(crate) fn value_for_document_in(&self, base: &dyn View, entity: EntityId) -> ScopeValue {
+        match self.document_checks(base, entity) {
+            Some(checks) => self.scope_for_checks(Some(base), &checks),
+            None => ScopeValue::nothing(self.base.reader, self.base.at),
+        }
+    }
+
+    fn index_entry_checks(of: &IndexedRow) -> Option<Vec<(Place, Moment, u8)>> {
+        let mut checks = Vec::with_capacity(1 + of.sources.len());
+        checks.push((of.place, of.written, of.level));
+        for s in &of.sources {
+            match s {
+                SourceMark::Seen {
+                    place,
+                    written,
+                    level,
+                } => checks.push((*place, *written, *level)),
+                SourceMark::Unknown => return None,
+            }
+        }
+        Some(checks)
+    }
+
+    pub(crate) fn value_for_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> ScopeValue {
+        match Self::index_entry_checks(of) {
+            Some(checks) => self.scope_for_checks(Some(base), &checks),
+            None => ScopeValue::nothing(self.base.reader, self.base.at),
+        }
+    }
+
+    pub(crate) fn admits_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> bool {
+        Self::index_entry_checks(of).is_some_and(|checks| self.admits_checks(Some(base), &checks))
+    }
+
+    fn plain_row_checks(
+        &self,
+        base: &dyn View,
+        rule: ReaderRule,
+        key: &RowKey,
+        row: &Row,
+    ) -> Option<Vec<(Place, Moment, u8)>> {
+        let own_band = if key.table == core_scope::TABLE_RELEASE {
+            match row.read::<core_scope::placement::ReleaseRecord>() {
+                Some(rec) if core_memory::word_band::is_valid_band(rec.target_band) => {
+                    rec.target_band
+                }
+                _ => return None,
+            }
+        } else {
+            match core_memory::word_band::plain_band_of(base, key, row) {
+                core_memory::word_band::PlainBand::Stamped(band)
+                    if core_memory::word_band::is_valid_band(band) =>
+                {
+                    if rule.is_undeclared() {
+                        band
+                    } else {
+                        level::UNSTAMPED.max(band)
+                    }
+                }
+                core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
+                _ => return None,
+            }
+        };
+        if own_band >= level::SEALED {
+            return None;
+        }
+        let mut checks = vec![(row.place, row.stamp.when, own_band)];
+        if matches!(rule, ReaderRule::ReadersOfSources | ReaderRule::Holders)
+            && !Self::collect_lineage_checks(base, key, &mut checks)
+        {
+            return None;
+        }
+        Some(checks)
+    }
+
+    pub(crate) fn value_for_plain_row_in(
+        &self,
+        base: &dyn View,
+        rule: ReaderRule,
+        key: &RowKey,
+        row: &Row,
+    ) -> ScopeValue {
+        match self.plain_row_checks(base, rule, key, row) {
+            Some(checks) => self.scope_for_checks(Some(base), &checks),
+            None => ScopeValue::nothing(self.base.reader, self.base.at),
+        }
+    }
+
+    pub(crate) fn admits_plain_row_in(
+        &self,
+        base: &dyn View,
+        rule: ReaderRule,
+        key: &RowKey,
+        row: &Row,
+    ) -> bool {
+        self.plain_row_checks(base, rule, key, row)
+            .is_some_and(|checks| self.admits_checks(Some(base), &checks))
+    }
+
+    /// Scope value for checking only a row's own `(place, written, band)` (without requiring its
+    /// lineage sources to be admitted), used by `MemoryCalls::sources_seen`.
+    pub(crate) fn value_for_own_row_in(
+        &self,
+        base: &dyn View,
+        key: &RowKey,
+        row: &Row,
+    ) -> ScopeValue {
+        let Some(band) = core_memory::shapes::level_of(base, key, row).or_else(|| {
+            match core_memory::word_band::plain_band_of(base, key, row) {
+                core_memory::word_band::PlainBand::Stamped(b)
+                    if core_memory::word_band::is_valid_band(b) =>
+                {
+                    Some(level::UNSTAMPED.max(b))
+                }
+                core_memory::word_band::PlainBand::Unstamped => Some(level::UNSTAMPED),
+                _ => None,
+            }
+        }) else {
+            return ScopeValue::nothing(self.base.reader, self.base.at);
+        };
+        self.scope_for_checks(Some(base), &[(row.place, row.stamp.when, band)])
+    }
+
+    pub(crate) fn value_for_row_in(&self, base: &dyn View, key: &RowKey, row: &Row) -> ScopeValue {
+        if key.table == core_memory::shapes::TABLE_DOCUMENT {
+            return core_memory::keys::entity_of_document_row(key, row)
+                .or_else(|| core_memory::keys::entity_of_document_key(key))
+                .map_or_else(
+                    || ScopeValue::nothing(self.base.reader, self.base.at),
+                    |entity| self.value_for_document_in(base, entity),
+                );
+        }
+        if core_memory::shapes::is_content_table(&key.table) {
+            return self.value_for_content_row_in(base, key, row);
+        }
+        if !key.table.is_under(&core_rows::memory::MEMORY) {
+            let rule = base.kind_of(&row.kind).unwrap_or(ReaderRule::Undeclared);
+            return self.value_for_plain_row_in(base, rule, key, row);
+        }
+        self.scope_for_checks(Some(base), &[(row.place, row.stamp.when, level::PUBLIC)])
+    }
+}
+
+impl Reader {
+    /// True when this reader carries Grant-level sub-place exclusions.
+    pub(crate) fn has_narrowed_grants(&self) -> bool {
+        matches!(self, Reader::Narrowed(_))
+    }
+
+    /// True when this reader admits `(place, written, level)` using exact per-Grant exclusions.
+    pub(crate) fn admits_at_in(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+        written: Moment,
+        level: u8,
+    ) -> bool {
+        match self {
+            Reader::Everything { .. } => true,
+            Reader::EveryWorld { .. } => level <= level::RESTRICTED,
+            Reader::Value(v) => ScopeValueRules::admits(v, place, written, level),
+            Reader::Narrowed(n) => n.admits_place_at_in(view, place, written, level),
+        }
+    }
+
+    /// True when this reader has any sight or narrowed Grant admitting `place` (ignoring moment
+    /// and band; used for place-cover checks and word-search pre-filtering).
+    pub(crate) fn admits_place_any_time_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        match self {
+            Reader::Everything { .. } | Reader::EveryWorld { .. } => true,
+            Reader::Value(v) => v.sights.iter().any(|s| place.is_inside(&s.place)),
+            Reader::Narrowed(n) => n.admits_place_any_time_in(view, place),
+        }
+    }
+
+    /// True when this reader sees every document of `facet` whole (`Window::ALWAYS` and band).
+    pub(crate) fn admits_whole_facet_in(
+        &self,
+        view: Option<&dyn View>,
+        facet: &core_rows::words::Facet,
+    ) -> bool {
+        match self {
+            Reader::Narrowed(n) => n.admits_whole_facet_in(view, facet),
+            _ => {
+                let (_, place, _) = &facet.ground;
+                let mut worlds = BTreeSet::from([place.world]);
+                worlds.extend(facet.sources.iter().map(|(p, _)| p.world));
+                core_memory::index::whole_sight(&self.value_over(&worlds), facet)
+            }
+        }
+    }
+
+    /// Fail-closed scope value for one target `place` (for `scope_now`, pack `ActContext`, and
+    /// effective-access previews).
+    pub(crate) fn value_for_place_fail_closed(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+    ) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_place_fail_closed(view, place),
+            _ => self.value_over(&BTreeSet::from([place.world])),
+        }
+    }
+
+    /// Context scope value for core verbs (`BodyOf::Core`) executed alongside a [`super::NarrowedView`].
+    pub(crate) fn value_for_core_context(&self, act_place: &Place) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_core_context(act_place),
+            _ => self.value_over(&BTreeSet::from([act_place.world])),
+        }
+    }
+
+    /// Scope value for an erase-word visibility check at `place`.
+    pub(crate) fn scope_for_place_any_time(
+        &self,
+        view: Option<&dyn View>,
+        place: &Place,
+    ) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.scope_for_place_any_time(view, place),
+            _ => self.value_over(&BTreeSet::from([place.world])),
+        }
+    }
+
+    /// Scope value for a conjunction of `(place, written, level)` checks (audience/disclosure
+    /// evaluation over served `Shown` rows).
+    pub(crate) fn scope_for_shown_checks(
+        &self,
+        view: Option<&dyn View>,
+        worlds: &BTreeSet<Id>,
+        checks: &[(Place, Moment, u8)],
+        meet_all: bool,
+    ) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => {
+                if checks.is_empty() {
+                    n.value_over(worlds)
+                } else if meet_all || n.admits_checks(view, checks) {
+                    n.scope_for_checks(view, checks)
+                } else {
+                    n.value_over(worlds)
+                }
+            }
+            _ => self.value_over(worlds),
+        }
+    }
+
+    pub(crate) fn overlaps_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+        match self {
+            Reader::Everything { .. } | Reader::EveryWorld { .. } => true,
+            Reader::Value(v) => v.sights.iter().any(|s| s.place.stricter(place).is_some()),
+            Reader::Narrowed(n) => n.overlaps_place_in(view, place),
+        }
+    }
+
+    pub(crate) fn scope_for_overlap_candidates(&self, place: &Place) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.scope_for_overlap_candidates(place),
+            _ => self.value_over(&BTreeSet::from([place.world])),
+        }
+    }
+
+    /// Scope value of this reader for checking only `(key, row)`'s own placement and band.
+    pub(crate) fn value_for_own_row_in(
+        &self,
+        base: &dyn View,
+        key: &RowKey,
+        row: &Row,
+    ) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_own_row_in(base, key, row),
+            _ => {
+                let mut worlds = BTreeSet::new();
+                if self.over_every_world() {
+                    worlds.insert(row.place.world);
+                }
+                self.value_over(&worlds)
+            }
+        }
+    }
+
+    /// Scope value of this reader for one row `(key, row)` in `base`.
+    pub(crate) fn value_for_row_in(&self, base: &dyn View, key: &RowKey, row: &Row) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_row_in(base, key, row),
+            _ => {
+                let mut worlds = BTreeSet::new();
+                if self.over_every_world() {
+                    worlds.insert(row.place.world);
+                    add_source_worlds(base, key, &mut worlds);
+                }
+                self.value_over(&worlds)
+            }
+        }
+    }
+
+    /// Scope value of this reader for one plain row `(key, row)` under `rule` in `base`.
+    pub(crate) fn value_for_plain_row_in(
+        &self,
+        base: &dyn View,
+        rule: ReaderRule,
+        key: &RowKey,
+        row: &Row,
+    ) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_plain_row_in(base, rule, key, row),
+            _ => {
+                let mut worlds = BTreeSet::new();
+                if self.over_every_world() {
+                    worlds.insert(row.place.world);
+                    add_source_worlds(base, key, &mut worlds);
+                }
+                self.value_over(&worlds)
+            }
+        }
+    }
+
+    /// Scope value of this reader for an entity's document in `base`.
+    pub(crate) fn value_for_document_in(&self, base: &dyn View, entity: EntityId) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_document_in(base, entity),
+            _ => {
+                let worlds = run_sight::worlds_of_document(base, self.over_every_world(), entity);
+                self.value_over(&worlds)
+            }
+        }
+    }
+
+    /// Scope value of this reader for one index entry `of` in `base`.
+    pub(crate) fn value_for_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> ScopeValue {
+        match self {
+            Reader::Narrowed(n) => n.value_for_index_entry_in(base, of),
+            _ => {
+                let mut worlds = BTreeSet::new();
+                if self.over_every_world() {
+                    worlds.insert(of.place.world);
+                    worlds.extend(of.sources.iter().filter_map(|source| match source {
+                        SourceMark::Seen { place, .. } => Some(place.world),
+                        SourceMark::Unknown => None,
+                    }));
+                }
+                self.value_over(&worlds)
+            }
+        }
+    }
+}

@@ -18,7 +18,6 @@ use super::{
     pause_after, proposal_grant, role_table_in_force, role_under, scope_of, who_may_change_key,
 };
 use crate::types::ReadState;
-use crate::view::Reader;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{
@@ -725,10 +724,7 @@ fn in_scope_at_place(
     if has_grant_at_place {
         return true;
     }
-    match scope_of(read, holder, role_table) {
-        Reader::Everything { .. } | Reader::EveryWorld { .. } => true,
-        Reader::Value(sv) => sv.sights.iter().any(|s| place.is_inside(&s.place)),
-    }
+    scope_of(read, holder, role_table).admits_place_any_time_in(Some(&read.snapshot), place)
 }
 
 /// Write-time GA-2 guard: a claim-setting proposal standing can never commit directly.
@@ -1124,13 +1120,12 @@ pub fn row_visible_to_holder(
         return false;
     };
     let reader = scope_of(read, holder, role_table);
-    let mut worlds = BTreeSet::new();
-    worlds.insert(row.place.world);
-    let scope = reader.value_over(&worlds);
     if row_key.table.is_under(&core_rows::memory::MEMORY) {
+        let scope = reader.value_for_row_in(&read.snapshot, row_key, &row);
         core_memory::read_row(&read.snapshot, &scope, row_key).is_some()
     } else {
         read.tables.kinds.get(&row.kind).is_some_and(|kind| {
+            let scope = reader.value_for_plain_row_in(&read.snapshot, kind.readers, row_key, &row);
             core_memory::plain_row_shown_to(&read.snapshot, kind, row_key, &row, [&scope])
         })
     }

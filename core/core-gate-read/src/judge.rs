@@ -1857,18 +1857,6 @@ pub fn setting_at_row(
 // (f) Scope: what a reader may see at this moment
 // ---------------------------------------------------------------------------------------------
 
-/// The scope value of `holder` at the read state's authority moment (step 2, 4.1): from the
-/// reaches of its Grants that give the read power, the rooms and private threads it is in, the
-/// projects it sits in. An Owner sees everything (ILDF2 P1), the sealed band included: "a sealed row is sealed from
-/// everyone else, and the Owner opens it". A holder who is no Owner with the read power over the whole vault sees every
-/// world below the sealed band. Everyone but an Owner gets the value from Scope's one rule (`reader_scope`).
-///
-/// Its cost: the holder's Grants (one judgement of the read power per reach, and Project's chain
-/// for each); the room sights below; the holder's private threads and all threads sharing their
-/// places (a full scan without the indexes); a scan of Project's state in force (twice: once for
-/// the links, once per project).
-// TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
-// TRIAL[gate-g3-11]: a ScopeValue has no form for "this reach but for that place" (sights only add). A Grant with one of the narrowings that take the read power away below its reach gives NO sight, so the narrowed place is never shown through it; what it still names outside the narrowed place is not shown through it either, until a sight can say "but for".
 /// The sights the rooms give `holder`: a scan of every room row, each decoded and its log folded, kept beside the
 /// store by the holder until the rooms change (`View::kept_from`; row m3-hook-reads-flat-with-the-companies: every act
 /// read every room of the vault again, so a seat's reads grew with each seat attached anywhere).
@@ -1905,6 +1893,19 @@ fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
     sights
 }
 
+/// The scope value of `holder` at the read state's authority moment (step 2, 4.1): from the
+/// reaches of its Grants that give the read power, the rooms and private threads it is in, the
+/// projects it sits in. An Owner sees everything (ILDF2 P1), the sealed band included: "a sealed row is sealed from
+/// everyone else, and the Owner opens it". A holder who is no Owner with the read power over the whole vault sees every
+/// world below the sealed band. Everyone but an Owner gets the value from Scope's one rule (`reader_scope`).
+///
+/// Its cost: the holder's Grants and the narrowings of their possible sponsors
+/// (one judgement per reach and per overlapping narrowing); the room sights;
+/// the holder's private threads and all threads sharing their places; the links
+/// of projects in force and one roster per project.
+// TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
+/// A sight is positive only. Keep the exceptions of a narrowed Grant on the
+/// reader, separate from every other Grant or membership that gives sight.
 pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
     let at = read.times.authority;
     let (grant, people) = (&read.folded.grant, &read.folded.people);
@@ -1916,8 +1917,17 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             at,
         };
     }
+    let standing = grant.standing_of(holder);
+    let candidates = if standing.is_empty() {
+        BTreeSet::new()
+    } else {
+        read_narrowings(grant, &standing)
+    };
+    let mut table = None;
     let mut sights = Vec::new();
-    for g in grant.standing_of(holder) {
+    let mut narrowed_grants = Vec::new();
+    let mut project_links: Option<core_project::graph::Links> = None;
+    for g in standing {
         let chain = match g.reach {
             Reach::Vault => ParentChain::default(),
             Reach::At(place) => match parent_chain_of(read, &place) {
@@ -1925,19 +1935,37 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
                 Err(_) => continue,
             },
         };
-        if !judge(
-            holder,
-            &powers::READ,
-            &g.reach,
-            grant,
-            role_table,
-            people,
-            &chain,
-            at,
-        )
-        .is_yes()
-            || read_narrowed_below(grant, g)
-        {
+        // Judge this Grant, not just this holder. A second, write-only Grant
+        // at the same place must not turn a narrowed read into a whole sight.
+        let table = table.get_or_insert_with(|| core_grant::RoleTable::read(role_table));
+        let judge = |reach: &Reach, parents: &ParentChain| {
+            core_grant::judge_under(
+                g.id,
+                holder,
+                &powers::READ,
+                reach,
+                grant,
+                table.as_ref(),
+                people,
+                parents,
+                at,
+            )
+            .is_yes()
+        };
+        if !judge(&g.reach, &chain) {
+            continue;
+        }
+        let excluded = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            let links =
+                project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
+            excluded_places(g.reach, &candidates, links, judge)
+        };
+        if !excluded.is_empty() {
+            if let Some(ng) = crate::view::NarrowedGrantSight::new(g.reach, excluded) {
+                narrowed_grants.push(ng);
+            }
             continue;
         }
         match g.reach {
@@ -1961,7 +1989,8 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         &threads, &holder.id,
     ));
     if let Some(person) = holder.as_person() {
-        for project in core_project::read::links(&read.snapshot).keys() {
+        let links = project_links.unwrap_or_else(|| core_project::read::links(&read.snapshot));
+        for project in links.keys() {
             let (Some(f), Some(roster)) = (
                 core_project::read_in_force(&read.snapshot, *project),
                 core_project::roster(&read.snapshot, *project),
@@ -1977,33 +2006,115 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             }
         }
     }
-    Reader::Value(reader_scope(holder.id, at, ProvedReader::Sights(&sights)))
+    let base = reader_scope(holder.id, at, ProvedReader::Sights(&sights));
+    crate::view::NarrowedReader::into_reader(base, narrowed_grants)
 }
 
-/// True when the read power judged at `g`'s reach does not hold all over that reach: one of the narrowings of `g`,
-/// or of a Grant it is a Delegate of (a Delegate is met with its parent at each use), takes the read power away at a
-/// place that shares something with the reach. A narrowing at the reach itself or above it is the judgement's own no.
-fn read_narrowed_below(grant: &core_grant::GrantPart, g: &core_grant::Grant) -> bool {
-    let shares = |at: &Reach| match (at, &g.reach) {
-        (Reach::At(narrowed), Reach::At(reach)) => narrowed.stricter(reach).is_some(),
-        _ => true,
-    };
-    let mut of = Some(g);
-    for _ in 0..8 {
-        let Some(one) = of else { break };
-        if one
-            .narrowings
-            .iter()
-            .any(|n| n.removes.contains(&powers::READ) && shares(&n.at))
-        {
-            return true;
+/// Find places to ask Grant about, not a deny list. A Delegate follows its
+/// parent and a Bound give may name a different Grant of its giver as sponsor.
+/// Only `judge_under` knows which (if any) of those narrowings apply here.
+fn read_narrowings<'a>(
+    grants: &'a core_grant::GrantPart,
+    standing: &[&'a core_grant::Grant],
+) -> BTreeSet<Place> {
+    let mut places = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let mut pending = standing.to_vec();
+    while let Some(g) = pending.pop() {
+        for narrowing in &g.narrowings {
+            // Vault-wide removal already fails the judgement at the reach.
+            if narrowing.removes.contains(&powers::READ)
+                && let Reach::At(place) = narrowing.at
+            {
+                places.insert(place);
+            }
         }
-        of = one
-            .parent
-            .and_then(|parent| grant.grant(&parent))
-            .map(|(parent, _)| parent);
+        if let core_grant::Giver::Person(giver) = g.giver
+            && visited.insert(giver)
+        {
+            pending.extend(grants.standing_of(&Holder::person(giver)));
+        }
     }
-    false
+    places
+}
+
+fn excluded_places(
+    reach: Reach,
+    candidates: &BTreeSet<Place>,
+    links: &core_project::graph::Links,
+    judge: impl Fn(&Reach, &ParentChain) -> bool,
+) -> Vec<Place> {
+    let chain_for = |target: Place| match target.project {
+        Axis::One(id) if links.contains_key(&ProjectId(id)) => {
+            core_project::graph::chain_from_links(ProjectId(id), links).ok()
+        }
+        _ => Some(ParentChain::alone(target)),
+    };
+    let mut excluded = Vec::new();
+    for &place in candidates {
+        let overlap = match reach {
+            Reach::Vault => Some(place),
+            Reach::At(outer) => outer.stricter(&place),
+        };
+        if let Some(target) = overlap {
+            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
+                excluded.push(target);
+                expand_excluded_descendant_projects(links, &place, &mut excluded);
+            }
+            continue;
+        }
+        // Even when `place` sits outside `reach` (e.g. a narrowed parent project in another world),
+        // a descendant project whose place overlaps `reach` inherits the narrowing along `links`.
+        let mut descendants = Vec::new();
+        expand_excluded_descendant_projects(links, &place, &mut descendants);
+        for desc_place in descendants {
+            let Some(target) = (match reach {
+                Reach::Vault => Some(desc_place),
+                Reach::At(outer) => outer.stricter(&desc_place),
+            }) else {
+                continue;
+            };
+            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
+                excluded.push(target);
+            }
+        }
+    }
+    excluded
+}
+
+/// Adds the `Place` of every project whose own place or ancestor project's place sits inside
+/// `excl_place` (matching `core_grant::ReachRule::reaches` across the project DAG).
+fn expand_excluded_descendant_projects(
+    links: &core_project::graph::Links,
+    excl_place: &Place,
+    out: &mut Vec<Place>,
+) {
+    if links.is_empty() {
+        return;
+    }
+    let mut children: BTreeMap<ProjectId, Vec<ProjectId>> = BTreeMap::new();
+    let mut excluded_pids: BTreeSet<ProjectId> = BTreeSet::new();
+    let mut queue: Vec<ProjectId> = Vec::new();
+    for (&pid, link) in links {
+        for &parent in &link.parents {
+            children.entry(parent).or_default().push(pid);
+        }
+        if link.place.is_inside(excl_place) && excluded_pids.insert(pid) {
+            queue.push(pid);
+        }
+    }
+    while let Some(pid) = queue.pop() {
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                if excluded_pids.insert(kid) {
+                    if let Some(link) = links.get(&kid) {
+                        out.push(link.place);
+                    }
+                    queue.push(kid);
+                }
+            }
+        }
+    }
 }
 
 /// A place gives a sight only through the meet of ALL its threads, even those `who` never joined.
@@ -2049,7 +2160,7 @@ pub fn reader_at(read: &ReadState, holder: &Holder, place: &Place) -> Option<Rea
 /// `Judged::context` hands a body for such a call. What a person who armed a job is shown when it fires. `None`: the
 /// place's chain or its role table does not read, and the holder is shown nothing.
 pub fn scope_now(read: &ReadState, holder: &Holder, place: &Place) -> Option<ScopeValue> {
-    Some(reader_at(read, holder, place)?.value_over(&[place.world].into_iter().collect()))
+    Some(reader_at(read, holder, place)?.value_for_place_fail_closed(Some(&read.snapshot), place))
 }
 
 /// Need G22, the subject a person's arming of a job names (`schedule.arm`): true when the Memory entity of that id
@@ -2425,6 +2536,11 @@ impl Audience {
                 })
                 .collect(),
         };
+        let row_checks: Vec<(Place, Moment, u8)> = shown
+            .iter()
+            .map(|s| (s.place, s.written, s.level))
+            .collect();
+        let meet_all = profile == core_scope::disclosure::DisclosureProfile::MeetAllReaders;
         let present: Vec<PresentReader> = self
             .active_reader_ids(at)
             .into_iter()
@@ -2433,7 +2549,7 @@ impl Audience {
                 let is_owner = self.proved_members.contains(&reader_id)
                     && matches!(found, Some(Reader::Everything { .. }));
                 let scope = found
-                    .map(|r| r.value_over(&worlds))
+                    .map(|r| r.scope_for_shown_checks(None, &worlds, &row_checks, meet_all))
                     .unwrap_or_else(|| ScopeValue::nothing(reader_id, at));
                 PresentReader {
                     scope,
@@ -2454,6 +2570,10 @@ impl Audience {
         use core_scope::disclosure::{DisclosureProfile, DisclosureSurface, Tier};
         let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
         let clamp = self.clamp_for_shown(shown, at, profile);
+        let row_checks: Vec<(Place, Moment, u8)> = shown
+            .iter()
+            .map(|s| (s.place, s.written, s.level))
+            .collect();
         let checks: Vec<(Tier, Place, Moment, u8)> = shown
             .iter()
             .map(|row| {
@@ -2467,8 +2587,11 @@ impl Audience {
             .collect();
         match profile {
             DisclosureProfile::MeetAllReaders => {
-                let values: Vec<ScopeValue> =
-                    self.readers.iter().map(|r| r.value_over(&worlds)).collect();
+                let values: Vec<ScopeValue> = self
+                    .readers
+                    .iter()
+                    .map(|r| r.scope_for_shown_checks(None, &worlds, &row_checks, true))
+                    .collect();
                 let bound = judge_audience(shown, &self.destination, &self.contacts, &values, at)
                     .map_err(Refusal::from)?;
                 if !checks.is_empty()
@@ -4770,16 +4893,20 @@ impl Judged {
     /// `met_into_one`). A reader over every world (an Owner; a holder of the read power over the whole vault) has
     /// its value made over the world of the act's place, as the view makes it for each row.
     fn reader_value(&self) -> ScopeValue {
-        let worlds: BTreeSet<Id> = [self.input.place.world].into_iter().collect();
         let mut readers = self.readers.iter();
         let Some(caller) = readers.next() else {
             return ScopeValue::nothing(self.actor.holder().id, self.times.authority);
         };
-        let others: Vec<ScopeValue> = readers
-            .chain(&self.audience.readers)
-            .map(|r| r.value_over(&worlds))
-            .collect();
-        core_scope::reader::met_into_one(&caller.value_over(&worlds), &others)
+        let is_core = self.owner == core_pack::CORE;
+        let project = |r: &Reader| {
+            if is_core {
+                r.value_for_core_context(&self.input.place)
+            } else {
+                r.value_for_place_fail_closed(None, &self.input.place)
+            }
+        };
+        let others: Vec<ScopeValue> = readers.chain(&self.audience.readers).map(project).collect();
+        core_scope::reader::met_into_one(&project(caller), &others)
     }
 }
 
@@ -4796,25 +4923,55 @@ pub fn effective_readers_cover_place_under_sight(
     let Some((caller, rest)) = readers.split_first() else {
         return false;
     };
+    let frozen_readers: Vec<Reader> = run_sight
+        .map(|rs| {
+            rs.frozen_readers
+                .iter()
+                .map(crate::view::run_sight::FrozenReader::as_reader)
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_narrowed = readers.iter().any(Reader::has_narrowed_grants)
+        || audience.iter().any(Reader::has_narrowed_grants)
+        || frozen_readers.iter().any(Reader::has_narrowed_grants);
     let worlds = BTreeSet::from([place.world]);
-    let extra = run_sight.map_or(0, |rs| rs.frozen_readers.len());
-    let mut others = Vec::with_capacity(rest.len() + audience.len() + extra);
-    for r in rest.iter().chain(audience.iter()) {
-        others.push(r.value_over(&worlds));
-    }
-    if let Some(rs) = run_sight {
-        for fr in &rs.frozen_readers {
-            others.push(fr.value_over(&worlds));
+    let mut others = Vec::with_capacity(rest.len() + audience.len() + frozen_readers.len());
+    let project = |r: &Reader| {
+        if has_narrowed {
+            r.scope_for_overlap_candidates(place)
+        } else {
+            r.value_over(&worlds)
         }
+    };
+    for r in rest
+        .iter()
+        .chain(audience.iter())
+        .chain(frozen_readers.iter())
+    {
+        others.push(project(r));
     }
-    let met = core_scope::reader::met_into_one(&caller.value_over(&worlds), &others);
+    let met = core_scope::reader::met_into_one(&project(caller), &others);
+    let every_reader_admits = |overlap: &Place| {
+        !has_narrowed
+            || readers
+                .iter()
+                .chain(audience.iter())
+                .chain(frozen_readers.iter())
+                .all(|r| r.overlaps_place_in(None, overlap))
+    };
     match run_sight.and_then(|rs| rs.places.as_ref()) {
-        None => met.sights.iter().any(|s| s.place.stricter(place).is_some()),
+        None => met.sights.iter().any(|s| {
+            s.place
+                .stricter(place)
+                .is_some_and(|overlap| every_reader_admits(&overlap))
+        }),
         Some(allowed) => met.sights.iter().any(|s| {
             s.place.stricter(place).is_some_and(|overlap| {
-                allowed
-                    .iter()
-                    .any(|outer| overlap.stricter(outer).is_some())
+                allowed.iter().any(|outer| {
+                    overlap
+                        .stricter(outer)
+                        .is_some_and(|triple| every_reader_admits(&triple))
+                })
             })
         }),
     }
@@ -5664,6 +5821,7 @@ pub fn project_audience(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn live_clamp_for_destination(
     read: &ReadState,
     live_destination: &Roster,
@@ -5671,9 +5829,10 @@ fn live_clamp_for_destination(
     role_table: &Value,
     public: &[Place],
     worlds: &BTreeSet<Id>,
+    shown: &[Shown],
     profile: core_scope::disclosure::DisclosureProfile,
 ) -> core_scope::disclosure::Clamp {
-    use core_scope::disclosure::{Clamp, PresentReader, ReaderClass};
+    use core_scope::disclosure::{Clamp, DisclosureProfile, PresentReader, ReaderClass};
     let named: Vec<Named> = live_destination
         .members
         .iter()
@@ -5682,6 +5841,11 @@ fn live_clamp_for_destination(
         .chain(contacts.iter().copied().map(Named::Contact))
         .collect();
     let readers = readers_of(read, &named, role_table, public);
+    let row_checks: Vec<(Place, Moment, u8)> = shown
+        .iter()
+        .map(|s| (s.place, s.written, s.level))
+        .collect();
+    let meet_all = profile == DisclosureProfile::MeetAllReaders;
     let present: Vec<PresentReader> = named
         .iter()
         .zip(readers.iter())
@@ -5693,7 +5857,12 @@ fn live_clamp_for_destination(
                 Named::Contact(_) => false,
             };
             PresentReader {
-                scope: r.value_over(worlds),
+                scope: r.scope_for_shown_checks(
+                    Some(&read.snapshot),
+                    worlds,
+                    &row_checks,
+                    meet_all,
+                ),
                 class: ReaderClass::Present,
                 is_owner: member_is_owner,
             }
@@ -5751,6 +5920,7 @@ pub fn revalidate_projected_audience_with_clamp(
         role_table,
         public,
         &worlds,
+        shown,
         live_profile,
     );
     let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
@@ -5836,6 +6006,7 @@ pub fn revalidate_projected_audience(
         role_table,
         public,
         &worlds,
+        shown,
         live_profile,
     );
     let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
@@ -5896,8 +6067,8 @@ pub fn evaluate_effective_access_without_implicit_privilege(
             granted_powers.insert(power.clone());
         }
     }
-    let worlds: BTreeSet<Id> = [place.world].into_iter().collect();
-    let effective_scope = scope_of(read, holder, role_table).value_over(&worlds);
+    let effective_scope =
+        scope_of(read, holder, role_table).value_for_place_fail_closed(Some(&read.snapshot), place);
     core_scope::audience::effective_access_from_authority(
         signals,
         granted_powers,
@@ -9836,6 +10007,203 @@ mod tests {
             Some(&frozen_beta_cut_alpha),
             &w_a
         ));
+    }
+
+    #[test]
+    fn per_grant_read_narrowing_isolates_grants_and_preserves_independent_sights() {
+        use core_scope::ScopeValueRules;
+        let v = vault();
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let bob = p.holder("bob");
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let nested_b = Place {
+            facet: Axis::One(id("nested-facet-under-b")),
+            ..proj_b
+        };
+        let proj_c = Place {
+            facet: Axis::One(id("proj-c")),
+            ..w_a
+        };
+
+        // Grant A: `memory.read` at parent `w_a`, narrowed away at `proj_b`.
+        let grant_a = p.give(bob, &[powers::READ], Reach::At(w_a));
+        // Write-only Grant at the same parent reach (and vault) must NEVER bypass Grant A's narrowing.
+        p.give(bob, &[n("notes.write")], Reach::At(w_a));
+        p.give(bob, &[n("notes.write")], Reach::Vault);
+        let narrow_b = core_grant::fold::Narrow {
+            grant: grant_a,
+            at: Reach::At(proj_b),
+            removes: [powers::READ].into_iter().collect(),
+            lower_maxima: BTreeMap::new(),
+        };
+        p.fold("ann", act_kinds::NARROW, payload(&narrow_b))
+            .expect("owner narrows grant A at proj_b");
+
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let reader = scope_of(&read, &bob, read.folded.role_value());
+        assert!(
+            !matches!(reader, Reader::EveryWorld { .. }),
+            "a narrowed world Grant is never EveryWorld"
+        );
+        assert!(
+            reader.admits_at_in(Some(&read.snapshot), &w_a, Moment(10), level::PRIVATE),
+            "parent place remains visible"
+        );
+        assert!(
+            reader.admits_at_in(Some(&read.snapshot), &proj_a, Moment(10), level::PRIVATE),
+            "unnarrowed sibling proj_a remains visible"
+        );
+        assert!(
+            !reader.admits_at_in(Some(&read.snapshot), &proj_b, Moment(10), level::PRIVATE),
+            "narrowed proj_b is strictly hidden"
+        );
+        assert!(
+            !reader.admits_at_in(Some(&read.snapshot), &nested_b, Moment(10), level::PRIVATE),
+            "nested sub-place under narrowed proj_b is strictly hidden"
+        );
+        // Standalone `value_over` stays fail-closed on narrowed sub-places.
+        assert!(
+            !reader
+                .value_over(&[w_a.world].into_iter().collect())
+                .admits(&proj_b, Moment(10), level::PRIVATE),
+            "value_over never leaks narrowed proj_b"
+        );
+        // Overlap checks respect exclusions and empty meets.
+        assert!(effective_readers_cover_place(&[reader.clone()], &[], &w_a));
+        assert!(effective_readers_cover_place(
+            &[reader.clone()],
+            &[],
+            &proj_a
+        ));
+        assert!(!effective_readers_cover_place(
+            &[reader.clone()],
+            &[],
+            &proj_b
+        ));
+        let only_b = Reader::Value(core_scope::reader::reader_scope(
+            id("only-b"),
+            Moment(10),
+            ProvedReader::Sights(&[Sight {
+                place: proj_b,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        ));
+        assert!(
+            !effective_readers_cover_place(&[reader.clone()], &[only_b], &w_a),
+            "meet of (w_a \\ proj_b) and (proj_b) is empty"
+        );
+
+        // Second narrowed Grant B on `w_a` narrowed at `proj_a` and `proj_c` (while Grant A also
+        // narrows `proj_c`): each Grant's exclusions are evaluated per Grant.
+        let narrow_a_c = core_grant::fold::Narrow {
+            grant: grant_a,
+            at: Reach::At(proj_c),
+            removes: [powers::READ].into_iter().collect(),
+            lower_maxima: BTreeMap::new(),
+        };
+        p.fold("ann", act_kinds::NARROW, payload(&narrow_a_c))
+            .expect("owner also narrows grant A at proj_c");
+        let grant_b = p.give(bob, &[powers::READ], Reach::At(w_a));
+        for excl in [proj_a, proj_c] {
+            let narrow = core_grant::fold::Narrow {
+                grant: grant_b,
+                at: Reach::At(excl),
+                removes: [powers::READ].into_iter().collect(),
+                lower_maxima: BTreeMap::new(),
+            };
+            p.fold("ann", act_kinds::NARROW, payload(&narrow))
+                .expect("owner narrows grant B");
+        }
+        let read2 = read_state(&v, &p, MachinePart::default(), true);
+        let reader2 = scope_of(&read2, &bob, read2.folded.role_value());
+        assert!(
+            reader2.admits_at_in(Some(&read2.snapshot), &proj_a, Moment(10), level::PRIVATE),
+            "proj_a is admitted independently through grant A"
+        );
+        assert!(
+            reader2.admits_at_in(Some(&read2.snapshot), &proj_b, Moment(10), level::PRIVATE),
+            "proj_b is admitted independently through grant B"
+        );
+        assert!(
+            !reader2.admits_at_in(Some(&read2.snapshot), &proj_c, Moment(10), level::PRIVATE),
+            "proj_c is excluded by every Grant and stays hidden"
+        );
+
+        // An independent unnarrowed Grant at `proj_c` admits `proj_c` without being suppressed
+        // by Grant A's or Grant B's narrowings.
+        p.give(bob, &[powers::READ], Reach::At(proj_c));
+        let read3 = read_state(&v, &p, MachinePart::default(), true);
+        let reader3 = scope_of(&read3, &bob, read3.folded.role_value());
+        assert!(
+            reader3.admits_at_in(Some(&read3.snapshot), &proj_c, Moment(10), level::PRIVATE),
+            "independent unnarrowed Grant admits proj_c"
+        );
+    }
+
+    #[test]
+    fn delegate_read_grant_inherits_parent_sub_place_narrowing() {
+        let v = vault();
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let bob = p.holder("bob");
+        let cy = p.holder("cy");
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+
+        let bob_grant = p.give(bob, &[powers::READ, powers::GIVE], Reach::At(w_a));
+        let cy_delegate = Give {
+            holder: cy,
+            role: None,
+            powers: [powers::READ].into_iter().collect(),
+            reach: Reach::At(w_a),
+            kind: GrantKind::Delegate {
+                ends: Moment(10_000),
+            },
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        p.fold("bob", act_kinds::GIVE, payload(&cy_delegate))
+            .expect("bob delegates read at w_a to cy");
+
+        // Owner narrows Bob's parent Grant at `proj_b`.
+        let narrow = core_grant::fold::Narrow {
+            grant: bob_grant,
+            at: Reach::At(proj_b),
+            removes: [powers::READ].into_iter().collect(),
+            lower_maxima: BTreeMap::new(),
+        };
+        p.fold("ann", act_kinds::NARROW, payload(&narrow))
+            .expect("owner narrows bob's parent grant at proj_b");
+
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let cy_reader = scope_of(&read, &cy, read.folded.role_value());
+        assert!(
+            cy_reader.admits_at_in(Some(&read.snapshot), &w_a, Moment(10), level::PRIVATE),
+            "delegate keeps parent place visible"
+        );
+        assert!(
+            cy_reader.admits_at_in(Some(&read.snapshot), &proj_a, Moment(10), level::PRIVATE),
+            "delegate keeps unnarrowed sibling proj_a visible"
+        );
+        assert!(
+            !cy_reader.admits_at_in(Some(&read.snapshot), &proj_b, Moment(10), level::PRIVATE),
+            "delegate inherits parent grant's narrowing at proj_b"
+        );
     }
 
     #[test]

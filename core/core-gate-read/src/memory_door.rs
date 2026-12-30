@@ -865,7 +865,7 @@ impl MemoryCalls for ActMemory<'_> {
         core_memory::sources_seen(
             SideRows(&self.0.whole()),
             &|key| self.shown(key),
-            &self.0.values_for_row(row, &stands),
+            &self.0.values_for_own_row(row, &stands),
             row,
         )
     }
@@ -939,7 +939,8 @@ impl MemoryCalls for ActMemory<'_> {
         if !self.0.run_sight_admits_archived_document(entity) {
             return None;
         }
-        let (_, values) = self.archived_of_own_kind(&core_memory::entity_key(entity))?;
+        self.archived_of_own_kind(&core_memory::entity_key(entity))?;
+        let values = self.0.values_for_document(entity);
         let whole = &self.0.whole();
         let alone = !values.is_empty() && (0..values.len()).all(|i| self.0.is_pack(i));
         // As `read_document`: every reader of the act reads the same text, or the act is answered none.

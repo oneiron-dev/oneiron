@@ -7,7 +7,7 @@
 //! unchanged.
 
 use super::case_sources::{CaseSourcesFilter, EffectiveCaseExclusion};
-use super::{BodyOf, MEMORY, Reader, add_source_worlds, erase_word_seen};
+use super::{BodyOf, MEMORY, NarrowedReader, Reader, add_source_worlds, erase_word_seen};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_memory::SourceMark;
@@ -16,7 +16,6 @@ use core_pack::Tables;
 use core_rows::memory::{EntityId, TABLE_ENTITY};
 use core_rows::scope::{Moment, Place, ScopeValue, Sight};
 use core_rows::store::{Row, RowKey, View};
-use core_scope::ScopeValueRules;
 use core_store::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -37,6 +36,7 @@ pub enum FrozenReaderKind {
     Everything { reader: Id, at: Moment },
     EveryWorld { reader: Id, at: Moment },
     Value(ScopeValue),
+    Narrowed(Box<NarrowedReader>),
 }
 
 impl FrozenReader {
@@ -53,6 +53,7 @@ impl FrozenReader {
                 at: *at,
             },
             Reader::Value(v) => FrozenReaderKind::Value(v.clone()),
+            Reader::Narrowed(n) => FrozenReaderKind::Narrowed(n.clone()),
         };
         FrozenReader {
             kind,
@@ -72,6 +73,7 @@ impl FrozenReader {
                 at: *at,
             },
             FrozenReaderKind::Value(v) => Reader::Value(v.clone()),
+            FrozenReaderKind::Narrowed(n) => Reader::Narrowed(n.clone()),
         }
     }
 
@@ -80,10 +82,11 @@ impl FrozenReader {
     }
 
     pub fn over_every_world(&self) -> bool {
-        matches!(
-            self.kind,
-            FrozenReaderKind::Everything { .. } | FrozenReaderKind::EveryWorld { .. }
-        )
+        match &self.kind {
+            FrozenReaderKind::Everything { .. } | FrozenReaderKind::EveryWorld { .. } => true,
+            FrozenReaderKind::Value(_) => false,
+            FrozenReaderKind::Narrowed(n) => n.has_vault_grant(),
+        }
     }
 
     pub fn value_over(&self, worlds: &BTreeSet<Id>) -> ScopeValue {
@@ -225,7 +228,7 @@ impl RunSight {
             return false;
         }
         self.frozen_readers.iter().all(|fr| {
-            let scope = fr.value_over(&worlds_of_row(base, fr.over_every_world(), key, row));
+            let scope = fr.as_reader().value_for_row_in(base, key, row);
             core_memory::read::read_row_ignoring_archive(base, &scope, key).is_some()
                 && fr.admits_rosters(base, key, row)
         })
@@ -251,7 +254,7 @@ impl RunSight {
             return false;
         }
         self.frozen_readers.iter().all(|fr| {
-            let scope = fr.value_over(&worlds_of_document(base, fr.over_every_world(), entity));
+            let scope = fr.as_reader().value_for_document_in(base, entity);
             core_memory::read::read_document_ignoring_archive(base, &scope, entity).is_some()
         })
     }
@@ -279,7 +282,7 @@ impl RunSight {
             return false;
         }
         self.frozen_readers.iter().all(|fr| {
-            let scope = fr.value_over(&worlds_of_document(base, fr.over_every_world(), entity));
+            let scope = fr.as_reader().value_for_document_in(base, entity);
             core_memory::read_document_by_one_reader(base, &scope, entity).is_some()
                 && fr.admits_rosters(base, &ekey, &erow)
         })
@@ -288,6 +291,7 @@ impl RunSight {
     /// Negative filter for word-index facets (`NarrowedView::whole_word_facet`).
     pub(crate) fn admits_word_facet(
         &self,
+        base: &Snapshot,
         facet: &core_rows::words::Facet,
         excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
@@ -298,22 +302,25 @@ impl RunSight {
         if !self.admits_place(place) || !facet.sources.iter().all(|(p, _)| self.admits_place(p)) {
             return false;
         }
-        let mut worlds = BTreeSet::from([place.world]);
-        worlds.extend(facet.sources.iter().map(|(p, _)| p.world));
         self.frozen_readers
             .iter()
-            .all(|fr| core_memory::index::whole_sight(&fr.value_over(&worlds), facet))
+            .all(|fr| fr.as_reader().admits_whole_facet_in(Some(base), facet))
     }
 
     /// Negative filter for `NarrowedView::sees_reading`.
-    pub(crate) fn admits_reading(&self, place: &Place, at: Moment, band: u8) -> bool {
-        if !self.admits_place(&place) {
+    pub(crate) fn admits_reading(
+        &self,
+        base: &Snapshot,
+        place: &Place,
+        at: Moment,
+        band: u8,
+    ) -> bool {
+        if !self.admits_place(place) {
             return false;
         }
-        let worlds = BTreeSet::from([place.world]);
         self.frozen_readers
             .iter()
-            .all(|fr| ScopeValueRules::admits(&fr.value_over(&worlds), place, at, band))
+            .all(|fr| fr.as_reader().admits_at_in(Some(base), place, at, band))
     }
 
     /// Negative filter for `NarrowedView::erase_word_seen`.
@@ -334,13 +341,19 @@ impl RunSight {
         readers.is_empty() || erase_word_seen(&readers, pack, kind, place)
     }
 
-    /// Intersects a `ScopeValue` (for `View::callers_value`) with the frozen readers and the
-    /// explicit place union so no core write or check can exceed the cut.
-    pub(crate) fn narrow_scope(&self, scope: ScopeValue, worlds: &BTreeSet<Id>) -> ScopeValue {
+    /// Intersects a `ScopeValue` (for `View::callers_value`) with the frozen readers evaluated
+    /// for `(key, row)` and the explicit place union so no core write or check can exceed the cut.
+    pub(crate) fn narrow_scope_for_row(
+        &self,
+        base: &Snapshot,
+        key: &RowKey,
+        row: &Row,
+        scope: ScopeValue,
+    ) -> ScopeValue {
         let frozen: Vec<ScopeValue> = self
             .frozen_readers
             .iter()
-            .map(|fr| fr.value_over(worlds))
+            .map(|fr| fr.as_reader().value_for_row_in(base, key, row))
             .collect();
         let met = if frozen.is_empty() {
             scope
@@ -473,15 +486,10 @@ impl RunSight {
                 SourceMark::Unknown => return false,
             }
         }
-        let mut worlds = BTreeSet::from([of.place.world]);
-        worlds.extend(of.sources.iter().filter_map(|s| match s {
-            SourceMark::Seen { place, .. } => Some(place.world),
-            SourceMark::Unknown => None,
-        }));
         let lineage = core_memory::lineage_held(base, &of.row);
         let names_kept = core_memory::kept_readers::names_kept(&of.row, &lineage);
         self.frozen_readers.iter().all(|fr| {
-            let scope = fr.value_over(&worlds);
+            let scope = fr.as_reader().value_for_index_entry_in(base, &of);
             if !of.admitted(&scope) {
                 return false;
             }
@@ -537,10 +545,11 @@ impl RunSight {
         if !source_needs_scope_check(base, tables, src) {
             return true;
         }
-        let worlds = BTreeSet::from([place.world]);
         self.frozen_readers.iter().all(|fr| {
-            let scope = fr.value_over(&worlds);
-            if !ScopeValueRules::admits(&scope, place, written, level) {
+            if !fr
+                .as_reader()
+                .admits_at_in(Some(base), place, written, level)
+            {
                 return false;
             }
             if let Some(src_row) = base.get(src) {
@@ -570,14 +579,14 @@ impl RunSight {
         }
         if key.table.is_under(&MEMORY) {
             return self.frozen_readers.iter().all(|fr| {
-                let scope = fr.value_over(&worlds_of_row(base, fr.over_every_world(), key, row));
+                let scope = fr.as_reader().value_for_row_in(base, key, row);
                 core_memory::read_row_by_one_reader(base, &scope, key).is_some()
                     && fr.admits_rosters(base, key, row)
             });
         }
         if row.readers.is_some()
             && !self.frozen_readers.iter().all(|fr| {
-                let scope = fr.value_over(&worlds_of_row(base, fr.over_every_world(), key, row));
+                let scope = fr.as_reader().value_for_row_in(base, key, row);
                 core_memory::readers_field_admits(base, &scope, row)
                     && fr.admits_rosters(base, key, row)
             })
@@ -591,7 +600,10 @@ impl RunSight {
             let values: Vec<ScopeValue> = self
                 .frozen_readers
                 .iter()
-                .map(|fr| fr.value_over(&worlds_of_row(base, fr.over_every_world(), key, row)))
+                .map(|fr| {
+                    fr.as_reader()
+                        .value_for_plain_row_in(base, kind.readers, key, row)
+                })
                 .collect();
             return core_memory::plain_row_shown_to(base, kind, key, row, &values)
                 && self
@@ -652,15 +664,6 @@ fn source_needs_scope_check(base: &Snapshot, tables: &Tables, src: &RowKey) -> b
         .kinds
         .get(&row.kind)
         .is_some_and(|kind| !kind.readers.is_undeclared())
-}
-
-fn worlds_of_row(base: &Snapshot, every_world: bool, key: &RowKey, row: &Row) -> BTreeSet<Id> {
-    let mut worlds = BTreeSet::new();
-    if every_world {
-        worlds.insert(row.place.world);
-        add_source_worlds(base, key, &mut worlds);
-    }
-    worlds
 }
 
 /// The worlds the document of `entity` speaks of: the entity's, each of its rows', and those of all their sources.
