@@ -406,8 +406,13 @@ fn noted_one(act: &Act, args: &ListArgs, note: Note, order: ListOrder) -> Option
 /// to this pack's note kinds inside the call's place before visibility judgement and served-row recording, and checked
 /// identically to `read_rows`. `None`: the view keeps no such index, and the list reads every note of its place.
 fn listed_about(act: &Act, args: &ListArgs, order: ListOrder, about: Id) -> Option<Vec<NoteSeen>> {
+    let kinds = if args.exclude_writer_only == Some(true) {
+        vec![kinds::NOTE]
+    } else {
+        ROW_KINDS.to_vec()
+    };
     let filter = Filter {
-        kinds: ROW_KINDS.to_vec(),
+        kinds,
         inside: Some(act.cx.place),
         written: Window::ALWAYS,
     };
