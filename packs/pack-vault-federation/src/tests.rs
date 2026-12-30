@@ -5,14 +5,32 @@
 
 use crate::declaration;
 use crate::delivery_ledger::{Delivery, peer_delete_admitted};
+use crate::diverged_copy_ask::{
+    DIVERGED_COPY_PRODUCER, OpenAsk, ask_event, ask_event_typed, copy_of_ask_event,
+    parse_ask_event_typed, settled_asks, settled_asks_for_producer,
+};
 use crate::guest_envelope::{
-    EnvelopeBody, SIGNATURE_ALGORITHM_MAX_BYTES, SIGNATURE_BYTES_MAX, SIGNATURE_PARTS_MAX,
-    SignaturePart, SignedEnvelope, decode_envelope, encode_body, encode_envelope,
+    CHUNK_MAX_BYTES, ChunkStreamVerifier, ENVELOPE_MAX_BYTES, ENVELOPE_V2_VERSION, EnvelopeBody,
+    EnvelopeHeaderV2, HEADER_MAX_BYTES, SIGNATURE_ALGORITHM_MAX_BYTES, SIGNATURE_BYTES_MAX,
+    SIGNATURE_PARTS_MAX, SIGNING_DOMAIN_V2, SignaturePart, SignedEnvelope, SignedHeaderV2,
+    compute_chunks_merkle_root, decode_and_check_header_v2, decode_envelope, encode_body,
+    encode_envelope, encode_header_v2, encode_signed_header_v2, signing_bytes_v2,
+};
+use crate::inquiry_edge::{
+    JoinRecord, JoinRetryProof, JoinStep, RecordedAnswer, answer_for_records, join_step_verified,
+};
+use crate::key_succession::{
+    CompromiseRevocation, DeviceCert, KeySuccessionChain, KeySuccessionLink, MAX_SUCCESSION_HOPS,
+    SuccessionError, VerifyKey, WitnessAttestation, device_cert_signing_bytes, link_signing_bytes,
+    pop_signing_bytes, witness_signing_bytes,
 };
 use crate::pact_terms::{
     CeilingIndex, TermsFault, check_narrow, check_rescope, check_terms, covered, offer_id,
 };
-use crate::received_place::{PactPlaces, StaleMark, StaleReason, marks_due};
+use crate::received_place::{
+    ForeignClaimAdmission, PactPlaces, StaleMark, StaleReason, admit_foreign_claim, marks_due,
+    reads_stale_in_snapshot,
+};
 use crate::unsend::{Arrival, Choice, DeliveryState, ReplySetting, check_answer, land_reply};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{GuestPower, PactParty, PactShare, PactState, PactTerms};
@@ -183,6 +201,125 @@ proptest! {
             pact.places.reverse();
         }
         prop_assert_eq!(marks_due(&permuted, &marked), baseline);
+    }
+
+    /// Producer-fenced ask identities round-trip losslessly for arbitrary `copy` strings
+    /// (including `:` and `|`) and never collide across distinct `(producer, copy, owner)` tuples.
+    #[test]
+    fn diverged_copy_typed_ask_event_roundtrips_without_collision(
+        p1 in "[a-z][a-z0-9._-]{0,15}",
+        p2 in "[a-z][a-z0-9._-]{0,15}",
+        c1 in "[a-z0-9:|/_-]{0,24}",
+        c2 in "[a-z0-9:|/_-]{0,24}",
+        o1 in "[a-z0-9:|_-]{1,16}",
+        o2 in "[a-z0-9:|_-]{1,16}",
+    ) {
+        let ev1 = ask_event_typed(&p1, &c1, &o1);
+        let ev2 = ask_event_typed(&p2, &c2, &o2);
+        prop_assert_eq!(parse_ask_event_typed(&ev1), Some((p1.as_str(), c1.as_str(), o1.as_str())));
+        prop_assert_eq!(parse_ask_event_typed(&ev2), Some((p2.as_str(), c2.as_str(), o2.as_str())));
+        if (p1, c1, o1) != (p2, c2, o2) {
+            prop_assert_ne!(ev1, ev2);
+        }
+    }
+
+    /// Streaming BLAKE3 Merkle verification matches `compute_chunks_merkle_root` and rejects
+    /// any single-bit mutation across arbitrary chunk payloads.
+    #[test]
+    fn envelope_v2_merkle_root_detects_single_bit_mutation(
+        chunks in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 1..64), 1..8),
+        target_chunk in any::<prop::sample::Index>(),
+        target_byte in any::<prop::sample::Index>(),
+        bit in 0u8..8,
+    ) {
+        let slices: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+        let root = compute_chunks_merkle_root(&slices);
+        let mut mutated = chunks.clone();
+        let ci = target_chunk.index(mutated.len());
+        let bi = target_byte.index(mutated[ci].len());
+        mutated[ci][bi] ^= 1u8 << bit;
+        let mutated_slices: Vec<&[u8]> = mutated.iter().map(Vec::as_slice).collect();
+        prop_assert_ne!(compute_chunks_merkle_root(&mutated_slices), root);
+
+        // Single-chunk payloads also verify end-to-end through ChunkStreamVerifier.
+        let single_root = compute_chunks_merkle_root(&[chunks[0].as_slice()]);
+        let header = EnvelopeHeaderV2 {
+            version: ENVELOPE_V2_VERSION,
+            pact: [1; 32],
+            pact_epoch: 1,
+            sender_vault: [2; 32],
+            sender_key_epoch: 1,
+            sender_seq: 1,
+            recipient_id: [3; 32],
+            selector_digest: [4; 32],
+            place_id: [5; 32],
+            payload_len: chunks[0].len() as u64,
+            chunk_count: 1,
+            payload_merkle_root: single_root,
+        };
+        let mut verifier = ChunkStreamVerifier::new(&header).unwrap();
+        verifier.push_chunk(&chunks[0]).unwrap();
+        prop_assert_eq!(verifier.finish(), Ok(()));
+    }
+
+    /// Compromise revocation forces zero grace (`grace_until_ms == effective_at_ms`) for all
+    /// claimed grace windows and query timestamps.
+    #[test]
+    fn key_succession_compromise_forces_zero_grace_across_timestamps(
+        effective_at_ms in 1u64..100_000,
+        claimed_grace_until_ms in 0u64..200_000,
+        query_ms in 0u64..200_000,
+    ) {
+        let vault_id = [0x42; 32];
+        let witness_id = [0x99; 32];
+        let k1 = b"vault-key-epoch-1".to_vec();
+        let k2 = b"vault-key-epoch-2".to_vec();
+        let mut link = KeySuccessionLink {
+            vault_id,
+            from_epoch: 1,
+            to_epoch: 2,
+            from_public_key: k1.clone(),
+            to_public_key: k2.clone(),
+            effective_at_ms,
+            grace_until_ms: claimed_grace_until_ms,
+            old_key_sig: None,
+            new_key_pop_sig: Vec::new(),
+            revocation: Some(CompromiseRevocation {
+                reason: "device stolen".into(),
+                required_quorum: 1,
+                witness_attestations: Vec::new(),
+            }),
+        };
+        let pop_msg = pop_signing_bytes(&link).unwrap();
+        link.new_key_pop_sig = test_key_sig(&k2, &pop_msg);
+        let witness_msg = witness_signing_bytes(&link, &witness_id).unwrap();
+        link.revocation
+            .as_mut()
+            .unwrap()
+            .witness_attestations
+            .push(WitnessAttestation {
+                witness_id,
+                signature: test_witness_sig(&witness_id, &witness_msg),
+            });
+
+        let chain = KeySuccessionChain::verify(
+            vault_id,
+            1,
+            k1.clone(),
+            &[link],
+            test_succession_verifier,
+        )
+        .unwrap();
+        let superseded = chain.epoch_record(1).unwrap().superseded.unwrap();
+        prop_assert!(superseded.compromised);
+        prop_assert_eq!(superseded.grace_until_ms, effective_at_ms);
+
+        let res = chain.verify_historical_delivery_key(1, query_ms);
+        if query_ms < effective_at_ms {
+            prop_assert_eq!(res, Ok(k1.as_slice()));
+        } else {
+            prop_assert_eq!(res, Err(SuccessionError::KeyRevoked));
+        }
     }
 }
 
@@ -451,6 +588,793 @@ fn received_place_marks_due_is_permutation_invariant_and_envelope_bounds_signatu
         decode_envelope(&non_canon_outer).is_err(),
         "overlong varint in SignedEnvelope must be rejected as non-canonical",
     );
+}
+
+fn test_key_sig(public_key: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut h = core_pack_api::base::fingerprint::FileHasher::new();
+    h.update(b"test-vault-sig:");
+    h.update(&(public_key.len() as u64).to_le_bytes());
+    h.update(public_key);
+    h.update(message);
+    h.finish().to_vec()
+}
+
+fn test_witness_sig(witness_id: &[u8; 32], message: &[u8]) -> Vec<u8> {
+    let mut h = core_pack_api::base::fingerprint::FileHasher::new();
+    h.update(b"test-witness-sig:");
+    h.update(witness_id);
+    h.update(message);
+    h.finish().to_vec()
+}
+
+fn test_succession_verifier(subject: VerifyKey<'_>, message: &[u8], sig: &[u8]) -> bool {
+    match subject {
+        VerifyKey::VaultKey(pk) => test_key_sig(pk, message) == sig,
+        VerifyKey::Witness(wid) => test_witness_sig(wid, message) == sig,
+    }
+}
+
+#[test]
+fn envelope_v2_rejects_oversize_header_and_verifies_chunked_merkle_stream() {
+    assert_eq!(ENVELOPE_V2_VERSION, 2);
+    assert_eq!(SIGNING_DOMAIN_V2, b"oneiron/federation/guest-envelope/v2");
+    assert_eq!(HEADER_MAX_BYTES, 8_192);
+    assert_eq!(CHUNK_MAX_BYTES, 256 * 1024);
+
+    // Stage 1 rejects oversize header frames immediately before deserialization.
+    let oversize_frame = vec![0xAB; HEADER_MAX_BYTES + 1];
+    assert!(decode_and_check_header_v2(&oversize_frame).is_err());
+
+    // Build a multi-chunk payload (2 full 256 KiB chunks + 137-byte tail = 524,425 bytes).
+    let c0 = vec![0x11u8; CHUNK_MAX_BYTES];
+    let c1 = vec![0x22u8; CHUNK_MAX_BYTES];
+    let c2 = vec![0x33u8; 137];
+    let chunks: [&[u8]; 3] = [&c0, &c1, &c2];
+    let payload_len = (c0.len() + c1.len() + c2.len()) as u64;
+    let merkle_root = compute_chunks_merkle_root(&chunks);
+
+    let header = EnvelopeHeaderV2 {
+        version: ENVELOPE_V2_VERSION,
+        pact: [0x10; 32],
+        pact_epoch: 7,
+        sender_vault: [0x20; 32],
+        sender_key_epoch: 3,
+        sender_seq: 42,
+        recipient_id: [0x30; 32],
+        selector_digest: [0x40; 32],
+        place_id: [0x50; 32],
+        payload_len,
+        chunk_count: 3,
+        payload_merkle_root: merkle_root,
+    };
+    let header_bytes = encode_header_v2(&header).expect("valid v2 header encodes");
+    assert!(signing_bytes_v2(&header_bytes).starts_with(SIGNING_DOMAIN_V2));
+
+    let signed = SignedHeaderV2 {
+        header_bytes: header_bytes.clone(),
+        signature: vec![SignaturePart {
+            algorithm: "ed25519".into(),
+            bytes: vec![0x7Au8; 64],
+        }],
+    };
+    let raw_frame = encode_signed_header_v2(&signed).expect("valid signed v2 header encodes");
+    assert!(raw_frame.len() <= HEADER_MAX_BYTES);
+    assert_eq!(
+        decode_and_check_header_v2(&raw_frame),
+        Ok((signed.clone(), header.clone())),
+    );
+
+    // Stage 2: stream chunks one by one through ChunkStreamVerifier without buffering payload.
+    let mut verifier = ChunkStreamVerifier::new(&header).expect("admitted header starts stream");
+    for chunk in chunks {
+        verifier.push_chunk(chunk).expect("valid chunk streams");
+        assert!(verifier.merkle_stack_depth() <= 33);
+    }
+    assert_eq!(verifier.bytes_seen(), payload_len);
+    assert_eq!(verifier.chunks_seen(), 3);
+    assert_eq!(verifier.finish(), Ok(()));
+
+    // Empty 0-byte payload (chunk_count == 0) is valid end-to-end.
+    let empty_header = EnvelopeHeaderV2 {
+        payload_len: 0,
+        chunk_count: 0,
+        payload_merkle_root: compute_chunks_merkle_root(&[]),
+        ..header.clone()
+    };
+    let empty_frame = encode_signed_header_v2(&SignedHeaderV2 {
+        header_bytes: encode_header_v2(&empty_header).unwrap(),
+        signature: signed.signature.clone(),
+    })
+    .unwrap();
+    let (_, decoded_empty) = decode_and_check_header_v2(&empty_frame).unwrap();
+    assert_eq!(
+        ChunkStreamVerifier::new(&decoded_empty).unwrap().finish(),
+        Ok(()),
+    );
+
+    // 64 MiB ceiling boundary is accepted at 256 chunks, rejected above ceiling or wrong count.
+    let max_header = EnvelopeHeaderV2 {
+        payload_len: ENVELOPE_MAX_BYTES as u64,
+        chunk_count: 256,
+        ..header.clone()
+    };
+    let max_frame = encode_signed_header_v2(&SignedHeaderV2 {
+        header_bytes: encode_header_v2(&max_header).unwrap(),
+        signature: signed.signature.clone(),
+    })
+    .unwrap();
+    assert!(decode_and_check_header_v2(&max_frame).is_ok());
+
+    let raw_of = |h: &EnvelopeHeaderV2, sigs: Vec<SignaturePart>| {
+        postcard::to_allocvec(&SignedHeaderV2 {
+            header_bytes: postcard::to_allocvec(h).unwrap(),
+            signature: sigs,
+        })
+        .unwrap()
+    };
+
+    // Wrong version, over-ceiling payload_len, and inconsistent chunk_count all fail Stage 1.
+    assert!(
+        decode_and_check_header_v2(&raw_of(
+            &EnvelopeHeaderV2 {
+                version: 1,
+                ..header.clone()
+            },
+            signed.signature.clone(),
+        ))
+        .is_err()
+    );
+    assert!(
+        decode_and_check_header_v2(&raw_of(
+            &EnvelopeHeaderV2 {
+                payload_len: ENVELOPE_MAX_BYTES as u64 + 1,
+                chunk_count: 257,
+                ..header.clone()
+            },
+            signed.signature.clone(),
+        ))
+        .is_err()
+    );
+    for (bad_len, bad_chunks) in [
+        (0u64, 1u32),
+        (100, 0),
+        (100, 2),
+        (CHUNK_MAX_BYTES as u64 + 1, 1),
+        (ENVELOPE_MAX_BYTES as u64, 255),
+    ] {
+        assert!(
+            decode_and_check_header_v2(&raw_of(
+                &EnvelopeHeaderV2 {
+                    payload_len: bad_len,
+                    chunk_count: bad_chunks,
+                    ..header.clone()
+                },
+                signed.signature.clone(),
+            ))
+            .is_err(),
+            "inconsistent ({bad_len}, {bad_chunks}) must be rejected",
+        );
+    }
+
+    // Trailing bytes and non-canonical varints (outer SignedHeaderV2 and inner EnvelopeHeaderV2).
+    let mut trailing = raw_frame.clone();
+    trailing.push(0);
+    assert!(decode_and_check_header_v2(&trailing).is_err());
+
+    let hb_len = header_bytes.len();
+    assert!((128..16384).contains(&hb_len));
+    let mut non_canon_outer = Vec::new();
+    non_canon_outer.push(((hb_len & 0x7F) as u8) | 0x80);
+    non_canon_outer.push((((hb_len >> 7) & 0x7F) as u8) | 0x80);
+    non_canon_outer.push(0x00);
+    non_canon_outer.extend_from_slice(&header_bytes);
+    non_canon_outer.push(1);
+    non_canon_outer.extend_from_slice(&[7]);
+    non_canon_outer.extend_from_slice(b"ed25519");
+    non_canon_outer.push(64);
+    non_canon_outer.extend_from_slice(&[0x7Au8; 64]);
+    assert!(postcard::take_from_bytes::<SignedHeaderV2>(&non_canon_outer).is_ok());
+    assert!(decode_and_check_header_v2(&non_canon_outer).is_err());
+
+    // Inner non-canonical varint on pact_epoch (byte index 33 after version + 32-byte pact).
+    let mut non_canon_inner_hb = Vec::new();
+    non_canon_inner_hb.extend_from_slice(&header_bytes[..33]);
+    assert_eq!(header_bytes[33], 7);
+    non_canon_inner_hb.push(7 | 0x80);
+    non_canon_inner_hb.push(0x00);
+    non_canon_inner_hb.extend_from_slice(&header_bytes[34..]);
+    assert!(postcard::take_from_bytes::<EnvelopeHeaderV2>(&non_canon_inner_hb).is_ok());
+    let non_canon_inner_frame = postcard::to_allocvec(&SignedHeaderV2 {
+        header_bytes: non_canon_inner_hb,
+        signature: signed.signature.clone(),
+    })
+    .unwrap();
+    assert!(decode_and_check_header_v2(&non_canon_inner_frame).is_err());
+
+    // Signature bounds: 0 parts, > SIGNATURE_PARTS_MAX, duplicate algorithm, oversize part.
+    assert!(decode_and_check_header_v2(&raw_of(&header, vec![])).is_err());
+    let dup_sigs = vec![
+        SignaturePart {
+            algorithm: "ed25519".into(),
+            bytes: vec![1; 64],
+        },
+        SignaturePart {
+            algorithm: "ed25519".into(),
+            bytes: vec![2; 64],
+        },
+    ];
+    assert!(decode_and_check_header_v2(&raw_of(&header, dup_sigs)).is_err());
+    let too_many_sigs: Vec<SignaturePart> = (0..=SIGNATURE_PARTS_MAX)
+        .map(|i| SignaturePart {
+            algorithm: format!("alg-{i}"),
+            bytes: vec![1; 8],
+        })
+        .collect();
+    assert!(decode_and_check_header_v2(&raw_of(&header, too_many_sigs)).is_err());
+    let oversize_sig = vec![SignaturePart {
+        algorithm: "ed25519".into(),
+        bytes: vec![1; SIGNATURE_BYTES_MAX + 1],
+    }];
+    assert!(decode_and_check_header_v2(&raw_of(&header, oversize_sig)).is_err());
+
+    // Stage 2 rejects oversize chunk, tampered chunk, truncated stream, and extra chunk.
+    let mut oversize_v = ChunkStreamVerifier::new(&header).unwrap();
+    assert!(
+        oversize_v
+            .push_chunk(&vec![0u8; CHUNK_MAX_BYTES + 1])
+            .is_err()
+    );
+    assert!(oversize_v.push_chunk(&[]).is_err());
+
+    let mut tampered_v = ChunkStreamVerifier::new(&header).unwrap();
+    let mut bad_c1 = c1.clone();
+    bad_c1[100] ^= 0x01;
+    tampered_v.push_chunk(&c0).unwrap();
+    tampered_v.push_chunk(&bad_c1).unwrap();
+    tampered_v.push_chunk(&c2).unwrap();
+    assert!(tampered_v.finish().is_err());
+
+    let mut truncated_v = ChunkStreamVerifier::new(&header).unwrap();
+    truncated_v.push_chunk(&c0).unwrap();
+    truncated_v.push_chunk(&c1).unwrap();
+    assert!(truncated_v.finish().is_err());
+
+    let mut extra_v = ChunkStreamVerifier::new(&header).unwrap();
+    extra_v.push_chunk(&c0).unwrap();
+    extra_v.push_chunk(&c1).unwrap();
+    extra_v.push_chunk(&c2).unwrap();
+    assert!(extra_v.push_chunk(&[0x44]).is_err());
+
+    // v1 SignedEnvelope remains 100% backward-compatible.
+    let v1_body = EnvelopeBody {
+        version: 1,
+        pact: [1; 32],
+        recipient: "guest-1".into(),
+        selector: vec![1, 2],
+        place: "shared/trip".into(),
+        update: vec![9; 16],
+    };
+    let v1_signed = SignedEnvelope {
+        body: encode_body(&v1_body).unwrap(),
+        signature: signed.signature,
+    };
+    let v1_bytes = encode_envelope(&v1_signed).unwrap();
+    assert_eq!(decode_envelope(&v1_bytes), Ok((v1_signed, v1_body)));
+}
+
+#[test]
+fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
+    assert_eq!(MAX_SUCCESSION_HOPS, 16);
+
+    let vault_id = [0xAA; 32];
+    let k1 = b"vault-pub-epoch-1".to_vec();
+    let k2 = b"vault-pub-epoch-2".to_vec();
+    let k3 = b"vault-pub-epoch-3".to_vec();
+    let w1 = [0x01; 32];
+    let w2 = [0x02; 32];
+
+    let sign_normal = |from_epoch: u64,
+                       to_epoch: u64,
+                       from_pk: &[u8],
+                       to_pk: &[u8],
+                       effective_at_ms: u64,
+                       grace_until_ms: u64| {
+        let mut link = KeySuccessionLink {
+            vault_id,
+            from_epoch,
+            to_epoch,
+            from_public_key: from_pk.to_vec(),
+            to_public_key: to_pk.to_vec(),
+            effective_at_ms,
+            grace_until_ms,
+            old_key_sig: None,
+            new_key_pop_sig: Vec::new(),
+            revocation: None,
+        };
+        let link_msg = link_signing_bytes(&link).unwrap();
+        let pop_msg = pop_signing_bytes(&link).unwrap();
+        link.old_key_sig = Some(test_key_sig(from_pk, &link_msg));
+        link.new_key_pop_sig = test_key_sig(to_pk, &pop_msg);
+        link
+    };
+
+    // 1. Contiguous epochs & dual-signature checks.
+    let gap = sign_normal(1, 3, &k1, &k2, 1_000, 5_000);
+    assert_eq!(
+        KeySuccessionChain::verify(vault_id, 1, k1.clone(), &[gap], test_succession_verifier),
+        Err(SuccessionError::NonContiguousEpoch),
+    );
+    let mut missing_old_sig = sign_normal(1, 2, &k1, &k2, 1_000, 5_000);
+    missing_old_sig.old_key_sig = None;
+    assert_eq!(
+        KeySuccessionChain::verify(
+            vault_id,
+            1,
+            k1.clone(),
+            &[missing_old_sig],
+            test_succession_verifier,
+        ),
+        Err(SuccessionError::MissingOldKeySignature),
+    );
+    let mut bad_pop = sign_normal(1, 2, &k1, &k2, 1_000, 5_000);
+    bad_pop.new_key_pop_sig[0] ^= 0xFF;
+    assert_eq!(
+        KeySuccessionChain::verify(
+            vault_id,
+            1,
+            k1.clone(),
+            &[bad_pop],
+            test_succession_verifier
+        ),
+        Err(SuccessionError::InvalidNewKeyPopSignature),
+    );
+    let bad_grace = sign_normal(1, 2, &k1, &k2, 5_000, 4_999);
+    assert_eq!(
+        KeySuccessionChain::verify(
+            vault_id,
+            1,
+            k1.clone(),
+            &[bad_grace],
+            test_succession_verifier,
+        ),
+        Err(SuccessionError::InvalidGraceWindow),
+    );
+
+    // 2. Normal scheduled rotation: epoch 1 -> 2, grace [1_000, 5_000].
+    let link_1_2 = sign_normal(1, 2, &k1, &k2, 1_000, 5_000);
+    let mut chain = KeySuccessionChain::verify(
+        vault_id,
+        1,
+        k1.clone(),
+        &[link_1_2],
+        test_succession_verifier,
+    )
+    .expect("valid scheduled rotation verifies");
+    assert_eq!(chain.latest_epoch(), 2);
+    assert_eq!(chain.latest_public_key(), k2.as_slice());
+    // Outbound work must use latest epoch only (never epoch 1, even during grace).
+    assert!(!chain.can_sign_outbound(1));
+    assert!(chain.can_sign_outbound(2));
+    // Old epoch 1 remains valid for in-flight deliveries during [1_000, 5_000], expires at 5_001.
+    assert_eq!(
+        chain.verify_inbound_delivery_key(1, 1_000),
+        Ok(k1.as_slice())
+    );
+    assert_eq!(
+        chain.verify_inbound_delivery_key(1, 3_000),
+        Ok(k1.as_slice())
+    );
+    assert_eq!(
+        chain.verify_inbound_delivery_key(1, 5_000),
+        Ok(k1.as_slice())
+    );
+    assert_eq!(
+        chain.verify_inbound_delivery_key(1, 5_001),
+        Err(SuccessionError::GraceExpired),
+    );
+
+    // 3. Compromise revocation with emergency witness quorum: epoch 2 -> 3 at t = 4_000.
+    // Even though link.grace_until_ms is set to 99_000, revocation MUST force zero grace (4_000).
+    let build_compromise = |witnesses: &[([u8; 32], bool)], required_quorum: u16| {
+        let mut link = KeySuccessionLink {
+            vault_id,
+            from_epoch: 2,
+            to_epoch: 3,
+            from_public_key: k2.clone(),
+            to_public_key: k3.clone(),
+            effective_at_ms: 4_000,
+            grace_until_ms: 99_000,
+            old_key_sig: None,
+            new_key_pop_sig: Vec::new(),
+            revocation: Some(CompromiseRevocation {
+                reason: "laptop compromised".into(),
+                required_quorum,
+                witness_attestations: Vec::new(),
+            }),
+        };
+        let pop_msg = pop_signing_bytes(&link).unwrap();
+        link.new_key_pop_sig = test_key_sig(&k3, &pop_msg);
+        let atts: Vec<WitnessAttestation> = witnesses
+            .iter()
+            .map(|(wid, valid)| {
+                let wmsg = witness_signing_bytes(&link, wid).unwrap();
+                let mut sig = test_witness_sig(wid, &wmsg);
+                if !valid {
+                    sig[0] ^= 0xFF;
+                }
+                WitnessAttestation {
+                    witness_id: *wid,
+                    signature: sig,
+                }
+            })
+            .collect();
+        link.revocation.as_mut().unwrap().witness_attestations = atts;
+        link
+    };
+
+    // Insufficient quorum & duplicate witness fail closed.
+    assert_eq!(
+        chain.append_link(
+            &build_compromise(&[(w1, true)], 2),
+            test_succession_verifier
+        ),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+    assert_eq!(
+        chain.append_link(
+            &build_compromise(&[(w1, true), (w1, true)], 2),
+            test_succession_verifier,
+        ),
+        Err(SuccessionError::DuplicateWitness),
+    );
+    assert_eq!(
+        chain.append_link(
+            &build_compromise(&[(w1, true), (w2, false)], 2),
+            test_succession_verifier,
+        ),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+
+    // Valid 2-of-2 emergency witness quorum succeeds and forces zero grace.
+    let link_2_3 = build_compromise(&[(w1, true), (w2, true)], 2);
+    assert_eq!(link_2_3.effective_grace_until_ms(), 4_000);
+    chain
+        .append_link(&link_2_3, test_succession_verifier)
+        .expect("quorum-backed compromise revocation succeeds");
+    let rec2 = chain.epoch_record(2).unwrap().superseded.unwrap();
+    assert!(rec2.compromised);
+    assert_eq!(rec2.grace_until_ms, 4_000);
+
+    // Revoked epoch 2 is rejected immediately at t = 4_000 (zero grace!), while historical
+    // deliveries stamped strictly before 4_000 remain verifiable.
+    assert_eq!(
+        chain.verify_inbound_delivery_key(2, 4_000),
+        Err(SuccessionError::KeyRevoked),
+    );
+    assert_eq!(
+        chain.verify_inbound_delivery_key(2, 4_001),
+        Err(SuccessionError::KeyRevoked),
+    );
+    assert_eq!(
+        chain.verify_historical_delivery_key(2, 3_999),
+        Ok(k2.as_slice()),
+    );
+    assert_eq!(
+        chain.verify_historical_delivery_key(2, 4_000),
+        Err(SuccessionError::KeyRevoked),
+    );
+
+    // Reusing a compromised or earlier key is forbidden.
+    let reuse_k2 = sign_normal(3, 4, &k3, &k2, 4_500, 6_000);
+    assert_eq!(
+        chain.append_link(&reuse_k2, test_succession_verifier),
+        Err(SuccessionError::KeyUnchangedOrReused),
+    );
+
+    // 4. DeviceCert verification & EndpointId decoupling from VaultId and PactId.
+    let make_cert = |key_epoch: u64, pk: &[u8], endpoint_id: [u8; 32], from: u64, until: u64| {
+        let mut cert = DeviceCert {
+            vault_id,
+            key_epoch,
+            endpoint_id,
+            valid_from_ms: from,
+            valid_until_ms: until,
+            signature: Vec::new(),
+        };
+        let msg = device_cert_signing_bytes(&cert).unwrap();
+        cert.signature = test_key_sig(pk, &msg);
+        cert
+    };
+
+    // DeviceCert under compromised epoch 2 is rejected immediately at t = 4_000 even if its
+    // own valid_until_ms extends to 10_000.
+    let revoked_cert = make_cert(2, &k2, [0xD1; 32], 1_500, 10_000);
+    assert_eq!(
+        chain.verify_device_cert(&revoked_cert, 3_999, test_succession_verifier),
+        Ok(()),
+    );
+    assert_eq!(
+        chain.verify_device_cert(&revoked_cert, 4_000, test_succession_verifier),
+        Err(SuccessionError::KeyRevoked),
+    );
+
+    // Valid DeviceCerts under epoch 3 authorize rotating transport endpoints while VaultId and
+    // PactId remain completely invariant.
+    let pact_terms = terms_of(
+        1,
+        [PactShare {
+            place: place(0, Some(0)),
+            powers: [GuestPower::Read].into(),
+        }]
+        .into(),
+        BTreeSet::new(),
+    );
+    let pact_id_before = pact_terms.pact_id();
+
+    let cert_ep_a = make_cert(3, &k3, [0xE1; 32], 4_000, 8_000);
+    assert_eq!(
+        chain.verify_device_cert(&cert_ep_a, 4_000, test_succession_verifier),
+        Ok(()),
+    );
+    assert_eq!(
+        chain.verify_device_cert(&cert_ep_a, 8_000, test_succession_verifier),
+        Ok(()),
+    );
+    assert_eq!(
+        chain.verify_device_cert(&cert_ep_a, 3_999, test_succession_verifier),
+        Err(SuccessionError::CertOutsideValidityWindow),
+    );
+    assert_eq!(
+        chain.verify_device_cert(&cert_ep_a, 8_001, test_succession_verifier),
+        Err(SuccessionError::CertOutsideValidityWindow),
+    );
+    let mut forged_cert = cert_ep_a.clone();
+    forged_cert.signature[0] ^= 0xFF;
+    assert_eq!(
+        chain.verify_device_cert(&forged_cert, 5_000, test_succession_verifier),
+        Err(SuccessionError::InvalidDeviceCertSignature),
+    );
+
+    // Rotate device transport endpoint_id -> new DeviceCert verifies; VaultId & PactId unchanged.
+    let cert_ep_b = make_cert(3, &k3, [0xE2; 32], 5_000, 12_000);
+    assert_ne!(cert_ep_a.endpoint_id, cert_ep_b.endpoint_id);
+    assert_eq!(
+        chain.verify_device_cert(&cert_ep_b, 6_000, test_succession_verifier),
+        Ok(()),
+    );
+    assert_eq!(chain.vault_id(), vault_id);
+    assert_eq!(pact_terms.pact_id(), pact_id_before);
+
+    // 5. Bounded chain walk: exactly MAX_SUCCESSION_HOPS (16) succeeds; 17th hop is rejected.
+    let mut hop_links = Vec::new();
+    let mut prev_pk = b"hop-key-0".to_vec();
+    for hop in 0..MAX_SUCCESSION_HOPS {
+        let next_pk = format!("hop-key-{}", hop + 1).into_bytes();
+        let t = ((hop as u64) + 1) * 1_000;
+        hop_links.push(sign_normal(
+            hop as u64,
+            (hop + 1) as u64,
+            &prev_pk,
+            &next_pk,
+            t,
+            t + 500,
+        ));
+        prev_pk = next_pk;
+    }
+    let mut max_chain = KeySuccessionChain::verify(
+        vault_id,
+        0,
+        b"hop-key-0".to_vec(),
+        &hop_links,
+        test_succession_verifier,
+    )
+    .expect("16 hops must succeed");
+    assert_eq!(max_chain.hops(), MAX_SUCCESSION_HOPS);
+
+    let extra_hop = sign_normal(
+        MAX_SUCCESSION_HOPS as u64,
+        (MAX_SUCCESSION_HOPS + 1) as u64,
+        &prev_pk,
+        b"hop-key-17",
+        20_000,
+        21_000,
+    );
+    assert_eq!(
+        max_chain.append_link(&extra_hop, test_succession_verifier),
+        Err(SuccessionError::MaxHopsExceeded),
+    );
+    hop_links.push(extra_hop);
+    assert_eq!(
+        KeySuccessionChain::verify(
+            vault_id,
+            0,
+            b"hop-key-0".to_vec(),
+            &hop_links,
+            test_succession_verifier,
+        ),
+        Err(SuccessionError::MaxHopsExceeded),
+    );
+}
+
+#[test]
+fn edge_guards_fence_diverged_producer_scrub_task_only_answers_and_snapshot_stale() {
+    // 1. diverged_copy_ask (FIX 11074): legacy compatibility + producer-fenced collision-free ids.
+    assert_eq!(DIVERGED_COPY_PRODUCER, "fed.diverged_copy");
+    assert_eq!(ask_event("copy-a", "owner-1"), "copy-a:owner-1");
+    assert_eq!(copy_of_ask_event("a:b:owner-1", "owner-1"), "a:b");
+
+    let ev_ab_c = ask_event_typed(DIVERGED_COPY_PRODUCER, "a:b", "c");
+    let ev_a_bc = ask_event_typed(DIVERGED_COPY_PRODUCER, "a", "b:c");
+    assert_eq!(ev_ab_c, "fed.diverged_copy|3:a:b|c");
+    assert_eq!(ev_a_bc, "fed.diverged_copy|1:a|b:c");
+    assert_ne!(ev_ab_c, ev_a_bc);
+    assert_eq!(
+        parse_ask_event_typed(&ev_ab_c),
+        Some((DIVERGED_COPY_PRODUCER, "a:b", "c")),
+    );
+    assert_eq!(
+        parse_ask_event_typed(&ev_a_bc),
+        Some((DIVERGED_COPY_PRODUCER, "a", "b:c")),
+    );
+
+    let tricky = ask_event_typed(DIVERGED_COPY_PRODUCER, "proj:1|sub:2", "owner:1");
+    assert_eq!(
+        parse_ask_event_typed(&tricky),
+        Some((DIVERGED_COPY_PRODUCER, "proj:1|sub:2", "owner:1")),
+    );
+    assert_eq!(parse_ask_event_typed("legacy:owner-1"), None);
+    assert_eq!(
+        parse_ask_event_typed("fed.diverged_copy|03:abc|owner-1"),
+        None
+    );
+    assert_eq!(
+        parse_ask_event_typed("fed.diverged_copy|99:abc|owner-1"),
+        None
+    );
+    assert_eq!(parse_ask_event_typed("fed.diverged_copy|1:é|owner-1"), None);
+
+    let open = vec![
+        // 0: our producer, still waiting -> keep open
+        OpenAsk {
+            event: ask_event_typed(DIVERGED_COPY_PRODUCER, "a:b", "owner-1"),
+            owner: Some("owner-1".into()),
+            acknowledged: false,
+        },
+        // 1: our producer, settled (not in waiting) -> CLOSE
+        OpenAsk {
+            event: ask_event_typed(DIVERGED_COPY_PRODUCER, "a:b:gone", "owner-1"),
+            owner: Some("owner-1".into()),
+            acknowledged: false,
+        },
+        // 2: unrelated producer, not in waiting -> MUST NEVER CLOSE
+        OpenAsk {
+            event: ask_event_typed("other.producer", "a:b:gone", "owner-1"),
+            owner: Some("owner-1".into()),
+            acknowledged: false,
+        },
+        // 3: legacy untyped event, not in waiting -> MUST NEVER CLOSE under typed producer fence
+        OpenAsk {
+            event: ask_event("a:b:gone", "owner-1"),
+            owner: Some("owner-1".into()),
+            acknowledged: false,
+        },
+        // 4: our producer, acknowledged already -> keep
+        OpenAsk {
+            event: ask_event_typed(DIVERGED_COPY_PRODUCER, "a:b:gone", "owner-2"),
+            owner: Some("owner-2".into()),
+            acknowledged: true,
+        },
+        // 5: our producer, row owner mismatches encoded owner -> MUST NEVER CLOSE
+        OpenAsk {
+            event: ask_event_typed(DIVERGED_COPY_PRODUCER, "a:b:gone", "owner-1"),
+            owner: Some("owner-2".into()),
+            acknowledged: false,
+        },
+    ];
+    assert_eq!(
+        settled_asks_for_producer(&open, &["a:b".to_owned()], DIVERGED_COPY_PRODUCER),
+        vec![1],
+    );
+    // Legacy settled_asks still works on legacy OpenAsk lists.
+    let legacy_open = vec![OpenAsk {
+        event: ask_event("copy-x", "owner-1"),
+        owner: Some("owner-1".into()),
+        acknowledged: false,
+    }];
+    assert_eq!(settled_asks(&legacy_open, &[]), vec![0]);
+
+    // 2. inquiry_edge: verified join retry proof & transport scrubbing of task-only answers.
+    let proof = JoinRetryProof {
+        invitee_seat: [0x11; 32],
+        first_receipt_id: [0x22; 32],
+        terms_digest: [0x33; 32],
+    };
+    assert_eq!(
+        join_step_verified(&JoinRecord::Pending, &proof),
+        Ok(JoinStep::Apply),
+    );
+    assert!(join_step_verified(&JoinRecord::AcceptedWithoutLog, &proof).is_err());
+
+    let accepted = JoinRecord::Accepted(proof.clone());
+    assert_eq!(
+        join_step_verified(&accepted, &proof),
+        Ok(JoinStep::AnswerAgain),
+    );
+    // Mismatch on any single field fails closed.
+    assert!(
+        join_step_verified(
+            &accepted,
+            &JoinRetryProof {
+                invitee_seat: [0x99; 32],
+                ..proof.clone()
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        join_step_verified(
+            &accepted,
+            &JoinRetryProof {
+                first_receipt_id: [0x99; 32],
+                ..proof.clone()
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        join_step_verified(
+            &accepted,
+            &JoinRetryProof {
+                terms_digest: [0x99; 32],
+                ..proof
+            },
+        )
+        .is_err()
+    );
+
+    let secret_marker = "private-task-only-statement-9225";
+    let task_only = RecordedAnswer {
+        statements: vec![secret_marker.to_owned()],
+        statements_withheld: false,
+        kept_for_asking_task_only: true,
+    };
+    let scrubbed = task_only.scrub_for_transport();
+    assert!(scrubbed.statements.is_empty());
+    assert!(scrubbed.statements_withheld);
+    assert!(scrubbed.kept_for_asking_task_only);
+    let wire_bytes = postcard::to_allocvec(&scrubbed).unwrap();
+    assert!(
+        !wire_bytes
+            .windows(secret_marker.len())
+            .any(|w| w == secret_marker.as_bytes()),
+        "scrubbed transport buffer must never carry task-only statements",
+    );
+
+    let shareable = RecordedAnswer {
+        statements: vec!["public-statement".to_owned()],
+        statements_withheld: false,
+        kept_for_asking_task_only: false,
+    };
+    assert_eq!(shareable.scrub_for_transport(), shareable);
+    let recorded_kept = answer_for_records(vec![secret_marker.to_owned()], true);
+    assert!(recorded_kept.statements.is_empty() && recorded_kept.statements_withheld);
+    assert!(recorded_kept.kept_for_asking_task_only);
+
+    // 3. received_place (FIX 4312 & FIX 4383): snapshot-derived stale check & machine-sig gate.
+    let mark = StaleMark {
+        reason: StaleReason::Disconnected,
+        epoch: 4,
+    };
+    let empty_live: BTreeSet<u32> = BTreeSet::new();
+    let other_live: BTreeSet<u32> = [20].into();
+    let reshared_live: BTreeSet<u32> = [10, 20].into();
+    assert!(reads_stale_in_snapshot(&10, Some(&mark), &empty_live));
+    assert!(reads_stale_in_snapshot(&10, Some(&mark), &other_live));
+    assert!(!reads_stale_in_snapshot(&10, Some(&mark), &reshared_live));
+    assert!(!reads_stale_in_snapshot(&10, None, &empty_live));
+
+    assert_eq!(admit_foreign_claim(true), ForeignClaimAdmission::Withhold);
+    assert_eq!(admit_foreign_claim(false), ForeignClaimAdmission::Land);
 }
 
 fn delivered(record: u32, sender: u8, grant: u8) -> Delivery<u8, u32, u8> {

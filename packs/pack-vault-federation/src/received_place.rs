@@ -83,6 +83,39 @@ pub const fn reads_stale(mark: Option<&StaleMark>, delivered_by_a_live_pact: boo
     mark.is_some() && !delivered_by_a_live_pact
 }
 
+/// Whether `place` reads stale in a snapshot: it carries a [`StaleMark`] and is not present in
+/// `live_inbound_places` (FIX 4312). Derives liveness strictly from the snapshot's live inbound
+/// set rather than an unproved caller boolean.
+#[must_use]
+pub fn reads_stale_in_snapshot<P: Ord>(
+    place: &P,
+    mark: Option<&StaleMark>,
+    live_inbound_places: &BTreeSet<P>,
+) -> bool {
+    mark.is_some() && !live_inbound_places.contains(place)
+}
+
+/// Admission verdict for a foreign guest claim arriving across a pact (FIX 4383).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeignClaimAdmission {
+    /// Withhold the claim so remapping does not invalidate its machine-signature binding.
+    Withhold,
+    /// Admit and land the claim in the received place.
+    Land,
+}
+
+/// Decides whether a foreign guest claim may land in a received place (FIX 4383).
+///
+/// Claims bound to a machine signature are withheld; unbound claims land.
+#[must_use]
+pub const fn admit_foreign_claim(claim_bound_to_machine_sig: bool) -> ForeignClaimAdmission {
+    if claim_bound_to_machine_sig {
+        ForeignClaimAdmission::Withhold
+    } else {
+        ForeignClaimAdmission::Land
+    }
+}
+
 /// The places here that an ask to delete names by the asker's own places: each one's received
 /// place, and the base place as well when the ask names the asker's base. `None` (every place the
 /// pact delivered) when the ask names none. A place that maps to nothing here matches nothing; it

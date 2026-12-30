@@ -72,12 +72,86 @@ pub const fn join_step(invitation_accepted: bool, pact_logged: bool) -> Result<J
     }
 }
 
+/// Verified proof identifying a join retry by invitee seat, first acceptance receipt, and exact
+/// pact terms digest.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JoinRetryProof {
+    pub invitee_seat: [u8; 32],
+    pub first_receipt_id: [u8; 32],
+    pub terms_digest: [u8; 32],
+}
+
+/// Recorded state of an invitation carrying an inquiry edge.
+///
+/// The type makes it unrepresentable to hold an acceptance proof for a still-pending invitation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum JoinRecord {
+    /// The invitation has not yet been accepted: a join call applies.
+    Pending,
+    /// The invitation was accepted without a logged pact proof: retries fail closed.
+    AcceptedWithoutLog,
+    /// The invitation was accepted and logged under this exact proof.
+    Accepted(JoinRetryProof),
+}
+
+/// Decides a join step against the recorded join state and incoming [`JoinRetryProof`].
+///
+/// Requires `invitee_seat`, `first_receipt_id`, and `terms_digest` to match exactly before
+/// returning [`JoinStep::AnswerAgain`]; any mismatch fails closed.
+///
+/// # Errors
+/// An accepted join without a logged proof, or a retry whose seat, receipt, or terms digest
+/// differs from the recorded acceptance.
+pub fn join_step_verified(
+    state: &JoinRecord,
+    incoming: &JoinRetryProof,
+) -> Result<JoinStep, &'static str> {
+    match state {
+        JoinRecord::Pending => Ok(JoinStep::Apply),
+        JoinRecord::AcceptedWithoutLog => {
+            Err("only the logged pact is a retry of an accepted join")
+        }
+        JoinRecord::Accepted(recorded) => {
+            if recorded.invitee_seat != incoming.invitee_seat {
+                return Err("retry invitee_seat does not match the accepted join");
+            }
+            if recorded.first_receipt_id != incoming.first_receipt_id {
+                return Err("retry first_receipt_id does not match the accepted join");
+            }
+            if recorded.terms_digest != incoming.terms_digest {
+                return Err("retry terms_digest does not match the accepted join");
+            }
+            Ok(JoinStep::AnswerAgain)
+        }
+    }
+}
+
 /// An inquiry answer as a run record, a hook or a saved retry may hold it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecordedAnswer<S> {
     pub statements: Vec<S>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub statements_withheld: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_for_asking_task_only: bool,
+}
+
+impl<S: Clone> RecordedAnswer<S> {
+    /// Returns a transport-safe copy that clears `statements` whenever
+    /// `self.kept_for_asking_task_only` is `true` (or statements are already marked withheld),
+    /// ensuring private task-only statements never serialize into retry/outbox transport buffers.
+    #[must_use]
+    pub fn scrub_for_transport(&self) -> Self {
+        if self.kept_for_asking_task_only || self.statements_withheld {
+            Self {
+                statements: Vec::new(),
+                statements_withheld: true,
+                kept_for_asking_task_only: self.kept_for_asking_task_only,
+            }
+        } else {
+            self.clone()
+        }
+    }
 }
 
 /// The answer as it may be recorded: whole, or, when kept for the asking task only, with no
@@ -86,9 +160,17 @@ pub struct RecordedAnswer<S> {
 #[must_use]
 pub fn answer_for_records<S>(statements: Vec<S>, kept_for_asking_task_only: bool) -> RecordedAnswer<S> {
     if kept_for_asking_task_only {
-        RecordedAnswer { statements: Vec::new(), statements_withheld: true }
+        RecordedAnswer {
+            statements: Vec::new(),
+            statements_withheld: true,
+            kept_for_asking_task_only: true,
+        }
     } else {
-        RecordedAnswer { statements, statements_withheld: false }
+        RecordedAnswer {
+            statements,
+            statements_withheld: false,
+            kept_for_asking_task_only: false,
+        }
     }
 }
 

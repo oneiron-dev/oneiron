@@ -16,6 +16,7 @@ pub mod forms;
 pub(crate) mod guest_envelope;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod inquiry_edge;
+pub mod key_succession;
 pub(crate) mod pact_terms;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod person_link;

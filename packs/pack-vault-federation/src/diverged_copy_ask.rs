@@ -46,6 +46,70 @@ pub fn settled_asks(open: &[OpenAsk], waiting: &[String]) -> Vec<usize> {
         .collect()
 }
 
+/// Producer fence identifying diverged-copy owner asks raised by federation (FIX 11074).
+pub const DIVERGED_COPY_PRODUCER: &str = "fed.diverged_copy";
+
+/// Producer-fenced, length-delimited ask identity: `"{producer}|{copy_len}:{copy}|{owner}"`.
+///
+/// Framing `copy` by its exact byte length prevents `:` or `|` characters inside `copy` from
+/// colliding with other `(copy, owner)` pairs, and fencing by `producer` ensures unrelated
+/// producers' ask events are never confused with diverged-copy asks.
+#[must_use]
+pub fn ask_event_typed(producer: &str, copy: &str, owner: &str) -> String {
+    format!("{producer}|{}:{copy}|{owner}", copy.len())
+}
+
+/// Parses a producer-fenced ask identity produced by [`ask_event_typed`], returning
+/// `(producer, copy, owner)` or `None` for untyped/malformed strings.
+#[must_use]
+pub fn parse_ask_event_typed(event: &str) -> Option<(&str, &str, &str)> {
+    let (producer, rest) = event.split_once('|')?;
+    if producer.is_empty() {
+        return None;
+    }
+    let (len_str, after_colon) = rest.split_once(':')?;
+    if len_str.is_empty()
+        || !len_str.bytes().all(|b| b.is_ascii_digit())
+        || (len_str.len() > 1 && len_str.starts_with('0'))
+    {
+        return None;
+    }
+    let copy_len: usize = len_str.parse().ok()?;
+    let copy = after_colon.get(..copy_len)?;
+    let owner = after_colon.get(copy_len..)?.strip_prefix('|')?;
+    if owner.is_empty() {
+        return None;
+    }
+    Some((producer, copy, owner))
+}
+
+/// Positions in `open` of unacknowledged asks owned strictly by `producer` whose encoded owner
+/// matches `ask.owner` and whose `copy` is no longer in `waiting`.
+///
+/// Legacy untyped events and asks belonging to any other producer are never returned.
+#[must_use]
+pub fn settled_asks_for_producer(
+    open: &[OpenAsk],
+    waiting: &[String],
+    producer: &str,
+) -> Vec<usize> {
+    if producer.is_empty() || producer.contains('|') {
+        return Vec::new();
+    }
+    let waiting: BTreeSet<&str> = waiting.iter().map(String::as_str).collect();
+    open.iter()
+        .enumerate()
+        .filter_map(|(at, ask)| {
+            if ask.acknowledged {
+                return None;
+            }
+            let owner = ask.owner.as_deref()?;
+            let (ev_producer, copy, ev_owner) = parse_ask_event_typed(&ask.event)?;
+            (ev_producer == producer && ev_owner == owner && !waiting.contains(copy)).then_some(at)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
