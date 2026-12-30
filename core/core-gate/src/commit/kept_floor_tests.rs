@@ -582,9 +582,12 @@ fn talk_n10_place_floor_holds_a_private_threads_place_inside_its_rooms_for_its_a
 /// Real-Gate regression proof for Fix 2: `private_thread_anchor_read` binds strictly to exact
 /// `judged.input.place == *thread.place()` and a bound `ShownTo::Input` destination audience.
 /// When member `a` can see `anchor` in `room` while thread member `b` cannot (`History::FromNow`
-/// after `anchor` in `room`, `History::Full` in private thread), both sub-place and parent-place
-/// bypass attempts (plus `ShownTo::Caller`) are refused with `gate.kept_row_outside_its_reading`;
-/// exact `thread.place()` narrows `anchor` out for `b`, and succeeds when `b` can see `anchor2`.
+/// after `anchor` in `room`, `History::Full` in private thread): at a sub-place strictly inside
+/// `thread.place()`, `ShownTo::Input` narrows `anchor` out at read time via the enclosing
+/// private-thread roster (`testkeeper.anchor_unseen`), while `ShownTo::Caller` at that sub-place,
+/// parent-place bypasses, and exact-place `ShownTo::Caller` bypasses are refused at commit time
+/// with `gate.kept_row_outside_its_reading`; exact `thread.place()` with `ShownTo::Input` narrows
+/// `anchor` out for `b`, and succeeds when `b` can see `anchor2`.
 #[test]
 fn private_thread_anchor_read_enforces_exact_judged_place_and_bound_destination_audience() {
     use crate::Gate;
@@ -1177,8 +1180,10 @@ fn private_thread_anchor_read_enforces_exact_judged_place_and_bound_destination_
         postcard::from_bytes(&out).unwrap()
     };
 
-    // (a) Bypass attempt: judged at `sub_place` strictly inside `thread_place`, putting kept row at
-    // `sub_place` while reading `anchor` (which `b` cannot see). Must be REFUSED at commit!
+    // (a) Sub-place strictly inside `thread_place` with `ShownTo::Input`:
+    // `destination_roster_with_people` includes enclosing private-thread rosters
+    // (`place.is_inside(thread.place())`), so `NarrowedView` enforces `b`'s audience earlier at
+    // read time and hides `anchor` immediately.
     let sub_turn = TurnId::of(&[b"bypass-sub"]);
     let sub_ans = call_raw(
         &mut gate,
@@ -1199,13 +1204,44 @@ fn private_thread_anchor_read_enforces_exact_judged_place_and_bound_destination_
     match sub_ans {
         CallAnswer::Refused { refusal, .. } => {
             assert_eq!(
-                refusal.word, KEPT_ROW_OUTSIDE_ITS_READING,
-                "sub-place bypass must fail at check_kept_rows_over: {refusal:?}"
+                refusal.word, ANCHOR_UNSEEN,
+                "sub-place ShownTo::Input must hide anchor via enclosing thread roster: {refusal:?}"
             );
         }
-        other => panic!("sub-place bypass must be refused, got {other:?}"),
+        other => panic!("sub-place ShownTo::Input must be refused, got {other:?}"),
     }
     assert!(b_reads(&mut gate, &mut seq, sub_turn, sub_place).is_none());
+
+    // (a2) Bypass attempt: `ShownTo::Caller` verb judged at `sub_place` strictly inside
+    // `thread_place`, skipping read-time destination narrowing and putting a kept row at
+    // `sub_place` while reading `anchor`. Must still be REFUSED at commit by `check_kept_rows_over`!
+    let sub_caller_turn = TurnId::of(&[b"bypass-sub-caller"]);
+    let sub_caller_ans = call_raw(
+        &mut gate,
+        &mut seq,
+        a_key,
+        VERB_THREAD_CALLER,
+        postcard::to_allocvec(&ThreadArgs {
+            conv: conv_id,
+            anchor: anchor_id,
+            session: SessionId::of(&[b"sess-sub-caller"]),
+            turn: sub_caller_turn,
+            write_place: sub_place,
+            text: "sub-place caller-only bypass".into(),
+        })
+        .unwrap(),
+        sub_place,
+    );
+    match sub_caller_ans {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(
+                refusal.word, KEPT_ROW_OUTSIDE_ITS_READING,
+                "sub-place ShownTo::Caller bypass must fail at check_kept_rows_over: {refusal:?}"
+            );
+        }
+        other => panic!("sub-place ShownTo::Caller bypass must be refused, got {other:?}"),
+    }
+    assert!(b_reads(&mut gate, &mut seq, sub_caller_turn, sub_place).is_none());
 
     // (b) Bypass attempt: judged at `parent_place` strictly enclosing `thread_place`, putting kept
     // row at `thread_place` while reading `anchor`. Must be REFUSED at commit!
