@@ -381,13 +381,14 @@ fn opened_root_of(snapshot: &Snapshot, key: &RowKey) -> Option<RowKey> {
 /// serving peer. Every row included MUST have been served by `out.served` OR pass
 /// `judged.view(&read).get(&k)` (full `NarrowedView` authorization for this caller!).
 fn row_admitted_by_carriage(carriage: &Carriage, key: &RowKey, place: &Place) -> bool {
-    if *place == core_vault::log::log_place() {
+    let is_content = core_memory::shapes::is_content_table(&key.table)
+        || key.table.is_under(&core_rows::memory::MEMORY)
+        || core_rows::conversation::KEPT_TABLES.contains(&key.table);
+    if *place == core_vault::log::log_place() && !is_content {
         return true;
     }
-    if key.table == core_memory::shapes::TABLE_MARK || key.table == core_replica::TABLE_DELETE_MARK
-    {
-        return carriage.admits_world(place.world);
-    }
+    // Marks (`TABLE_MARK`, `TABLE_DELETE_MARK`) must also pass `carriage.admits(place)`,
+    // never `carriage.admits_world(place.world)`.
     carriage.admits(place)
 }
 
@@ -1582,5 +1583,84 @@ mod tests {
             offline_receipt.partial,
             "offline search on shallow copy MUST be marked partial"
         );
+    }
+
+    #[test]
+    fn shallow_read_carriage_blocks_log_place_content_and_cross_place_marks() {
+        let w = world().world;
+        let project_a = Place {
+            project: core_rows::scope::Axis::One(Id::of(
+                Purpose::new("test.gate.shallow_read"),
+                &[b"project-a"],
+            )),
+            ..Place::whole_world(w)
+        };
+        let project_a_rel = Place {
+            relationship: core_rows::scope::Axis::One(Id::of(
+                Purpose::new("test.gate.shallow_read"),
+                &[b"rel-in-a"],
+            )),
+            ..project_a
+        };
+        let project_b = Place {
+            project: core_rows::scope::Axis::One(Id::of(
+                Purpose::new("test.gate.shallow_read"),
+                &[b"project-b"],
+            )),
+            ..Place::whole_world(w)
+        };
+        let carriage = core_replica::Carriage::at(&[project_a]);
+        let log = core_vault::log::log_place();
+
+        // Content and memory side rows at `log_place()` must NEVER bypass carriage checks.
+        for table in [
+            core_memory::shapes::TABLE_RECORD,
+            core_rows::memory::TABLE_ENTITY,
+            core_rows::conversation::TABLE_TURN,
+            core_memory::shapes::TABLE_MARK,
+            Name::new("memory.lineage"),
+        ] {
+            let key = RowKey::new(table.clone(), b"row".to_vec());
+            assert!(
+                !row_admitted_by_carriage(&carriage, &key, &log),
+                "content/memory table {table} at log_place() must be rejected by project carriage"
+            );
+        }
+
+        // Non-content authority-log rows at `log_place()` remain admitted.
+        assert!(row_admitted_by_carriage(
+            &carriage,
+            &RowKey::new(Name::new("grant.grant"), b"g".to_vec()),
+            &log
+        ));
+
+        // Marks at sibling project B or world-wide in the same world must be blocked.
+        for table in [
+            core_memory::shapes::TABLE_MARK,
+            core_replica::TABLE_DELETE_MARK,
+        ] {
+            let key = RowKey::new(table.clone(), b"m".to_vec());
+            assert!(
+                !row_admitted_by_carriage(&carriage, &key, &project_b),
+                "mark table {table} at sibling project_b must be blocked"
+            );
+            assert!(
+                !row_admitted_by_carriage(&carriage, &key, &Place::whole_world(w)),
+                "mark table {table} at parent whole world must be blocked"
+            );
+            assert!(
+                row_admitted_by_carriage(&carriage, &key, &project_a),
+                "mark table {table} at admitted project_a must be allowed"
+            );
+            assert!(
+                row_admitted_by_carriage(&carriage, &key, &project_a_rel),
+                "mark table {table} inside project_a must be allowed"
+            );
+        }
+
+        // Content rows at admitted project_a pass; sibling project_b fails.
+        let rec = RowKey::new(core_memory::shapes::TABLE_RECORD, b"r".to_vec());
+        assert!(row_admitted_by_carriage(&carriage, &rec, &project_a));
+        assert!(!row_admitted_by_carriage(&carriage, &rec, &project_b));
     }
 }

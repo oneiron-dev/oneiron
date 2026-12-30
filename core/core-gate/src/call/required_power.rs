@@ -174,6 +174,21 @@ pub(crate) fn judge_power_for_flight(
         Err(r) => return JudgePowerOutcome::Refused(r),
     };
 
+    let effective_chain_and_table =
+        |effective_reach: &Reach| -> Result<(ParentChain, Value), Refusal> {
+            let effective_chain = match effective_reach {
+                Reach::Vault => ParentChain::default(),
+                Reach::At(p) if *p == input.place => chain.clone(),
+                Reach::At(p) => judge::parent_chain_of(read, p)?,
+            };
+            let effective_role_table = if effective_chain == chain {
+                role_table.clone()
+            } else {
+                judge::role_table_in_force(read, &effective_chain)?
+            };
+            Ok((effective_chain, effective_role_table))
+        };
+
     match requirement {
         PowerRequirement::ActPower {
             reach,
@@ -181,6 +196,11 @@ pub(crate) fn judge_power_for_flight(
             named_readers_setting,
         } => {
             let effective_reach = reach.unwrap_or(Reach::At(input.place));
+            let (effective_chain, effective_role_table) =
+                match effective_chain_and_table(&effective_reach) {
+                    Ok(pair) => pair,
+                    Err(r) => return JudgePowerOutcome::Refused(r),
+                };
             match eval_act_power(
                 read,
                 f,
@@ -188,8 +208,8 @@ pub(crate) fn judge_power_for_flight(
                 &holders,
                 &input.place,
                 &effective_reach,
-                &chain,
-                &role_table,
+                &effective_chain,
+                &effective_role_table,
                 active_cut,
                 bound.clone(),
             ) {
@@ -220,8 +240,8 @@ pub(crate) fn judge_power_for_flight(
                             &holders,
                             &input.place,
                             &effective_reach,
-                            &chain,
-                            &role_table,
+                            &effective_chain,
+                            &effective_role_table,
                             bound.clone(),
                         )
                     {
@@ -239,7 +259,16 @@ pub(crate) fn judge_power_for_flight(
             }
         }
         PowerRequirement::OptionalActPower { bound } => {
-            let effective_reach = Reach::At(input.place);
+            let effective_reach = if core_verb_requires_vault_reach(&verb.name, &f.row.owner) {
+                Reach::Vault
+            } else {
+                Reach::At(input.place)
+            };
+            let (effective_chain, effective_role_table) =
+                match effective_chain_and_table(&effective_reach) {
+                    Ok(pair) => pair,
+                    Err(r) => return JudgePowerOutcome::Refused(r),
+                };
             if let Ok(power) = eval_act_power(
                 read,
                 f,
@@ -247,8 +276,8 @@ pub(crate) fn judge_power_for_flight(
                 &holders,
                 &input.place,
                 &effective_reach,
-                &chain,
-                &role_table,
+                &effective_chain,
+                &effective_role_table,
                 active_cut,
                 bound.clone(),
             ) {
@@ -747,7 +776,7 @@ fn select_core_power(
         }
         "grant.resume" => {
             let frame = core_pack_api::read_input(verb, &cx.place, &f.input)?;
-            let _: GrantId = postcard::from_bytes(&frame.args).map_err(|_| {
+            let grant_id: GrantId = postcard::from_bytes(&frame.args).map_err(|_| {
                 Refusal::new(
                     crate::core_body::part_b::words::INPUT_UNREADABLE,
                     "grant.resume: expected GrantId",
@@ -759,7 +788,12 @@ fn select_core_power(
                     "this verb is a person's act, and the actor is a machine or a pack",
                 ));
             }
-            Ok(PowerRequirement::act_power())
+            let target_reach = read
+                .folded
+                .grant
+                .grant(&grant_id)
+                .map_or(Reach::Vault, |(g, _)| g.reach);
+            Ok(PowerRequirement::act_power_at(target_reach, Vec::new()))
         }
         "machine.set_name" => {
             if !read.folded.rooted {
@@ -782,7 +816,7 @@ fn select_core_power(
                         "machine.set_name: unreadable arguments",
                     )
                 })?;
-            Ok(PowerRequirement::act_power())
+            Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))
         }
         "people.let_back_in" => {
             let frame = core_pack_api::read_input(verb, &cx.place, &f.input)?;
@@ -805,7 +839,7 @@ fn select_core_power(
                     "a person is let back in only by an Owner",
                 ));
             }
-            Ok(PowerRequirement::act_power())
+            Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))
         }
         "pack.accept_upgrade" => {
             let frame = core_pack_api::read_input(verb, &cx.place, &f.input)?;
@@ -819,7 +853,7 @@ fn select_core_power(
                     ),
                 ));
             }
-            Ok(PowerRequirement::act_power())
+            Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))
         }
         "pack.accept_non_widening_upgrades" => {
             let frame = core_pack_api::read_input(verb, &cx.place, &f.input)?;
@@ -839,7 +873,7 @@ fn select_core_power(
                     "changed declarations of packs wait for the Owner: only the Owner's own pack.accept_non_widening_upgrades takes them",
                 ));
             }
-            Ok(PowerRequirement::act_power())
+            Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))
         }
         "grant.pact_disconnect" | "grant.pact_resign" => {
             if holder_person(&cx.actor).is_none() {
@@ -854,7 +888,7 @@ fn select_core_power(
                     "only a vault Owner acting directly for themself may decide a pact or guest change",
                 ));
             }
-            Ok(PowerRequirement::act_power())
+            Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))
         }
         _ => Ok(PowerRequirement::act_power()),
     }
@@ -1188,6 +1222,18 @@ pub(crate) fn receipt_head_made_by_act_power_parts(
                 && ask.state == core_checkin::AskState::Spent
                 && ask.missing_power() == Some(branch_power)
         })
+}
+
+fn core_verb_requires_vault_reach(verb: &Name, owner: &Name) -> bool {
+    *owner == CORE
+        && matches!(
+            verb.as_str(),
+            "vault.receipts"
+                | "memory.owner_access"
+                | "checkin.erase_entries"
+                | "grant.hosted_guests"
+                | "grant.pact_scoped"
+        )
 }
 
 fn holder_person(h: &Holder) -> Option<core_people::PersonId> {
@@ -1558,7 +1604,8 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         limit: usize,
         place_admits: &dyn Fn(&core_rows::scope::Place) -> bool,
     ) -> Option<(Vec<core_rows::memory::NewestEntry>, Option<Vec<u8>>)> {
-        self.inner.newest_entries(view, at, after, limit, place_admits)
+        self.inner
+            .newest_entries(view, at, after, limit, place_admits)
     }
     fn read_by_clocks(
         &self,
@@ -1951,6 +1998,497 @@ mod tests {
                 resumed_waiting_outer_basis(&read_w, &f_resumed, &inner_decl, &input_read, None)
                     .expect("waiting outer evaluated");
             assert_eq!(basis.is_direct_owner(), expect_owner);
+        }
+    }
+
+    #[test]
+    fn vault_wide_core_verbs_require_vault_reach_and_recompute_chain() {
+        use crate::core_body::part_a::memory::OWNER_ACCESS;
+        use crate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs;
+        use crate::core_body::part_b::checkin::ERASE_ENTRIES;
+        use crate::core_body::part_b::grant::{GIVE, Give, RESUME};
+        const HOSTED_GUESTS: Name = Name::new("grant.hosted_guests");
+        const PACT_SCOPED: Name = Name::new("grant.pact_scoped");
+        const PACT_DISCONNECT: Name = Name::new("grant.pact_disconnect");
+        const PACT_RESIGN: Name = Name::new("grant.pact_resign");
+        use crate::core_body::part_b::machine::{NameArgs, SET_NAME};
+        use crate::core_body::part_b::people::{
+            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited, LET_BACK_IN, LetBackInArgs,
+        };
+        use crate::core_body::part_b::vault::RECEIPTS;
+        use crate::types::CallReq;
+        use core_decls::grant::{GrantKind, powers, roles};
+        use core_pack::verbs::{ACCEPT_NON_WIDENING_UPGRADES, ACCEPT_UPGRADE};
+        use core_pack_api::{Declaration, Version};
+        use core_people::{PersonId, PersonKind};
+        use core_project::{InForce, KIND_IN_FORCE, ProjectId, ProjectState, Seats, Slice};
+        use core_rows::scope::Axis;
+
+        let at = |ms: u64| Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        };
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("rooted gate opens");
+        let owner = gate.first_person().expect("first owner");
+
+        let owner_call = |gate: &mut Gate, tag: &str, verb: Name, args: Vec<u8>, ms: u64| {
+            let call = CallId::of(&[tag.as_bytes()]);
+            let t = at(ms);
+            let presented = gate.present_signing_key(call, t).expect("owner key");
+            match gate.call(
+                CallReq {
+                    call,
+                    verb,
+                    input: ActInput {
+                        args,
+                        ..ActInput::default()
+                    }
+                    .encode(),
+                    presented,
+                    for_whom: None,
+                    place: vault_place(),
+                },
+                t,
+            ) {
+                CallAnswer::Done { output, receipt } => (output, receipt),
+                other => panic!("{tag} expected Done, got {other:?}"),
+            }
+        };
+
+        let invite_and_accept = |gate: &mut Gate, label: &str, base_ms: u64| -> PersonId {
+            let (out, _) = owner_call(
+                gate,
+                &format!("invite-{label}"),
+                INVITE,
+                postcard::to_allocvec(&InviteArgs {
+                    kind: PersonKind::Human,
+                    label: label.into(),
+                    lasts: 86_400_000,
+                    by_link: false,
+                    asks_account: false,
+                })
+                .unwrap(),
+                base_ms,
+            );
+            let inv: Invited = postcard::from_bytes(&out).expect("invited");
+            let _ = owner_call(
+                gate,
+                &format!("accept-{label}"),
+                ACCEPT,
+                postcard::to_allocvec(&InvitationArgs {
+                    invitation: inv.invitation,
+                })
+                .unwrap(),
+                base_ms + 1,
+            );
+            inv.person
+        };
+
+        let deputy = invite_and_accept(&mut gate, "Deputy", 1_010);
+        let vault_deputy = invite_and_accept(&mut gate, "VaultDeputy", 1_015);
+        let worker = invite_and_accept(&mut gate, "Worker", 1_020);
+
+        let purpose = Purpose::new("test.required_power.vault_reach");
+        let world_id = Id::of(purpose, &[b"world"]);
+        let parent_proj = ProjectId(Id::of(purpose, &[b"parent-proj"]));
+        let sub_proj = ProjectId(Id::of(purpose, &[b"sub-proj"]));
+        let other_proj = ProjectId(Id::of(purpose, &[b"other-proj"]));
+
+        let parent_place = Place {
+            project: Axis::One(parent_proj.0),
+            ..Place::whole_world(world_id)
+        };
+        let sub_place = Place {
+            project: Axis::One(sub_proj.0),
+            ..Place::whole_world(world_id)
+        };
+        let other_place = Place {
+            project: Axis::One(other_proj.0),
+            ..Place::whole_world(world_id)
+        };
+
+        let all_twelve = [
+            RECEIPTS,
+            OWNER_ACCESS,
+            ERASE_ENTRIES,
+            HOSTED_GUESTS,
+            PACT_SCOPED,
+            RESUME,
+            SET_NAME,
+            LET_BACK_IN,
+            PACT_DISCONNECT,
+            PACT_RESIGN,
+            ACCEPT_UPGRADE,
+            ACCEPT_NON_WIDENING_UPGRADES,
+        ];
+        let mut sub_powers = BTreeSet::new();
+        let read0 = gate.read_state(at(1_035));
+        for verb in &all_twelve {
+            let decl = &gate.verbs.get(verb).expect("core verb").entry.decl;
+            sub_powers.insert(decl.power.clone());
+            let desc = read0
+                .folded
+                .act_power_descriptor(&read0.tables, verb)
+                .expect("act power descriptor");
+            sub_powers.insert(desc.branch_power().clone());
+        }
+        let receipts_power = read0
+            .folded
+            .act_power_descriptor(&read0.tables, &RECEIPTS)
+            .unwrap()
+            .branch_power()
+            .clone();
+        let set_name_power = read0
+            .folded
+            .act_power_descriptor(&read0.tables, &SET_NAME)
+            .unwrap()
+            .branch_power()
+            .clone();
+        drop(read0);
+
+        // Give Deputy every act power and ordinary power ONLY at `Reach::At(sub_place)`.
+        let _ = owner_call(
+            &mut gate,
+            "give-deputy-sub",
+            GIVE,
+            postcard::to_allocvec(&Give::new(
+                Holder::person(deputy),
+                None,
+                sub_powers,
+                Reach::At(sub_place),
+                GrantKind::Ordinary,
+            ))
+            .unwrap(),
+            1_040,
+        );
+        // Give VaultDeputy vault-wide act power at `Reach::Vault` for positive control.
+        let _ = owner_call(
+            &mut gate,
+            "give-vault-deputy",
+            GIVE,
+            postcard::to_allocvec(&Give::new(
+                Holder::person(vault_deputy),
+                None,
+                BTreeSet::from([receipts_power, set_name_power]),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            ))
+            .unwrap(),
+            1_041,
+        );
+        // Give Worker one grant at `other_place` and one at `sub_place`.
+        let _ = owner_call(
+            &mut gate,
+            "give-worker-other",
+            GIVE,
+            postcard::to_allocvec(&Give::new(
+                Holder::person(worker),
+                None,
+                BTreeSet::from([powers::READ]),
+                Reach::At(other_place),
+                GrantKind::Ordinary,
+            ))
+            .unwrap(),
+            1_042,
+        );
+        let _ = owner_call(
+            &mut gate,
+            "give-worker-sub",
+            GIVE,
+            postcard::to_allocvec(&Give::new(
+                Holder::person(worker),
+                None,
+                BTreeSet::from([powers::READ]),
+                Reach::At(sub_place),
+                GrantKind::Ordinary,
+            ))
+            .unwrap(),
+            1_043,
+        );
+
+        let worker_grants = gate.folded.grant.standing_of(&Holder::person(worker));
+        let other_grant = worker_grants
+            .iter()
+            .find(|g| g.reach == Reach::At(other_place))
+            .expect("worker other grant")
+            .id;
+        let same_grant = worker_grants
+            .iter()
+            .find(|g| g.reach == Reach::At(sub_place))
+            .expect("worker sub grant")
+            .id;
+
+        // Install project link records after all `gate.call` setup commits so `parent_chain_of`
+        // resolves real project hierarchies without mutating `gate.folded`.
+        let empty_folded = core_project::revision::folded_digest(&BTreeSet::new());
+        let mut proj_batch = Batch::new();
+        for (proj, place, parents) in [
+            (parent_proj, parent_place, Vec::new()),
+            (sub_proj, sub_place, vec![parent_proj]),
+            (other_proj, other_place, Vec::new()),
+        ] {
+            let row = InForce {
+                project: proj,
+                state: ProjectState::Started,
+                head: None,
+                seats: Seats {
+                    lead: Some(owner),
+                    board: Vec::new(),
+                    members: vec![deputy, vault_deputy, worker],
+                    parents,
+                },
+                goal: None,
+                home_room: Id::of(purpose, &[b"room", &proj.0.to_stored()]),
+                place,
+                slice: Slice::whole(),
+                fork: None,
+                folded: empty_folded,
+                quarantined: Vec::new(),
+                held_aside: Vec::new(),
+            };
+            proj_batch = proj_batch.put(Draft::of(
+                core_project::read::in_force_key(proj),
+                KIND_IN_FORCE,
+                place,
+                &row,
+            ));
+        }
+        let stamp = Stamp {
+            who: owner.0,
+            when: Moment(1_045),
+            basis: Id::of(purpose, &[b"proj-stamp"]),
+            machine: gate.machine,
+        };
+        gate.writer
+            .handle
+            .apply(Change::from_batch(proj_batch, &stamp))
+            .expect("project rows written");
+
+        let deputy_actor = ProvedActor::Person(Proved {
+            person: deputy,
+            kind: ProofKind::OneMachine,
+            strength: Strength::Key,
+            owner_grade: false,
+        });
+        let vault_deputy_actor = ProvedActor::Person(Proved {
+            person: vault_deputy,
+            kind: ProofKind::OneMachine,
+            strength: Strength::Key,
+            owner_grade: false,
+        });
+
+        let judge_for_at_sub =
+            |gate: &Gate, read: &ReadState, actor: &ProvedActor, verb: &Name, args: Vec<u8>| {
+                let decl = gate.verbs.get(verb).unwrap().entry.decl.clone();
+                let frame_place =
+                    matches!(decl.place, core_pack_api::PlaceFrom::Input).then_some(sub_place);
+                let mut f = flight_for(gate, verb, actor.clone());
+                f.place = sub_place;
+                f.input = ActInput {
+                    place: frame_place,
+                    args: args.clone(),
+                    ..ActInput::default()
+                }
+                .encode();
+                let input_read = InputRead {
+                    place: sub_place,
+                    audience: Vec::new(),
+                    money: None,
+                    args,
+                    recipients: Vec::new(),
+                };
+                judge_power_for_flight(gate, read, &f, &decl, &input_read, None)
+            };
+        let judge_at_sub = |gate: &Gate, read: &ReadState, verb: &Name, args: Vec<u8>| {
+            judge_for_at_sub(gate, read, &deputy_actor, verb, args)
+        };
+
+        let read = gate.read_state(at(1_050));
+
+        // 1. OptionalActPower vault-wide verbs must fall back to `GrantBasis::None` (never
+        //    authorizing vault-wide act power from a `Reach::At(sub_place)` grant).
+        for (verb, args) in [
+            (RECEIPTS, Vec::new()),
+            (
+                OWNER_ACCESS,
+                postcard::to_allocvec(&Option::<RowKey>::None).unwrap(),
+            ),
+            (ERASE_ENTRIES, Vec::new()),
+            (HOSTED_GUESTS, Vec::new()),
+            (PACT_SCOPED, Vec::new()),
+        ] {
+            match judge_at_sub(&gate, &read, &verb, args) {
+                JudgePowerOutcome::Power(p) => assert_eq!(
+                    p.grant_basis,
+                    GrantBasis::None,
+                    "{verb} must not grant vault-wide act power at Reach::At(sub_place)"
+                ),
+                JudgePowerOutcome::Shortfall(sf) => {
+                    panic!("{verb} expected masked fallback Power(None), got Shortfall({sf:?})")
+                }
+                JudgePowerOutcome::Refused(r) => {
+                    panic!("{verb} expected masked fallback Power(None), got Refused({r:?})")
+                }
+            }
+        }
+
+        // 2. ActPower vault-wide verbs must fail with a shortfall requiring `Reach::Vault`.
+        let sample_decl = Declaration::new(Name::new("sample"), Version::new(0, 1, 0)).encode();
+        for (verb, args) in [
+            (
+                SET_NAME,
+                postcard::to_allocvec(&NameArgs {
+                    machine: core_machine::MachineId(gate.machine),
+                    name: "renamed".into(),
+                })
+                .unwrap(),
+            ),
+            (
+                LET_BACK_IN,
+                postcard::to_allocvec(&LetBackInArgs {
+                    person: worker,
+                    role: roles::MEMBER,
+                })
+                .unwrap(),
+            ),
+            (PACT_DISCONNECT, Vec::new()),
+            (PACT_RESIGN, Vec::new()),
+            (ACCEPT_UPGRADE, sample_decl),
+            (
+                ACCEPT_NON_WIDENING_UPGRADES,
+                postcard::to_allocvec(&AcceptNonWideningUpgradesArgs {
+                    upgrades: Vec::new(),
+                })
+                .unwrap(),
+            ),
+        ] {
+            match judge_at_sub(&gate, &read, &verb, args) {
+                JudgePowerOutcome::Shortfall(sf) => assert_eq!(
+                    sf.reach,
+                    Reach::Vault,
+                    "{verb} shortfall must require Reach::Vault"
+                ),
+                JudgePowerOutcome::Power(p) => panic!(
+                    "{verb} expected Shortfall(Reach::Vault), got Power(basis={:?}, reach={:?})",
+                    p.grant_basis, p.reach
+                ),
+                JudgePowerOutcome::Refused(r) => {
+                    panic!("{verb} expected Shortfall(Reach::Vault), got Refused({r:?})")
+                }
+            }
+        }
+
+        // 3. `grant.resume` must resolve the target grant's exact reach AND recompute
+        //    `effective_chain` instead of reusing `input.place` (`sub_place`)'s chain.
+        match judge_at_sub(
+            &gate,
+            &read,
+            &RESUME,
+            postcard::to_allocvec(&other_grant).unwrap(),
+        ) {
+            JudgePowerOutcome::Shortfall(sf) => assert_eq!(
+                sf.reach,
+                Reach::At(other_place),
+                "grant.resume on other_project grant must require Reach::At(other_place)"
+            ),
+            JudgePowerOutcome::Power(p) => panic!(
+                "grant.resume on other_project grant expected Shortfall, got Power(reach={:?})",
+                p.reach
+            ),
+            JudgePowerOutcome::Refused(r) => {
+                panic!("grant.resume on other_project grant expected Shortfall, got Refused({r:?})")
+            }
+        }
+        let unknown_grant = GrantId::of(&[b"no-such-grant"]);
+        match judge_at_sub(
+            &gate,
+            &read,
+            &RESUME,
+            postcard::to_allocvec(&unknown_grant).unwrap(),
+        ) {
+            JudgePowerOutcome::Shortfall(sf) => assert_eq!(
+                sf.reach,
+                Reach::Vault,
+                "grant.resume on unknown grant must default to Reach::Vault"
+            ),
+            JudgePowerOutcome::Power(p) => panic!(
+                "grant.resume on unknown grant expected Shortfall, got Power(reach={:?})",
+                p.reach
+            ),
+            JudgePowerOutcome::Refused(r) => {
+                panic!("grant.resume on unknown grant expected Shortfall, got Refused({r:?})")
+            }
+        }
+        // Control: resuming `same_grant` at `sub_place` still succeeds for Deputy.
+        match judge_at_sub(
+            &gate,
+            &read,
+            &RESUME,
+            postcard::to_allocvec(&same_grant).unwrap(),
+        ) {
+            JudgePowerOutcome::Power(p) => {
+                assert!(p.grant_basis.is_granted());
+                assert_eq!(p.reach, Reach::At(sub_place));
+            }
+            JudgePowerOutcome::Shortfall(sf) => {
+                panic!("grant.resume on sub_place grant expected Power, got Shortfall({sf:?})")
+            }
+            JudgePowerOutcome::Refused(r) => {
+                panic!("grant.resume on sub_place grant expected Power, got Refused({r:?})")
+            }
+        }
+        // 4. Positive control: granting vault-wide act power at `Reach::Vault` authorizes
+        //    `vault.receipts` and `machine.set_name` even when invoked at `input.place = sub_place`,
+        //    and recomputes `effective_chain` to `ParentChain::default()`.
+        match judge_for_at_sub(&gate, &read, &vault_deputy_actor, &RECEIPTS, Vec::new()) {
+            JudgePowerOutcome::Power(p) => {
+                assert!(p.grant_basis.is_granted());
+                assert_eq!(p.reach, Reach::Vault);
+                assert_eq!(p.chain, ParentChain::default());
+            }
+            JudgePowerOutcome::Shortfall(sf) => panic!(
+                "vault.receipts with Reach::Vault grant expected Power, got Shortfall({sf:?})"
+            ),
+            JudgePowerOutcome::Refused(r) => {
+                panic!("vault.receipts with Reach::Vault grant expected Power, got Refused({r:?})")
+            }
+        }
+        match judge_for_at_sub(
+            &gate,
+            &read,
+            &vault_deputy_actor,
+            &SET_NAME,
+            postcard::to_allocvec(&NameArgs {
+                machine: core_machine::MachineId(gate.machine),
+                name: "renamed".into(),
+            })
+            .unwrap(),
+        ) {
+            JudgePowerOutcome::Power(p) => {
+                assert!(p.grant_basis.is_granted());
+                assert_eq!(p.reach, Reach::Vault);
+                assert_eq!(p.chain, ParentChain::default());
+            }
+            JudgePowerOutcome::Shortfall(sf) => {
+                panic!(
+                    "machine.set_name with Reach::Vault grant expected Power, got Shortfall({sf:?})"
+                )
+            }
+            JudgePowerOutcome::Refused(r) => {
+                panic!(
+                    "machine.set_name with Reach::Vault grant expected Power, got Refused({r:?})"
+                )
+            }
         }
     }
 }

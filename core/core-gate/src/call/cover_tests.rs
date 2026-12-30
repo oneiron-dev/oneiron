@@ -311,3 +311,202 @@ fn cover_binds_place_and_rejects_sibling_or_wider_place() {
         "nested call in another whole world must NOT be covered"
     );
 }
+
+#[test]
+fn cover_binds_place_and_rejects_sibling_or_parent_place() {
+    use crate::open::vault_place;
+    use core_pack_api::ActInput;
+    use core_people::{ProofKind, Proved, Strength};
+
+    let purpose = Purpose::new("test.gate.cover_place");
+    let world_id = Id::of(purpose, &[b"world"]);
+    let world_parent = Place::whole_world(world_id);
+    let project_a = Place {
+        project: Axis::One(Id::of(purpose, &[b"project-a"])),
+        ..world_parent
+    };
+    let project_a_rel = Place {
+        relationship: Axis::One(Id::of(purpose, &[b"rel-a"])),
+        ..project_a
+    };
+    let project_b = Place {
+        project: Axis::One(Id::of(purpose, &[b"project-b"])),
+        ..world_parent
+    };
+    let owner_home = vault_place();
+
+    let person = PersonId(Id::of(purpose, &[b"owner"]));
+    let holder = Holder::person(person);
+    let proved = ProvedActor::Person(Proved {
+        person,
+        kind: ProofKind::OneMachine,
+        strength: Strength::Key,
+        owner_grade: true,
+    });
+    let class = classes::OUTBOUND_SEND;
+    let make_verb = |name: Name| {
+        VerbDecl::write(
+            name,
+            Name::new("hub.in"),
+            Name::new("hub.out"),
+            class.clone(),
+            Undo::Unstated,
+            &[],
+        )
+    };
+    let make_judged = |call: CallId, verb: Name, place: Place| Judged {
+        call,
+        verb: make_verb(verb.clone()),
+        owner: PACK,
+        actor: proved.clone(),
+        for_whom: holder,
+        input: InputRead {
+            place,
+            audience: Vec::new(),
+            money: None,
+            args: Vec::new(),
+            recipients: Vec::new(),
+        },
+        power: Power::from_act_power(
+            verb,
+            vec![holder],
+            place,
+            Reach::At(place),
+            ParentChain::alone(place),
+            Value::Map(BTreeMap::new()),
+            Allowed {
+                under: Vec::new(),
+                line_maxima: BTreeMap::new(),
+            },
+            AgentReach::Acts,
+            false,
+            GrantBasis::None,
+            ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: true,
+            },
+            Vec::new(),
+        ),
+        settings: BTreeMap::new(),
+        readers: Vec::new(),
+        audience: Audience {
+            destination: Roster {
+                of: Id::of(purpose, &[b"dest"]),
+                members: Vec::new(),
+            },
+            contacts: Vec::new(),
+            readers: Vec::new(),
+            route: None,
+            proved_members: BTreeSet::new(),
+        },
+        wait: Waits::Go(GoBasis::NeverAsk {
+            bypassed_by: Vec::new(),
+        }),
+        money: Money::None,
+        times: Times {
+            recording: Moment(1_000),
+            authority: Moment(1_000),
+        },
+        seq: 1,
+    };
+
+    let outer_call = CallId::of(&[b"outer-send"]);
+    let held = HeldAct {
+        id: HeldId(Id::of(purpose, &[b"held-outer"])),
+        call: outer_call,
+        verb: SEND,
+        input: ActInput::default().encode(),
+        place: project_a,
+        actor: FrozenActor::freeze(&proved),
+        for_whom: None,
+        origin: FrozenOrigin::Host,
+        request: Id::of(purpose, &[b"req-outer"]),
+        effect: Id::of(purpose, &[b"eff-outer"]),
+        ask: AskId(Id::of(purpose, &[b"ask-outer"])),
+        under: Vec::new(),
+        reaches: Vec::new(),
+        seq: 1,
+    };
+    let outer_judged = make_judged(outer_call, SEND, project_a);
+    let cover = Cover::of(&held, &outer_judged, &Origin::Host).expect("cover built");
+
+    let nested = Origin::Nested {
+        outer: outer_call,
+        chain: vec![holder],
+        fills: None,
+        in_fill: 0,
+        audience: Vec::new(),
+        bound: Vec::new(),
+        read: Vec::new(),
+        carried: None,
+        ordinal: 1,
+    };
+    let make_facts = |place: Place| WaitFacts {
+        act: Act {
+            held_act: Id::of(purpose, &[b"held-inner"]),
+            effect: Id::of(purpose, &[b"eff-inner"]),
+            class: class.clone(),
+            reaches: BTreeSet::new(),
+            undo: CheckinUndo::Unstated,
+            reach: Reach::At(place),
+            place,
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        },
+        actor: Actor {
+            person,
+            kind: PersonKind::Human,
+            role: None,
+            is_owner: true,
+        },
+        held: HeldId(Id::of(purpose, &[b"held-inner"])),
+        granted: BTreeSet::new(),
+        standing_grant: false,
+        persons_default: false,
+        run_proposal: false,
+        never_answers: BTreeSet::new(),
+    };
+
+    let inner_call = CallId::of(&[b"inner-attempt"]);
+    assert!(
+        cover.covers(
+            &make_facts(project_a),
+            &make_judged(inner_call, ATTEMPT, project_a),
+            &nested,
+        ),
+        "cover bound to Project A must cover inner calls targeting Project A"
+    );
+    assert!(
+        cover.covers(
+            &make_facts(project_a_rel),
+            &make_judged(inner_call, ATTEMPT, project_a_rel),
+            &nested,
+        ),
+        "cover bound to Project A must cover narrower places inside Project A"
+    );
+    assert!(
+        !cover.covers(
+            &make_facts(project_b),
+            &make_judged(inner_call, ATTEMPT, project_b),
+            &nested,
+        ),
+        "cover bound to Project A must reject inner calls targeting sibling Project B"
+    );
+    assert!(
+        !cover.covers(
+            &make_facts(world_parent),
+            &make_judged(inner_call, ATTEMPT, world_parent),
+            &nested,
+        ),
+        "cover bound to Project A must reject inner calls targeting parent world place"
+    );
+    assert!(
+        !cover.covers(
+            &make_facts(owner_home),
+            &make_judged(inner_call, ATTEMPT, owner_home),
+            &nested,
+        ),
+        "cover bound to Project A must reject inner calls targeting vault_place()"
+    );
+}
