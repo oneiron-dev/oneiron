@@ -1504,10 +1504,10 @@ fn read_rows_all_holders(
             .filter(|s| all_holders_admit_row(view, cx, &s.key))
             .collect();
     }
-    let mut out = Vec::with_capacity(limit);
+    let mut out = Vec::new();
     let mut cursor: Option<core_memory::read::Cursor> = None;
     while out.len() < limit {
-        let need = limit - out.len();
+        let need = (limit - out.len()).min(core_rows::store::ROWS_A_LOOK);
         let (page, next) =
             core_memory::read::read_page(view, &cx.scope, table, filter, cursor.as_ref(), need);
         for row in page {
@@ -1727,25 +1727,68 @@ fn search(
 struct AllHoldersSearchView<'a> {
     inner: &'a dyn View,
     cx: &'a ActContext,
+    admitted: std::cell::RefCell<std::collections::HashMap<RowKey, bool>>,
 }
 
-impl AllHoldersSearchView<'_> {
+impl<'a> AllHoldersSearchView<'a> {
+    fn new(inner: &'a dyn View, cx: &'a ActContext) -> Self {
+        Self {
+            inner,
+            cx,
+            admitted: std::cell::RefCell::new(std::collections::HashMap::new()),
+        }
+    }
+
     fn is_filtered_index_table(table: &Name) -> bool {
         core_memory::index::INDEX_TABLES.contains(table)
             && *table != core_memory::index::TABLE_COUNT
             && *table != core_memory::index::TABLE_VECTOR_NODE
     }
 
+    fn is_keyed_by_row(table: &Name) -> bool {
+        *table == core_memory::index::TABLE_ROW
+            || *table == core_memory::index::TABLE_TEXT
+            || *table == core_memory::index::TABLE_VECTOR
+            || *table == core_memory::index::TABLE_ORDER_ROW
+    }
+
     fn filters_table(table: &Name) -> bool {
         Self::is_filtered_index_table(table) || core_memory::shapes::is_content_table(table)
     }
 
+    fn admits_content(&self, key: &RowKey) -> bool {
+        if let Some(&ok) = self.admitted.borrow().get(key) {
+            return ok;
+        }
+        let ok = all_holders_admit_row(self.inner, self.cx, key);
+        self.admitted.borrow_mut().insert(key.clone(), ok);
+        ok
+    }
+
+    fn admits_indexed(&self, of: &core_memory::index::IndexedRow) -> bool {
+        if let Some(&ok) = self.admitted.borrow().get(&of.row) {
+            return ok;
+        }
+        let ok = match self.inner.callers_value(&of.row) {
+            Some(checked) => {
+                !checked.sights.is_empty()
+                    && (checked == self.cx.scope
+                        || (of.admitted(&checked)
+                            && core_memory::read_row(self.inner, &checked, &of.row).is_some()))
+            }
+            None => secondary_read_scope(self.cx).is_none_or(|other| {
+                of.admitted(&other) && core_memory::read_row(self.inner, &other, &of.row).is_some()
+            }),
+        };
+        self.admitted.borrow_mut().insert(of.row.clone(), ok);
+        ok
+    }
+
     fn admits(&self, key: &RowKey, row: &Row) -> bool {
         if Self::is_filtered_index_table(&key.table) {
-            core_memory::index::entry_of(key, row)
-                .is_some_and(|of| all_holders_admit_row(self.inner, self.cx, &of.row))
+            core_memory::index::entry_of(key, row).is_some_and(|of| self.admits_indexed(&of))
         } else if core_memory::shapes::is_content_table(&key.table) {
-            all_holders_admit_row(self.inner, self.cx, key)
+            self.admits_content(key)
         } else {
             true
         }
@@ -1782,7 +1825,42 @@ impl View for AllHoldersSearchView<'_> {
         self.inner.returns(key);
     }
 
+    fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        if !Self::filters_table(table) {
+            return self.inner.scan_in_time(table, prefix, each);
+        }
+        if Self::is_filtered_index_table(table) {
+            let probe = RowKey::new(table.clone(), Vec::new());
+            return self.inner.scan_in_time(table, prefix, &mut |row| {
+                if core_memory::index::entry_of(&probe, &row)
+                    .is_some_and(|of| self.admits_indexed(&of))
+                {
+                    each(row);
+                }
+            });
+        }
+        for (at, (_, row)) in self.scan(table, prefix).into_iter().enumerate() {
+            if at.is_multiple_of(core_rows::store::ROWS_A_LOOK) && self.past_deadline() {
+                return false;
+            }
+            each(row);
+        }
+        true
+    }
+
     fn get(&self, key: &RowKey) -> Option<Row> {
+        if core_memory::shapes::is_content_table(&key.table) {
+            return self
+                .admits_content(key)
+                .then(|| self.inner.get(key))
+                .flatten();
+        }
+        if Self::is_keyed_by_row(&key.table)
+            && let Some(target) = core_memory::index::decode_row_key(&key.key)
+            && !self.admits_content(&target)
+        {
+            return None;
+        }
         self.inner.get(key).filter(|row| self.admits(key, row))
     }
 
@@ -1813,6 +1891,10 @@ impl View for AllHoldersSearchView<'_> {
 
     fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
         self.inner.kind_of(kind)
+    }
+
+    fn document_admitted(&self, entity: EntityId) -> bool {
+        self.inner.document_admitted(entity)
     }
 
     fn kept(&self, _what: &[u8]) -> Option<Vec<u8>> {
@@ -1907,46 +1989,15 @@ pub fn search_by_meaning(
         limit: a.limit as usize,
         inside: a.inside,
     };
-    let map_hits = |found: Vec<core_memory::read::Found>| -> Vec<SearchHit> {
-        let mut text_versions = std::collections::BTreeMap::new();
-        found
-            .into_iter()
-            .map(|f| {
-                let row = served_to_the_caller(with_current_text_cached(
-                    cx,
-                    view,
-                    &f.hit.row,
-                    f.row,
-                    Some(&mut text_versions),
-                ));
-                SearchHit {
-                    row,
-                    key: f.hit.row,
-                    score: f.hit.score,
-                }
-            })
-            .collect()
-    };
-    if cx.for_whom != cx.actor {
-        let filtered = AllHoldersSearchView { inner: view, cx };
-        let hits = map_hits(core_memory::plain_search(&filtered, &cx.scope, &query));
-        return Ok(read_answer(&hits));
-    }
-    let mut withheld = false;
+    let filtered = AllHoldersSearchView::new(view, cx);
+    let view: &dyn View = &filtered;
     let mut text_versions = std::collections::BTreeMap::new();
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
-        .filter(|f| {
-            let admitted = all_holders_admit_row(view, cx, &f.hit.row);
-            if !admitted {
-                withheld = true;
-            }
-            admitted
-        })
         .map(|f| {
             let row = served_to_the_caller(with_current_text_cached(
                 cx,
-                view,
+                filtered.inner,
                 &f.hit.row,
                 f.row,
                 Some(&mut text_versions),
@@ -1958,11 +2009,6 @@ pub fn search_by_meaning(
             }
         })
         .collect();
-    if withheld {
-        let filtered = AllHoldersSearchView { inner: view, cx };
-        let hits = map_hits(core_memory::plain_search(&filtered, &cx.scope, &query));
-        return Ok(read_answer(&hits));
-    }
     Ok(read_answer(&hits))
 }
 
@@ -2467,6 +2513,46 @@ fn read_erase(
         case,
     });
     Ok(read_answer(&report))
+}
+
+/// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
+pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
+    w.form::<PutRecordInput>(F_NEW_RECORD);
+    w.form::<PutEntityInput>(F_NEW_ENTITY);
+    // The splice of the old form or the whole text replaced: its bytes read the old form's as that splice.
+    w.form::<DocumentEditForm>(F_DOCUMENT_EDIT);
+    w.form::<DocumentEdited>(F_DOCUMENT_EDITED);
+    w.form::<StateClaimInput>(F_NEW_CLAIM);
+    w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);
+    w.form::<ClaimRef>(F_CLAIM_REF);
+    settlement::forms(w);
+    w.form::<PutEdgeInput>(F_NEW_EDGE);
+    w.form::<SetEdgeWeightInput>(F_EDGE_WEIGHT);
+    w.form::<RowKey>(F_ROW_KEY);
+    w.form::<PickedRow>(F_PICKED_ROW);
+    // A row the reader is not shown reads as none.
+    w.form::<Option<SeenRow>>(F_SEEN_ROW);
+    w.form::<Vec<SeenRow>>(F_SEEN_ROWS);
+    w.form::<KindSelection>(F_KIND_SELECTION);
+    w.form::<TableSelection>(F_TABLE_SELECTION);
+    w.form::<TimeSelection>(F_TIME_SELECTION);
+    w.form::<EntityId>(F_ENTITY_ID);
+    w.form::<Option<String>>(F_DOCUMENT_TEXT);
+    // The old form or a slice of the text: its bytes read the old form's as the whole text.
+    w.form::<DocumentReadForm>(F_DOCUMENT_AT);
+    w.form::<Option<DocumentSeen>>(F_DOCUMENT_SEEN);
+    w.form::<SearchQuery>(F_SEARCH_QUERY);
+    w.form::<Vec<SearchHit>>(F_SEARCH_HITS);
+    w.form::<()>(F_NOTHING);
+    w.form::<Option<VectorCounts>>(F_VECTOR_COUNTS);
+    w.form::<Redaction>(F_REDACTION);
+    w.form::<Erased>(F_ERASE_STATEMENT);
+    w.form::<Option<EraseReport>>(F_ERASE_REPORT);
+    // One row (`Some`) or every row (`None`).
+    w.form::<Option<RowKey>>(F_OWNER_ACCESS_ASK);
+    w.form::<Vec<core_rows::memory::OwnerAccess>>(F_OWNER_ACCESS_RECORDS);
+    w.form::<OpenHeldArgs>(F_OPEN_HELD_ASK);
+    w.form::<OpenHeldDone>(F_OPEN_HELD_DONE);
 }
 
 #[cfg(test)]
@@ -3988,44 +4074,677 @@ mod tests {
             "3rd judging holder denied on edit_key must withhold EntityBody::text_version in search_by_meaning"
         );
     }
-}
 
-/// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
-pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    w.form::<PutRecordInput>(F_NEW_RECORD);
-    w.form::<PutEntityInput>(F_NEW_ENTITY);
-    // The splice of the old form or the whole text replaced: its bytes read the old form's as that splice.
-    w.form::<DocumentEditForm>(F_DOCUMENT_EDIT);
-    w.form::<DocumentEdited>(F_DOCUMENT_EDITED);
-    w.form::<StateClaimInput>(F_NEW_CLAIM);
-    w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);
-    w.form::<ClaimRef>(F_CLAIM_REF);
-    settlement::forms(w);
-    w.form::<PutEdgeInput>(F_NEW_EDGE);
-    w.form::<SetEdgeWeightInput>(F_EDGE_WEIGHT);
-    w.form::<RowKey>(F_ROW_KEY);
-    w.form::<PickedRow>(F_PICKED_ROW);
-    // A row the reader is not shown reads as none.
-    w.form::<Option<SeenRow>>(F_SEEN_ROW);
-    w.form::<Vec<SeenRow>>(F_SEEN_ROWS);
-    w.form::<KindSelection>(F_KIND_SELECTION);
-    w.form::<TableSelection>(F_TABLE_SELECTION);
-    w.form::<TimeSelection>(F_TIME_SELECTION);
-    w.form::<EntityId>(F_ENTITY_ID);
-    w.form::<Option<String>>(F_DOCUMENT_TEXT);
-    // The old form or a slice of the text: its bytes read the old form's as the whole text.
-    w.form::<DocumentReadForm>(F_DOCUMENT_AT);
-    w.form::<Option<DocumentSeen>>(F_DOCUMENT_SEEN);
-    w.form::<SearchQuery>(F_SEARCH_QUERY);
-    w.form::<Vec<SearchHit>>(F_SEARCH_HITS);
-    w.form::<()>(F_NOTHING);
-    w.form::<Option<VectorCounts>>(F_VECTOR_COUNTS);
-    w.form::<Redaction>(F_REDACTION);
-    w.form::<Erased>(F_ERASE_STATEMENT);
-    w.form::<Option<EraseReport>>(F_ERASE_REPORT);
-    // One row (`Some`) or every row (`None`).
-    w.form::<Option<RowKey>>(F_OWNER_ACCESS_ASK);
-    w.form::<Vec<core_rows::memory::OwnerAccess>>(F_OWNER_ACCESS_RECORDS);
-    w.form::<OpenHeldArgs>(F_OPEN_HELD_ASK);
-    w.form::<OpenHeldDone>(F_OPEN_HELD_DONE);
+    #[test]
+    fn memory_read_hold_large_limit_does_not_oom() {
+        use std::cell::Cell;
+
+        struct PageCapView<'a> {
+            inner: &'a dyn View,
+            max_asked: Cell<usize>,
+        }
+
+        impl View for PageCapView<'_> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                self.inner.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan(table, prefix)
+            }
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                self.max_asked.set(self.max_asked.get().max(limit));
+                self.inner.scan_range(table, from, to, limit)
+            }
+            fn indexed_entries(
+                &self,
+                index: &core_rows::store::RowIndex,
+                from: (&[u8], &[u8]),
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
+                self.max_asked.set(self.max_asked.get().max(limit));
+                self.inner.indexed_entries(index, from, to, limit)
+            }
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+            fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
+                self.inner.callers_value(key)
+            }
+            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+                self.inner.kind_of(kind)
+            }
+        }
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        b.owner(alice);
+
+        let by_kind_req = KindSelection {
+            kind: core_memory::shapes::KIND_RECORD,
+            limit: u32::MAX,
+        };
+        let by_place_req = TableSelection {
+            table: core_rows::memory::TABLE_RECORD,
+            limit: u32::MAX,
+        };
+        let by_time_req = TimeSelection {
+            table: core_rows::memory::TABLE_RECORD,
+            written: Window::ALWAYS,
+            limit: u32::MAX,
+        };
+
+        // Empty store must return cleanly without OOM.
+        let empty_kind: Vec<SeenRow> =
+            output(&b.call(&READ_BY_KIND, alice, world(), &by_kind_req).unwrap());
+        let empty_place: Vec<SeenRow> = output(
+            &b.call(&READ_BY_PLACE, alice, world(), &by_place_req)
+                .unwrap(),
+        );
+        let empty_time: Vec<SeenRow> =
+            output(&b.call(&READ_BY_TIME, alice, world(), &by_time_req).unwrap());
+        assert!(empty_kind.is_empty());
+        assert!(empty_place.is_empty());
+        assert!(empty_time.is_empty());
+
+        // Small store must return all rows and cap per-page requests to ROWS_A_LOOK.
+        let k1: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                alice,
+                world(),
+                &record_input("granite first record", Source::Observed),
+            )
+            .unwrap(),
+        );
+        let k2: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                alice,
+                world(),
+                &record_input("granite second record", Source::Observed),
+            )
+            .unwrap(),
+        );
+        let expected: std::collections::BTreeSet<RowKey> = [k1, k2].into_iter().collect();
+
+        let snap = b.view();
+        let capped = PageCapView {
+            inner: &snap,
+            max_asked: Cell::new(0),
+        };
+        let facts = b.facts();
+        let find_verb = |name: &Name| {
+            verbs()
+                .into_iter()
+                .find(|v| &v.decl.name == name)
+                .expect("memory verb exists")
+        };
+
+        let (kind_frame, cx_kind) = b.framed(
+            &find_verb(&READ_BY_KIND),
+            alice,
+            world(),
+            postcard::to_allocvec(&by_kind_req).unwrap(),
+        );
+        let kind_rows: Vec<SeenRow> =
+            output(&read_by_kind(&cx_kind, &capped, &kind_frame, &facts).unwrap());
+        assert_eq!(
+            kind_rows
+                .into_iter()
+                .map(|r| r.key)
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+
+        let (place_frame, cx_place) = b.framed(
+            &find_verb(&READ_BY_PLACE),
+            alice,
+            world(),
+            postcard::to_allocvec(&by_place_req).unwrap(),
+        );
+        let place_rows: Vec<SeenRow> =
+            output(&read_by_place(&cx_place, &capped, &place_frame, &facts).unwrap());
+        assert_eq!(
+            place_rows
+                .into_iter()
+                .map(|r| r.key)
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+
+        let (time_frame, cx_time) = b.framed(
+            &find_verb(&READ_BY_TIME),
+            alice,
+            world(),
+            postcard::to_allocvec(&by_time_req).unwrap(),
+        );
+        let time_rows: Vec<SeenRow> =
+            output(&read_by_time(&cx_time, &capped, &time_frame, &facts).unwrap());
+        assert_eq!(
+            time_rows
+                .into_iter()
+                .map(|r| r.key)
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+        assert!(
+            capped.max_asked.get() <= core_rows::store::ROWS_A_LOOK,
+            "page request {} exceeded ROWS_A_LOOK ({})",
+            capped.max_asked.get(),
+            core_rows::store::ROWS_A_LOOK
+        );
+    }
+
+    #[test]
+    fn memory_read_hold_search_same_actor_multi_holder_keeps_bm25_invariant() {
+        use core_gate_read::types::{ReadState, Times};
+        use core_gate_read::verbs::VerbTable;
+        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
+        use core_rows::scope::{ScopeValue, Sight, level};
+        use core_rows::store::{Change, Stamp};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        struct DeniedJudgeView<'a> {
+            inner: &'a dyn View,
+            denied: BTreeSet<RowKey>,
+        }
+
+        impl View for DeniedJudgeView<'_> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                self.inner.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan(table, prefix)
+            }
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan_range(table, from, to, limit)
+            }
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
+                let checked = self.inner.callers_value(key)?;
+                if self.denied.contains(key) {
+                    Some(ScopeValue::nothing(checked.reader, checked.at))
+                } else {
+                    Some(checked)
+                }
+            }
+            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+                self.inner.kind_of(kind)
+            }
+            fn weighs(&self, begins: bool) -> bool {
+                self.inner.weighs(begins)
+            }
+            fn returns(&self, key: &RowKey) {
+                self.inner.returns(key);
+            }
+            fn ahead(&self, keys: &[RowKey]) {
+                self.inner.ahead(keys);
+            }
+            fn past_deadline(&self) -> bool {
+                self.inner.past_deadline()
+            }
+        }
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        b.owner(alice);
+
+        let (store, mut write) = core_store::Store::open_in_memory();
+        write.set_kinds(&b.tables.kinds).expect("kinds set");
+        let put_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == PUT_RECORD)
+            .expect("memory.put_record exists");
+        let search_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == SEARCH)
+            .expect("memory.search exists");
+
+        let seq = std::cell::Cell::new(1u64);
+        let mut put = |text: &str, lvl: u8| -> RowKey {
+            let n = seq.get() + 1;
+            seq.set(n);
+            let mut input = record_input(text, Source::Observed);
+            input.level = lvl;
+            let (frame, cx) = b.framed(
+                &put_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&input).unwrap(),
+            );
+            let snap = store.snapshot();
+            let facts = b.facts();
+            let ans = put_record(&cx, &snap, &frame, &facts).unwrap();
+            let key: RowKey = output(&ans);
+            let stamp = Stamp {
+                who: alice.id,
+                when: Moment(n),
+                basis: id(&format!("bm25-{n}")),
+                machine: b.machine,
+            };
+            write
+                .apply(Change::from_batch(ans.batch, &stamp))
+                .expect("put_record applies");
+            key
+        };
+        let build_multi_view = |now: Moment| -> NarrowedView {
+            let read = ReadState {
+                snapshot: store.snapshot(),
+                folded: Arc::new(b.folded.clone()),
+                tables: Arc::new(b.tables.clone()),
+                verbs: Arc::new(VerbTable::default()),
+                copy: core_rows::replica::CopyState {
+                    storage: b.copy,
+                    joined: true,
+                },
+                machine: b.machine,
+                times: Times {
+                    recording: now,
+                    authority: now,
+                },
+            };
+            let bob_scope = ScopeValue {
+                reader: bob.id,
+                at: now,
+                sights: vec![Sight {
+                    place: world(),
+                    window: Window::ALWAYS,
+                    floor: level::PUBLIC,
+                }],
+            };
+            NarrowedView::new(
+                &read,
+                BodyOf::Core,
+                Reader::Everything {
+                    reader: alice.id,
+                    at: now,
+                },
+                vec![Reader::Value(bob_scope)],
+            )
+            .judging_writes_by(&[true, true])
+        };
+
+        let rk_shared_1 = put("basalt alpha", level::PUBLIC);
+        let rk_shared_2 = put("basalt beta gamma delta", level::PUBLIC);
+
+        let query = SearchQuery {
+            words: Some("basalt".into()),
+            vector: None,
+            tables: vec![core_rows::memory::TABLE_RECORD],
+            limit: 2,
+            inside: Vec::new(),
+        };
+        let query_bytes = postcard::to_allocvec(&query).unwrap();
+
+        let now = Moment(seq.get() + 1);
+        let (frame_base, mut cx_base) = b.framed(&search_verb, alice, world(), query_bytes.clone());
+        cx_base.at = now;
+        cx_base.scope.at = now;
+        assert_eq!(cx_base.for_whom, cx_base.actor);
+        let base_view = build_multi_view(now);
+        let base_hits: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_base, &base_view, &frame_base, |_| None).unwrap());
+        let base_scores: Vec<(RowKey, u32)> = base_hits
+            .iter()
+            .map(|h| (h.key.clone(), h.score.to_bits()))
+            .collect();
+        assert_eq!(base_scores.len(), 2);
+        assert_eq!(
+            base_scores
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([rk_shared_1, rk_shared_2])
+        );
+
+        // Add rows admitted by cx.scope (alice Owner) but denied by 2nd judge bob (PUBLIC only)
+        // that rank BELOW limit=2 or do not match the query term at all: they perturb N, df, avgdl
+        // unless filtered before BM25 scoring.
+        let _rk_withheld_below = put(
+            "basalt private long filler document one two three four five six seven eight nine ten",
+            level::PRIVATE,
+        );
+        let _rk_withheld_unmatched = put(
+            "unrelated private document with many words to shift corpus size and mean length",
+            level::PRIVATE,
+        );
+
+        let now_below = Moment(seq.get() + 1);
+        let (frame_below, mut cx_below) =
+            b.framed(&search_verb, alice, world(), query_bytes.clone());
+        cx_below.at = now_below;
+        cx_below.scope.at = now_below;
+        assert_eq!(cx_below.for_whom, cx_below.actor);
+        let below_view = build_multi_view(now_below);
+        let below_hits: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_below, &below_view, &frame_below, |_| None).unwrap());
+        let below_scores: Vec<(RowKey, u32)> = below_hits
+            .iter()
+            .map(|h| (h.key.clone(), h.score.to_bits()))
+            .collect();
+        assert_eq!(
+            below_scores, base_scores,
+            "withheld below-limit and non-matching rows must not perturb BM25 scores (CHOICE[C71])"
+        );
+
+        // Also add a high-TF withheld row (would rank above shared hits) and a PUBLIC row denied
+        // via ScopeValue::nothing on callers_value; BM25 scores must remain bit-for-bit identical.
+        let _rk_withheld_above = put(
+            "basalt basalt basalt basalt basalt high frequency private",
+            level::PRIVATE,
+        );
+        let rk_denied_nothing = put(
+            "basalt denied via empty callers_value long filler words one two three four five",
+            level::PUBLIC,
+        );
+        let now_all = Moment(seq.get() + 1);
+        let (frame_all, mut cx_all) = b.framed(&search_verb, alice, world(), query_bytes);
+        cx_all.at = now_all;
+        cx_all.scope.at = now_all;
+        assert_eq!(cx_all.for_whom, cx_all.actor);
+        let inner_view = build_multi_view(now_all);
+        let all_view = DeniedJudgeView {
+            inner: &inner_view,
+            denied: BTreeSet::from([rk_denied_nothing]),
+        };
+        let all_hits: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_all, &all_view, &frame_all, |_| None).unwrap());
+        let all_scores: Vec<(RowKey, u32)> = all_hits
+            .iter()
+            .map(|h| (h.key.clone(), h.score.to_bits()))
+            .collect();
+        assert_eq!(
+            all_scores, base_scores,
+            "withheld rows above and below limit must leave BM25 scores identical (CHOICE[C71])"
+        );
+    }
+
+    #[test]
+    fn memory_read_hold_search_same_actor_multi_holder_never_serves_withheld_rows() {
+        use core_gate_read::types::{ReadState, Times};
+        use core_gate_read::verbs::VerbTable;
+        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
+        use core_rows::scope::{ScopeValue, Sight, level};
+        use core_rows::store::{Change, Stamp};
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        struct TrackingMultiJudgeView<'a> {
+            inner: &'a dyn View,
+            denied: BTreeSet<RowKey>,
+            got_content: RefCell<BTreeSet<RowKey>>,
+            returned: RefCell<BTreeSet<RowKey>>,
+        }
+
+        impl View for TrackingMultiJudgeView<'_> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                if core_memory::shapes::is_content_table(&key.table) {
+                    self.got_content.borrow_mut().insert(key.clone());
+                }
+                self.inner.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan(table, prefix)
+            }
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan_range(table, from, to, limit)
+            }
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
+                let checked = self.inner.callers_value(key)?;
+                if self.denied.contains(key) {
+                    Some(ScopeValue::nothing(checked.reader, checked.at))
+                } else {
+                    Some(checked)
+                }
+            }
+            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+                self.inner.kind_of(kind)
+            }
+            fn weighs(&self, begins: bool) -> bool {
+                self.inner.weighs(begins)
+            }
+            fn returns(&self, key: &RowKey) {
+                self.returned.borrow_mut().insert(key.clone());
+                self.inner.returns(key);
+            }
+            fn ahead(&self, keys: &[RowKey]) {
+                self.inner.ahead(keys);
+            }
+            fn past_deadline(&self) -> bool {
+                self.inner.past_deadline()
+            }
+        }
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        b.owner(alice);
+
+        let (store, mut write) = core_store::Store::open_in_memory();
+        write.set_kinds(&b.tables.kinds).expect("kinds set");
+        let put_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == PUT_RECORD)
+            .expect("memory.put_record exists");
+        let search_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == SEARCH)
+            .expect("memory.search exists");
+
+        let seq = std::cell::Cell::new(1u64);
+        let mut put = |text: &str, lvl: u8| -> RowKey {
+            let n = seq.get() + 1;
+            seq.set(n);
+            let mut input = record_input(text, Source::Observed);
+            input.level = lvl;
+            let (frame, cx) = b.framed(
+                &put_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&input).unwrap(),
+            );
+            let snap = store.snapshot();
+            let facts = b.facts();
+            let ans = put_record(&cx, &snap, &frame, &facts).unwrap();
+            let key: RowKey = output(&ans);
+            let stamp = Stamp {
+                who: alice.id,
+                when: Moment(n),
+                basis: id(&format!("served-{n}")),
+                machine: b.machine,
+            };
+            write
+                .apply(Change::from_batch(ans.batch, &stamp))
+                .expect("put_record applies");
+            key
+        };
+        let build_multi_view = |now: Moment| -> NarrowedView {
+            let read = ReadState {
+                snapshot: store.snapshot(),
+                folded: Arc::new(b.folded.clone()),
+                tables: Arc::new(b.tables.clone()),
+                verbs: Arc::new(VerbTable::default()),
+                copy: core_rows::replica::CopyState {
+                    storage: b.copy,
+                    joined: true,
+                },
+                machine: b.machine,
+                times: Times {
+                    recording: now,
+                    authority: now,
+                },
+            };
+            let bob_scope = ScopeValue {
+                reader: bob.id,
+                at: now,
+                sights: vec![Sight {
+                    place: world(),
+                    window: Window::ALWAYS,
+                    floor: level::PUBLIC,
+                }],
+            };
+            NarrowedView::new(
+                &read,
+                BodyOf::Core,
+                Reader::Everything {
+                    reader: alice.id,
+                    at: now,
+                },
+                vec![Reader::Value(bob_scope)],
+            )
+            .judging_writes_by(&[true, true])
+        };
+
+        let rk_shared = put("obsidian shared alpha", level::PUBLIC);
+        // Would rank #1 inside limit=1 for alice alone, denied to 2nd judge bob (PRIVATE > PUBLIC).
+        let rk_withheld_in_limit = put(
+            "obsidian obsidian obsidian obsidian high private",
+            level::PRIVATE,
+        );
+        // Would rank outside limit=1, denied to 2nd judge bob (PRIVATE > PUBLIC).
+        let rk_withheld_out_of_limit = put(
+            "obsidian low private filler words one two three four five six seven eight nine ten",
+            level::PRIVATE,
+        );
+
+        let query_one = SearchQuery {
+            words: Some("obsidian".into()),
+            vector: None,
+            tables: vec![core_rows::memory::TABLE_RECORD],
+            limit: 1,
+            inside: Vec::new(),
+        };
+        let now_one = Moment(seq.get() + 1);
+        let (frame_one, mut cx_one) = b.framed(
+            &search_verb,
+            alice,
+            world(),
+            postcard::to_allocvec(&query_one).unwrap(),
+        );
+        cx_one.at = now_one;
+        cx_one.scope.at = now_one;
+        assert_eq!(cx_one.for_whom, cx_one.actor);
+
+        // Part A: real multi-holder NarrowedView under cx.for_whom == cx.actor.
+        let narrowed = build_multi_view(now_one);
+        let hits_narrowed: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_one, &narrowed, &frame_one, |_| None).unwrap());
+        assert_eq!(
+            hits_narrowed.iter().map(|h| &h.key).collect::<Vec<_>>(),
+            vec![&rk_shared],
+            "only the admitted shared row may be returned"
+        );
+        let served_narrowed: BTreeSet<RowKey> =
+            narrowed.served().into_iter().map(|s| s.key).collect();
+        assert!(
+            served_narrowed.contains(&rk_shared),
+            "admitted returned hit must be recorded as served"
+        );
+        assert!(
+            !served_narrowed.contains(&rk_withheld_in_limit),
+            "withheld row ranking inside limit must never be recorded as served"
+        );
+        assert!(
+            !served_narrowed.contains(&rk_withheld_out_of_limit),
+            "withheld row ranking outside limit must never be recorded as served"
+        );
+
+        // Part B: also verify ScopeValue::nothing denials (inside & outside limit) with both
+        // get()/returns() tracking and underlying NarrowedView::served().
+        let rk_nothing_in_limit = put(
+            "obsidian obsidian obsidian obsidian obsidian nothing high",
+            level::PUBLIC,
+        );
+        let rk_nothing_out_of_limit = put(
+            "obsidian nothing low filler words one two three four five six seven eight nine ten",
+            level::PUBLIC,
+        );
+        let all_withheld = [
+            &rk_withheld_in_limit,
+            &rk_withheld_out_of_limit,
+            &rk_nothing_in_limit,
+            &rk_nothing_out_of_limit,
+        ];
+        for limit in [1u32, 10u32] {
+            let q = SearchQuery {
+                words: Some("obsidian".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit,
+                inside: Vec::new(),
+            };
+            let now = Moment(seq.get() + 1);
+            let (frame, mut cx) = b.framed(
+                &search_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&q).unwrap(),
+            );
+            cx.at = now;
+            cx.scope.at = now;
+            assert_eq!(cx.for_whom, cx.actor);
+            let inner = build_multi_view(now);
+            let tracked = TrackingMultiJudgeView {
+                inner: &inner,
+                denied: BTreeSet::from([
+                    rk_nothing_in_limit.clone(),
+                    rk_nothing_out_of_limit.clone(),
+                ]),
+                got_content: RefCell::new(BTreeSet::new()),
+                returned: RefCell::new(BTreeSet::new()),
+            };
+            let hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &tracked, &frame, |_| None).unwrap());
+            assert_eq!(
+                hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_shared],
+                "limit={limit}: only admitted shared row may be returned"
+            );
+            let served: BTreeSet<RowKey> = inner.served().into_iter().map(|s| s.key).collect();
+            assert!(tracked.got_content.borrow().contains(&rk_shared));
+            assert!(tracked.returned.borrow().contains(&rk_shared));
+            assert!(served.contains(&rk_shared));
+            for withheld in all_withheld {
+                assert!(
+                    !tracked.got_content.borrow().contains(withheld),
+                    "limit={limit}: withheld row {withheld:?} must never be fetched via get()"
+                );
+                assert!(
+                    !tracked.returned.borrow().contains(withheld),
+                    "limit={limit}: withheld row {withheld:?} must never be marked via returns()"
+                );
+                assert!(
+                    !served.contains(withheld),
+                    "limit={limit}: withheld row {withheld:?} must never appear in NarrowedView::served()"
+                );
+            }
+        }
+    }
 }
