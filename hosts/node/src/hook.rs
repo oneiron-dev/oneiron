@@ -5017,6 +5017,13 @@ fn note_line_with(note: &Value, more: &str) -> String {
 }
 
 impl Hook {
+    /// The whole start's allowance, counted from `started` even after the recall has returned.
+    fn start_budget(&self) -> Duration {
+        self.known_deadline
+            .get()
+            .unwrap_or(Duration::from_millis(stream::DEFAULT_MS))
+    }
+
     /// The params of one call; with `told`, under its name and with its proof.
     fn params(&self, verb: &str, args: &str, told: Option<&Told>) -> String {
         self.params_at(self.place.as_deref(), verb, args, told)
@@ -5081,7 +5088,7 @@ impl Hook {
             let Some((at, report)) = page.next else {
                 break;
             };
-            if !seen_cursors.insert((at, report)) {
+            if Deadline::remaining() == Some(Duration::ZERO) || !seen_cursors.insert((at, report)) {
                 break;
             }
             let Ok(args) = serde_json::to_string(&pack_gpu_jobs::forms::ReportPageAsk {
@@ -5107,6 +5114,9 @@ impl Hook {
     /// which a keyframe start asks for where Code Mode is in force. With no listing the start stands as it is, the
     /// standard error says so, and `help {}` gives the guide.
     fn code_mode_guide(&self) -> Option<Vec<String>> {
+        if Deadline::remaining() == Some(Duration::ZERO) {
+            return None;
+        }
         let listed = match self.call("pack.list_verbs", "null") {
             Ok(listed) => listed,
             Err(e) => {
@@ -6186,6 +6196,7 @@ impl Hook {
             .chain(&answers)
             .chain(best.iter().map(|(_, _, t)| t))
             .collect();
+        // `fetch` skips reads with less than a second left; still purge withheld or erased files.
         self.attach_files(room, &shown);
         owner.attach(self.attachments.borrow().lines().clone());
         let turns_at = lines.len();
@@ -6472,13 +6483,14 @@ impl Hook {
             })
             .collect();
         let elapsed = reading.elapsed();
+        self.known_deadline
+            .set(stream::active(&answered, "board").then(|| {
+                let (deadline_ms, _) = stream::deadline(self, &answered);
+                Duration::from_millis(deadline_ms.min(86_400_000))
+            }));
+        // Replace the provisional guard, keeping the default deadline even without a Board.
         self.initial_limit.take();
-        let _limit = stream::active(&answered, "board").then(|| {
-            let (deadline_ms, deadline) = stream::deadline(self, &answered);
-            self.known_deadline
-                .set(Some(Duration::from_millis(deadline_ms.min(86_400_000))));
-            Deadline::enter(deadline)
-        });
+        let _limit = Deadline::enter(self.started + self.start_budget());
         let mut start_view = start_blocks::View::read(self, &answered, asked_at);
         let mut board = stream::Policy::read(self, &answered, count, &start_view)
             .map(|policy| frame::Frame::new(policy, &answered));
@@ -6488,7 +6500,7 @@ impl Hook {
                 println!("{line}");
             }
             self.say_last_end();
-            if !shared && !words.is_empty() {
+            if !shared && !words.is_empty() && Deadline::remaining() != Some(Duration::ZERO) {
                 answered.insert("notes.find", self.call("notes.find", &find_args));
             }
         }
@@ -7765,7 +7777,8 @@ impl Hook {
         let quick = format!("{MAP_TOOL} {{}}");
         let (mut shown_lines, mut map) =
             with_map_within(out.clone(), &parts, partial, &quick, start_shown);
-        if !map.is_empty() && self.place.is_some() {
+        if !map.is_empty() && self.place.is_some() && Deadline::remaining() != Some(Duration::ZERO)
+        {
             match self.keep_map(&whom, |call| {
                 with_map_within(out.clone(), &parts, partial, call, start_shown)
             }) {

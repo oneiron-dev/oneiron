@@ -41,6 +41,9 @@ pub(super) const METHOD_CLOSE: &str = "sub.close";
 pub(super) const METHOD_CLOSE_BATCH: &str = "sub.close_batch";
 pub(super) const METHOD_FLUSH: &str = "sub.flush";
 
+/// Time for due reads between door requests. A single read always gets to finish.
+const FLUSH_TURN_BUDGET: Duration = Duration::from_millis(15);
+
 /// Default debounce window for subscription coalescing (~1 frame at 60 Hz).
 pub(super) const DEFAULT_COALESCE_MS: u64 = 16;
 
@@ -699,134 +702,119 @@ impl Host {
         }
     }
 
-    /// Evaluates dirty subscriptions matching `should_flush` and queues changes per connection.
+    /// Only a timer flush has a turn budget. Barriers drain their entire match in connection order.
     fn flush_matching_dirty(
         &mut self,
         subs: &mut SubBook,
         commit_seq: &AtomicU64,
+        turn: Option<(Instant, Duration)>,
         should_flush: impl Fn(ConnId, &LiveSub) -> bool,
     ) {
         if !subs.has_dirty() {
             return;
         }
         let mut dead_conns = BTreeSet::new();
-        let mut by_conn: BTreeMap<ConnId, Vec<u64>> = BTreeMap::new();
+        let mut pending = Vec::new();
         for (&(conn, sub_id), sub) in &subs.active {
             if !sub.sink.is_open() {
                 dead_conns.insert(conn);
                 continue;
             }
-            if sub.dirty.is_some() && should_flush(conn, sub) {
-                by_conn.entry(conn).or_default().push(sub_id);
+            if let Some(mark) = sub.dirty
+                && should_flush(conn, sub)
+            {
+                pending.push((mark.due_at, conn, sub_id));
             }
         }
+        if turn.is_some() {
+            pending.sort_unstable();
+        }
         let mut to_remove = Vec::new();
+        let mut ready = BTreeMap::new();
 
         // Deduplicate read-only subscription evaluations at this single commit across identical
         // `(eval_identity, verb, args, place)` subscriptions, and cache rendered `sub.data` JSON
         // bytes across subscribers receiving the same `Done` body in the same wire format.
-        let mut eval_cache: HashMap<_, (EvalOutcome, u64)> = HashMap::new();
+        let mut eval_cache = HashMap::new();
         let mut rendered_done = HashMap::new();
 
-        for (conn, sub_ids) in by_conn {
+        for (_, conn, sub_id) in pending {
             if dead_conns.contains(&conn) {
                 continue;
             }
-            let mut conn_sink: Option<ws::Sink> = None;
-            let mut ready_entries: Vec<SubBatchEntry> = Vec::new();
-
-            for sub_id in sub_ids {
-                if dead_conns.contains(&conn) {
-                    break;
-                }
-                let Some((generation, key, verb, args, place, sink, omit_raw)) =
-                    subs.active.get(&(conn, sub_id)).map(|s| {
-                        (
-                            s.generation,
-                            s.key.clone(),
-                            s.verb.clone(),
-                            s.args.clone(),
-                            s.place,
-                            s.sink.clone(),
-                            s.omit_raw,
-                        )
-                    })
-                else {
-                    continue;
-                };
-                conn_sink = Some(sink.clone());
-                let eval_key = (key.eval_identity(), verb.clone(), args.clone(), place);
-                let (outcome, commit) = match eval_cache.get(&eval_key) {
-                    Some(cached) => cached.clone(),
-                    None => {
-                        subs.stats.evaluations += 1;
-                        let outcome = self.eval_sub_body(&key, &verb, &args, place);
-                        let commit = self.gate.seq();
-                        eval_cache.insert(eval_key, (outcome.clone(), commit));
-                        (outcome, commit)
-                    }
-                };
-                let mut render = |body: &SubBody| {
-                    let bytes = || self.render_sub_body(&verb, body, commit, omit_raw);
-                    if let SubBody::Done { output, partial } = body {
-                        let render_key = (verb.clone(), output.clone(), *partial, commit, omit_raw);
-                        rendered_done
-                            .entry(render_key)
-                            .or_insert_with(bytes)
-                            .clone()
-                    } else {
-                        bytes()
-                    }
-                };
-                commit_seq.store(commit, Ordering::Relaxed);
-                if outcome.disconnect {
-                    // Key revoked: discard buffered pushes, send revocation refusal, and close wire.
-                    let bytes = render(&outcome.body);
-                    let _ = sink.push_sub(sub_id, generation, bytes, false, true);
-                    subs.stats.pushes_sent += 1;
-                    dead_conns.insert(conn);
-                    ready_entries.clear();
-                    break;
-                }
-                let Some(sub) = subs.active.get_mut(&(conn, sub_id)) else {
-                    continue;
-                };
-                sub.deps = outcome.deps;
-                sub.dirty = None;
-                if !outcome.keep_open {
-                    let bytes = render(&outcome.body);
-                    ready_entries.push(SubBatchEntry {
-                        id: sub_id,
-                        generation,
-                        bytes,
-                        keep_open: false,
-                    });
-                    to_remove.push((conn, sub_id));
-                    continue;
-                }
-                if outcome.body == sub.last_sent {
-                    subs.stats.dedup_skips += 1;
-                    continue;
-                }
-                sub.last_sent = outcome.body;
-                let bytes = render(&sub.last_sent);
-                ready_entries.push(SubBatchEntry {
-                    id: sub_id,
-                    generation,
-                    bytes,
-                    keep_open: true,
-                });
-            }
-
-            if !dead_conns.contains(&conn)
-                && !ready_entries.is_empty()
-                && let Some(sink) = conn_sink
-                && subs.push_updates(&sink, ready_entries).is_err()
+            // Always make progress. Untouched marks retain both their age and their deadline.
+            if !eval_cache.is_empty()
+                && turn.is_some_and(|(start, budget)| start.elapsed() >= budget)
             {
+                break;
+            }
+            let Some(sub) = subs.active.get_mut(&(conn, sub_id)) else {
+                continue;
+            };
+            let eval_key = (
+                sub.key.eval_identity(),
+                sub.verb.clone(),
+                sub.args.clone(),
+                sub.place,
+            );
+            let (outcome, commit) = eval_cache.entry(eval_key).or_insert_with(|| {
+                subs.stats.evaluations += 1;
+                let outcome = self.eval_sub_body(&sub.key, &sub.verb, &sub.args, sub.place);
+                (outcome, self.gate.seq())
+            });
+            let commit = *commit;
+            commit_seq.store(commit, Ordering::Relaxed);
+            let render = || self.render_sub_body(&sub.verb, &outcome.body, commit, sub.omit_raw);
+            if outcome.disconnect {
+                // Key revoked: discard even earlier entries buffered for this connection.
+                ready.remove(&conn);
+                let _ = sub
+                    .sink
+                    .push_sub(sub_id, sub.generation, render(), false, true);
+                subs.stats.pushes_sent += 1;
+                dead_conns.insert(conn);
+                continue;
+            }
+            sub.deps = outcome.deps.clone();
+            sub.dirty = None;
+            if outcome.keep_open && outcome.body == sub.last_sent {
+                subs.stats.dedup_skips += 1;
+                continue;
+            }
+            let bytes = if let SubBody::Done { output, partial } = &outcome.body {
+                let key = (
+                    sub.verb.clone(),
+                    output.clone(),
+                    *partial,
+                    commit,
+                    sub.omit_raw,
+                );
+                rendered_done.entry(key).or_insert_with(render).clone()
+            } else {
+                render()
+            };
+            if outcome.keep_open {
+                sub.last_sent = outcome.body.clone();
+            } else {
+                to_remove.push((conn, sub_id));
+            }
+            let (_, entries) = ready
+                .entry(conn)
+                .or_insert_with(|| (sub.sink.clone(), Vec::new()));
+            entries.push(SubBatchEntry {
+                id: sub_id,
+                generation: sub.generation,
+                bytes,
+                keep_open: outcome.keep_open,
+            });
+        }
+
+        // A slice can interleave connections. Flush each connection's entries in evaluation order.
+        for (conn, (sink, entries)) in ready {
+            if subs.push_updates(&sink, entries).is_err() {
                 dead_conns.insert(conn);
             }
         }
-
         for key in to_remove {
             subs.active.remove(&key);
         }
@@ -885,7 +873,7 @@ impl Host {
         {
             return;
         }
-        self.flush_matching_dirty(subs, commit_seq, |conn, sub| {
+        self.flush_matching_dirty(subs, commit_seq, None, |conn, sub| {
             force_immediate
                 || committing_conn == Some(conn)
                 || sub.policy.is_immediate()
@@ -893,7 +881,7 @@ impl Host {
         });
     }
 
-    /// Flushes every dirty subscription whose debounce or max-wait deadline has expired.
+    /// Runs one turn of dirty subscriptions whose debounce or max-wait deadline has expired.
     pub(super) fn flush_due_subscriptions(
         &mut self,
         subs: &mut SubBook,
@@ -910,7 +898,31 @@ impl Host {
         commit_seq: &AtomicU64,
         now: Instant,
     ) {
-        self.notify_subscriptions_at(subs, subs_seq, commit_seq, None, false, now);
+        self.flush_due_subscriptions_at_with_budget(
+            subs,
+            subs_seq,
+            commit_seq,
+            now,
+            FLUSH_TURN_BUDGET,
+        );
+    }
+
+    fn flush_due_subscriptions_at_with_budget(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+        now: Instant,
+        budget: Duration,
+    ) {
+        // `now` selects the due set; count actual time spent on this turn, including capture.
+        let started = Instant::now();
+        self.capture_dirty_commits(subs, subs_seq, commit_seq, now);
+        if subs.next_due.is_some_and(|due| due <= now) {
+            self.flush_matching_dirty(subs, commit_seq, Some((started, budget)), |_, sub| {
+                sub.dirty.is_some_and(|mark| mark.due_at <= now)
+            });
+        }
     }
 
     /// Explicit per-connection barrier flush (`sub.flush`, `sub.open`, `sub.open_batch`, `rpc.batch`).
@@ -923,7 +935,7 @@ impl Host {
     ) {
         let now = Instant::now();
         self.capture_dirty_commits(subs, subs_seq, commit_seq, now);
-        self.flush_matching_dirty(subs, commit_seq, |c, _| c == conn);
+        self.flush_matching_dirty(subs, commit_seq, None, |c, _| c == conn);
     }
 
     /// Deterministic global flush barrier (called on commit-quiet before background ticks and
@@ -936,7 +948,7 @@ impl Host {
     ) {
         let now = Instant::now();
         self.capture_dirty_commits(subs, subs_seq, commit_seq, now);
-        self.flush_matching_dirty(subs, commit_seq, |_, _| true);
+        self.flush_matching_dirty(subs, commit_seq, None, |_, _| true);
     }
 }
 
@@ -1324,6 +1336,172 @@ pub(in crate::door) mod tests {
             "people.key_not_bound"
         );
         assert!(matches!(client.read().unwrap(), Message::Close(_)));
+        server.join().unwrap();
+    }
+
+    fn invitations(conn: u64, id: u64, key: &BoundKey, sink: &Sink) -> SubOpen {
+        SubOpen {
+            conn: ConnId(conn),
+            id,
+            generation: id,
+            key: key.clone(),
+            verb: READ_INVITATIONS,
+            args: Vec::new(),
+            place: core_vault::log::log_place(),
+            policy: CoalescePolicy::default(),
+            omit_raw: false,
+            sink: sink.clone(),
+        }
+    }
+
+    #[test]
+    fn tight_turns_deliver_every_due_subscription_oldest_first() {
+        let mut bench = Bench::open();
+        let (_, _, key) = bench.subscriber();
+        let (mut a, first, server_a) = spawn_sink_pump();
+        let (mut b, second, server_b) = spawn_sink_pump();
+        let mut subs = SubBook::default();
+        let mut seq = bench.host.gate.seq();
+        let commit = AtomicU64::new(seq);
+        // Interleave the connections and make the higher subscription ids due first.
+        let order = [(2, 2, 5), (1, 2, 10), (2, 1, 10), (1, 1, 20)];
+        for (conn, id, ms) in order {
+            let sink = if conn == 1 { &first } else { &second };
+            let mut open = invitations(conn, id, &key, sink);
+            open.policy = CoalescePolicy::from_options(Some(ms), None).unwrap();
+            bench.host.register_sub_for_batch(open, &mut subs, &commit);
+        }
+        bench.invite_agent("Burst");
+        let at = Instant::now();
+        bench
+            .host
+            .capture_dirty_commits(&mut subs, &mut seq, &commit, at);
+        let now = at + Duration::from_millis(20);
+        for (n, (conn, id, ms)) in order.into_iter().enumerate() {
+            let key = (ConnId(conn), id);
+            let mark = subs.active[&key].dirty.unwrap();
+            assert_eq!(mark.first_dirty, at);
+            assert_eq!(mark.due_at, at + Duration::from_millis(ms));
+            assert_eq!(subs.next_due, Some(mark.due_at));
+            bench.host.flush_due_subscriptions_at_with_budget(
+                &mut subs,
+                &mut seq,
+                &commit,
+                now,
+                Duration::ZERO,
+            );
+            assert_eq!(subs.stats().evaluations, n as u64 + 1);
+            assert_eq!(subs.stats().pushes_sent, n as u64 + 1);
+            assert!(subs.active[&key].dirty.is_none());
+            if n + 1 < order.len() {
+                assert!(subs.has_dirty());
+                assert_eq!(subs.next_flush_in(now), Some(Duration::ZERO));
+            }
+            let client = if conn == 1 { &mut a } else { &mut b };
+            let Message::Binary(raw) = client.read().unwrap() else {
+                panic!("missing update");
+            };
+            let frame = ClientFrame::decode(&raw).unwrap();
+            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", id));
+        }
+        assert!(!subs.has_dirty());
+        a.close(None).unwrap();
+        b.close(None).unwrap();
+        server_a.join().unwrap();
+        server_b.join().unwrap();
+    }
+
+    #[test]
+    fn connection_and_global_barriers_drain_their_entire_backlog_after_a_yield() {
+        let mut bench = Bench::open();
+        let (_, _, key) = bench.subscriber();
+        let (mut a, first, server_a) = spawn_sink_pump();
+        let (mut b, second, server_b) = spawn_sink_pump();
+        let mut subs = SubBook::default();
+        let mut seq = bench.host.gate.seq();
+        let commit = AtomicU64::new(seq);
+        for (conn, sink) in [(1, &first), (2, &second)] {
+            for id in 1..=3 {
+                let open = invitations(conn, id, &key, sink);
+                bench.host.register_sub_for_batch(open, &mut subs, &commit);
+            }
+        }
+        bench.invite_agent("Barrier");
+        let at = Instant::now();
+        bench
+            .host
+            .capture_dirty_commits(&mut subs, &mut seq, &commit, at);
+        bench.host.flush_due_subscriptions_at_with_budget(
+            &mut subs,
+            &mut seq,
+            &commit,
+            at + Duration::from_millis(DEFAULT_COALESCE_MS),
+            Duration::ZERO,
+        );
+        assert_eq!(subs.stats().pushes_sent, 1);
+        bench
+            .host
+            .flush_conn_subscriptions(ConnId(1), &mut subs, &mut seq, &commit);
+        assert_eq!(subs.stats().pushes_sent, 3);
+        for (&(conn, _), sub) in &subs.active {
+            assert_eq!(sub.dirty.is_some(), conn == ConnId(2));
+        }
+        bench
+            .host
+            .flush_all_subscriptions(&mut subs, &mut seq, &commit);
+        assert_eq!(subs.stats().pushes_sent, 6);
+        assert!(!subs.has_dirty());
+        a.close(None).unwrap();
+        b.close(None).unwrap();
+        server_a.join().unwrap();
+        server_b.join().unwrap();
+    }
+
+    #[test]
+    fn unrelated_record_commit_neither_marks_nor_reevaluates_an_active_subscription() {
+        use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+        use core_rows::memory::{Source, TABLE_RECORD};
+
+        let mut bench = Bench::open();
+        let (_, _, key) = bench.subscriber();
+        let (mut client, sink, server) = spawn_sink_pump();
+        let mut subs = SubBook::default();
+        let mut seq = bench.host.gate.seq();
+        let commit = AtomicU64::new(seq);
+        let place = Place::whole_world(proofs_host::seats::id("subscriber"));
+        let mut open = invitations(1, 1, &key, &sink);
+        open.place = place;
+        bench.host.register_sub_for_batch(open, &mut subs, &commit);
+        assert!(matches!(
+            subs.active[&(ConnId(1), 1)].last_sent,
+            SubBody::Done { .. }
+        ));
+        bench.ann(
+            PUT_RECORD,
+            PutRecordInput {
+                kind: Name::new("memory.record"),
+                text: "unrelated record".into(),
+                fields: Default::default(),
+                source: Source::UserStated,
+                level: 0,
+                written_from: Vec::new(),
+                origin: b"unrelated".to_vec(),
+                occurred: None,
+            },
+        );
+        let items = bench.host.gate.feed_items_since(seq);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.entry.key.table == TABLE_RECORD && i.place != place)
+        );
+        bench
+            .host
+            .flush_all_subscriptions(&mut subs, &mut seq, &commit);
+        assert_eq!(seq, bench.host.gate.seq());
+        assert_eq!(subs.stats().dirty_marks, 0);
+        assert_eq!(subs.stats().evaluations, 0);
+        client.close(None).unwrap();
         server.join().unwrap();
     }
 

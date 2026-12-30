@@ -586,7 +586,11 @@ pub(super) fn recover(hook: &Hook, session: Option<&str>, from_kit: bool) {
     let Some(folder) = hook.folder.as_deref() else {
         return;
     };
-    // A start whose time is out has had no answer: the marks stand.
+    // The recall's guard may already have dropped. Restore its absolute end before even
+    // looking at the marks; recovery never gets a fresh wait to read the setting.
+    let limit = hook.start_budget();
+    let until = (hook.started + limit).min(Deadline::now() + share(limit));
+    let _held = Deadline::enter(until);
     if Deadline::remaining() == Some(Duration::ZERO) {
         return;
     }
@@ -596,15 +600,13 @@ pub(super) fn recover(hook: &Hook, session: Option<&str>, from_kit: bool) {
         .map(|own| own.runs);
     let due: Vec<Mark> = Mark::all(folder)
         .into_iter()
+        .take_while(|_| Deadline::remaining() != Some(Duration::ZERO))
         .filter_map(|mark| mark.due(folder, session, runs.as_deref(), from_kit))
         .collect();
-    if due.is_empty() {
-        return;
-    }
-    let limit = limit(hook);
-    let _held = Deadline::enter(Instant::now() + share(limit));
-    let _start = Deadline::enter(hook.started + limit);
     for mark in due {
+        if Deadline::remaining() == Some(Duration::ZERO) {
+            return;
+        }
         let carried_unsure = mark.path().is_none() && mark.unsure_version.is_some();
         let mut work = Work::of(mark).in_folder(folder);
         let done = if carried_unsure {
@@ -824,6 +826,7 @@ impl Mark {
             .into_iter()
             .flatten()
             .flatten()
+            .take_while(|_| Deadline::remaining() != Some(Duration::ZERO))
             .filter(|file| file.path().extension().is_none())
             .filter_map(|file| Self::parse(&file.path()))
             .collect();

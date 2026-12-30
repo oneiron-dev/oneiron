@@ -25,6 +25,56 @@ fn hook_at(door: &StandInDoor) -> Hook {
     }
 }
 
+fn pending_log(door: &StandInDoor) -> Hook {
+    let mut hook = hook_at(door);
+    let folder = door.key_folder();
+    let path = folder.join("pending.jsonl");
+    fs::write(&path, "{}\n").unwrap();
+    Mark {
+        session: "pending".into(),
+        log: Some(path.to_string_lossy().into_owned()),
+        owed: true,
+        ..Mark::default()
+    }
+    .write(&folder);
+    hook.folder = Some(folder);
+    hook
+}
+
+#[test]
+fn expired_start_leaves_the_pending_log_untouched_without_calling_the_door() {
+    let door = StandInDoor::new(|_, _| Value::Null);
+    let mut hook = pending_log(&door);
+    let file = Mark::file(hook.folder.as_deref().unwrap(), "pending");
+    let before = fs::read(&file).unwrap();
+    for limit in [Some(Duration::from_secs(2)), None] {
+        hook.known_deadline.set(limit);
+        hook.started = Deadline::now() - limit.unwrap_or(USUAL) - Duration::from_secs(1);
+        recover(&hook, Some("pending"), false);
+        assert!(door.heard().is_empty());
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+#[test]
+fn recovery_can_only_wait_until_the_original_start_deadline() {
+    let clock = host_door_client::ManualClock::default();
+    let _entered = clock.enter();
+    let (send, waits) = std::sync::mpsc::channel();
+    let door = StandInDoor::new(move |_, params| {
+        if params["verb"] == SESSION_IMPORT {
+            send.send(clock.awaited()).unwrap();
+        }
+        json!({"result": {"answer": "done", "output": {"session": "kept", "added": 1}}})
+    });
+    let mut hook = pending_log(&door);
+    hook.known_deadline.set(Some(Duration::from_secs(5)));
+    // Less than recovery's usual 30% share remains.
+    hook.started = Deadline::now() - Duration::from_secs(4);
+    recover(&hook, Some("pending"), false);
+    assert_eq!(waits.try_recv().unwrap(), Some(Duration::from_secs(1)));
+}
+
 #[test]
 fn live_import_limit_reuses_hooks_resolved_start_deadline() {
     let door = StandInDoor::new(|_, _| Value::Null);
