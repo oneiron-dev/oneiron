@@ -26,9 +26,9 @@ use core_pack::Tables;
 use core_people::acts::Ended;
 use core_people::{PersonId, Rooting};
 use core_rows::replica::CopyState;
-use core_rows::store::View;
+use core_rows::store::{ReaderRule, Row, RowKey, View};
 use core_secret::PublicKey;
-use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};
+use core_setting::{DefaultRow, KeyTable, ReadAt, SettingPart, SettingPlace, SlotId, SlotRead};
 use core_vault::part::RootedBy;
 use core_vault::{ActId, Ancestry, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
@@ -241,6 +241,13 @@ pub(crate) struct Values {
     /// Cached ordinary-answer `RoleTable`: `roles` joined with `install_presets`, built lazily
     /// once per folded state when `install_presets` is non-empty.
     pub(crate) answer_roles: OnceLock<Arc<RoleTable>>,
+    /// True once `max_hops_rows` has been captured from the un-narrowed store snapshot via
+    /// [`Folded::refresh_role_table`].
+    pub(crate) max_hops_rows_loaded: bool,
+    /// Un-narrowed Setting rows (default, value, and pin rows) for `grant.delegation.max_hops`,
+    /// captured by [`Folded::refresh_role_table`] so [`Folded::max_hops_in_force`] delegates to
+    /// `core_setting::value_in_force` without reading a `NarrowedView`.
+    pub(crate) max_hops_rows: Arc<BTreeMap<RowKey, Row>>,
 }
 
 impl Values {
@@ -262,7 +269,34 @@ impl Values {
             batch_pack_once_spent: Arc::new(BTreeMap::new()),
             install_presets: Arc::new(BTreeMap::new()),
             answer_roles: OnceLock::new(),
+            max_hops_rows_loaded: false,
+            max_hops_rows: Arc::new(BTreeMap::new()),
         }
+    }
+}
+
+struct MaxHopsRowsView<'a>(&'a BTreeMap<RowKey, Row>);
+
+impl View for MaxHopsRowsView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.get(key).cloned()
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let start = RowKey::new(table.clone(), prefix.to_vec());
+        self.0
+            .range(start..)
+            .take_while(|(k, _)| k.table == *table && k.key.starts_with(prefix))
+            .map(|(k, v)| (k.key.clone(), v.clone()))
+            .collect()
+    }
+
+    fn seq(&self) -> u64 {
+        0
+    }
+
+    fn kind_of(&self, _kind: &Name) -> Option<ReaderRule> {
+        None
     }
 }
 
@@ -845,14 +879,80 @@ impl Folded {
         self.values.owners = OnceLock::new();
     }
 
+    /// Effective `grant.delegation.max_hops` along `chain`, evaluated from the un-narrowed
+    /// Setting rows captured by [`Folded::refresh_role_table`] via
+    /// `core_setting::value_in_force` (preserving Pin, rank, meet, and SG-2 fail-closed-to-0
+    /// semantics without querying a `NarrowedView`).
+    ///
+    /// Falls back to `self.grant.policy().max_hops` when `MAX_HOPS` is absent from `keys` or
+    /// before [`Folded::refresh_role_table`] has populated rows on a synthetic `Folded::empty()`.
+    pub fn max_hops_in_force(&self, keys: &KeyTable, chain: &core_scope::ParentChain) -> usize {
+        let key = core_decls::grant::keys::MAX_HOPS;
+        if keys.get(&key).is_none() || !self.values.max_hops_rows_loaded {
+            return self.grant.policy().max_hops;
+        }
+        let at = ReadAt {
+            chain: chain.clone(),
+            person: None,
+            machine: None,
+            item: None,
+            row: None,
+        };
+        core_setting::value_in_force(
+            &MaxHopsRowsView(&self.values.max_hops_rows),
+            keys,
+            &key,
+            &at,
+        )
+        .map(|f| f.value.as_int().unwrap_or(0).max(0) as usize)
+        .unwrap_or(0)
+    }
+
     /// The role table in force: Setting's part at the vault's slot, over the accepted default
     /// the first commit wrote; a lost default reads as the strictest (SG-2), and so does a stored
     /// default that does not fit the key (Setting's `value_fits`: a role's power named twice).
     // TRIAL[join-setting-default]: Setting's own reader of a fitted default (`row::read_default`) is not public; the same condition is asked here through `value_fits`.
     pub fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
-        if keys.get(&core_decls::grant::keys::MAX_HOPS).is_some() {
+        let max_hops_key = core_decls::grant::keys::MAX_HOPS;
+        if let Some(decl) = keys.get(&max_hops_key) {
             let policy = self.grant_policy(view, keys, None);
             self.grant.resolve_policy(policy);
+            let mut rows = BTreeMap::new();
+            let default_key = core_setting::default_row_key(&max_hops_key);
+            if let Some(row) = view.get(&default_key) {
+                rows.insert(default_key, row);
+            }
+            let table = if decl.retired {
+                core_setting::TABLE_SHAPE
+            } else {
+                core_setting::TABLE_VALUE
+            };
+            let val_prefix = [max_hops_key.as_str().as_bytes(), &[0]].concat();
+            for (raw_key, row) in view.scan(&table, &val_prefix) {
+                rows.insert(RowKey::new(table.clone(), raw_key), row);
+            }
+            let pin_prefix = [
+                b"\0pin\0".as_slice(),
+                max_hops_key.as_str().as_bytes(),
+                &[0],
+            ]
+            .concat();
+            for (raw_key, row) in view.scan(&table, &pin_prefix) {
+                rows.insert(RowKey::new(table.clone(), raw_key), row);
+            }
+            if *self.values.max_hops_rows != rows {
+                self.values.max_hops_rows = Arc::new(rows);
+            }
+            if !self.values.max_hops_rows_loaded {
+                self.values.max_hops_rows_loaded = true;
+            }
+        } else {
+            if !self.values.max_hops_rows.is_empty() {
+                self.values.max_hops_rows = Arc::new(BTreeMap::new());
+            }
+            if self.values.max_hops_rows_loaded {
+                self.values.max_hops_rows_loaded = false;
+            }
         }
         let value = match keys.get(&KEY_ROLE_TABLE) {
             None => Value::Map(BTreeMap::new()),

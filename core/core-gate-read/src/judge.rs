@@ -878,7 +878,7 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
 /// per-place override along `chain` via Setting's `value_in_force` (cached beside the store).
 /// Falls back to `read.folded.grant.policy().max_hops` only when `MAX_HOPS` is undeclared in
 /// `read.tables.keys`; fails closed to `0` on unreadable or refused Setting rows.
-fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
+pub fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
     let key = core_decls::grant::keys::MAX_HOPS;
     if read.tables.keys.get(&key).is_none() {
         return read.folded.grant.policy().max_hops;
@@ -906,7 +906,7 @@ fn grant_part_for_hops(base: &core_grant::GrantPart, hops: usize) -> core_grant:
     cloned
 }
 
-fn grant_with_max_hops<'a>(
+pub fn grant_with_max_hops<'a>(
     read: &'a ReadState,
     chain: &ParentChain,
 ) -> std::borrow::Cow<'a, core_grant::GrantPart> {
@@ -935,7 +935,7 @@ fn grant_with_max_hops_cached<'a>(
     }
 }
 
-fn judge_one_with_max_hops(
+pub fn judge_with_max_hops(
     read: &ReadState,
     holder: &Holder,
     power: &Name,
@@ -950,6 +950,27 @@ fn judge_one_with_max_hops(
         reach,
         &effective,
         role_table,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+}
+
+pub fn judge_with_table_max_hops(
+    read: &ReadState,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+) -> Verdict {
+    let effective = grant_with_max_hops(read, chain);
+    core_grant::judge_with(
+        holder,
+        power,
+        reach,
+        &effective,
+        table,
         &read.folded.people,
         chain,
         read.times.authority,
@@ -978,7 +999,7 @@ fn judge_all_with_effective_grant(
     )
 }
 
-fn judge_all_with_max_hops(
+pub fn judge_all_with_max_hops(
     read: &ReadState,
     holders: &[Holder],
     power: &Name,
@@ -1012,6 +1033,18 @@ fn judge_all_with_table_effective_grant(
     )
 }
 
+pub fn judge_all_with_table_max_hops(
+    read: &ReadState,
+    holders: &[Holder],
+    power: &Name,
+    reach: &Reach,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+) -> Verdict {
+    let effective = grant_with_max_hops(read, chain);
+    judge_all_with_table_effective_grant(read, holders, power, reach, &effective, table, chain)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn judge_under_with_effective_grant(
     read: &ReadState,
@@ -1036,6 +1069,21 @@ fn judge_under_with_effective_grant(
     )
 }
 
+pub fn judge_under_with_max_hops(
+    read: &ReadState,
+    grant_id: core_grant::GrantId,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+) -> Verdict {
+    let effective = grant_with_max_hops(read, chain);
+    judge_under_with_effective_grant(
+        read, grant_id, holder, power, reach, &effective, table, chain,
+    )
+}
+
 fn judge_act_power_with_effective_grant(
     read: &ReadState,
     effective_grant: &core_grant::GrantPart,
@@ -1045,6 +1093,120 @@ fn judge_act_power_with_effective_grant(
         effective_grant,
         &read.folded.people,
         read.folded.role_table(),
+        query,
+        true,
+        None,
+    )
+}
+
+pub fn judge_act_power_with_max_hops(
+    read: &ReadState,
+    chain: &ParentChain,
+    query: &core_grant::ActPowerQuery<'_>,
+) -> core_grant::ActPowerJudgement {
+    let effective = grant_with_max_hops(read, chain);
+    judge_act_power_with_effective_grant(read, &effective, query)
+}
+
+/// Live `GrantPart` with `grant.delegation.max_hops` resolved from `folded`'s un-narrowed
+/// captured Setting rows (zero `NarrowedView` reads and zero `served()` pollution).
+pub fn grant_with_max_hops_folded<'a>(
+    folded: &'a crate::folded::Folded,
+    keys: &core_setting::KeyTable,
+    chain: &ParentChain,
+) -> std::borrow::Cow<'a, core_grant::GrantPart> {
+    let base: &core_grant::GrantPart = &folded.grant;
+    let hops = folded.max_hops_in_force(keys, chain);
+    if hops == base.policy().max_hops {
+        std::borrow::Cow::Borrowed(base)
+    } else {
+        std::borrow::Cow::Owned(grant_part_for_hops(base, hops))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn judge_with_max_hops_folded(
+    folded: &crate::folded::Folded,
+    keys: &core_setting::KeyTable,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    role_table: &Value,
+    chain: &ParentChain,
+    authority: Moment,
+) -> Verdict {
+    let effective = grant_with_max_hops_folded(folded, keys, chain);
+    judge(
+        holder,
+        power,
+        reach,
+        &effective,
+        role_table,
+        &folded.people,
+        chain,
+        authority,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn judge_with_table_max_hops_folded(
+    folded: &crate::folded::Folded,
+    keys: &core_setting::KeyTable,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+    authority: Moment,
+) -> Verdict {
+    let effective = grant_with_max_hops_folded(folded, keys, chain);
+    core_grant::judge_with(
+        holder,
+        power,
+        reach,
+        &effective,
+        table,
+        &folded.people,
+        chain,
+        authority,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn judge_all_with_table_max_hops_folded(
+    folded: &crate::folded::Folded,
+    keys: &core_setting::KeyTable,
+    holders: &[Holder],
+    power: &Name,
+    reach: &Reach,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+    authority: Moment,
+) -> Verdict {
+    let effective = grant_with_max_hops_folded(folded, keys, chain);
+    core_grant::judge_all_with(
+        holders,
+        power,
+        reach,
+        &effective,
+        table,
+        &folded.people,
+        chain,
+        authority,
+    )
+}
+
+pub fn judge_act_power_with_max_hops_folded(
+    folded: &crate::folded::Folded,
+    keys: &core_setting::KeyTable,
+    chain: &ParentChain,
+    query: &core_grant::ActPowerQuery<'_>,
+) -> core_grant::ActPowerJudgement {
+    let effective = grant_with_max_hops_folded(folded, keys, chain);
+    core_grant::judge_act_power(
+        &effective,
+        &folded.people,
+        folded.role_table(),
         query,
         true,
         None,
@@ -4363,7 +4525,7 @@ pub fn wait_facts_reaching(
         role: if person.is_some() {
             role_under(read, &power.allowed, &holder).or_else(|| {
                 if power.power != verb.power {
-                    match judge_one_with_max_hops(
+                    match judge_with_max_hops(
                         read,
                         &holder,
                         &verb.power,
@@ -4463,16 +4625,16 @@ fn grant_not_paused(
     )
 }
 
-/// True when `grant` or any Delegate parent along its chain (up to depth 8) belongs to an app or
-/// agent and can therefore pause.
+/// True when `grant` or any Delegate parent along its full Delegate parent chain belongs to an
+/// app or agent and can therefore pause (cycle-safe walk, never truncated at depth 8).
 fn grant_chain_may_pause(read: &ReadState, grant: &core_grant::Grant) -> bool {
+    let mut visited = BTreeSet::new();
     let mut cur = grant;
-    let mut depth = 0u8;
     loop {
         if core_grant::access::is_app_or_agent(&cur.holder, &read.folded.people) {
             return true;
         }
-        if !cur.kind.is_delegate() || depth >= 8 {
+        if !cur.kind.is_delegate() || !visited.insert(cur.id) {
             return false;
         }
         let Some(parent_id) = cur.parent else {
@@ -4482,7 +4644,6 @@ fn grant_chain_may_pause(read: &ReadState, grant: &core_grant::Grant) -> bool {
             return false;
         };
         cur = parent;
-        depth += 1;
     }
 }
 
@@ -4521,7 +4682,7 @@ pub fn pause_after(read: &ReadState, chain: &ParentChain) -> Result<Value, Refus
 }
 
 /// Checks `core_grant::access::paused` on `grant` and (if `grant` is a `Delegate`) every parent
-/// along its Delegate parent chain (up to depth 8).
+/// along its full Delegate parent chain (cycle-safe walk, never truncated at depth 8).
 fn grant_chain_not_paused(
     read: &ReadState,
     grant: &core_grant::Grant,
@@ -4530,21 +4691,23 @@ fn grant_chain_not_paused(
     if after.as_int().is_none() {
         return Ok(());
     }
+    let mut visited = BTreeSet::new();
     let mut cur = grant;
-    let mut depth = 0u8;
     loop {
         grant_not_paused(read, cur, after)?;
-        if !cur.kind.is_delegate() || depth >= 8 {
+        if !cur.kind.is_delegate() || !visited.insert(cur.id) {
             break;
         }
         let Some(parent_id) = cur.parent else {
             break;
         };
+        if visited.contains(&parent_id) {
+            break;
+        }
         let Some((parent, _)) = read.folded.grant.grant(&parent_id) else {
             break;
         };
         cur = parent;
-        depth += 1;
     }
     Ok(())
 }
@@ -4567,10 +4730,11 @@ pub fn allowed_not_paused(read: &ReadState, allowed: &Allowed, after: &Value) ->
     not_paused_after(read, allowed, after).is_ok()
 }
 
-/// True when `g`'s live Delegate parent chain (up to depth 8, matching `GrantPart::stands_with_parents`)
-/// stands at `(reach, chain)`: every parent stands (`GrantState::Standing`), its holder is in `People`,
-/// it is non-proposal, unexpired, reaches `(reach, chain)`, is not paused (`core_grant::access::paused`),
-/// and satisfies `parent_ok`. Non-delegate Grants trivially pass.
+/// True when `g`'s live Delegate parent chain (bounded by [`max_hops_in_force`] along `chain`,
+/// cycle-safe, matching `GrantPart::stands_with_parents` / `Walk::step`) stands at `(reach, chain)`:
+/// every parent stands (`GrantState::Standing`), its holder is in `People`, it is non-proposal,
+/// unexpired, reaches `(reach, chain)`, is not paused (`core_grant::access::paused`), and satisfies
+/// `parent_ok`. Non-delegate Grants trivially pass.
 pub(super) fn delegate_parents_stand_live(
     read: &ReadState,
     g: &core_grant::Grant,
@@ -4579,13 +4743,18 @@ pub(super) fn delegate_parents_stand_live(
     after: &Value,
     parent_ok: impl Fn(&core_grant::Grant) -> bool,
 ) -> bool {
+    if !g.kind.is_delegate() {
+        return true;
+    }
     let grant_part = &read.folded.grant;
     let people = &read.folded.people;
     let now = read.times.authority;
+    let max_hops = max_hops_in_force(read, chain);
+    let mut visited = BTreeSet::new();
     let mut cur = g;
-    let mut depth = 0u8;
+    let mut depth = 0usize;
     while cur.kind.is_delegate() {
-        if depth >= 8 {
+        if depth >= max_hops || !visited.insert(cur.id) {
             return false;
         }
         let Some(parent_id) = cur.parent else {
@@ -4615,7 +4784,7 @@ pub(super) fn delegate_parents_stand_live(
 /// - `g` stands in `GrantPart`, its holder is in `People`, it is non-proposal, unexpired, reaches
 ///   `(reach, chain)`, is not paused (`core_grant::access::paused`), and is not narrowed out of
 ///   `(reach, chain)` for Check-in answering or `desc`;
-/// - if `g` is a `Delegate` Grant, its full parent chain (depth < 8) stands at every hop (parent
+/// - if `g` is a `Delegate` Grant, its full parent chain (bounded by `max_hops_in_force`) stands at every hop (parent
 ///   standing, holder in `People`, non-proposal, unexpired, reaches `(reach, chain)`, not paused,
 ///   and not narrowed out of `(reach, chain)` on `ASSIGN_ROLE`, `ANSWER`, `desc`'s powers, or the
 ///   delegated role's powers).
@@ -5016,8 +5185,7 @@ pub fn eval_act_power_candidate(
         },
         role_presets: None,
     };
-    let effective_grant = grant_with_max_hops(read, chain);
-    match judge_act_power_with_effective_grant(read, &effective_grant, &query) {
+    match judge_act_power_with_max_hops(read, chain, &query) {
         core_grant::ActPowerJudgement::Allowed(allowed) => {
             let holds_power = reads_only || !allowed.proposal_only;
             if !holds_power {
@@ -5197,12 +5365,106 @@ pub fn holders_of_ordinary_answer_power(
     out.into_iter().collect()
 }
 
+fn ordinary_answer_power_with_effective_grant(
+    read: &ReadState,
+    effective: &core_grant::GrantPart,
+    approver: PersonId,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    allow_proposal: bool,
+) -> Option<Allowed> {
+    let holder = Holder::person(approver);
+    let reach = crate::opening::normalize_reach(*reach);
+    let verdict = core_grant::judge_with(
+        &holder,
+        power,
+        &reach,
+        effective,
+        read.folded.answer_role_table(),
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    );
+    match verdict {
+        Verdict::Yes(allowed)
+            if allow_proposal || !proposal_grant::cites_proposal_grant(effective, &allowed) =>
+        {
+            Some(allowed)
+        }
+        Verdict::Yes(_) | Verdict::No(_) => None,
+    }
+}
+
+/// Live counterpart to [`ordinary_answer_power`] enforcing live `grant.delegation.max_hops` along
+/// `chain` via [`grant_with_max_hops`] while preserving G2 (`read.folded.answer_role_table()`
+/// alone; never local pack catalogues).
+pub fn ordinary_answer_power_live(
+    read: &ReadState,
+    approver: PersonId,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    allow_proposal: bool,
+) -> Option<Allowed> {
+    let effective = grant_with_max_hops(read, chain);
+    ordinary_answer_power_with_effective_grant(
+        read,
+        &effective,
+        approver,
+        power,
+        reach,
+        chain,
+        allow_proposal,
+    )
+}
+
+/// Live counterpart to [`holders_of_ordinary_answer_power`] enforcing live
+/// `grant.delegation.max_hops` along `chain` (computes [`grant_with_max_hops`] once across all
+/// standing non-Owner holders).
+pub fn holders_of_ordinary_answer_power_live(
+    read: &ReadState,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    allow_proposal: bool,
+) -> Vec<PersonId> {
+    let effective = grant_with_max_hops(read, chain);
+    let mut out = BTreeSet::new();
+    for (grant, state) in effective.all() {
+        if state != core_grant::GrantState::Standing {
+            continue;
+        }
+        let Some(person) = grant.holder.as_person() else {
+            continue;
+        };
+        if out.contains(&person) || is_owner(person, &effective, &read.folded.people) {
+            continue;
+        }
+        if ordinary_answer_power_with_effective_grant(
+            read,
+            &effective,
+            person,
+            power,
+            reach,
+            chain,
+            allow_proposal,
+        )
+        .is_some()
+        {
+            out.insert(person);
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Evaluates whether `person` holds ordinary `power` at `(reach, chain)` live to answer a Check-in
 /// ask, returning `(holds_power, role)`.
 ///
-/// Uses [`ordinary_answer_power`] (G2) together with live pause checks (`not_paused_after`), and
-/// resolves `role` from the authorizing role Grant or, where the power stands on an explicit Grant,
-/// from the holder's live standing role Grant (`role_grant_effectively_stands`).
+/// Uses [`ordinary_answer_power_live`] (G2 + live `grant.delegation.max_hops`) together with live
+/// pause checks (`not_paused_after`), and resolves `role` from the authorizing role Grant or,
+/// where the power stands on an explicit Grant, from the holder's live standing role Grant
+/// (`role_grant_effectively_stands`).
 #[allow(clippy::too_many_arguments)]
 pub fn eval_ordinary_answer_candidate(
     read: &ReadState,
@@ -5216,16 +5478,8 @@ pub fn eval_ordinary_answer_candidate(
     if is_owner(person, &read.folded.grant, &read.folded.people) {
         return (true, None);
     }
-    let Some(allowed) = ordinary_answer_power(
-        &read.folded,
-        person,
-        power,
-        reach,
-        chain,
-        read.times.authority,
-        None,
-        reads_only,
-    ) else {
+    let Some(allowed) = ordinary_answer_power_live(read, person, power, reach, chain, reads_only)
+    else {
         return (false, None);
     };
     if not_paused_after(read, &allowed, after).is_err() {
@@ -5255,11 +5509,7 @@ fn ladder_for(
     defaults: &RoleDefaults,
     pays: Option<PersonId>,
 ) -> Result<Ladder, Refusal> {
-    let (grant, people, now) = (
-        &read.folded.grant,
-        &read.folded.people,
-        read.times.authority,
-    );
+    let (grant, people) = (&read.folded.grant, &read.folded.people);
     let rung_wait = int_in_force(read, &core_checkin::keys::RUNG_WAIT_MS, &power.chain)?
         .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
     if let Some(standing) = power.setting_proposal() {
@@ -5306,12 +5556,11 @@ fn ladder_for(
             None => Vec::new(),
         }
     } else {
-        holders_of_ordinary_answer_power(
-            &read.folded,
+        holders_of_ordinary_answer_power_live(
+            read,
             &power.power,
             &facts.act.reach,
             &power.chain,
-            now,
             facts.act.reads_only,
         )
     };
@@ -6182,8 +6431,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
             },
             role_presets: Some(read.verbs.role_presets()),
         };
-        let effective_grant = grant_with_max_hops(read, &chain);
-        let fresh = judge_act_power_with_effective_grant(read, &effective_grant, &query)
+        let fresh = judge_act_power_with_max_hops(read, &chain, &query)
             .into_result()
             .map_err(|r| {
                 ended(format!(
@@ -6503,7 +6751,7 @@ pub fn contributor_subjects_for(
             let contrib_role = if contrib_is_owner {
                 Some(core_grant::roles::OWNER)
             } else {
-                match judge_one_with_max_hops(
+                match judge_with_max_hops(
                     read,
                     &holder,
                     &power.power,
@@ -7107,7 +7355,7 @@ pub fn evaluate_effective_access_without_implicit_privilege(
     let mut granted_powers = BTreeSet::new();
     for power in candidate_powers {
         if matches!(
-            judge_one_with_max_hops(read, holder, power, &reach, role_table, &chain),
+            judge_with_max_hops(read, holder, power, &reach, role_table, &chain),
             Verdict::Yes(_)
         ) {
             granted_powers.insert(power.clone());
@@ -7151,7 +7399,7 @@ pub fn dispatch_open_point(
         && let Ok(rt) = role_table_in_force(read, &chain)
     {
         let access = core_setting::CircleAccess::admitted(|power| {
-            match judge_one_with_max_hops(read, &h, power, &Reach::At(area), &rt, &chain) {
+            match judge_with_max_hops(read, &h, power, &Reach::At(area), &rt, &chain) {
                 Verdict::Yes(allowed) => not_paused(read, &allowed, &chain).is_ok(),
                 Verdict::No(_) => false,
             }
@@ -18282,5 +18530,1725 @@ mod tests {
             assert!(denied_view.get(&rec_sub_outer_30).is_none());
             assert!(denied_view.get(&plain_sub_outer_30).is_none());
         }
+    }
+
+    #[test]
+    fn judge_ruling_max_hops_chokepoint_ordinary_answer_ladder_and_eval() {
+        use core_checkin::{
+            Act, Actor, AskPlan, AskTo, Author, Mode, ModeRow, ModeRowId, ModeRows, ProofKind,
+            ProofWanted, RoleDefaults, Silence, Subject, Undo as CheckinUndo, Whom,
+        };
+        use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
+        use core_grant::{Giver, Grant, GrantState};
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let tables = Arc::new(put_together(&core, &[]).expect("tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "ord", "d1", "d2", "asker"], &[]);
+        let ann_p = p.person("ann");
+        let ord_p = p.person("ord");
+        let d1_p = p.person("d1");
+        let d2_p = p.person("d2");
+        let asker_p = p.person("asker");
+
+        let w_b = world("b");
+        let proj_pid = ProjectId(id("mh-ord-proj"));
+        let other_pid = ProjectId(id("mh-ord-other"));
+        let proj_place = Place {
+            project: Axis::One(proj_pid.0),
+            ..w_b
+        };
+        let other_place = Place {
+            project: Axis::One(other_pid.0),
+            ..w_b
+        };
+        let vault_place = core_vault::log::log_place();
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("mh-ord-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        for (pid, place, tag) in [
+            (proj_pid, proj_place, "mh-ord-proj"),
+            (other_pid, other_place, "mh-ord-other"),
+        ] {
+            let rev = SignedRevision::unsigned(
+                Revision {
+                    project: pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: Seats {
+                        lead: None,
+                        board: Vec::new(),
+                        members: vec![ann_p],
+                        parents: Vec::new(),
+                    },
+                    goal: None,
+                    home_room: id(tag),
+                    place,
+                    slice: Slice::whole(),
+                    at: Moment(10),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &rev, &handed).expect("proj"),
+                tag,
+            );
+        }
+
+        // 0-hop ordinary Grant (`ord`), 1-hop Delegate (`ord -> d1`), and 2-hop Delegate (`ord -> d1 -> d2`).
+        p.give(
+            Holder::person(ord_p),
+            &[powers::WORK, powers::GIVE],
+            Reach::At(w_b),
+        );
+        let g_d1_act = p
+            .fold(
+                "ord",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(d1_p),
+                    role: None,
+                    powers: [powers::WORK].into_iter().collect(),
+                    reach: Reach::At(w_b),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("ord delegates to d1");
+        let g_d1_id = GrantId::of(&[&g_d1_act.0.to_stored()]);
+        let g_d2_id = GrantId::of(&[b"mh-ord-d2-hop2"]);
+        let grants = {
+            let (gs, mut gw) = Store::open_in_memory();
+            gw.set_kinds(&tables.kinds).expect("kinds");
+            let mut batch = Batch::new();
+            for (g, state) in p.grants.all() {
+                batch = batch.put(Draft::of(
+                    RowKey::by_id(TABLE_GRANT, g.id.0),
+                    KIND_GRANT,
+                    vault_place,
+                    &GrantRow::vault(g.clone(), state),
+                ));
+            }
+            let g_d2 = Grant::new(
+                g_d2_id,
+                Holder::person(d2_p),
+                None,
+                [powers::WORK].into_iter().collect(),
+                Reach::At(w_b),
+                Giver::Person(d1_p),
+                Some(g_d1_id),
+                GrantKind::Delegate {
+                    ends: Moment(9_000),
+                },
+            );
+            batch = batch.put(Draft::of(
+                RowKey::by_id(TABLE_GRANT, g_d2.id.0),
+                KIND_GRANT,
+                vault_place,
+                &GrantRow::vault(g_d2, GrantState::Standing),
+            ));
+            gw.apply(Change::from_batch(batch, &stamp))
+                .expect("apply grants");
+            part_from_rows(&gs.snapshot()).0
+        };
+
+        // Capture initial `Folded` at default max_hops (8), then do NOT refresh it after Setting
+        // updates below — proving live ReadState chokepoints enforce live `value_in_force`.
+        let mut base_folded = Folded::empty();
+        base_folded.people = p.people.clone().into();
+        base_folded.grant = grants.into();
+        base_folded.refresh_role_table(&store.snapshot(), &tables.keys);
+        assert_eq!(
+            base_folded.grant.policy().max_hops,
+            core_grant::access::DEFAULT_HOPS as usize
+        );
+
+        let make_live_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = base_folded.clone();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let mode_rows = ModeRows {
+            rows: vec![ModeRow {
+                id: ModeRowId::of(&[b"mh-ord-never-ask"]),
+                about: Subject::Class(classes::REVERSIBLE_WORK),
+                at: Reach::Vault,
+                whom: Whom::Everyone,
+                mode: Mode::NeverAsk,
+                author: Author::PolicyHolder(ann_p),
+            }],
+            unreadable: 0,
+        };
+        let defaults = RoleDefaults::default();
+        let plan = AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        };
+
+        let ladder_people =
+            |read: &ReadState, place: Place, chain: &ParentChain| -> BTreeSet<PersonId> {
+                let reach = Reach::At(place);
+                let facts = WaitFacts {
+                    act: Act {
+                        held_act: id("mh-ord-held"),
+                        effect: id("mh-ord-effect"),
+                        class: classes::REVERSIBLE_WORK,
+                        reaches: BTreeSet::new(),
+                        undo: CheckinUndo::Undoable,
+                        reach,
+                        place,
+                        reads_only: false,
+                        own_data: None,
+                        owner_own: None,
+                        statutory_request: false,
+                    },
+                    actor: Actor {
+                        person: asker_p,
+                        kind: PersonKind::Human,
+                        role: None,
+                        is_owner: false,
+                    },
+                    held: HeldId::of(&[b"mh-ord-held"]),
+                    granted: BTreeSet::new(),
+                    standing_grant: false,
+                    persons_default: false,
+                    run_proposal: false,
+                    never_answers: BTreeSet::new(),
+                };
+                let power = Power {
+                    power: powers::WORK,
+                    holders: vec![Holder::person(asker_p)],
+                    asked: vec![Holder::person(asker_p)],
+                    on_the_way: None,
+                    place,
+                    reach,
+                    chain: chain.clone(),
+                    role_table: default_role_table(),
+                    allowed: Allowed {
+                        under: Vec::new(),
+                        line_maxima: BTreeMap::new(),
+                    },
+                    agent: AgentReach::Acts,
+                    proposal_grant: false,
+                    grant_basis: core_decls::grant::GrantBasis::None,
+                    act_power_route: None,
+                    bound_selection: Vec::new(),
+                    setting_proposal: None,
+                    read_own: None,
+                };
+                let built = ladder_for(read, &facts, &power, &plan, &mode_rows, &defaults, None)
+                    .expect("ladder_for succeeds");
+                built.rungs.into_iter().flat_map(|r| r.people).collect()
+            };
+
+        let assert_case = |read: &ReadState, place: Place, expect_d1: bool, label: &str| {
+            let chain = parent_chain_of(read, &place).expect("chain");
+            let reach = Reach::At(place);
+            assert!(
+                ordinary_answer_power_live(read, ord_p, &powers::WORK, &reach, &chain, false)
+                    .is_some(),
+                "{label}: 0-hop ord must be admitted by ordinary_answer_power_live"
+            );
+            assert_eq!(
+                ordinary_answer_power_live(read, d1_p, &powers::WORK, &reach, &chain, false)
+                    .is_some(),
+                expect_d1,
+                "{label}: 1-hop d1 ordinary_answer_power_live mismatch"
+            );
+            assert!(
+                ordinary_answer_power_live(read, d2_p, &powers::WORK, &reach, &chain, false)
+                    .is_none(),
+                "{label}: 2-hop d2 must be denied by ordinary_answer_power_live"
+            );
+
+            let holders =
+                holders_of_ordinary_answer_power_live(read, &powers::WORK, &reach, &chain, false);
+            assert!(
+                holders.contains(&ord_p),
+                "{label}: holders_of_ordinary_answer_power_live must include 0-hop ord"
+            );
+            assert_eq!(
+                holders.contains(&d1_p),
+                expect_d1,
+                "{label}: holders_of_ordinary_answer_power_live d1 mismatch"
+            );
+            assert!(
+                !holders.contains(&d2_p),
+                "{label}: holders_of_ordinary_answer_power_live must exclude 2-hop d2"
+            );
+
+            assert!(
+                eval_ordinary_answer_candidate(
+                    read,
+                    ord_p,
+                    &powers::WORK,
+                    &reach,
+                    &chain,
+                    &Value::Absent,
+                    false
+                )
+                .0,
+                "{label}: eval_ordinary_answer_candidate must admit 0-hop ord"
+            );
+            assert_eq!(
+                eval_ordinary_answer_candidate(
+                    read,
+                    d1_p,
+                    &powers::WORK,
+                    &reach,
+                    &chain,
+                    &Value::Absent,
+                    false
+                )
+                .0,
+                expect_d1,
+                "{label}: eval_ordinary_answer_candidate d1 mismatch"
+            );
+            assert!(
+                !eval_ordinary_answer_candidate(
+                    read,
+                    d2_p,
+                    &powers::WORK,
+                    &reach,
+                    &chain,
+                    &Value::Absent,
+                    false
+                )
+                .0,
+                "{label}: eval_ordinary_answer_candidate must deny 2-hop d2"
+            );
+
+            let on_ladder = ladder_people(read, place, &chain);
+            assert!(
+                on_ladder.contains(&ord_p),
+                "{label}: ladder_for must include 0-hop ord"
+            );
+            assert_eq!(
+                on_ladder.contains(&d1_p),
+                expect_d1,
+                "{label}: ladder_for d1 mismatch"
+            );
+            assert!(
+                !on_ladder.contains(&d2_p),
+                "{label}: ladder_for must exclude 2-hop d2"
+            );
+        };
+
+        // 1. Vault max_hops = 1: admits 0-hop ord & 1-hop d1, denies 2-hop d2 everywhere.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault max_hops = 1"),
+            "vault-mh-1",
+        );
+        let r_v1 = make_live_read();
+        assert_case(&r_v1, proj_place, true, "vault=1 inside proj");
+        assert_case(&r_v1, other_place, true, "vault=1 outside proj");
+
+        // 2. Per-project max_hops = 0 on `proj_pid`: denies 1-hop d1 inside `proj_place` while
+        //    admitting d1 outside at `other_place`; 0-hop ord stays admitted everywhere.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(proj_pid.0),
+                Value::Int(0),
+            )
+            .expect("proj max_hops = 0"),
+            "proj-mh-0",
+        );
+        let r_p0 = make_live_read();
+        assert_case(&r_p0, proj_place, false, "vault=1 + proj=0 inside proj");
+        assert_case(&r_p0, other_place, true, "vault=1 + proj=0 outside proj");
+
+        // 3. Vault max_hops = 0: denies 1-hop d1 everywhere while 0-hop ord stays admitted.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(0),
+            )
+            .expect("vault max_hops = 0"),
+            "vault-mh-0",
+        );
+        let r_v0 = make_live_read();
+        assert_case(&r_v0, proj_place, false, "vault=0 inside proj");
+        assert_case(&r_v0, other_place, false, "vault=0 outside proj");
+    }
+
+    #[test]
+    fn judge_ruling_max_hops_chokepoint_setting_proposal_ladder_and_answerer_role() {
+        use core_checkin::{
+            Act, Actor, AskPlan, AskTo, Author, Mode, ModeRow, ModeRowId, ModeRows, ProofKind,
+            ProofWanted, RoleDefaults, Silence, Subject, Undo as CheckinUndo, Whom,
+        };
+        use core_decls::grant::roles;
+        use core_decls::setting::{SettingPlace, SlotValue, Sync};
+        use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
+        use core_grant::{Giver, Grant, GrantState};
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        core.keys.push(
+            KeyDecl::new(
+                setting_proposal::MEMORY_SOURCE_LEVELS,
+                Value::Map(BTreeMap::new()),
+                Value::Map(BTreeMap::new()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .sync(Sync::Install),
+        );
+        core.effects.push(core_pack_api::EffectDecl {
+            name: n("setting.change"),
+            guarded: false,
+        });
+        let set_verb = VerbDecl::write(
+            setting_proposal::SETTING_SET,
+            n("setting.slot_value"),
+            n("setting.done"),
+            classes::REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[n("setting.change")],
+        );
+        core.verbs.push(set_verb.clone());
+
+        let tables = Arc::new(put_together(&core, &[]).expect("tables"));
+        let mut verb_rows = BTreeMap::new();
+        for d in tables.verbs.iter() {
+            verb_rows.insert(
+                d.name.clone(),
+                VerbRow {
+                    entry: d.what.clone(),
+                    owner: d.owner.clone(),
+                    body: VerbBody::NotHere,
+                },
+            );
+        }
+        let verbs = Arc::new(VerbTable::from_rows(verb_rows));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "ord", "d1", "d2", "proposer"], &[]);
+        let ann_p = p.person("ann");
+        let ord_p = p.person("ord");
+        let d1_p = p.person("d1");
+        let d2_p = p.person("d2");
+        let proposer_p = p.person("proposer");
+
+        let w_b = world("b");
+        let proj_pid = ProjectId(id("mh-sp-proj"));
+        let other_pid = ProjectId(id("mh-sp-other"));
+        let proj_place = Place {
+            project: Axis::One(proj_pid.0),
+            ..w_b
+        };
+        let other_place = Place {
+            project: Axis::One(other_pid.0),
+            ..w_b
+        };
+        let vault_place = core_vault::log::log_place();
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("mh-sp-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        for (pid, place, tag) in [
+            (proj_pid, proj_place, "mh-sp-proj"),
+            (other_pid, other_place, "mh-sp-other"),
+        ] {
+            let rev = SignedRevision::unsigned(
+                Revision {
+                    project: pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: Seats {
+                        lead: None,
+                        board: Vec::new(),
+                        members: vec![ann_p],
+                        parents: Vec::new(),
+                    },
+                    goal: None,
+                    home_room: id(tag),
+                    place,
+                    slice: Slice::whole(),
+                    at: Moment(10),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &rev, &handed).expect("proj"),
+                tag,
+            );
+        }
+
+        // 0-hop ordinary Grant (`ord`), 1-hop Delegate (`ord -> d1`), 2-hop Delegate (`d1 -> d2`),
+        // each carrying `roles::STEWARD` + `setting.set` so `answerer_role` distinguishes admitted vs denied.
+        p.fold(
+            "ann",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: Holder::person(ord_p),
+                role: Some(roles::STEWARD),
+                powers: [
+                    setting_proposal::SETTING_SET,
+                    powers::GIVE,
+                    powers::ASSIGN_ROLE,
+                ]
+                .into_iter()
+                .collect(),
+                reach: Reach::At(w_b),
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("owner gives ord steward + setting.set");
+        let g_d1_act = p
+            .fold(
+                "ord",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(d1_p),
+                    role: Some(roles::STEWARD),
+                    powers: [setting_proposal::SETTING_SET].into_iter().collect(),
+                    reach: Reach::At(w_b),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("ord delegates to d1");
+        let g_d1_id = GrantId::of(&[&g_d1_act.0.to_stored()]);
+        p.give(Holder::person(proposer_p), &[powers::READ], Reach::At(w_b));
+
+        let g_d2_id = GrantId::of(&[b"mh-sp-d2-hop2"]);
+        let grants = {
+            let (gs, mut gw) = Store::open_in_memory();
+            gw.set_kinds(&tables.kinds).expect("kinds");
+            let mut batch = Batch::new();
+            for (g, state) in p.grants.all() {
+                batch = batch.put(Draft::of(
+                    RowKey::by_id(TABLE_GRANT, g.id.0),
+                    KIND_GRANT,
+                    vault_place,
+                    &GrantRow::vault(g.clone(), state),
+                ));
+            }
+            let g_d2 = Grant::new(
+                g_d2_id,
+                Holder::person(d2_p),
+                Some(roles::STEWARD),
+                [setting_proposal::SETTING_SET].into_iter().collect(),
+                Reach::At(w_b),
+                Giver::Person(d1_p),
+                Some(g_d1_id),
+                GrantKind::Delegate {
+                    ends: Moment(9_000),
+                },
+            );
+            batch = batch.put(Draft::of(
+                RowKey::by_id(TABLE_GRANT, g_d2.id.0),
+                KIND_GRANT,
+                vault_place,
+                &GrantRow::vault(g_d2, GrantState::Standing),
+            ));
+            gw.apply(Change::from_batch(batch, &stamp))
+                .expect("apply grants");
+            part_from_rows(&gs.snapshot()).0
+        };
+
+        // Capture initial `Folded` at default max_hops (8); keep it unrefreshed after Setting updates.
+        let mut base_folded = Folded::empty();
+        base_folded.people = p.people.clone().into();
+        base_folded.grant = grants.into();
+        base_folded.refresh_role_table(&store.snapshot(), &tables.keys);
+        assert_eq!(
+            base_folded.grant.policy().max_hops,
+            core_grant::access::DEFAULT_HOPS as usize
+        );
+
+        let make_live_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = base_folded.clone();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let mode_rows = ModeRows {
+            rows: vec![ModeRow {
+                id: ModeRowId::of(&[b"mh-sp-never-ask"]),
+                about: Subject::Class(classes::REVERSIBLE_WORK),
+                at: Reach::Vault,
+                whom: Whom::Everyone,
+                mode: Mode::NeverAsk,
+                author: Author::PolicyHolder(ann_p),
+            }],
+            unreadable: 0,
+        };
+        let defaults = RoleDefaults::default();
+        let plan = AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        };
+        let args = postcard::to_allocvec(&SlotValue {
+            key: setting_proposal::MEMORY_SOURCE_LEVELS,
+            place: SettingPlace::Vault,
+            value: Value::Map(BTreeMap::new()),
+        })
+        .expect("encode SlotValue");
+        let proposer_actor = ProvedActor::Person(core_people::Proved {
+            person: proposer_p,
+            kind: core_people::ProofKind::SignIn,
+            strength: core_people::Strength::HostWord,
+            owner_grade: false,
+        });
+
+        let assert_proposal_case =
+            |read: &ReadState, place: Place, expect_d1: bool, label: &str| {
+                let input = InputRead {
+                    place,
+                    audience: Vec::new(),
+                    money: None,
+                    args: args.clone(),
+                    recipients: Vec::new(),
+                };
+                let power = setting_proposal::judge_call(
+                    read,
+                    &set_verb,
+                    &proposer_actor,
+                    None,
+                    &input,
+                    Err(Refusal::new(
+                        core_grant::words::MISSING_POWER,
+                        "proposer lacks setting.set",
+                    )),
+                )
+                .expect("setting_proposal::judge_call must produce request-only standing");
+                let standing = power
+                    .setting_proposal()
+                    .expect("power must carry SettingProposalStanding");
+                let reach = Reach::At(place);
+                let facts = WaitFacts {
+                    act: Act {
+                        held_act: id("mh-sp-held"),
+                        effect: id("mh-sp-effect"),
+                        class: classes::REVERSIBLE_WORK,
+                        reaches: BTreeSet::new(),
+                        undo: CheckinUndo::OneWay,
+                        reach,
+                        place,
+                        reads_only: false,
+                        own_data: None,
+                        owner_own: None,
+                        statutory_request: false,
+                    },
+                    actor: Actor {
+                        person: proposer_p,
+                        kind: PersonKind::Human,
+                        role: None,
+                        is_owner: false,
+                    },
+                    held: HeldId::of(&[b"mh-sp-held"]),
+                    granted: BTreeSet::new(),
+                    standing_grant: false,
+                    persons_default: false,
+                    run_proposal: false,
+                    never_answers: BTreeSet::new(),
+                };
+                let built = setting_proposal::ladder_for_proposal(
+                    read, &facts, &power, standing, &plan, &mode_rows, &defaults, None, 1_000,
+                )
+                .expect("ladder_for_proposal succeeds");
+                let rung_people: BTreeSet<PersonId> =
+                    built.rungs.into_iter().flat_map(|r| r.people).collect();
+
+                assert!(
+                    rung_people.contains(&ord_p),
+                    "{label}: ladder_for_proposal must include 0-hop ord"
+                );
+                assert_eq!(
+                    rung_people.contains(&d1_p),
+                    expect_d1,
+                    "{label}: ladder_for_proposal 1-hop d1 mismatch"
+                );
+                assert!(
+                    !rung_people.contains(&d2_p),
+                    "{label}: ladder_for_proposal must exclude 2-hop d2"
+                );
+                assert_eq!(
+                    setting_proposal::answerer_role(read, ord_p, &place),
+                    Some(roles::STEWARD),
+                    "{label}: answerer_role must admit 0-hop ord"
+                );
+                assert_eq!(
+                    setting_proposal::answerer_role(read, d1_p, &place),
+                    expect_d1.then_some(roles::STEWARD),
+                    "{label}: answerer_role 1-hop d1 mismatch"
+                );
+                assert_eq!(
+                    setting_proposal::answerer_role(read, d2_p, &place),
+                    None,
+                    "{label}: answerer_role must deny 2-hop d2"
+                );
+            };
+
+        // 1. Vault max_hops = 1: 1-hop d1 admitted, 2-hop d2 denied everywhere.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault max_hops = 1"),
+            "vault-mh-1",
+        );
+        let r_v1 = make_live_read();
+        assert_proposal_case(&r_v1, proj_place, true, "vault=1 inside proj");
+        assert_proposal_case(&r_v1, other_place, true, "vault=1 outside proj");
+
+        // 2. Per-project max_hops = 0: 1-hop d1 denied inside `proj_place`, admitted at `other_place`.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Project(proj_pid.0),
+                Value::Int(0),
+            )
+            .expect("proj max_hops = 0"),
+            "proj-mh-0",
+        );
+        let r_p0 = make_live_read();
+        assert_proposal_case(&r_p0, proj_place, false, "vault=1 + proj=0 inside proj");
+        assert_proposal_case(&r_p0, other_place, true, "vault=1 + proj=0 outside proj");
+
+        // 3. Vault max_hops = 0: 1-hop d1 denied everywhere while 0-hop ord remains admitted.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                Value::Int(0),
+            )
+            .expect("vault max_hops = 0"),
+            "vault-mh-0",
+        );
+        let r_v0 = make_live_read();
+        assert_proposal_case(&r_v0, proj_place, false, "vault=0 inside proj");
+        assert_proposal_case(&r_v0, other_place, false, "vault=0 outside proj");
+    }
+
+    #[test]
+    fn judge_ruling_max_hops_chokepoint_delegate_parents_stand_live_and_pause_walk() {
+        use core_decls::setting::SettingPlace;
+        use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
+        use core_grant::{Giver, Grant, GrantState};
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let tables = Arc::new(put_together(&core, &[]).expect("tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "ord", "d1", "d2", "h_chain"], &["agent_root"]);
+        let ann_p = p.person("ann");
+        let ord_p = p.person("ord");
+        let d1_p = p.person("d1");
+        let d2_p = p.person("d2");
+        let h_chain_p = p.person("h_chain");
+        let agent_root_p = p.person("agent_root");
+
+        let w_b = world("b");
+        let proj_pid = ProjectId(id("mh-dp-proj"));
+        let other_pid = ProjectId(id("mh-dp-other"));
+        let proj_place = Place {
+            project: Axis::One(proj_pid.0),
+            ..w_b
+        };
+        let other_place = Place {
+            project: Axis::One(other_pid.0),
+            ..w_b
+        };
+        let vault_place = core_vault::log::log_place();
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("mh-dp-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        for (pid, place, tag) in [
+            (proj_pid, proj_place, "mh-dp-proj"),
+            (other_pid, other_place, "mh-dp-other"),
+        ] {
+            let rev = SignedRevision::unsigned(
+                Revision {
+                    project: pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: Seats {
+                        lead: None,
+                        board: Vec::new(),
+                        members: vec![ann_p],
+                        parents: Vec::new(),
+                    },
+                    goal: None,
+                    home_room: id(tag),
+                    place,
+                    slice: Slice::whole(),
+                    at: Moment(10),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &rev, &handed).expect("proj"),
+                tag,
+            );
+        }
+
+        // Part A: `delegate_parents_stand_live` enforces live `max_hops_in_force` (Vault and per-project).
+        let g_ord_id = p.give(
+            Holder::person(ord_p),
+            &[powers::READ, powers::GIVE],
+            Reach::At(w_b),
+        );
+        let g_d1_act = p
+            .fold(
+                "ord",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: Holder::person(d1_p),
+                    role: None,
+                    powers: [powers::READ].into_iter().collect(),
+                    reach: Reach::At(w_b),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("d1 delegate");
+        let g_d1_id = GrantId::of(&[&g_d1_act.0.to_stored()]);
+        let g_d2_id = GrantId::of(&[b"mh-dp-d2-hop2"]);
+        let part_a_grants = {
+            let (gs, mut gw) = Store::open_in_memory();
+            gw.set_kinds(&tables.kinds).expect("kinds");
+            let mut batch = Batch::new();
+            for (g, state) in p.grants.all() {
+                batch = batch.put(Draft::of(
+                    RowKey::by_id(TABLE_GRANT, g.id.0),
+                    KIND_GRANT,
+                    vault_place,
+                    &GrantRow::vault(g.clone(), state),
+                ));
+            }
+            let g_d2 = Grant::new(
+                g_d2_id,
+                Holder::person(d2_p),
+                None,
+                [powers::READ].into_iter().collect(),
+                Reach::At(w_b),
+                Giver::Person(d1_p),
+                Some(g_d1_id),
+                GrantKind::Delegate {
+                    ends: Moment(9_000),
+                },
+            );
+            batch = batch.put(Draft::of(
+                RowKey::by_id(TABLE_GRANT, g_d2.id.0),
+                KIND_GRANT,
+                vault_place,
+                &GrantRow::vault(g_d2, GrantState::Standing),
+            ));
+            gw.apply(Change::from_batch(batch, &stamp))
+                .expect("apply part A grants");
+            part_from_rows(&gs.snapshot()).0
+        };
+
+        let make_read = |grants: &GrantPart, recording: u64| {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: Times {
+                    recording: Moment(recording),
+                    authority: Moment(50),
+                },
+            }
+        };
+
+        let check_stand = |read: &ReadState, gid: GrantId, place: Place| -> bool {
+            let chain = parent_chain_of(read, &place).expect("chain");
+            let (g, _) = read.folded.grant.grant(&gid).expect("grant exists");
+            delegate_parents_stand_live(read, g, &Reach::At(place), &chain, &Value::Absent, |_| {
+                true
+            })
+        };
+
+        // 1. Vault max_hops = 0: rejects 1-hop & 2-hop delegates; 0-hop passes.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                Value::Int(0),
+            )
+            .expect("vault max_hops = 0"),
+            "vault-mh-0",
+        );
+        let r0 = make_read(&part_a_grants, 50);
+        assert!(check_stand(&r0, g_ord_id, proj_place));
+        assert!(!check_stand(&r0, g_d1_id, proj_place));
+        assert!(!check_stand(&r0, g_d2_id, proj_place));
+
+        // 2. Vault max_hops = 1: accepts 1-hop delegate, rejects 2-hop delegate.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault max_hops = 1"),
+            "vault-mh-1",
+        );
+        let r1 = make_read(&part_a_grants, 50);
+        assert!(check_stand(&r1, g_ord_id, proj_place));
+        assert!(check_stand(&r1, g_d1_id, proj_place));
+        assert!(!check_stand(&r1, g_d2_id, proj_place));
+
+        // 3. Per-project max_hops = 0 on `proj_pid`: rejects 1-hop inside `proj_place`, accepts outside.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Project(proj_pid.0),
+                Value::Int(0),
+            )
+            .expect("proj max_hops = 0"),
+            "proj-mh-0",
+        );
+        let r_proj0 = make_read(&part_a_grants, 50);
+        assert!(check_stand(&r_proj0, g_ord_id, proj_place));
+        assert!(!check_stand(&r_proj0, g_d1_id, proj_place));
+        assert!(check_stand(&r_proj0, g_d1_id, other_place));
+        assert!(!check_stand(&r_proj0, g_d2_id, other_place));
+
+        // Part B: 10-hop chain (> 8) rooted at a paused Agent ancestor + synthetic 2-node cycle.
+        let mut synthetic_grants = Vec::new();
+        let root_id = GrantId::of(&[b"mh-pause-root-0"]);
+        let root_grant = Grant::new(
+            root_id,
+            Holder::person(agent_root_p),
+            None,
+            [powers::READ, powers::GIVE].into_iter().collect(),
+            Reach::Vault,
+            Giver::Person(ann_p),
+            None,
+            GrantKind::Ordinary,
+        );
+        synthetic_grants.push(root_grant);
+        let mut prev_id = root_id;
+        for hop in 1u32..=10 {
+            let gid = GrantId::of(&[b"mh-pause-hop", &hop.to_le_bytes()]);
+            synthetic_grants.push(Grant::new(
+                gid,
+                Holder::person(h_chain_p),
+                None,
+                [powers::READ, powers::GIVE].into_iter().collect(),
+                Reach::Vault,
+                Giver::Person(h_chain_p),
+                Some(prev_id),
+                GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+            ));
+            prev_id = gid;
+        }
+        let deep_id = prev_id;
+
+        let cyc_a_id = GrantId::of(&[b"mh-cycle-a"]);
+        let cyc_b_id = GrantId::of(&[b"mh-cycle-b"]);
+        synthetic_grants.push(Grant::new(
+            cyc_a_id,
+            Holder::person(h_chain_p),
+            None,
+            [powers::READ].into_iter().collect(),
+            Reach::Vault,
+            Giver::Person(h_chain_p),
+            Some(cyc_b_id),
+            GrantKind::Delegate {
+                ends: Moment(10_000),
+            },
+        ));
+        synthetic_grants.push(Grant::new(
+            cyc_b_id,
+            Holder::person(h_chain_p),
+            None,
+            [powers::READ].into_iter().collect(),
+            Reach::Vault,
+            Giver::Person(h_chain_p),
+            Some(cyc_a_id),
+            GrantKind::Delegate {
+                ends: Moment(10_000),
+            },
+        ));
+
+        let (gs, mut gw) = Store::open_in_memory();
+        gw.set_kinds(&tables.kinds).expect("kinds");
+        let mut gbatch = Batch::new();
+        for g in &synthetic_grants {
+            gbatch = gbatch.put(Draft::of(
+                RowKey::by_id(TABLE_GRANT, g.id.0),
+                KIND_GRANT,
+                vault_place,
+                &GrantRow::vault(g.clone(), GrantState::Standing),
+            ));
+        }
+        gw.apply(Change::from_batch(gbatch, &stamp))
+            .expect("apply synthetic grants");
+        let synthetic_part = part_from_rows(&gs.snapshot()).0;
+
+        // Record last_use on `root_id` (depth 10 ancestor) at t = 10, raise Vault max_hops = 20.
+        apply(
+            Batch::new().put(core_grant::access::last_use_row(root_id, Moment(10), &w_b)),
+            "last-use-root",
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                Value::Int(20),
+            )
+            .expect("vault max_hops = 20"),
+            "vault-mh-20",
+        );
+
+        let r_paused = make_read(&synthetic_part, 200);
+        let (g_deep, _) = r_paused.folded.grant.grant(&deep_id).expect("g_deep");
+        assert!(
+            grant_chain_may_pause(&r_paused, g_deep),
+            "grant_chain_may_pause must walk past depth 8 to detect agent ancestor at depth 10"
+        );
+        let pause_err = grant_chain_not_paused(&r_paused, g_deep, &Value::Int(50))
+            .expect_err("paused agent ancestor at depth 10 must be detected");
+        assert_eq!(pause_err.word, core_grant::words::PAUSED);
+
+        // Fresh last_use (recording = 40 -> 40 - 10 = 30 < 50) passes cleanly.
+        let r_fresh = make_read(&synthetic_part, 40);
+        let (g_deep_fresh, _) = r_fresh.folded.grant.grant(&deep_id).expect("g_deep");
+        grant_chain_not_paused(&r_fresh, g_deep_fresh, &Value::Int(50))
+            .expect("unpaused 10-hop chain must pass");
+
+        // Cycle safety: all three walkers terminate cleanly on a 2-node cycle even with max_hops = 20.
+        let (g_cyc, _) = r_paused.folded.grant.grant(&cyc_a_id).expect("g_cyc");
+        assert!(
+            !grant_chain_may_pause(&r_paused, g_cyc),
+            "grant_chain_may_pause must terminate cleanly on a cycle"
+        );
+        grant_chain_not_paused(&r_paused, g_cyc, &Value::Int(50))
+            .expect("grant_chain_not_paused must terminate cleanly on a cycle");
+        assert!(
+            !delegate_parents_stand_live(
+                &r_paused,
+                g_cyc,
+                &Reach::Vault,
+                &ParentChain::default(),
+                &Value::Absent,
+                |_| true
+            ),
+            "delegate_parents_stand_live must reject and terminate cleanly on a cycle"
+        );
+    }
+
+    #[test]
+    fn judge_ruling_max_hops_chokepoint_folded_pin_and_fail_closed_parity() {
+        use core_decls::grant::act_power_name;
+        use core_decls::setting::{ChangeSigner, Loss, SettingPlace};
+        use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
+        use core_grant::{ActPowerDescriptor, Giver, Grant, GrantState};
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let tables = Arc::new(put_together(&core, &[notes()]).expect("tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "ord", "d1", "d2"], &[]);
+        let ann_p = p.person("ann");
+        let ord_h = p.holder("ord");
+        let d1_p = p.person("d1");
+        let d1_h = p.holder("d1");
+        let d2_h = p.holder("d2");
+
+        let w_b = world("b");
+        let parent_pid = ProjectId(id("mh-pin-parent"));
+        let child_pid = ProjectId(id("mh-pin-child"));
+        let parent_place = Place {
+            project: Axis::One(parent_pid.0),
+            ..w_b
+        };
+        let child_place = Place {
+            project: Axis::One(child_pid.0),
+            ..w_b
+        };
+        let vault_place = core_vault::log::log_place();
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("mh-pin-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let parent_rev = SignedRevision::unsigned(
+            Revision {
+                project: parent_pid,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: None,
+                    board: Vec::new(),
+                    members: vec![ann_p],
+                    parents: Vec::new(),
+                },
+                goal: None,
+                home_room: id("mh-pin-parent-home"),
+                place: parent_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &parent_rev, &handed)
+                .expect("parent proj"),
+            "mh-pin-parent",
+        );
+        let child_rev = SignedRevision::unsigned(
+            Revision {
+                project: child_pid,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: None,
+                    board: Vec::new(),
+                    members: vec![ann_p],
+                    parents: vec![parent_pid],
+                },
+                goal: None,
+                home_room: id("mh-pin-child-home"),
+                place: child_place,
+                slice: Slice::whole(),
+                at: Moment(11),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &child_rev, &handed)
+                .expect("child proj"),
+            "mh-pin-child",
+        );
+
+        let verb = n("notes.send");
+        let branch_power = act_power_name(verb.as_str()).expect("act power name");
+        let desc = ActPowerDescriptor::new(
+            n("notes"),
+            Some([9u8; 32]),
+            verb.clone(),
+            verb,
+            branch_power.clone(),
+            None,
+            BTreeSet::new(),
+            true,
+            Some(Loss::SecretLeaving),
+        )
+        .expect("descriptor");
+
+        // 0-hop `ord`, 1-hop `d1`, 2-hop `d2` all carry both ordinary `powers::READ` and act power `branch_power`.
+        p.give(
+            ord_h,
+            &[powers::READ, powers::GIVE, branch_power.clone()],
+            Reach::At(w_b),
+        );
+        let g_d1_act = p
+            .fold(
+                "ord",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: d1_h,
+                    role: None,
+                    powers: [powers::READ, branch_power.clone()].into_iter().collect(),
+                    reach: Reach::At(w_b),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .expect("ord -> d1");
+        let g_d1_id = GrantId::of(&[&g_d1_act.0.to_stored()]);
+        let g_d2_id = GrantId::of(&[b"mh-pin-d2-hop2"]);
+        let grants = {
+            let (gs, mut gw) = Store::open_in_memory();
+            gw.set_kinds(&tables.kinds).expect("kinds");
+            let mut batch = Batch::new();
+            for (g, state) in p.grants.all() {
+                batch = batch.put(Draft::of(
+                    RowKey::by_id(TABLE_GRANT, g.id.0),
+                    KIND_GRANT,
+                    vault_place,
+                    &GrantRow::vault(g.clone(), state),
+                ));
+            }
+            let g_d2 = Grant::new(
+                g_d2_id,
+                d2_h,
+                None,
+                [powers::READ, branch_power.clone()].into_iter().collect(),
+                Reach::At(w_b),
+                Giver::Person(d1_p),
+                Some(g_d1_id),
+                GrantKind::Delegate {
+                    ends: Moment(9_000),
+                },
+            );
+            batch = batch.put(Draft::of(
+                RowKey::by_id(TABLE_GRANT, g_d2.id.0),
+                KIND_GRANT,
+                vault_place,
+                &GrantRow::vault(g_d2, GrantState::Standing),
+            ));
+            gw.apply(Change::from_batch(batch, &stamp))
+                .expect("apply parity grants");
+            part_from_rows(&gs.snapshot()).0
+        };
+
+        // Synthetic unrefreshed `Folded::empty()` falls back to `folded.grant.policy().max_hops`.
+        let mut unrefreshed = Folded::empty();
+        unrefreshed.grant = grants.clone().into();
+        assert_eq!(
+            unrefreshed.max_hops_in_force(&tables.keys, &ParentChain::alone(child_place)),
+            unrefreshed.grant.policy().max_hops
+        );
+
+        let make_refreshed_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            folded.refresh_role_table(&snapshot, &tables.keys);
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let assert_parity = |read: &ReadState,
+                             place: Place,
+                             expect_hops: usize,
+                             expect_d1: bool,
+                             expect_d2: bool,
+                             label: &str| {
+            let chain = parent_chain_of(read, &place).expect("chain");
+            let reach = Reach::At(place);
+            let rt_val = read.folded.role_value();
+            let rt_tbl = read.folded.role_table();
+            let auth = read.times.authority;
+
+            assert_eq!(
+                max_hops_in_force(read, &chain),
+                expect_hops,
+                "{label}: ReadState::max_hops_in_force mismatch"
+            );
+            assert_eq!(
+                read.folded.max_hops_in_force(&read.tables.keys, &chain),
+                expect_hops,
+                "{label}: Folded::max_hops_in_force mismatch"
+            );
+            assert_eq!(
+                grant_with_max_hops(read, &chain).policy().max_hops,
+                expect_hops,
+                "{label}: grant_with_max_hops policy mismatch"
+            );
+            assert_eq!(
+                grant_with_max_hops_folded(&read.folded, &read.tables.keys, &chain)
+                    .policy()
+                    .max_hops,
+                expect_hops,
+                "{label}: grant_with_max_hops_folded policy mismatch"
+            );
+
+            for (holder, expect, name) in [
+                (ord_h, true, "ord"),
+                (d1_h, expect_d1, "d1"),
+                (d2_h, expect_d2, "d2"),
+            ] {
+                assert_eq!(
+                    matches!(
+                        judge_with_max_hops(read, &holder, &powers::READ, &reach, rt_val, &chain),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_max_hops({name}) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_with_max_hops_folded(
+                            &read.folded,
+                            &read.tables.keys,
+                            &holder,
+                            &powers::READ,
+                            &reach,
+                            rt_val,
+                            &chain,
+                            auth,
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_max_hops_folded({name}) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_with_table_max_hops(
+                            read,
+                            &holder,
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            &chain
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_table_max_hops({name}) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_with_table_max_hops_folded(
+                            &read.folded,
+                            &read.tables.keys,
+                            &holder,
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            &chain,
+                            auth,
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_table_max_hops_folded({name}) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_all_with_table_max_hops(
+                            read,
+                            &[ord_h, holder],
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            &chain
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_all_with_table_max_hops([ord, {name}]) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_all_with_table_max_hops_folded(
+                            &read.folded,
+                            &read.tables.keys,
+                            &[ord_h, holder],
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            &chain,
+                            auth,
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_all_with_table_max_hops_folded([ord, {name}]) mismatch"
+                );
+
+                let act_query = core_grant::ActPowerQuery {
+                    descriptor: &desc,
+                    holder,
+                    reach: &reach,
+                    chain: &chain,
+                    route: core_grant::ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: core_grant::AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: core_grant::ActPowerContext::Live {
+                        authority_now: auth,
+                        recording_now: read.times.recording,
+                        pause_after: &Value::Absent,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                };
+                assert_eq!(
+                    judge_act_power_with_max_hops(read, &chain, &act_query).is_allowed(),
+                    expect,
+                    "{label}: judge_act_power_with_max_hops({name}) mismatch"
+                );
+                assert_eq!(
+                    judge_act_power_with_max_hops_folded(
+                        &read.folded,
+                        &read.tables.keys,
+                        &chain,
+                        &act_query
+                    )
+                    .is_allowed(),
+                    expect,
+                    "{label}: judge_act_power_with_max_hops_folded({name}) mismatch"
+                );
+            }
+
+            assert_eq!(
+                matches!(
+                    judge_under_with_max_hops(
+                        read,
+                        g_d1_id,
+                        &d1_h,
+                        &powers::READ,
+                        &reach,
+                        rt_tbl,
+                        &chain
+                    ),
+                    Verdict::Yes(_)
+                ),
+                expect_d1,
+                "{label}: judge_under_with_max_hops(d1) mismatch"
+            );
+            assert_eq!(
+                matches!(
+                    judge_under_with_max_hops(
+                        read,
+                        g_d2_id,
+                        &d2_h,
+                        &powers::READ,
+                        &reach,
+                        rt_tbl,
+                        &chain
+                    ),
+                    Verdict::Yes(_)
+                ),
+                expect_d2,
+                "{label}: judge_under_with_max_hops(d2) mismatch"
+            );
+        };
+
+        // 1. Vault max_hops = 1.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault = 1"),
+            "vault-1",
+        );
+        let r1 = make_refreshed_read();
+        assert_parity(&r1, parent_place, 1, true, false, "vault=1 at parent");
+        assert_parity(&r1, child_place, 1, true, false, "vault=1 at child");
+
+        // 2. Stricter parent project max_hops = 0 tightens both parent and child.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Project(parent_pid.0),
+                Value::Int(0),
+            )
+            .expect("parent = 0"),
+            "parent-0",
+        );
+        let r2 = make_refreshed_read();
+        assert_parity(&r2, parent_place, 0, false, false, "parent=0 at parent");
+        assert_parity(&r2, child_place, 0, false, false, "parent=0 at child");
+
+        // 3. Narrower child project Pin max_hops = 2 releases the wider parent=0 / Vault=1 ceilings.
+        apply(
+            core_setting::pin_as(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Project(child_pid.0),
+                Value::Int(2),
+                ChangeSigner::Owner,
+                None,
+            )
+            .expect("child pin = 2"),
+            "child-pin-2",
+        );
+        let r3 = make_refreshed_read();
+        assert_parity(&r3, parent_place, 0, false, false, "child pin=2 at parent");
+        assert_parity(&r3, child_place, 2, true, true, "child pin=2 at child");
+
+        // 4. Lost default row (after clearing value/pin rows so the default is consulted): SG-2
+        //    fails closed to 0 on BOTH `Folded::max_hops_in_force` and `max_hops_in_force(read)`.
+        apply(
+            core_setting::clear_pin_as(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Project(child_pid.0),
+                ChangeSigner::Owner,
+                None,
+            )
+            .expect("clear child pin"),
+            "clear-child-pin",
+        );
+        apply(
+            core_setting::clear_as(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Project(parent_pid.0),
+                ChangeSigner::Owner,
+                None,
+            )
+            .expect("clear parent val"),
+            "clear-parent-val",
+        );
+        apply(
+            core_setting::clear_as(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                SettingPlace::Vault,
+                ChangeSigner::Owner,
+                None,
+            )
+            .expect("clear vault val"),
+            "clear-vault-val",
+        );
+        let default_key = core_setting::default_row_key(&core_decls::grant::keys::MAX_HOPS);
+        apply(Batch::new().delete(default_key.clone()), "delete-default");
+        let r_lost = make_refreshed_read();
+        assert_parity(&r_lost, child_place, 0, false, false, "lost default row");
+
+        // 5. Unreadable (corrupt) default row: SG-2 fails closed to 0 on BOTH paths.
+        apply(
+            Batch::new().put(Draft {
+                key: default_key,
+                kind: core_setting::KIND_DEFAULT,
+                place: core_vault::log::log_place(),
+                body: b"corrupt-default-bytes".to_vec(),
+                readers: None,
+            }),
+            "corrupt-default",
+        );
+        let r_bad = make_refreshed_read();
+        assert_parity(&r_bad, child_place, 0, false, false, "unreadable default");
+
+        // 6. When MAX_HOPS is absent from `keys`, `refresh_role_table` clears captured rows and
+        //    falls back to `folded.grant.policy().max_hops`.
+        let mut f_absent = (*r_bad.folded).clone();
+        let empty_keys = core_setting::KeyTable::empty();
+        f_absent.refresh_role_table(&r_bad.snapshot, &empty_keys);
+        assert_eq!(
+            f_absent.max_hops_in_force(&empty_keys, &ParentChain::alone(child_place)),
+            f_absent.grant.policy().max_hops
+        );
     }
 }

@@ -29,8 +29,7 @@ use core_decls::setting::{
     CompareRule, KeyDecl, PlaceKind, SetBy, SettingPlace, SlotValue, Sync, Value, ValueType,
 };
 use core_grant::{
-    Allowed, Basis, GrantPart, HolderPerson, Reach, ReachRule, Under, Verdict, is_owner, judge,
-    owners,
+    Allowed, Basis, GrantPart, HolderPerson, Reach, ReachRule, Under, Verdict, is_owner, owners,
 };
 use core_pack::{CORE, Tables};
 use core_pack_api::{InputRead, VerbDecl};
@@ -474,15 +473,13 @@ fn holds_direct_set_at_vault(read: &ReadState, holder: &Holder) -> bool {
     let Ok(pause_val) = pause_after(read, &empty) else {
         return false;
     };
-    let verdict = judge(
+    let verdict = super::judge_with_max_hops(
+        read,
         holder,
         &SETTING_SET,
         &Reach::Vault,
-        &read.folded.grant,
         &role_table,
-        &read.folded.people,
         &empty,
-        read.times.authority,
     );
     matches!(
         verdict,
@@ -585,16 +582,9 @@ fn request_only_power(
     // Check that no live holder on the chain has a paused Grant for `setting.set` at `place`.
     let reach = Reach::At(*place);
     for h in &holders {
-        if let Verdict::Yes(a) = judge(
-            h,
-            &verb.power,
-            &reach,
-            &read.folded.grant,
-            &role_table,
-            &read.folded.people,
-            &chain,
-            read.times.authority,
-        ) && not_paused_after(read, &a, &pause_val).is_err()
+        if let Verdict::Yes(a) =
+            super::judge_with_max_hops(read, h, &verb.power, &reach, &role_table, &chain)
+            && not_paused_after(read, &a, &pause_val).is_err()
         {
             return None;
         }
@@ -759,18 +749,13 @@ pub(super) fn ladder_for_proposal(
     pays: Option<PersonId>,
     rung_wait: u64,
 ) -> Result<Ladder, Refusal> {
-    let (grant, people, now) = (
-        &read.folded.grant,
-        &read.folded.people,
-        read.times.authority,
-    );
+    let (grant, people) = (&read.folded.grant, &read.folded.people);
     let all_owners = owners(grant, people);
-    let raw_holders = super::holders_of_ordinary_answer_power(
-        &read.folded,
+    let raw_holders = super::holders_of_ordinary_answer_power_live(
+        read,
         &SETTING_SET,
         &facts.act.reach,
         &power.chain,
-        now,
         false,
     );
     let vault_chain = ParentChain::default();
@@ -780,14 +765,12 @@ pub(super) fn ladder_for_proposal(
     let mut delegated = Vec::new();
     for p in raw_holders {
         let holder = Holder::person(p);
-        let Some(allowed) = super::ordinary_answer_power(
-            &read.folded,
+        let Some(allowed) = super::ordinary_answer_power_live(
+            read,
             p,
             &SETTING_SET,
             &facts.act.reach,
             &power.chain,
-            now,
-            None,
             false,
         ) else {
             continue;
@@ -858,14 +841,12 @@ pub(super) fn ladder_for_proposal(
     let mut candidates = BTreeMap::new();
     for p in delegated.iter().chain(all_owners.iter()).copied() {
         let holder = Holder::person(p);
-        let role = super::ordinary_answer_power(
-            &read.folded,
+        let role = super::ordinary_answer_power_live(
+            read,
             p,
             &SETTING_SET,
             &facts.act.reach,
             &power.chain,
-            now,
-            None,
             false,
         )
         .filter(|a| not_paused_after(read, a, &pause_val).is_ok())
@@ -1076,14 +1057,12 @@ pub fn is_claim_setting_key(tables: &Tables, key: &Name) -> bool {
 pub fn answerer_role(read: &ReadState, person: PersonId, place: &Place) -> Option<Name> {
     let chain = parent_chain_of(read, place).ok()?;
     let holder = Holder::person(person);
-    let allowed = super::ordinary_answer_power(
-        &read.folded,
+    let allowed = super::ordinary_answer_power_live(
+        read,
         person,
         &SETTING_SET,
         &Reach::At(*place),
         &chain,
-        read.times.authority,
-        None,
         false,
     )?;
     super::not_paused(read, &allowed, &chain)
