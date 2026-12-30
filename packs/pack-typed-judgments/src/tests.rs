@@ -1157,7 +1157,7 @@ mod on_rows {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 858e8655f72b38f5afa6f16f5d0c74ca99980a9118ff79a68fe1c88201898cfc");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 629fc5db0efc1a3f635bb180808dd4bb67f4502d30cf0cbbbc74dd563c9ccba6");
 }
 
 #[path = "../../declaration_pin.rs"]
