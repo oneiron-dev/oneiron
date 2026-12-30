@@ -451,6 +451,32 @@ pub(crate) fn parse_completion_strict(bytes: &[u8]) -> Option<Completion> {
 }
 
 /// Nearest in-force rows of a `pack-model-routing` catalogue table at or above `place`.
+fn wire_chat_servers_in_force(
+    read: &ReadState,
+) -> Option<core_pack_api::decls::setting::ValueInForce> {
+    let key = &pack_model_routing::forms::WIRE_CHAT_SERVERS_KEY;
+    let decl = read.tables.keys.require(key).ok()?;
+    let in_force = core_setting::value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        key,
+        &core_setting::ReadAt::vault(),
+    )
+    .ok()?;
+    let mark = if read.folded.rooted {
+        read.folded.setting.mark(key).unwrap_or(decl.set_by)
+    } else {
+        core_setting::mark_in_force(&read.snapshot, &read.tables.keys, key).ok()?
+    };
+    Some(core_pack_api::decls::setting::ValueInForce {
+        key: key.clone(),
+        value: in_force.value,
+        source: in_force.source,
+        standing: in_force.standing,
+        mark: Some(mark),
+    })
+}
+
 pub(crate) fn nearest_rows<T: Serialize + serde::de::DeserializeOwned>(
     view: &dyn View,
     kind: &Name,
@@ -677,6 +703,27 @@ pub(crate) fn validate_live_selection(read: &ReadState, ticket: &JobTicket, now:
     };
     let derived_locality = if provider.host.is_none() {
         Locality::OnDevice
+    } else if provider.filler.as_str() == pack_model_routing::forms::WIRE_CHAT_PACK
+        && provider
+            .host
+            .as_deref()
+            .is_some_and(pack_model_routing::forms::is_literal_loopback_endpoint)
+    {
+        let servers = wire_chat_servers_in_force(read);
+        let route_name = pack_model_routing::forms::route_name_of(&offer.name);
+        if pack_model_routing::forms::is_attested_wire_chat_loopback(
+            &provider.filler,
+            &provider.name,
+            Some(route_name.as_str()),
+            provider.host.as_deref(),
+            &provider.base_path,
+            provider.login.map(|l| (l.login, l.account)),
+            servers.as_ref(),
+        ) {
+            Locality::OnDevice
+        } else {
+            Locality::ThirdParty
+        }
     } else {
         Locality::ThirdParty
     };

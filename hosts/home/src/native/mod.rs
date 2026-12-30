@@ -1366,7 +1366,8 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
         || Stop::Permission,
     )?;
     let by_programs = resident.line.act == resident::Act::Program;
-    let of_this_machine = pinned.plan.selected.offer.locality == Locality::OnDevice;
+    let of_this_machine = pinned.plan.selected.offer.locality == Locality::OnDevice
+        && pinned.plan.selected.route.host.is_none();
     let mut beside = BTreeMap::new();
     if by_programs && of_this_machine {
         let (can_think, _) = ports::prove_while_live(

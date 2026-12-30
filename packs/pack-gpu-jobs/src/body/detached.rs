@@ -791,6 +791,34 @@ pub(super) fn verify_place_bound_plan_v1(call: &Call, ticket: &JobTicket) -> Res
     };
     let derived_locality = if provider.host.is_none() {
         Locality::OnDevice
+    } else if provider.filler.as_str() == forms_model_call::WIRE_CHAT_PACK
+        && provider
+            .host
+            .as_deref()
+            .is_some_and(forms_model_call::is_literal_loopback_endpoint)
+    {
+        let servers = match call_verb(
+            call,
+            &SETTING_READ_VERB,
+            encode(&forms_model_call::WIRE_CHAT_SERVERS_KEY),
+        ) {
+            InnerCall::Done(bytes) => exact::<ValueInForce>(&bytes).ok(),
+            _ => None,
+        };
+        let route_name = route_name_of(&offer.name);
+        if forms_model_call::is_attested_wire_chat_loopback(
+            &provider.filler,
+            &provider.name,
+            Some(route_name.as_str()),
+            provider.host.as_deref(),
+            &provider.base_path,
+            provider.login.map(|l| (l.login, l.account)),
+            servers.as_ref(),
+        ) {
+            Locality::OnDevice
+        } else {
+            Locality::ThirdParty
+        }
     } else {
         Locality::ThirdParty
     };

@@ -8,16 +8,21 @@ use crate::forms::OffersWithContexts;
 use crate::forms::{
     Bind, Bound, CallKind, Cooldown, CooldownWhy, FailureClass, Here, Locality, Model, Named,
     Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes,
-    PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of,
+    PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, WIRE_CHAT_PACK,
+    WIRE_CHAT_SERVERS_KEY, bounds, is_attested_wire_chat_loopback, is_literal_loopback_endpoint,
+    route_name_of,
 };
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::ValueInForce;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
-use core_pack_api::{Answer, PortAnswer, PortCall};
+use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
+
+const SETTING_READ_VERB: Name = Name::new("setting.read");
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +73,10 @@ pub(super) struct Catalogue {
     /// What each filler serves on this machine, by the filler's name.
     pub here: BTreeMap<Name, Here>,
     pub cooldowns: BTreeMap<String, Cooldown>,
+    /// The vault's `wire_chat.servers` Setting in force, read live through `setting.read` only
+    /// when at least one `wire_chat` provider names a literal loopback host (G109). `None`
+    /// otherwise or when unreadable (fail closed).
+    pub wire_chat_servers: Option<ValueInForce>,
 }
 
 impl Act<'_> {
@@ -113,14 +122,55 @@ impl Act<'_> {
             }
         }
         let rows = self.nearest::<OfferRow>(&kinds::OFFER, |row| row.name.clone());
+        let providers = self.nearest::<Provider>(&kinds::PROVIDER, |row| row.name.clone());
+        let wire_chat_servers = self.wire_chat_servers_for(&providers);
         Catalogue {
-            outside_agents: rows.iter().filter(|(_, row)| row.outside_agent).map(|(name, _)| name.clone()).collect(),
-            providers: self.nearest::<Provider>(&kinds::PROVIDER, |row| row.name.clone()),
+            outside_agents: rows
+                .iter()
+                .filter(|(_, row)| row.outside_agent)
+                .map(|(name, _)| name.clone())
+                .collect(),
+            providers,
             models: self.nearest::<Model>(&kinds::MODEL, |row| row.id.clone()),
-            offers: rows.into_iter().map(|(name, row)| (name, row.offer())).collect(),
+            offers: rows
+                .into_iter()
+                .map(|(name, row)| (name, row.offer()))
+                .collect(),
             seasons: self.nearest::<Season>(&kinds::SEASON, |row| row.name.clone()),
             here,
-            cooldowns: cooldowns.into_iter().filter_map(|(offer, rows)| Some((offer, cooldown::longest(&rows)?.clone()))).collect(),
+            cooldowns: cooldowns
+                .into_iter()
+                .filter_map(|(offer, rows)| Some((offer, cooldown::longest(&rows)?.clone())))
+                .collect(),
+            wire_chat_servers,
+        }
+    }
+
+    /// Reads `wire_chat.servers` live via `setting.read` only when the catalogue holds at least
+    /// one `wire_chat` provider with a literal loopback host. Any refusal or unreadable answer
+    /// fails closed as `None`.
+    fn wire_chat_servers_for(
+        &self,
+        providers: &BTreeMap<String, Provider>,
+    ) -> Option<ValueInForce> {
+        let has_loopback_wire_chat = providers.values().any(|provider| {
+            provider.filler.as_str() == WIRE_CHAT_PACK
+                && provider
+                    .host
+                    .as_deref()
+                    .is_some_and(is_literal_loopback_endpoint)
+        });
+        if !has_loopback_wire_chat {
+            return None;
+        }
+        let frame = ActInput {
+            args: encode(&WIRE_CHAT_SERVERS_KEY),
+            ..ActInput::default()
+        }
+        .encode();
+        match self.core.call_verb(&SETTING_READ_VERB, &frame) {
+            InnerCall::Done(bytes) => super::exactly::<ValueInForce>(&bytes).ok(),
+            _ => None,
         }
     }
 
@@ -241,14 +291,33 @@ impl Act<'_> {
 }
 
 impl Catalogue {
-    /// Where an offer's model runs AS ITS ROWS SAY: the name in an answer and the order of `model.prefer_local`. On
-    /// this machine when its provider's row has no host; a provider's row WITH a host is a third party, whatever the
-    /// row says of itself. It is no proof of where a request goes (a filler may hold an outside port of its own): the
-    /// schema re-ask and the parameters kept for an own server read [`ATTESTED_ROUTE`], not this. `None`: the
-    /// offer's provider is not in the catalogue.
+    /// Where an offer's model runs: on this machine when its provider's row has no host, OR
+    /// (G109) when its `wire_chat` provider names a literal loopback endpoint (`127.0.0.1:<port>`
+    /// or `[::1]:<port>`) attested by a matching entry in the vault's settled risky Setting
+    /// `wire_chat.servers`. Every other provider with a host classifies strictly as
+    /// [`Locality::ThirdParty`], whatever the row says of itself. The schema re-ask and the
+    /// parameters kept for an own server continue to read [`ATTESTED_ROUTE`]. `None`: the offer's
+    /// provider is not in the catalogue.
     pub(super) fn locality(&self, offer: &Offer) -> Option<Locality> {
         let provider = self.providers.get(&offer.provider)?;
-        Some(if provider.host.is_none() { Locality::OnDevice } else { Locality::ThirdParty })
+        if provider.host.is_none() {
+            return Some(Locality::OnDevice);
+        }
+        let route_name = route_name_of(&offer.name);
+        let attested_loopback = is_attested_wire_chat_loopback(
+            &provider.filler,
+            &provider.name,
+            Some(route_name.as_str()),
+            provider.host.as_deref(),
+            &provider.base_path,
+            provider.login.map(|handle| (handle.login, handle.account)),
+            self.wire_chat_servers.as_ref(),
+        );
+        Some(if attested_loopback {
+            Locality::OnDevice
+        } else {
+            Locality::ThirdParty
+        })
     }
 
     /// Why a bound offer cannot be tried now, by this machine's rows; `None` when it can. `OutsideAgent` is said

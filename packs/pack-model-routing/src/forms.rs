@@ -23,7 +23,8 @@ pub use forms_model_call::{
     CallAnsweredWithHost, CallAsked, CallKind, Failure, FailureClass, Finish, ImageContent,
     InputUsage, Locality, Message, OfferAble, OfferRoute, OffersAsked, OffersShown,
     OffersShownOnRoutes, OffersWithContexts, OutputUsage, Part, PassedOver, ReasoningKind, Role,
-    ServedBy, SlotAnswer, SpentKind, Terminal, ToolSpec, Unable, Usage,
+    ServedBy, SlotAnswer, SpentKind, Terminal, ToolSpec, Unable, Usage, WIRE_CHAT_PACK,
+    WIRE_CHAT_SERVERS_KEY, is_attested_wire_chat_loopback, is_literal_loopback_endpoint,
 };
 pub use forms_model_slot::{
     LoginHandle, ModelHere, ModelLimits, Route, SlotDescribed, SlotRequest, SlotRequestOnRoute,

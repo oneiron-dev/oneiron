@@ -752,12 +752,114 @@ impl CallAnswered {
     }
 }
 
+/// The pack name of the chat wire whose risky Vault Setting (`wire_chat.servers`) attests
+/// Owner-declared literal loopback relays (G109).
+pub const WIRE_CHAT_PACK: &str = "wire_chat";
+
+/// The risky Vault Setting key that names Owner-declared `wire_chat` endpoints
+/// (`wire_chat.servers`).
+pub const WIRE_CHAT_SERVERS_KEY: Name = Name::new("wire_chat.servers");
+
+/// G109: whether `endpoint` is a strict, canonical literal loopback `host:port` endpoint:
+/// ONLY `127.0.0.1:<port>` or `[::1]:<port>` with a non-zero port (`1..=65535`).
+///
+/// Parses strictly via `core::net::SocketAddr` (the underlying type of `std::net::SocketAddr`)
+/// and checks canonical formatting so DNS names (including `localhost`), `0.0.0.0`, `[::]`,
+/// RFC1918 LAN IPs, other `127.0.0.0/8` addresses (`127.0.0.2`), IPv4-mapped IPv6
+/// (`[::ffff:127.0.0.1]`), zone IDs, expanded IPv6 forms, leading-zero ports, port `0`, schemes,
+/// paths, and whitespace are all refused.
+pub fn is_literal_loopback_endpoint(endpoint: &str) -> bool {
+    let Ok(addr) = endpoint.parse::<core::net::SocketAddr>() else {
+        return false;
+    };
+    let literal_loopback = matches!(
+        addr.ip(),
+        core::net::IpAddr::V4(ip) if ip == core::net::Ipv4Addr::LOCALHOST
+    ) || matches!(
+        addr.ip(),
+        core::net::IpAddr::V6(ip) if ip == core::net::Ipv6Addr::LOCALHOST
+    );
+    literal_loopback && addr.port() != 0 && addr.to_string() == endpoint
+}
+
+/// G109: whether a `wire_chat` provider row is attested by the vault's settled, risky Setting
+/// `wire_chat.servers` to reach a literal loopback endpoint (`127.0.0.1:<port>` or `[::1]:<port>`)
+/// with matching host+port, normalized base path, and login/account handles.
+///
+/// Fails strictly closed (`false`) if the filler is not `wire_chat`, the provider name is empty,
+/// the host is not a literal loopback endpoint, `servers` is missing/not settled/not a Vault row/
+/// not marked risky/not a map, no entry matches `provider_name`, the entry fails strict
+/// [`core_pack_api::outside::named::Endpoint::parse`], the parsed endpoint's host is not literal
+/// loopback, or any of host+port, base path, or login+account disagrees.
+pub fn is_attested_wire_chat_loopback(
+    filler: &Name,
+    provider_name: &str,
+    offer_route_name: Option<&str>,
+    provider_host: Option<&str>,
+    provider_base_path: &str,
+    provider_login: Option<(Id, Id)>,
+    servers: Option<&core_pack_api::decls::setting::ValueInForce>,
+) -> bool {
+    use core_pack_api::decls::setting::{SetBy, SettingPlace, SlotStanding, Source, Value};
+    use core_pack_api::outside::named::Endpoint;
+
+    if filler.as_str() != WIRE_CHAT_PACK || provider_name.trim().is_empty() {
+        return false;
+    }
+    let Some(host) = provider_host else {
+        return false;
+    };
+    if !is_literal_loopback_endpoint(host) {
+        return false;
+    }
+    let Some(in_force) = servers else {
+        return false;
+    };
+    if in_force.key != WIRE_CHAT_SERVERS_KEY
+        || in_force.source != Source::Row(SettingPlace::Vault)
+        || in_force.standing != SlotStanding::Settled
+        || in_force.mark != Some(SetBy::Risky)
+    {
+        return false;
+    }
+    let Some(map) = in_force.value.as_map() else {
+        return false;
+    };
+    let base = provider_base_path
+        .strip_suffix('/')
+        .unwrap_or(provider_base_path);
+    let matches_entry = |entry: &Value| {
+        let Ok(endpoint) = Endpoint::parse(entry) else {
+            return false;
+        };
+        is_literal_loopback_endpoint(&endpoint.host)
+            && host == endpoint.host
+            && base == endpoint.base
+            && provider_login == endpoint.login.zip(endpoint.account)
+    };
+    let Some(provider_entry) = map.get(provider_name) else {
+        return false;
+    };
+    if !matches_entry(provider_entry) {
+        return false;
+    }
+    if let Some(route_entry) = offer_route_name
+        .filter(|name| !name.is_empty())
+        .and_then(|name| map.get(name))
+        && !matches_entry(route_entry)
+    {
+        return false;
+    }
+    true
+}
+
 /// G109 (good defaults B11, 28 Dec 2026): whether a call bound as `shown` says (what `model.offers` answers for the
 /// call's bind and kind, read in the act that sends it) is served on this machine only. True when at least one offer
-/// can serve and EVERY offer that can is [`Locality::OnDevice`]: its provider's row names no host, so the routing pack
-/// hands its request to a filler on this machine and addresses no other machine. An offer whose provider names any host,
-/// a loopback address too, is not proved: who listens there is the host's to prove (as the home embedder proves its own
-/// listener), and no such proof reaches a model call yet. An empty binding proves nothing.
+/// can serve and EVERY offer that can is [`Locality::OnDevice`]: either its provider's row names
+/// no host (a filler on this machine), or its `wire_chat` provider names a literal loopback
+/// endpoint (`127.0.0.1:<port>` or `[::1]:<port>`) attested by a matching entry in the vault's
+/// settled risky Setting `wire_chat.servers`. Any unattested, non-loopback,
+/// or mixed binding proves nothing, and an empty binding proves nothing.
 pub fn served_on_this_machine_only(shown: &OffersShown) -> bool {
     !shown.able.is_empty()
         && shown
@@ -862,6 +964,308 @@ mod home_only_tests {
             );
         }
         assert!(may_hand_to_model(level::PUBLIC, false) && may_hand_to_model(level::PUBLIC, true));
+    }
+
+    #[test]
+    fn literal_loopback_endpoint_accepts_only_canonical_ipv4_and_ipv6_loopback_with_nonzero_port() {
+        for good in [
+            "127.0.0.1:1",
+            "127.0.0.1:80",
+            "127.0.0.1:11434",
+            "127.0.0.1:65535",
+            "[::1]:1",
+            "[::1]:8080",
+            "[::1]:65535",
+        ] {
+            assert!(is_literal_loopback_endpoint(good), "should accept {good}");
+        }
+        for bad in [
+            "",
+            "127.0.0.1",
+            "[::1]",
+            "::1:8080",
+            "127.0.0.1:0",
+            "[::1]:0",
+            "127.0.0.1:08080",
+            "[::1]:08080",
+            "127.0.0.1:65536",
+            "[0:0:0:0:0:0:0:1]:8080",
+            "[::ffff:127.0.0.1]:8080",
+            "[::1%lo]:8080",
+            "127.0.0.2:8080",
+            "127.0.1.1:8080",
+            "localhost:8080",
+            "localhost",
+            "LOCALHOST:8080",
+            "localhost.:8080",
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "10.0.0.1:8080",
+            "172.16.0.1:8080",
+            "192.168.1.1:8080",
+            "169.254.169.254:80",
+            "api.example.com:443",
+            "http://127.0.0.1:8080",
+            "https://[::1]:8080",
+            "127.0.0.1:8080/v1",
+            " 127.0.0.1:8080",
+            "127.0.0.1:8080 ",
+            "user@127.0.0.1:8080",
+        ] {
+            assert!(!is_literal_loopback_endpoint(bad), "must refuse {bad}");
+        }
+    }
+
+    #[test]
+    fn attested_wire_chat_loopback_requires_settled_risky_vault_entry_matching_host_path_and_login()
+    {
+        use core_pack_api::base::fingerprint::Purpose;
+        use core_pack_api::decls::setting::{
+            SetBy, SettingPlace, SlotStanding, Source, Value, ValueInForce,
+        };
+
+        let wire_chat = Name::new(WIRE_CHAT_PACK);
+        let other_filler = Name::new("other_wire");
+        let login = Id::of(Purpose::new("test.g109.login"), &[b"l"]);
+        let account = Id::of(Purpose::new("test.g109.account"), &[b"a"]);
+
+        let entry = |url: &str, with_login: bool| {
+            let mut map = BTreeMap::from([
+                ("url".to_string(), Value::Text(url.to_string())),
+                ("transport".to_string(), Value::Text("json".to_string())),
+            ]);
+            if with_login {
+                map.insert("login".to_string(), Value::Text(login.to_hex()));
+                map.insert("account".to_string(), Value::Text(account.to_hex()));
+            }
+            Value::Map(map)
+        };
+        let vif = |entries: Vec<(&str, Value)>,
+                   source: Source,
+                   standing: SlotStanding,
+                   mark: Option<SetBy>| ValueInForce {
+            key: WIRE_CHAT_SERVERS_KEY,
+            value: Value::Map(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            ),
+            source,
+            standing,
+            mark,
+        };
+
+        let settled = vif(
+            vec![
+                ("v4", entry("http://127.0.0.1:11434/v1", false)),
+                ("v6", entry("http://[::1]:11435/v1/", false)),
+                ("root", entry("http://127.0.0.1:11436", false)),
+                ("authed", entry("http://127.0.0.1:11437/v1", true)),
+                ("alt127", entry("http://127.0.0.2:11438/v1", false)),
+                ("localname", entry("https://localhost:11439/v1", false)),
+            ],
+            Source::Row(SettingPlace::Vault),
+            SlotStanding::Settled,
+            Some(SetBy::Risky),
+        );
+
+        // Positive cases: IPv4, IPv6, trailing-slash normalization, root base, matching login.
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            None,
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v6",
+            None,
+            Some("[::1]:11435"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "root",
+            None,
+            Some("127.0.0.1:11436"),
+            "/",
+            None,
+            Some(&settled),
+        ));
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "authed",
+            None,
+            Some("127.0.0.1:11437"),
+            "/v1",
+            Some((login, account)),
+            Some(&settled),
+        ));
+
+        // Non-wire_chat filler, missing servers, wrong port/path/login, non-127.0.0.1, localhost.
+        assert!(!is_attested_wire_chat_loopback(
+            &other_filler,
+            "v4",
+            None,
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            None,
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            None,
+        ));
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            None,
+            Some("127.0.0.1:19999"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            None,
+            Some("127.0.0.1:11434"),
+            "/v2",
+            None,
+            Some(&settled),
+        ));
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "authed",
+            None,
+            Some("127.0.0.1:11437"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "alt127",
+            None,
+            Some("127.0.0.2:11438"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "localname",
+            None,
+            Some("localhost:11439"),
+            "/v1",
+            None,
+            Some(&settled),
+        ));
+
+        // Every non-Settled standing, non-Vault source, and non-Risky mark fails closed.
+        for bad_standing in [
+            SlotStanding::Empty,
+            SlotStanding::Pending,
+            SlotStanding::Held,
+            SlotStanding::Conflict,
+            SlotStanding::Unreadable,
+        ] {
+            let s = vif(
+                vec![("v4", entry("http://127.0.0.1:11434/v1", false))],
+                Source::Row(SettingPlace::Vault),
+                bad_standing,
+                Some(SetBy::Risky),
+            );
+            assert!(
+                !is_attested_wire_chat_loopback(
+                    &wire_chat,
+                    "v4",
+                    None,
+                    Some("127.0.0.1:11434"),
+                    "/v1",
+                    None,
+                    Some(&s),
+                ),
+                "standing {bad_standing:?} must fail closed"
+            );
+        }
+        for bad_mark in [None, Some(SetBy::Normal)] {
+            let s = vif(
+                vec![("v4", entry("http://127.0.0.1:11434/v1", false))],
+                Source::Row(SettingPlace::Vault),
+                SlotStanding::Settled,
+                bad_mark,
+            );
+            assert!(
+                !is_attested_wire_chat_loopback(
+                    &wire_chat,
+                    "v4",
+                    None,
+                    Some("127.0.0.1:11434"),
+                    "/v1",
+                    None,
+                    Some(&s),
+                ),
+                "mark {bad_mark:?} must fail closed"
+            );
+        }
+        let default_source = vif(
+            vec![("v4", entry("http://127.0.0.1:11434/v1", false))],
+            Source::Default,
+            SlotStanding::Settled,
+            Some(SetBy::Risky),
+        );
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            None,
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&default_source),
+        ));
+        // Route-keyed override in `wire_chat.servers` pointing off-loopback must fail closed.
+        let route_override = vif(
+            vec![
+                ("v4", entry("http://127.0.0.1:11434/v1", false)),
+                (
+                    "model.route.offer-hijack",
+                    entry("https://cloud.example.com:443/v1", false),
+                ),
+            ],
+            Source::Row(SettingPlace::Vault),
+            SlotStanding::Settled,
+            Some(SetBy::Risky),
+        );
+        assert!(!is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            Some("model.route.offer-hijack"),
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&route_override),
+        ));
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "v4",
+            Some("model.route.offer-other"),
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&route_override),
+        ));
     }
 
     /// G109 defense in depth: any non-`RouteRefused` entry in `shown.unable` (such as a cooling cloud offer beside a

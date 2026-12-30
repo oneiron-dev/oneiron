@@ -5,6 +5,7 @@ use crate::{PACK, UNIT_MICRO_USD, effects, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::powers as grant_powers;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{
@@ -93,7 +94,17 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the one job. The attempt verbs are called by the walk's body, and
     // `model.generate` by the body of `model.choose`: acts inside the caller's own, so the pack holds their powers
     // beside the caller.
-    d.grant_asked = GrantAsked { powers: [verbs::HERE_REPORT, verbs::GENERATE, verbs::BIND].into_iter().chain(verbs::ATTEMPTS).collect() };
+    d.grant_asked = GrantAsked {
+        powers: [
+            grant_powers::READ,
+            verbs::HERE_REPORT,
+            verbs::GENERATE,
+            verbs::BIND,
+        ]
+        .into_iter()
+        .chain(verbs::ATTEMPTS)
+        .collect(),
+    };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests is empty: this pack makes no request outside the vault.
     d.verb_marks = vec![(verbs::GENERATE, VerbMark::WatchedLive)];

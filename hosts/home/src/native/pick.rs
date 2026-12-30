@@ -119,7 +119,11 @@ fn route_coherent(selected: &Selection) -> bool {
         return false;
     }
     match selected.offer.locality {
-        Locality::OnDevice => selected.route.host.is_none(),
+        Locality::OnDevice => selected
+            .route
+            .host
+            .as_deref()
+            .is_none_or(pack_model_routing::forms::is_literal_loopback_endpoint),
         Locality::OwnServer | Locality::ThirdParty => selected
             .route
             .host

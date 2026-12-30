@@ -471,6 +471,92 @@ fn a_served_answer_names_the_catalogues_model_only_when_a_receipt_can_carry_it()
     }
 }
 
+proptest! {
+    /// G109 law: only canonical `127.0.0.1:<port>` and `[::1]:<port>` with non-zero port are
+    /// literal loopback endpoints; port 0, leading zeros, other IPv4/IPv6 addresses, and DNS
+    /// names are always refused.
+    #[test]
+    fn literal_loopback_endpoint_law(
+        port in 1u16..=u16::MAX,
+        ipv4 in any::<[u8; 4]>(),
+        ipv6 in any::<[u16; 8]>(),
+        label in "[a-z][a-z0-9-]{0,12}",
+    ) {
+        use crate::forms::is_literal_loopback_endpoint;
+
+        let v4_ok = format!("127.0.0.1:{port}");
+        let v6_ok = format!("[::1]:{port}");
+        prop_assert!(is_literal_loopback_endpoint(&v4_ok));
+        prop_assert!(is_literal_loopback_endpoint(&v6_ok));
+        let v4_zero = format!("127.0.0.1:0{port}");
+        let v6_zero = format!("[::1]:0{port}");
+        let dns_bare = format!("{label}:{port}");
+        let dns_local = format!("{label}.local:{port}");
+        prop_assert!(!is_literal_loopback_endpoint(&v4_zero));
+        prop_assert!(!is_literal_loopback_endpoint(&v6_zero));
+        prop_assert!(!is_literal_loopback_endpoint(&dns_bare));
+        prop_assert!(!is_literal_loopback_endpoint(&dns_local));
+        if ipv4 != [127, 0, 0, 1] {
+            let other = format!("{}.{}.{}.{}:{port}", ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
+            prop_assert!(!is_literal_loopback_endpoint(&other));
+        }
+        if ipv6 != [0, 0, 0, 0, 0, 0, 0, 1] {
+            let addr = core::net::Ipv6Addr::from(ipv6);
+            let other_v6 = format!("[{addr}]:{port}");
+            prop_assert!(!is_literal_loopback_endpoint(&other_v6));
+        }
+    }
+
+    /// G109 law: any non-OnDevice offer in a binding makes `served_on_this_machine_only` false,
+    /// and any sensitivity band above `UNSTAMPED` is refused by `may_hand_to_model` on every
+    /// route.
+    #[test]
+    fn mixed_offer_list_and_high_sensitivity_bands_fail_closed(
+        localities in proptest::collection::vec(
+            prop_oneof![
+                Just(crate::forms::Locality::OnDevice),
+                Just(crate::forms::Locality::OwnServer),
+                Just(crate::forms::Locality::ThirdParty),
+            ],
+            0..8,
+        ),
+        band in any::<u8>(),
+        home in any::<bool>(),
+    ) {
+        use core_pack_api::rows::scope::level;
+        use crate::forms::{Locality, OfferAble, OffersShown, PaidBy};
+        use forms_model_call::{may_hand_to_model, served_on_this_machine_only};
+
+        let able: Vec<OfferAble> = localities
+            .iter()
+            .enumerate()
+            .map(|(idx, &locality)| OfferAble {
+                offer: format!("offer-{idx}"),
+                model: "family/m".into(),
+                provider: format!("p-{idx}"),
+                locality,
+                paid: PaidBy::Free,
+            })
+            .collect();
+        let shown = OffersShown {
+            role: "extraction".into(),
+            able,
+            unable: Vec::new(),
+        };
+        let expected_home = !localities.is_empty()
+            && localities.iter().all(|&loc| loc == Locality::OnDevice);
+        prop_assert_eq!(served_on_this_machine_only(&shown), expected_home);
+
+        if band > level::UNSTAMPED {
+            prop_assert!(!may_hand_to_model(band, home));
+        } else if band == level::PUBLIC {
+            prop_assert!(may_hand_to_model(band, home));
+        } else {
+            prop_assert_eq!(may_hand_to_model(band, home), home);
+        }
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
