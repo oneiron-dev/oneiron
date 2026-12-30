@@ -26,6 +26,13 @@ fn declaration_pin() {
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
 
+#[test]
+fn linux_scope_declaration_includes_pack_md_file() {
+    let guide = FileDecl::of("PACK.md", include_bytes!("../PACK.md"));
+    assert!(guide.len > 0);
+    assert!(declaration().files.contains(&guide));
+}
+
 fn id(what: &str) -> Id {
     Id::of(Purpose::new("linux-scope.unit_test"), &[what.as_bytes()])
 }

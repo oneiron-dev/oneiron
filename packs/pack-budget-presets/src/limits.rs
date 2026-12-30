@@ -12,7 +12,7 @@ use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
-use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, SigningAct};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, SigningAct, VerbDecl, read_input};
 
 /// The evidence of the one act a call of `budget.limits.change` is: it vouches for that act and
 /// those bytes alone, with the Owners the Gate read for that act, and for nothing else.
@@ -134,7 +134,25 @@ fn appended(cx: &ActContext, index: usize, entry: &Entry) -> Result<Batch, Refus
 }
 
 /// `budget.limits.read`: every entry kept, as [`limits_snapshot`] gives them.
-pub fn read(view: &dyn View) -> Result<Answer, Refusal> {
+pub fn read(
+    verb: &VerbDecl,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+) -> Result<Answer, Refusal> {
+    let unreadable = || {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            "budget.limits.read expects a frame with no arguments",
+        )
+    };
+    let frame = read_input(verb, &cx.place, input).map_err(|_| unreadable())?;
+    // Postcard accepts trailing bytes, even for (). Check the whole frame, including optional fields.
+    if !frame.args.is_empty()
+        || !postcard::from_bytes::<ActInput>(input).is_ok_and(|f| f.encode() == input)
+    {
+        return Err(unreadable());
+    }
     let snapshot = limits_snapshot(view)?;
     let output = postcard::to_allocvec(&snapshot).expect("a snapshot is plain data");
     Ok(Answer {

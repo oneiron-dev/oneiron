@@ -8,7 +8,10 @@ use crate::ladder::{levels_in_force, step};
 use crate::{HOOK_LEVEL, keys, kinds, limits, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, Pin, WorkTry};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Phase, Pin, VerbDecl,
+    WorkTry,
+};
 
 /// The ceiling on the levels one telling names: a share is a whole percent from 0 to 100. It keeps the entry's loop
 /// short; it is no policy.
@@ -19,6 +22,7 @@ pub const MOST_LINE_KEY_BYTES: usize = 256;
 #[derive(Clone, Debug)]
 pub struct BudgetBody {
     pin: Pin,
+    limits_read: VerbDecl,
 }
 
 impl Default for BudgetBody {
@@ -29,7 +33,14 @@ impl Default for BudgetBody {
 
 impl BudgetBody {
     pub fn new() -> BudgetBody {
-        BudgetBody { pin: declaration().pin() }
+        let d = declaration();
+        let pin = d.pin();
+        let limits_read = d
+            .verbs
+            .into_iter()
+            .find(|v| v.name == verbs::LIMITS_READ)
+            .expect("budget.limits.read is declared");
+        BudgetBody { pin, limits_read }
     }
 
     /// The shares told for one line in one period under one cap, as this act's view gives them.
@@ -105,7 +116,7 @@ impl CompiledBody for BudgetBody {
             return limits::change(cx, view, input, core);
         }
         if name == &verbs::LIMITS_READ {
-            return limits::read(view);
+            return limits::read(&self.limits_read, cx, view, input);
         }
         if name != &verbs::TELL {
             return Err(no_such_entry(name));

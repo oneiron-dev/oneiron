@@ -71,6 +71,35 @@ fn the_limits_verbs_stand_under_their_own_powers_and_reach_one_unguarded_effect(
     assert_eq!((&limits.table, &limits.shape), (&kinds::TABLE_LIMITS, &Shape::Table));
 }
 
+proptest! {
+    #[test]
+    fn budget_limits_read_validates_input_frame_and_rejects_malformed_bytes(
+        deadline_ms in prop::option::of(any::<u64>()),
+        junk in prop::collection::vec(any::<u8>(), 1..=32),
+    ) {
+        use proofs_host::models::{BodyAlone, Rows, call_of_a_person};
+
+        let budget = body();
+        let cx = call_of_a_person(Bench::place(), 1, SettingsInForce::default());
+        let bench = BodyAlone::new(&budget, cx, Rows::default(), []);
+        let read = |bytes: &[u8]| {
+            budget.call(&verbs::LIMITS_READ, &bench.cx, &bench.rows, bytes, &bench)
+        };
+        let empty = ActInput { deadline_ms, ..ActInput::default() }.encode();
+        let answer = read(&empty).unwrap();
+        let snapshot = proofs_host::decode::<policy::Snapshot>(&answer.output);
+        prop_assert_eq!(snapshot, policy::Snapshot::default());
+
+        let amount = ActInput { amount: Some(1), ..ActInput::default() }.encode();
+        let trailing = [empty, vec![0]].concat();
+        for bytes in [vec![], vec![0xff], amount, trailing] {
+            prop_assert_eq!(read(&bytes).unwrap_err().word, words::INPUT_UNREADABLE);
+        }
+        let bad_args = bench.call(&verbs::LIMITS_READ, junk).unwrap_err();
+        prop_assert_eq!(bad_args.word, words::INPUT_UNREADABLE);
+    }
+}
+
 #[test]
 fn every_form_the_declaration_names_is_walked_once() {
     let mut walked = core_pack_api::FormNames::default();

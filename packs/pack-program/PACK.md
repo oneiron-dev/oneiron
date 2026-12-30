@@ -2,17 +2,46 @@
 
 The Engine runs a builder's program in its worktree and keeps the run.
 
+## The fence and the host's limits
+Only an Owner's own direct `program.run` runs as the host's user without the fence. A seat's run and calls
+from another body go through the sandbox runner behind the Linux Landlock fence `host.fence.linux_landlock_run`.
+The base fence permits reads of the worktree and selected system folders, writes only in the worktree and
+no sockets. The host can supply a seat's tools, Git access, scratch space and local door access. If the host
+cannot prove the fence, the run reads `not started` with the refusal. The receipt and `program.read` show
+the fence and what was admitted. A cached step records the fence as proved only if the host both names it
+and reports `fence_proved`.
+
+The risky Setting `program.run.admit` lets the Owner admit extra access
+at the vault or project: space-separated `read:<folder>`, `write:<folder>`, `tmp:<folder>` and `sockets:local`.
+The default is empty. A seat cannot grant itself more in its request.
+
+The host uses eight more risky Settings for funding, admission and stalled work, at the vault or project:
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `program.funding.max_new_spend` | 0 | Maximum new spend; none by default. |
+| `program.admit.min_disk_headroom_bytes` | 2 GiB | Disk space to leave free. |
+| `program.admit.min_ram_headroom_bytes` | 1 GiB | RAM to leave free. |
+| `program.admit.stale_report_ms` | 60000 | Age in milliseconds at which a resource report goes stale. |
+| `program.admit.stale_policy` | `reprobe` | How to handle a stale report. |
+| `program.admit.rank_order` | `home_prepaid_warm_first` | Order of preference among eligible machines. |
+| `program.stall.policy` | `inspect_checkpoint_terminate` | How to respond to a stalled job. |
+| `program.stall.zero_progress_ms` | 300000 | Time without progress before treating a job as stalled. |
+
+## Runs and files
+
 - `program.run` (the verb that runs): the caller gives a plain work id, the worktree (a folder on the machine whose door
   is asked), the command (one line for `sh -c`), the expected output and the environment pairs to pass through. The run
   is kept at once as `Running` with who asked, what and where; the program is started by the host at its next turn,
-  through the port `program.process`, as the host's own user process in that folder. No review, confirm, cap or sandbox.
+  through the port `program.process` in that folder, subject to the fence and admission rules above.
   A work id takes any number of runs; each is its own receipt (named by the act it was asked under, numbered under the
   work id), and holds the commit the host read in the worktree before the program started and whether its tracked files
   differed from that commit.
 - `program.read` (the verb that reads a run): the newest run under a work id: who, the machine, the worktree, the command,
   the commit, the exit code, the seconds, the output's last lines, and how it reads: `done command passed` (exit 0 WITH
   the expected output; only then `passed`), `did not print what it should` with the first line that differs, `exited
-  <code>`, `ended by a signal`, `not started`, `cut` (the host stopped while the program ran), or `running`.
+  <code>`, `ended by a signal`, `not started`, `cut` (the run's end was not confirmed), `stopping`, `stopped` or `running`.
+  The expected lines must be the last lines of standard output, ignoring blank lines and trailing whitespace.
 - `program.receipts`: every run under a work id, the first first.
 - A KEPT JOB (`program.run` with `job`): the same run, kept, fenced and read in the same way, for a command that takes
   longer than the turn that starts it. The start answers the job's name (the receipt of its run) and the room its end
@@ -45,6 +74,8 @@ The Engine runs a builder's program in its worktree and keeps the run.
   `program.form.file_result` returns untrusted UTF-8 `content` and its length in `bytes` to that caller, unkept.
   The vault Setting `program.file_bytes` limits each object once the Owner sets it, and larger reads then fail whole;
   while it is not set an object of any size is read. No writes.
+
+## Builder turns
 - `program.builder.claim`, `program.builder.plan`, `program.builder.edit`, `program.builder.check`,
   `program.builder.hand_in` and `program.builder.end` (what the program of a native builder does to its one task): each
   is one act of the builder's, with its own receipt, and is refused by itself; the program catches the refusal and goes
@@ -55,19 +86,36 @@ The Engine runs a builder's program in its worktree and keeps the run.
   through `program.builder.within`, which nobody else may call. A check only starts with its act. With no program of the
   caller's own open turn running, every act is refused `program.no_builder_turn`.
 - `program.builder.stood`: where the caller's last act left its work, for the harness that ran the program.
-- `program.hand_in` (a builder hands in from inside): the row's work id, the folder of the repository on the machine,
-  the branch and its head commit. The row holds them and reads `handed-in`. A hand-in again replaces the last one.
+
+## Hand-in, review and landing
+- `program.hand_in` takes the work id, repository folder, branch and head commit. The row reads `handed-in`.
+  For a task, the holder of the open try hands it in. A direct caller can also use `program.power.hand_in`
+  (in the Member preset); only the Owner can override a withheld task. A new hand-in replaces the current
+  one without erasing the task's acceptance history.
+- `program.hand_in_cut` returns the stamp of hand-ins at this exact place. Give a task's `work` id to include
+  its history and current acceptance, if any.
+- `program.review` lets a person request an outside decision on a specific subject or file `Approve` or `Reject`.
+  The referee must be someone other than the requester, authorized for the place, phase and policy by the
+  Owner's risky vault Setting `program.review.policy` (a JSON list of rules, empty by default). A new filing
+  must supersede the latest one. A filing alone neither runs a check nor lands the work.
+- `program.review_read` takes the request id and returns the subject, issuer, filing history and current status.
+  Only the latest filing counts: `Cleared` or `Dissent`, `Stale` if the referee is no longer authorized, or
+  `Pending` if nobody has filed.
 - `program.land` (the landing): the target branch, the remote, and a file of the machine's own patterns for the scan
-  (host names, account names, private paths; never in a repository). It takes the newest passed run under the row's
-  work id whose tree was exactly the handed-in head with no change beside it, and the landing names that receipt; with
-  none it is refused as `program.no_passed_run` and nothing is merged or pushed. The Engine starts the pack's own landing program
-  (`src/land.sh`) through the same port in the repository's folder: the branch, still at the handed-in head, is
-  squashed onto the target branch in a worktree of its own; the scan of `land_row.sh` (key shapes, private paths, the
+  (host names, account names, private paths; never in a repository). It needs a passing receipt under the work id
+  for the clean handed-in head (`program.no_passed_run` if none). If the task brief requires a test, the command
+  must match and the run's expected output must end with the brief's lines (`program.not_the_required_test`
+  otherwise). The newest qualifying pass is used if it names a fence or if the call is direct and has the
+  risky `program.power.land`. Otherwise the landing looks back for the newest qualifying fenced pass and
+  refuses `program.run_not_fenced` if none exists. When the done command runs again on the merged tree,
+  it uses the selected receipt's fence and admissions.
+  The Engine starts `src/land.sh` through the same port in the repository's folder. The branch, still at the
+  handed-in head, is squashed onto the target in a worktree of its own. The scan (key shapes, private paths, the
   machine's own patterns, and gitleaks when the machine has it) runs on the added lines and the message BEFORE any
   push; with no hit the commit is pushed to the remote and the target branch moves to it. The row reads `landed` with
   the commit and the scan's line; a hit reads `stopped by the scan` with each file and what was found in it (never the
   text), and nothing is pushed; a branch that cannot merge reads `handed back` with the files of the conflict, which is
-  no failed approach. Nothing checks a commit message and no confirm is asked. The git objects stay in the repository.
+  no failed approach. The git objects stay in the repository.
   THE OWNER'S SCAN: before it publishes, the landing also runs the scan command the Owner set as the Setting
   `program.land.scan` (only his own act sets it; empty by default) with `sh -c` in the merged tree, its arguments the
   merged tree and the range `<base>..<tip>` of the new commits. Exit 0: the landing goes on and the landed record holds
@@ -122,6 +170,8 @@ The Engine runs a builder's program in its worktree and keeps the run.
   and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads
   `landed` at that commit from that branch; nothing is merged or pushed. No role's preset holds it: the Owner's act.
 - `program.outcome`: only the core calls it, with what became of the run or the landing.
+
+## Second reading
 - `program.second_reading` (M3 piece 7, the second reading as dispatched work): a seat asks for a second reading of a
   handed-in row by its work id, its branch and its piece. The hand-in may name the builder's route (`route`: the role
   in `model.roles` its model is bound to). The reading goes on the route the ask names, else on the Setting
@@ -134,6 +184,3 @@ The Engine runs a builder's program in its worktree and keeps the run.
   refused `program.reading_unusable` and nothing is kept. Which model sits on a route is set in `model.roles`.
 - `program.reading`: the reading kept under a hand-in's work id: the builder's route, the last reading (who asked, the
   route, the reader, the verdict), how many findings it left, and its finding rows. A hand-in again reads with none.
-
-The output is held against the expected output by its last lines: the expected lines must be the last lines the program
-printed on its standard output.

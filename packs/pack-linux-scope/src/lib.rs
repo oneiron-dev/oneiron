@@ -8,8 +8,8 @@ use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WOR
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FormWalker, PortDecl, PortOperation, Reach, Undo,
-    VerbDecl, Version,
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, FormWalker, PortDecl, PortOperation,
+    Reach, Undo, VerbDecl, Version,
 };
 use forms::names::*;
 
@@ -26,6 +26,7 @@ pub fn body() -> LinuxScopeBody {
 
 pub const PACK: Name = Name::new("linux-scope");
 pub const VERSION: Version = Version::new(0, 1, 0);
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub const HOST: &str = "linux-scope.host";
 
 const PORT: Name = Name::new(HOST);
@@ -133,6 +134,7 @@ fn mutation(name: Name, input: Name) -> VerbDecl {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.kinds.push(KindDecl::new(JOURNAL, JOURNAL, Shape::Table));
     // The journal table's own writes are unguarded; only the host mutations below are guarded.
     d.effects.push(EffectDecl {
