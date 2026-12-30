@@ -1516,6 +1516,15 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         self.inner
             .read_rows_after(view, table, filter, prefix, after, limit)
     }
+    fn read_entities_about(
+        &self,
+        view: &dyn View,
+        about: Id,
+        filter: &Filter,
+        limit: usize,
+    ) -> Option<Vec<Seen>> {
+        self.inner.read_entities_about(view, about, filter, limit)
+    }
     fn read_document(
         &self,
         view: &dyn View,

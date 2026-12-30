@@ -347,7 +347,11 @@ fn kind_walks(view: &dyn View, table: &Name, filter: &Filter, after: Option<&[u8
     let index = by_kind(table)?;
     let next = after.map(|key| [key, &[0]].concat()).unwrap_or_default();
     let mut walks = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for kind in &filter.kinds {
+        if !seen.insert(kind) {
+            continue;
+        }
         let mut walk = KindWalk { filed: kind.as_str().as_bytes().to_vec(), next: next.clone(), lot: Default::default(), ended: false };
         walk.refill(view, &index, left)?;
         walks.push(walk);
@@ -1086,5 +1090,132 @@ mod scoped_reads {
         assert_eq!(view.room_scans.get(), 1);
         let outsider = ScopeValue { reader: id("outsider"), ..member };
         assert!(read_document(&view, &outsider, normal).is_none());
+    }
+
+    #[test]
+    fn kind_walks_deduplicates_repeated_kinds_in_filter() {
+        use crate::shapes::{TABLE_RECORD, record_id};
+        use core_rows::scope::Window;
+        use std::collections::BTreeSet;
+
+        let id = |s: &str| Id::of(Purpose::new("test.memory.kind_dedup"), &[s.as_bytes()]);
+        let place = Place::whole_world(id("world"));
+        let owner = reader_scope(
+            id("owner"),
+            Moment(3),
+            Proved::Owner {
+                worlds: &[place.world],
+            },
+        );
+        let stamp = Stamp {
+            who: id("writer"),
+            when: Moment(2),
+            basis: id("act"),
+            machine: id("machine"),
+        };
+        let k1 = Name::new("test.note");
+        let k2 = Name::new("test.other");
+        let r1 = Name::new("test.rec");
+
+        let e1 = crate::entity_id(&k1, b"first");
+        let e2 = crate::entity_id(&k1, b"second");
+        let e3 = crate::entity_id(&k2, b"third");
+        let rec = record_id(&r1, b"rec-one");
+        let rec_body = RecordBody {
+            text: "hello".into(),
+            fields: BTreeMap::new(),
+            writer: Writer {
+                id: stamp.who,
+                class: WriterClass::Human,
+            },
+            source: Source::UserStated,
+            level: level::PUBLIC,
+            occurred: None,
+        };
+
+        let batch = Batch::new()
+            .put(entity_draft(e1, place, &EntityBody::new(k1.clone(), "one")))
+            .put(entity_draft(e2, place, &EntityBody::new(k1.clone(), "two")))
+            .put(entity_draft(
+                e3,
+                place,
+                &EntityBody::new(k2.clone(), "three"),
+            ))
+            .put(crate::stored::draft(
+                record_key(rec),
+                r1.clone(),
+                place,
+                &rec_body,
+            ));
+
+        let (store, mut handle) = Store::open_in_memory();
+        handle.keep_index(ENTITY_BY_KIND);
+        handle.keep_index(RECORD_BY_KIND);
+        handle.apply(Change::from_batch(batch, &stamp)).unwrap();
+        let snapshot = store.snapshot();
+
+        assert!(
+            snapshot
+                .indexed_entries(&ENTITY_BY_KIND, (k1.as_str().as_bytes(), b""), None, 8)
+                .is_some(),
+            "test exercises the indexed kind_walks path"
+        );
+
+        let repeated = Filter {
+            kinds: vec![k1.clone(), k1.clone(), k2.clone(), k1.clone()],
+            inside: None,
+            written: Window::ALWAYS,
+        };
+        let distinct = Filter {
+            kinds: vec![k1.clone(), k2.clone()],
+            inside: None,
+            written: Window::ALWAYS,
+        };
+
+        let got: Vec<RowKey> = read_rows(&snapshot, &owner, &TABLE_ENTITY, &repeated, 0)
+            .into_iter()
+            .map(|seen| seen.key)
+            .collect();
+        let expected: Vec<RowKey> = read_rows(&snapshot, &owner, &TABLE_ENTITY, &distinct, 0)
+            .into_iter()
+            .map(|seen| seen.key)
+            .collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got.iter().collect::<BTreeSet<_>>().len(), 3);
+        assert_eq!(got, expected);
+
+        let limited: Vec<RowKey> = matching_rows(
+            &snapshot,
+            &TABLE_ENTITY,
+            &Filter {
+                kinds: vec![k1.clone(), k1.clone()],
+                inside: None,
+                written: Window::ALWAYS,
+            },
+            b"",
+            None,
+            2,
+            |_, _| true,
+        )
+        .map(|seen| seen.key)
+        .collect();
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited.iter().collect::<BTreeSet<_>>().len(), 2);
+
+        let recs: Vec<RowKey> = read_rows(
+            &snapshot,
+            &owner,
+            &TABLE_RECORD,
+            &Filter {
+                kinds: vec![r1.clone(), r1.clone()],
+                inside: None,
+                written: Window::ALWAYS,
+            },
+            0,
+        )
+        .into_iter()
+        .map(|seen| seen.key)
+        .collect();
+        assert_eq!(recs, vec![record_key(rec)]);
     }
 }

@@ -2268,6 +2268,63 @@ impl NarrowedView {
         self.page(table, filter, None, prefix, after, limit)
     }
 
+    /// `MemoryCalls::read_entities_about`: rows of `TABLE_ENTITY` whose `about` names `about` and
+    /// that `filter` selects, cut at `limit` (0: no cut). `None` when the base snapshot keeps no
+    /// `ENTITY_BY_ABOUT` index. `filter.selects(row)` runs BEFORE visibility judgement and
+    /// served-row recording, so an excluded row (such as another place or another kind) is never
+    /// judged or recorded, and every returned row passes the exact same `in_kept_bound`, `gives`,
+    /// `PresenceState::Shown`, and `level_of` checks as [`Self::read_rows_after`].
+    pub(crate) fn read_entities_about(
+        &self,
+        about: Id,
+        filter: &core_rows::memory::Filter,
+        limit: usize,
+    ) -> Option<Vec<core_rows::memory::Seen>> {
+        let cut = if limit == 0 { usize::MAX } else { limit };
+        let filed = about.to_stored();
+        let end = [filed.as_slice(), &[0]].concat();
+        let mut next = Vec::new();
+        let mut window = if limit == 0 { usize::MAX } else { limit };
+        let mut out: Vec<(RowKey, Row)> = Vec::new();
+        let mut looked = 0;
+        while out.len() < cut {
+            let at_once = self.at_once(window);
+            let entries = self.base.borrow().indexed_entries(
+                &core_rows::memory::ENTITY_BY_ABOUT,
+                (&filed, &next),
+                Some(&end),
+                at_once,
+            )?;
+            let Some((_, last, _)) = entries.last() else {
+                break;
+            };
+            let ended = entries.len() < at_once;
+            let next_after = [last.as_slice(), &[0]].concat();
+            for (_, k, row) in entries {
+                if out.len() >= cut {
+                    break;
+                }
+                if !self.has_time_for(looked) {
+                    return Some(self.hand_out(out));
+                }
+                looked += 1;
+                if !filter.selects(&row) {
+                    continue;
+                }
+                let key = RowKey::new(core_rows::memory::TABLE_ENTITY, k);
+                if self.shows(&key, &row) {
+                    out.push((key, row));
+                }
+            }
+            if ended {
+                break;
+            }
+            next = next_after;
+            window = window.saturating_mul(2);
+        }
+        Some(self.hand_out(out))
+    }
+
     /// `MemoryCalls::read_by_clocks`: the rows of a content table `filter` and `by` select, cut at `limit` (0: no
     /// cut), in key order or the rows written last first. As in [`Self::read_rows_after`], a row neither selects is
     /// passed over before it is judged or recorded; and so is every row past the cut.

@@ -306,9 +306,10 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let order = args.order.unwrap_or_default();
     // The chain of projects above the call's place, read once (an inner call) where the list reaches above it.
     let ancestors = args.include_above.then(|| ancestor_project_places(act));
-    // Memory's order is filed again for a restored or arrived note at the tick after its commit: the lists that read
-    // the order are the ones that did before, a list with a count or of one indexed tag. A list with neither reads its
-    // place's notes, which the store's index by kind gives (`core_memory::read::ENTITY_BY_KIND`).
+    // Memory's order is filed again for a restored or arrived note at the tick after its commit: a list with a count
+    // or of one indexed tag walks the order (including with `include_above`, which walks the world order and passes
+    // over entries of other places). A list with neither reads its place's notes, which the store's index by kind gives
+    // (`core_memory::read::ENTITY_BY_KIND`).
     let walked = args.about.is_none()
         && args.tag.as_deref().is_none_or(tag_is_a_facet)
         && (args.count.is_some() || args.tag.is_some());
@@ -401,27 +402,23 @@ fn noted_one(act: &Act, args: &ListArgs, note: Note, order: ListOrder) -> Option
 }
 
 /// The notes inside the call's place whose `about` names `about`, as [`noted`] gives them (before the list's sort and
-/// cut), read from Memory's index of the entities by what they are about
-/// (`core_pack_api::rows::memory::ENTITY_BY_ABOUT`): the entities that name it, each through the act's view, and no other
-/// note. `None`: the view keeps no such index, and the list reads every note of its place.
+/// cut), read from Memory's index of the entities by what they are about (`MemoryCalls::read_entities_about`): filtered
+/// to this pack's note kinds inside the call's place before visibility judgement and served-row recording, and checked
+/// identically to `read_rows`. `None`: the view keeps no such index, and the list reads every note of its place.
 fn listed_about(act: &Act, args: &ListArgs, order: ListOrder, about: Id) -> Option<Vec<NoteSeen>> {
-    use core_pack_api::rows::memory::ENTITY_BY_ABOUT;
-    let filed = about.to_stored().to_vec();
-    let end = [filed.as_slice(), &[0]].concat();
-    let mut next = Vec::new();
-    let mut notes = Vec::new();
-    loop {
-        let lot = act.view.indexed_entries(&ENTITY_BY_ABOUT, (&filed, &next), Some(&end), WALK_PAGE)?;
-        let ended = lot.len() < WALK_PAGE;
-        if let Some((_, last, _)) = lot.last() {
-            next = [last.as_slice(), &[0]].concat();
-        }
-        notes.extend(lot.into_iter().filter_map(|(_, at, row)| act.note_from(&core_pack_api::rows::store::RowKey::new(TABLE_ENTITY, at), row)));
-        if ended {
-            break;
-        }
-    }
-    Some(noted(act, args, notes.into_iter(), order))
+    let filter = Filter {
+        kinds: ROW_KINDS.to_vec(),
+        inside: Some(act.cx.place),
+        written: Window::ALWAYS,
+    };
+    let rows = act
+        .core
+        .memory()
+        .read_entities_about(act.view, about, &filter, 0)?;
+    let notes = rows
+        .into_iter()
+        .filter_map(|seen| act.note_from(&seen.key, seen.row));
+    Some(noted(act, args, notes, order))
 }
 
 /// One facet's walk of Memory's order for [`listed_in_order`]: its next entries, and where its next page starts.

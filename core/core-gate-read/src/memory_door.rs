@@ -1484,6 +1484,18 @@ impl MemoryCalls for ActMemory<'_> {
         }
         narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
+    fn read_entities_about(
+        &self,
+        view: &dyn View,
+        about: Id,
+        filter: &Filter,
+        limit: usize,
+    ) -> Option<Vec<Seen>> {
+        if std::ptr::addr_eq(view, self.0 as &dyn View) {
+            return self.0.read_entities_about(about, filter, limit);
+        }
+        None
+    }
     fn read_by_clocks(
         &self,
         view: &dyn View,

@@ -978,6 +978,20 @@ pub trait MemoryCalls {
         rows.truncate(if limit == 0 { usize::MAX } else { limit });
         rows
     }
+    /// Rows of `TABLE_ENTITY` whose `about` names `about` and that `filter` selects, cut at `limit` (0: no cut).
+    /// `None` when the view keeps no `ENTITY_BY_ABOUT` index (caller falls back to `read_rows`).
+    /// `filter.selects(row)` runs BEFORE visibility judgement and served-row recording, and every returned row passes
+    /// the exact same `in_kept_bound`, `gives`, `PresenceState::Shown`, and `level_of` checks as `read_rows`.
+    fn read_entities_about(
+        &self,
+        view: &dyn View,
+        about: Id,
+        filter: &Filter,
+        limit: usize,
+    ) -> Option<Vec<Seen>> {
+        let _ = (view, about, filter, limit);
+        None
+    }
     /// Need G11: the rows of `table` the filter selects, read by their two clocks: claims by the time they say they
     /// hold and records by the moment they say they occurred, whenever they were written, and any table with the rows
     /// written last first ([`ByClocks`]); at most `limit`
