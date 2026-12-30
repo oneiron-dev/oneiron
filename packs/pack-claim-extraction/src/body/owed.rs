@@ -50,7 +50,7 @@ fn owed_of(view: &dyn View, source: &RowKey) -> Vec<(RowKey, Row, OwedRow)> {
             Some((RowKey::new(kinds::OWED, key), row, owed))
         })
         .collect();
-    rows.sort_by(|a, b| b.2.scored_at.cmp(&a.2.scored_at));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.2.scored_at));
     rows
 }
 
@@ -76,11 +76,11 @@ fn recheck_at_key(owed: &[u8]) -> RowKey {
 }
 
 /// The owed row's source still stands at the version scored, and every text row scored still SAYS what was read.
-fn says_as_read(view: &dyn View, owed: &OwedRow) -> bool {
+fn says_as_read(view: &dyn View, memory: &dyn MemoryCalls, owed: &OwedRow) -> bool {
     view.get(&owed.source.key).is_some_and(|r| r.version() == owed.source.version)
         && owed.scored_from.iter().all(|at| {
             at.said
-                .is_some_and(|said| said_now(view, &at.key) == Some((at.version, said)))
+                .is_some_and(|said| said_now(view, memory, &at.key) == Some((at.version, said)))
         })
 }
 
@@ -190,17 +190,19 @@ impl ExtractBody {
             let source = if change.kind == theirs::MESSAGE {
                 let named = view.get(&change.key).and_then(|m| turn_of_message(&m));
                 let ties = [turn_of_key(&change.key), imported::tie_key(&change.key)];
-                let stands = ties.iter().position(|tie| view.get(tie).is_some());
-                let tie = ties[stands.unwrap_or(0)].clone();
                 match (change.how, named) {
                     (HeardHow::Written | HeardHow::Changed, Some(turn)) => turn,
-                    (HeardHow::Erased | HeardHow::Archived, _) => match view.get(&tie).and_then(|r| r.read_in_form::<TurnOf>().ok()) {
-                        Some(TurnOf { turn }) => {
-                            batch = batch.delete(tie);
-                            turn
+                    (HeardHow::Erased | HeardHow::Archived, _) => {
+                        let mut found = None;
+                        for tie in ties {
+                            if let Some(TurnOf { turn }) = view.get(&tie).and_then(|r| r.read_in_form::<TurnOf>().ok()) {
+                                batch = batch.delete(tie);
+                                found.get_or_insert(turn);
+                            }
                         }
-                        None => continue,
-                    },
+                        let Some(turn) = found else { continue };
+                        turn
+                    }
                     _ => continue,
                 }
             } else {
@@ -232,7 +234,7 @@ impl ExtractBody {
         for (_, row) in &looked {
             let Some(owed) = owed_row(row).filter(|owed| !scored_now.contains(&owed.source.key)) else { continue };
             // No longer says what was scored: scored again (the new row carries no read mark).
-            if says_as_read(view, &owed) {
+            if says_as_read(view, memory, &owed) {
                 continue;
             }
             let source = &owed.source.key;
@@ -318,7 +320,7 @@ impl ExtractBody {
         let tie = |text: &crate::talk::TextSeen| match &text.imported {
             Some(part) => Some(imported::tie_key(&part.message)),
             None => (row.kind == theirs::TURN && &text.text_row != source)
-                .then(|| turn_of_key(&text.text_row)),
+                .then(|| imported::tie_key(&text.text_row)),
         };
         let ties: BTreeSet<RowKey> = texts.iter().filter_map(tie).collect();
         let ties: Vec<(RowKey, Place)> = ties.into_iter().map(|key| (key, row.place)).collect();
@@ -414,12 +416,12 @@ impl ExtractBody {
             // A read mark is set only against what was read as it STILL SAYS it: the source at the version named, and
             // every text row scored at the version scored and with the same text (an edit by `memory.edit_document`
             // moves no version). A change since makes the span owed again at the sweep's next stretch.
-            if owed.source.version != span.version || (read && !says_as_read(view, &owed)) {
+            if owed.source.version != span.version || (read && !says_as_read(view, memory, &owed)) {
                 moved += 1;
                 unchanged += 1;
                 continue;
             }
-            let mark = read.then(|| span.version.clone());
+            let mark = read.then_some(span.version);
             if owed.read == mark {
                 unchanged += 1;
                 continue;

@@ -226,7 +226,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 offer: name.clone(),
                 kind,
                 call: asked.clone(),
-                ends_when_held: false,
+                ends_when_held: asked.nobody_waits,
                 rung_of_walk: true,
             }),
             amount,

@@ -253,7 +253,7 @@ fn verify_walked_rung(
         offer: offer.to_string(),
         kind,
         call: call.clone(),
-        ends_when_held: false,
+        ends_when_held: call.nobody_waits,
         rung_of_walk: true,
     };
     (encode(&expected_rung) == attempt_args).then_some(ResolvedCall {

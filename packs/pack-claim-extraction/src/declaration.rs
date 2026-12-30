@@ -80,8 +80,20 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let hint_fx = [effects::HINT_ROWS];
     let by = |verb: Name| Undo::ByVerb { verb };
     vec![
-        // A read whose answer carries words: kept nowhere, so an erase of a source leaves none in the Gate's rows.
-        VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::CANDIDATES, form::CANDIDATES_ASKED, form::CANDIDATES_FOUND) },
+        // A waitable write whose answer carries words: kept nowhere, so an erase of a source
+        // leaves none in the Gate's rows. Declared as a write so the Gate can keep it waiting on a
+        // held `model.generate.unkept` reading (GA-8).
+        VerbDecl {
+            answer_not_kept: true,
+            ..VerbDecl::write(
+                verbs::CANDIDATES,
+                form::CANDIDATES_ASKED,
+                form::CANDIDATES_FOUND,
+                REVERSIBLE_WORK,
+                Undo::Unstated,
+                &owed_fx,
+            )
+        },
         VerbDecl::read(verbs::SCREEN, form::SCREEN_ASKED, form::SCREENED),
         VerbDecl::read(verbs::PHRASE_READ, form::PHRASE_ASKED, form::PHRASE_READ),
         VerbDecl::read(verbs::OWED_PAGE, form::OWED_PAGE_ASKED, form::OWED_PAGE),

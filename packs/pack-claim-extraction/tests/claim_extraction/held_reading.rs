@@ -12,7 +12,7 @@ use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use pack_claim_extraction::forms::{
-    CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt, Unread, UnreadWhy,
+    CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt,
 };
 use pack_claim_extraction::verbs;
 use pack_model_routing::forms::{CallAnswered, Finish, Locality, Part, PassedOver, ServedBy, Unable};
@@ -133,11 +133,15 @@ fn notes(names: &[&str]) -> (Notes, Vec<SourceAt>) {
 }
 
 /// `extract.candidates` over `sources` as the Owner, through the pack's body and the stand-in core.
-fn read(notes: &Notes, sources: &[SourceAt], core: &ModelStandIn) -> (core_pack_api::Answer, CandidatesFound) {
+fn call_candidates(notes: &Notes, sources: &[SourceAt], core: &ModelStandIn) -> core_pack_api::Answer {
     let who = Holder::person(id("owner"));
     let cx = ActContext { actor: who, for_whom: who, place: place(), settings: Default::default(), at: Moment(100), act: id("act"), scope: ScopeValue::nothing(id("owner"), Moment(100)) };
     let input = ActInput { args: postcard::to_allocvec(&CandidatesAsked { sources: sources.to_vec() }).expect("plain"), ..ActInput::default() }.encode();
-    let answer = pack_claim_extraction::body().call(&verbs::CANDIDATES, &cx, notes, &input, core).expect("answered");
+    pack_claim_extraction::body().call(&verbs::CANDIDATES, &cx, notes, &input, core).expect("answered")
+}
+
+fn read(notes: &Notes, sources: &[SourceAt], core: &ModelStandIn) -> (core_pack_api::Answer, CandidatesFound) {
+    let answer = call_candidates(notes, sources, core);
     let found = postcard::from_bytes(&answer.output).expect("the answer's form");
     (answer, found)
 }
@@ -151,26 +155,14 @@ fn three_sources_second_held_answers_first_and_stops_third() {
         readings: RefCell::default(),
         passed_over: Vec::new(),
     };
-    let (answer, found) = read(&notes, &sources, &core);
+    let answer = call_candidates(&notes, &sources, &core);
 
-    assert!(answer.waits_on.is_none(), "the pack must not wait on the held reading");
-    assert_eq!(found.candidates.len(), 1, "{found:?}");
-    assert_eq!(found.candidates[0].source, sources[0]);
-    assert_eq!(found.candidates[0].predicate, "moved");
     assert_eq!(
-        found.unread,
-        [
-            Unread {
-                source: sources[1].clone(),
-                why: UnreadWhy::NotRead,
-            },
-            Unread {
-                source: sources[2].clone(),
-                why: UnreadWhy::NotRead,
-            },
-        ]
+        answer.waits_on,
+        Some(HeldAct(id("the held reading"))),
+        "extract.candidates must wait on the held reading"
     );
-    assert_eq!(core.readings.borrow().len(), 2);
+    assert_eq!(core.readings.borrow().len(), 2, "source 3 must not start while source 2 is held");
     assert!(core.readings.borrow()[0].contains(&sources[0].key));
     assert!(core.readings.borrow()[1].contains(&sources[1].key));
 }

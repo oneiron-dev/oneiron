@@ -33,9 +33,6 @@ impl ExtractBody {
         }
         let admitted = self.admitted(cx);
         let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
-        // The pack does not wait on a reading (brief, sentence 8): after the first held one no reading by a model
-        // starts in this call, and every row after it that has no fresh saved tags is answered NotRead.
-        let mut held = false;
         // A source named twice is read once: one serving attempt per (key, version).
         let mut named = BTreeSet::new();
         for source in asked.sources {
@@ -81,10 +78,6 @@ impl ExtractBody {
                     continue;
                 }
             }
-            if held {
-                found.unread.push(Unread { source, why: UnreadWhy::NotRead });
-                continue;
-            }
             // FAIL CLOSED (G109), opened at home only (good defaults B11, 28 Dec 2026): words public to every route
             // are handed to any model; private and unstamped words only where every offer the purpose `extraction`
             // can be served by runs on this machine (`model.offers` read in this act); restricted and sealed words,
@@ -102,10 +95,7 @@ impl ExtractBody {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);
                 }
-                Reading::Held => {
-                    held = true;
-                    found.unread.push(Unread { source, why: UnreadWhy::NotRead });
-                }
+                Reading::Held(held) => return Ok(Answer::waiting_on(held)),
                 Reading::NotRead => found.unread.push(Unread { source, why: UnreadWhy::NotRead }),
             }
         }

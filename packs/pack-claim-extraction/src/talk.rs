@@ -16,7 +16,10 @@ use crate::forms::Speaker;
 use crate::theirs;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::conversation::{MessageBody, TurnBody, turn_key};
-use core_pack_api::rows::memory::{MemoryCalls, RecordBody, Source, Writer, WriterClass};
+use core_pack_api::rows::memory::{
+    EntityBody, EntityId, MemoryCalls, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, Writer,
+    WriterClass,
+};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,12 +59,55 @@ pub fn said_of(text: &str) -> Id {
     Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.text_read"), &[text.as_bytes()])
 }
 
-/// A text row as it stands now through the view: its version and the fingerprint of its text (a note's record, the
-/// record of an imported part, a turn's or a message's own text). `None`: not shown, or not a text row of a kind the
-/// pack reads.
-pub fn said_now(view: &dyn View, key: &RowKey) -> Option<(Id, Id)> {
+/// Whether a real `notes.note` entity row may be read for extraction: excludes `writer_only` notes and any note
+/// whose extraction policy is `disabled` or `private_only` (including `diary` notes with no explicit override).
+fn note_entity_extractable(body: &EntityBody) -> bool {
+    if body.fields.get("level").map(String::as_str) == Some("writer_only") {
+        return false;
+    }
+    match body.fields.get("extraction").map(String::as_str) {
+        Some("disabled" | "private_only") => false,
+        Some(_) => true,
+        None => body.fields.get("kind").map(String::as_str) != Some("diary"),
+    }
+}
+
+/// Reads an eligible `notes.note` entity row and its text document through Memory.
+fn read_note_entity(
+    view: &dyn View,
+    memory: &dyn MemoryCalls,
+    key: &RowKey,
+    row: &Row,
+) -> Option<(EntityBody, String)> {
+    if key.table != TABLE_ENTITY {
+        return None;
+    }
+    let body = row.read::<EntityBody>()?;
+    if !note_entity_extractable(&body) {
+        return None;
+    }
+    let id = Id::from_stored(&key.key)?;
+    let text = memory.read_document(view, EntityId(id))?;
+    Some((body, text))
+}
+
+/// A text row as it stands now through the view: its version and the fingerprint of its text (a note's entity document
+/// or stand-in record, the record of an imported part, a turn's or a message's own text). `None`: not shown, or not a
+/// text row of a kind the pack reads.
+pub fn said_now(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<(Id, Id)> {
     let row = view.get(key)?;
-    let text = if [theirs::NOTES_NOTE, theirs::CONVERSATION_PART].contains(&row.kind) {
+    let text = if row.kind == theirs::NOTES_NOTE {
+        if key.table == TABLE_ENTITY {
+            read_note_entity(view, memory, key, &row)?.1
+        } else if key.table == TABLE_RECORD {
+            row.read::<RecordBody>()?.text
+        } else {
+            return None;
+        }
+    } else if row.kind == theirs::CONVERSATION_PART {
+        if key.table != TABLE_RECORD {
+            return None;
+        }
         row.read::<RecordBody>()?.text
     } else if row.kind == theirs::TURN {
         row.read_in_form::<TurnBody>().ok()?.text
@@ -109,38 +155,52 @@ fn note_speaker(row: &Row, body: &RecordBody) -> Speaker {
 /// their keys (another act names none).
 pub fn texts_of(
     view: &dyn View,
-    _memory: &dyn MemoryCalls,
+    memory: &dyn MemoryCalls,
     key: &RowKey,
     row: &Row,
     proved: Option<Writer>,
     heard: &BTreeSet<RowKey>,
 ) -> Result<Vec<TextSeen>, NoText> {
     if row.kind == theirs::NOTES_NOTE {
-        let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
-        return Ok(vec![TextSeen {
-            text_row: key.clone(),
-            place: row.place,
-            level: body.level,
-            version: row.version(),
-            speaker: note_speaker(row, &body),
-            text: body.text,
-            imported: None,
-        }]);
+        if key.table == TABLE_ENTITY {
+            let (body, text) = read_note_entity(view, memory, key, row).ok_or(NoText::NotRead)?;
+            return Ok(vec![TextSeen {
+                text_row: key.clone(),
+                place: row.place,
+                level: body.level,
+                version: row.version(),
+                speaker: proved_speaker(row.stamp.who, row, proved),
+                text,
+                imported: None,
+            }]);
+        }
+        if key.table == TABLE_RECORD {
+            let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
+            return Ok(vec![TextSeen {
+                text_row: key.clone(),
+                place: row.place,
+                level: body.level,
+                version: row.version(),
+                speaker: note_speaker(row, &body),
+                text: body.text,
+                imported: None,
+            }]);
+        }
+        return Err(NoText::NotRead);
     }
     if row.kind != theirs::TURN {
         return Err(NoText::NotRead);
     }
     let body = row.read_in_form::<TurnBody>().map_err(|_| NoText::NotRead)?;
     let stated = imported::stated(&body);
-    // The turn's later messages are keyed under its key: a scan by it reads them and no other turn's.
+    // The turn's later messages are keyed under its key: a scan reads them from inside the conversation's place, and
+    // `known_by_key` reads tied and freshly heard messages directly by key when standing outside (such as `extract.sweep`).
     let mut shown: Vec<(RowKey, Row, MessageBody)> = Vec::new();
     let scanned = view.scan(&theirs::MESSAGE, &key.key).into_iter();
     let mut messages: BTreeMap<RowKey, Row> = scanned
         .map(|(k, message)| (RowKey::new(theirs::MESSAGE, k), message))
         .collect();
-    if stated.is_some() {
-        messages.extend(imported::known_by_key(view, key, heard));
-    }
+    messages.extend(imported::known_by_key(view, key, heard));
     for (k, message) in messages.into_iter().filter(|(_, r)| r.kind == theirs::MESSAGE) {
         if stated.is_none() && shown.len() == TURN_MESSAGES_AT_MOST {
             return Ok(Vec::new());

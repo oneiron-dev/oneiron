@@ -13,8 +13,9 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE, TABLE_TURN, TurnBody};
 use core_pack_api::rows::memory::{
-    ApprovalState, BeliefState, ClaimBody, EntityId, Filter, NewClaim, RecordBody, Source, SourcesOf,
-    Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, claim_of_key,
+    ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, NewClaim, RecordBody,
+    Source, SourcesOf, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer,
+    WriterClass, claim_of_key,
 };
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
@@ -303,18 +304,31 @@ impl ConsolidateBody {
         // folds when multiple citations or candidates in the same round reference the same row/note.
         let mut row_cache: HashMap<RowKey, Option<Row>> = HashMap::new();
         let mut text_cache: HashMap<RowKey, Option<String>> = HashMap::new();
+        let mut entities_at_place: Option<HashMap<String, Vec<(Name, EntityId)>>> = None;
         for candidate in &asked.candidates {
-            let subject = match &candidate.subject {
-                Subject::Entity { entity } if entity.table == TABLE_ENTITY => Id::from_stored(&entity.key).map(EntityId),
-                _ => None,
-            };
-            subjects.extend(subject);
             // A round is at ONE place, the call's: a candidate that names another is refused by name, alone.
             let (read, age_ms) = if candidate.place == cx.place {
                 self.source_read(cx, view, core, candidate, &mut row_cache, &mut text_cache)
             } else {
                 (SourceRead::NotOnePlace, 0)
             };
+            let subject = match &candidate.subject {
+                Subject::Entity { entity } if entity.table == TABLE_ENTITY => Id::from_stored(&entity.key).map(EntityId),
+                Subject::Named { kind, name } if candidate.place == cx.place => {
+                    resolve_named_subject(
+                        cx,
+                        view,
+                        core,
+                        kind,
+                        name,
+                        &candidate.source.key,
+                        &mut row_cache,
+                        &mut entities_at_place,
+                    )
+                }
+                _ => None,
+            };
+            subjects.extend(subject);
             // The speaker is the caller's word; the label of EVERY record the candidate cites bounds it: the pinned
             // source, the text row and each cited row (a document carries no label until the core's read of a
             // row's trust, need G131).
@@ -377,8 +391,9 @@ impl ConsolidateBody {
             fanout_clean: self.int(cx, &keys::FANOUT_CLEAN)?.min(u64::from(u32::MAX)) as u32,
             fanout_tainted: self.int(cx, &keys::FANOUT_TAINTED)?.min(u64::from(u32::MAX)) as u32,
         };
+        let resolved_subjects: Vec<Option<EntityId>> = planned.iter().map(|c| c.subject).collect();
         let plan = plan_round(&planned, &heads, &rules).map_err(|e| Refusal::new(words::OVER_CEILING, format!("the round was not planned: {e:?}")))?;
-        self.execute(cx, view, core, asked, plan, pins)
+        self.execute(cx, view, core, asked, &resolved_subjects, plan, pins)
     }
 
     /// What reading a candidate's pinned source and text row through the caller's view gives, and the source's age.
@@ -1072,6 +1087,84 @@ impl ConsolidateBody {
         let mark = Draft::in_form(restored_key(&asked.claim), kinds::RESTORED, cx.place, &RestoredRow { restored_at: cx.at.0 }).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the mark does not encode: {e}")))?;
         Ok(Answer { output: encode(&ArchiveDone { claim: asked.claim, state: ArchiveState::Restored }), batch: Batch::new().put(mark), ..Answer::default() })
     }
+}
+
+fn entity_kind_matches(entity_kind: &str, named_kind: &str) -> bool {
+    let asked = named_kind.trim();
+    if asked.is_empty() {
+        return false;
+    }
+    if entity_kind.eq_ignore_ascii_case(asked) {
+        return true;
+    }
+    if !asked.contains('.') {
+        if let Some((_, short)) = entity_kind.rsplit_once('.')
+            && short.eq_ignore_ascii_case(asked)
+        {
+            return true;
+        }
+        if asked.eq_ignore_ascii_case("person") && entity_kind == "memory.contact" {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_named_subject(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    kind: &str,
+    name: &str,
+    source_key: &RowKey,
+    row_cache: &mut HashMap<RowKey, Option<Row>>,
+    entities_at_place: &mut Option<HashMap<String, Vec<(Name, EntityId)>>>,
+) -> Option<EntityId> {
+    let folded = name.trim().to_lowercase();
+    if !folded.is_empty() {
+        let by_name = entities_at_place.get_or_insert_with(|| {
+            let filter = Filter {
+                inside: Some(cx.place),
+                ..Filter::default()
+            };
+            let mut map: HashMap<String, Vec<(Name, EntityId)>> = HashMap::new();
+            for seen in core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0) {
+                if seen.row.place != cx.place {
+                    continue;
+                }
+                let Some(id) = Id::from_stored(&seen.key.key).map(EntityId) else {
+                    continue;
+                };
+                let Some(body) = seen.row.read::<EntityBody>() else {
+                    continue;
+                };
+                let label = body.label.trim().to_lowercase();
+                if !label.is_empty() {
+                    map.entry(label).or_default().push((body.kind, id));
+                }
+            }
+            map
+        });
+        if let Some(candidates) = by_name.get(&folded) {
+            let mut matched = candidates
+                .iter()
+                .filter(|(entity_kind, _)| entity_kind_matches(entity_kind.as_str(), kind))
+                .map(|(_, id)| *id);
+            if let Some(first) = matched.next()
+                && matched.next().is_none()
+            {
+                return Some(first);
+            }
+        }
+    }
+    if source_key.table == TABLE_ENTITY
+        && cached_row(view, core, row_cache, source_key)
+            .is_some_and(|row| row.place == cx.place && row.read::<EntityBody>().is_some())
+    {
+        return Id::from_stored(&source_key.key).map(EntityId);
+    }
+    None
 }
 
 /// The frame of a call of one of Memory's verbs on the row at `key`, at the act's own place.

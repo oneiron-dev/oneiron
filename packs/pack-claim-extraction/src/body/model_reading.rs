@@ -24,7 +24,7 @@ use crate::theirs;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{ActInput, CoreCalls, InnerCall};
+use core_pack_api::{ActInput, CoreCalls, HeldAct, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The extractor's instruction as the pack ships it: the system part of every reading, whose words are those in force
@@ -36,8 +36,8 @@ pub const EXTRACTOR_FILE: &str = "EXTRACTOR.md";
 /// What one reading gave.
 pub(super) enum Reading {
     Read(Vec<Candidate>, Vec<LeftOut>),
-    /// The model's call is held for an ask: the pack does not wait on it.
-    Held,
+    /// The model's call is held: wait on that inner act so the Gate resumes this act when it settles.
+    Held(HeldAct),
     /// No reading was served (no offer, a refusal, an instruction that is not to be had, a reply that breaks its
     /// contract).
     NotRead,
@@ -109,7 +109,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
         params: BTreeMap::new(),
         schema: None,
         deadline: None,
-        nobody_waits: true,
+        nobody_waits: false,
         voice: None,
     };
     let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
@@ -121,7 +121,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let input = ActInput { args, binds: binds.into_iter().collect(), ..ActInput::default() }.encode();
     let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnswered>(&bytes).ok(),
-        InnerCall::Held(_) => return Reading::Held,
+        InnerCall::Held(held) => return Reading::Held(held),
         _ => None,
     };
     // An answer that carries a failure (`partial`) is not conclusive, whatever its finish says: not read.

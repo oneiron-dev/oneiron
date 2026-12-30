@@ -105,7 +105,7 @@ pub fn known_by_key(
     let from = RowKey::new(theirs::MESSAGE, turn.key.clone());
     let now = heard.range(from..);
     let now = now
-        .take_while(|key| key.key.starts_with(&turn.key))
+        .take_while(|key| key.table == theirs::MESSAGE && key.key.starts_with(&turn.key))
         .cloned();
     tied.chain(now)
         .filter_map(|key| view.get(&key).map(|row| (key, row)))

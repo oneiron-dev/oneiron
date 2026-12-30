@@ -124,6 +124,7 @@ struct Planner<'a> {
     view: &'a dyn View,
     core: &'a dyn CoreCalls,
     asked: &'a SettleAsked,
+    resolved_subjects: &'a [Option<EntityId>],
     heads: &'a Heads,
     entity_versions: RefCell<HashMap<RowKey, Option<Id>>>,
 }
@@ -212,8 +213,17 @@ impl Planner<'_> {
 
     fn fact(&self, indices: &[usize], evidence: Source) -> Result<Fact, Refusal> {
         let candidate = &self.asked.candidates[indices[0]];
-        let Subject::Entity { entity } = &candidate.subject else {
-            return Err(absent());
+        let entity = match &candidate.subject {
+            Subject::Entity { entity } => entity.clone(),
+            Subject::Named { .. } => {
+                let subject = self
+                    .resolved_subjects
+                    .get(indices[0])
+                    .copied()
+                    .flatten()
+                    .ok_or_else(absent)?;
+                RowKey::by_id(TABLE_ENTITY, subject.0)
+            }
         };
         let version = (*self
             .entity_versions
@@ -222,13 +232,13 @@ impl Planner<'_> {
             .or_insert_with(|| {
                 self.core
                     .memory()
-                    .read_row(self.view, entity)
+                    .read_row(self.view, &entity)
                     .map(|r| r.version())
             }))
         .ok_or_else(absent)?;
         Ok(Fact {
             subject: At {
-                key: entity.clone(),
+                key: entity,
                 version,
             },
             predicate: candidate.predicate.clone(),
@@ -359,12 +369,14 @@ impl ConsolidateBody {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn execute(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
         asked: SettleAsked,
+        resolved_subjects: &[Option<EntityId>],
         plan: RoundPlan,
         heads: Heads,
     ) -> Result<Answer, Refusal> {
@@ -372,6 +384,7 @@ impl ConsolidateBody {
             view,
             core,
             asked: &asked,
+            resolved_subjects,
             heads: &heads,
             entity_versions: RefCell::new(HashMap::new()),
         };

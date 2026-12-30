@@ -643,12 +643,9 @@ fn a_held_private_extraction_call_never_sends_to_a_cloud_offer_added_before_appr
         },
         home(),
     );
-    let found: CandidatesFound =
-        proofs_host::decode(&proofs_host::done(ans, &verbs::CANDIDATES).0);
-    assert!(found.candidates.is_empty(), "{found:?}");
-    assert_eq!(
-        found.unread.iter().map(|u| u.why).collect::<Vec<_>>(),
-        vec![pack_claim_extraction::forms::UnreadWhy::NotRead]
+    assert!(
+        matches!(ans, core_gate::types::CallAnswer::Held { .. }),
+        "extract.candidates must wait on held private model call: {ans:?}"
     );
     assert!(
         !vault.open_asks().is_empty(),
@@ -713,9 +710,10 @@ fn a_held_private_extraction_call_never_sends_to_a_cloud_offer_added_before_appr
         },
         home(),
     );
-    let found: CandidatesFound =
-        proofs_host::decode(&proofs_host::done(ans, &verbs::CANDIDATES).0);
-    assert!(found.candidates.is_empty(), "{found:?}");
+    assert!(
+        matches!(ans, core_gate::types::CallAnswer::Held { .. }),
+        "second extract.candidates call must wait on held private model call: {ans:?}"
+    );
     assert!(!vault.open_asks().is_empty(), "second private call must be held");
 
     put(
