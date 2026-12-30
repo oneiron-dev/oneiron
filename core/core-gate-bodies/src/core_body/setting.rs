@@ -250,12 +250,23 @@ fn slot_fits<'a>(
     facts: &CoreFacts<'a>,
     place: &SettingPlace,
     row: Option<&core_setting::RowPlace>,
+    writing: Option<&Kin>,
 ) -> Result<core_setting::ReadContext<'a>, Refusal> {
     let context = context_for(cx, facts);
+    // Only a value change can target a verified child. Reads still require the actual
+    // audience, and Setting still checks the named row and the place of the act.
+    let for_whom = match place {
+        SettingPlace::Person(person) | SettingPlace::PersonAtRow { person, .. }
+            if writing.is_some_and(|kin| kin.children.contains(person)) =>
+        {
+            *person
+        }
+        _ => cx.for_whom.id,
+    };
     let act = core_setting::ActAt {
         place: &cx.place,
         actor: cx.actor.id,
-        for_whom: cx.for_whom.id,
+        for_whom,
         machine: facts.machine,
         row,
     };
@@ -301,13 +312,87 @@ fn row_slot(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name
     row_slot_with_row(cx, view, facts, power, at).map(|(rp, slot, _)| (rp, slot))
 }
 
-/// The proved actor as Setting's `Actor`.
-// TRIAL[verbs-a-9]: Grant's `Holder` names a pack by id and Setting's `Actor` by name; nothing handed to a body maps the one to the other, so a pack's own set is refused here.
-fn setting_actor(cx: &ActContext) -> Result<Actor, Refusal> {
+/// The same grantor relation for Setting and Check-in. `standing_of` checks the folded
+/// state, including the standing of a delegate's parent. Time can end a Grant before
+/// its lapse has been recorded, so also check the deadlines at the authority clock.
+pub(crate) fn granted_children(
+    giver: core_people::PersonId,
+    facts: &CoreFacts<'_>,
+) -> Vec<core_people::PersonId> {
+    let f = facts.folded;
+    if !f.people.is_in(&giver) {
+        return Vec::new();
+    }
+    let in_time =
+        |g: &core_grant::Grant| g.kind.ends().is_none_or(|end| facts.times.authority < end);
+    let mut children = f.people.everyone_in();
+    children.retain(|child| {
+        let holder = core_decls::grant::Holder::person(*child);
+        *child != giver
+            && f.grant.standing_of(&holder).into_iter().any(|g| {
+                g.giver == core_grant::Giver::Person(giver)
+                    && in_time(g)
+                    && (!g.kind.is_delegate()
+                        || g.parent
+                            .and_then(|id| f.grant.grant(&id))
+                            .is_some_and(|(p, _)| in_time(p)))
+            })
+    });
+    children
+}
+
+/// A pack's Holder is derived from its name. An in-force catalogue is authoritative;
+/// a body run without one can still identify the calling pack or a compiled declaration.
+fn setting_actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
+    use core_decls::grant::{HolderKind, pack_holder};
+
     match cx.actor.kind {
-        core_decls::grant::HolderKind::Person => Ok(Actor::Person(cx.actor.id)),
-        core_decls::grant::HolderKind::Machine => Ok(Actor::Machine(cx.actor.id)),
-        core_decls::grant::HolderKind::Pack => Err(Refusal::new(words::PACK_ACTOR_UNNAMED, "a pack's Holder carries no pack name for Setting")),
+        HolderKind::Person => Ok(Actor::Person(cx.actor.id)),
+        HolderKind::Machine => Ok(Actor::Machine(cx.actor.id)),
+        HolderKind::Pack => {
+            let pins = facts.folded.active_in_force_pins();
+            let matches = |name: &&Name| pack_holder(name) == cx.actor;
+            let name = if pins.is_empty() {
+                facts
+                    .called_by
+                    .into_iter()
+                    .chain(facts.tables.pins.iter().map(|pin| &pin.name))
+                    .find(matches)
+            } else {
+                pins.keys().find(matches)
+            };
+            name.cloned().map(Actor::Pack).ok_or_else(|| {
+                Refusal::new(
+                    words::PACK_ACTOR_UNNAMED,
+                    "no known pack matches the Setting actor",
+                )
+            })
+        }
+    }
+}
+
+/// Setting's `Kin` for `actor`: live granted children for a person, declared setting keys for
+/// a pack.
+fn setting_kin(actor: &Actor, facts: &CoreFacts<'_>) -> Kin {
+    match actor {
+        Actor::Person(id) => Kin {
+            children: granted_children(core_people::PersonId(*id), facts)
+                .into_iter()
+                .map(|p| p.0)
+                .collect(),
+            pack_keys: Default::default(),
+        },
+        Actor::Pack(pack_name) => Kin {
+            children: Default::default(),
+            pack_keys: facts
+                .tables
+                .keys
+                .all()
+                .filter(|decl| facts.tables.keys.owner_of(&decl.name) == Some(pack_name))
+                .map(|decl| decl.name.clone())
+                .collect(),
+        },
+        Actor::Machine(_) => Kin::default(),
     }
 }
 
@@ -543,17 +628,18 @@ fn change(
     proof: Option<GovernanceProof>,
     mode: WriteMode,
 ) -> Result<CoreAnswer, Refusal> {
-    let context = slot_fits(cx, facts, &place, row)?;
+    let actor = setting_actor(cx, facts)?;
+    let kin = setting_kin(&actor, facts);
+    let context = slot_fits(cx, facts, &place, row, Some(&kin))?;
     let keys = &facts.tables.keys;
     // An import admission counts only as its setter's own act (need CAL-N1): the row's stamp names the FIRST caller of
     // a body's call, so a body's call is refused here and every value at such a key was written by its stamp's actor.
     if let (Some(pack), true) = (facts.called_by, keys.require(&key).is_ok_and(core_decls::setting::is_import_settles_key)) {
         return Err(Refusal::new(super::words::ADMISSION_NOT_OWN_ACT, format!("the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}")));
     }
-    // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
     let is_pin = mode == WriteMode::Pin;
     let class = context.classify_change_with_mode(
-        view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref(), mode,
+        view, keys, &actor, &kin, &key, place, value.as_ref(), mode,
     )?;
     // A machine's level has Machine's guard on every path (RP-8): the picked home keeps everything, so a generic set
     // or clear of the level at its slot is judged as the verb `machine.set_residence` is. A clear returns to the default.
@@ -736,7 +822,7 @@ pub(crate) fn install_diff(
         return Ok(Vec::new());
     }
     let place = SettingPlace::Vault;
-    slot_fits(cx, facts, &place, None)?;
+    slot_fits(cx, facts, &place, None, None)?;
     let stale = || {
         Refusal::new(
             core_gate_read::words::STALE,
@@ -1022,7 +1108,7 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
         }
         let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
         check_seat_place(&a.place)?;
-        slot_fits(cx, facts, &a.place, None)?;
+        slot_fits(cx, facts, &a.place, None, None)?;
         let _ = may_change(
             cx,
             view,
@@ -1050,11 +1136,13 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
         value_args::<Slot>(&clear_decl(), cx, input)
             .map(|(a, _, mode)| (a.key, a.place, None, mode))?
     };
+    let actor = setting_actor(cx, facts)?;
+    let kin = setting_kin(&actor, facts);
     let class = context_for(cx, facts).classify_change_with_mode(
         view,
         &facts.tables.keys,
-        &setting_actor(cx)?,
-        &Kin::default(),
+        &actor,
+        &kin,
         &key,
         place,
         value.as_ref(),
@@ -1099,7 +1187,7 @@ fn read_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     let (row, slot, held) = row_slot_with_row(cx, view, facts, powers::READ, &a)?;
     // A person's own value at a row is read by that person or for them, as a person's value is at every place.
     if a.person.is_some() {
-        slot_fits(cx, facts, &slot, Some(&row))?;
+        slot_fits(cx, facts, &slot, Some(&row), None)?;
     }
     let chain = crate::core_body::chain_at(view, row.place())?;
     let at = ReadAt {
@@ -1205,7 +1293,9 @@ pub fn preflight_proposal(
             format!("the verb {verb} is not a Setting value change"),
         ));
     };
-    let context = slot_fits(cx, facts, &slot, row_place.as_ref())?;
+    let actor = setting_actor(cx, facts)?;
+    let kin = setting_kin(&actor, facts);
+    let context = slot_fits(cx, facts, &slot, row_place.as_ref(), Some(&kin))?;
     let keys = &facts.tables.keys;
     if let (Some(pack), true) = (
         facts.called_by,
@@ -1222,8 +1312,8 @@ pub fn preflight_proposal(
     let _ = context.classify_change(
         view,
         keys,
-        &setting_actor(cx)?,
-        &Kin::default(),
+        &actor,
+        &kin,
         &key,
         slot,
         value.as_ref(),
@@ -1305,7 +1395,7 @@ fn read_slot(
             "setting.read_slot does not read a pack's row slot; use setting.read_at_row",
         ));
     }
-    slot_fits(cx, facts, &a.place, None)?;
+    slot_fits(cx, facts, &a.place, None, None)?;
     if matches!(a.place, SettingPlace::Circle(_)) {
         let access = circle_access(cx, facts, &read_at(view, cx, facts)?.chain);
         if !access.may_identify() {
@@ -1404,7 +1494,7 @@ pub fn prepare_seat_slot(
         ));
     }
     check_seat_place(&a.place)?;
-    let context = slot_fits(cx, facts, &a.place, None)?;
+    let context = slot_fits(cx, facts, &a.place, None, None)?;
     let key = KEY_MODEL_ROLES;
     let keys = &facts.tables.keys;
     let decl = keys.require(&key)?;
@@ -1425,12 +1515,13 @@ pub fn prepare_seat_slot(
     let Some((previous, next_value, write)) = planned else {
         return Err(stale_seat_slot());
     };
-    let actor = setting_actor(cx)?;
+    let actor = setting_actor(cx, facts)?;
+    let kin = setting_kin(&actor, facts);
     let _class = context.classify_change(
         view,
         keys,
         &actor,
-        &Kin::default(),
+        &kin,
         &key,
         a.place,
         next_value.as_ref(),
@@ -1510,7 +1601,7 @@ fn seat_slot(
     }
     let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
     check_seat_place(&a.place)?;
-    let context = slot_fits(cx, facts, &a.place, None)?;
+    let context = slot_fits(cx, facts, &a.place, None, None)?;
     let key = KEY_MODEL_ROLES;
     let keys = &facts.tables.keys;
     let slot = SlotId { key: key.clone(), place: a.place };
@@ -1519,12 +1610,13 @@ fn seat_slot(
     let Some((previous, next_value, _)) = planned else {
         return Err(stale_seat_slot());
     };
-    let actor = setting_actor(cx)?;
+    let actor = setting_actor(cx, facts)?;
+    let kin = setting_kin(&actor, facts);
     let _class = context.classify_change(
         view,
         keys,
         &actor,
-        &Kin::default(),
+        &kin,
         &key,
         a.place,
         next_value.as_ref(),
@@ -1577,7 +1669,7 @@ fn seat_slot(
 /// The Owner moves a key's mark. Setting's rule refuses everyone else (`setting.mark_move_needs_owner`), whatever Grant they hold.
 fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
-    slot_fits(cx, facts, &SettingPlace::Vault, None)?;
+    slot_fits(cx, facts, &SettingPlace::Vault, None, None)?;
     let keys = &facts.tables.keys;
     let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
     let caller = Caller {
@@ -3576,6 +3668,231 @@ mod tests {
         assert!(change_reaches(&SET, &bad_cx, &snap, &bad_frame, &facts).is_err());
         drop(snap);
         assert!(b.call_raw(&SET, owner, place, malformed).is_err());
+    }
+
+    #[test]
+    fn pack_actor_resolves_and_populates_own_layer_kin() {
+        use core_decls::grant::pack_holder;
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
+
+        const ALPHA: Name = Name::new("alpha");
+        const BETA: Name = Name::new("beta");
+        const KEY_ALPHA: Name = Name::new("alpha.limit");
+        const KEY_BETA: Name = Name::new("beta.limit");
+        const GHOST: Name = Name::new("ghost");
+
+        let core = super::super::testing::core_declaration();
+        let pack = |name, key| {
+            let mut declaration =
+                core_pack_api::Declaration::new(name, core_pack_api::Version::new(0, 1, 0));
+            declaration.keys.push(
+                KeyDecl::new(
+                    key,
+                    Value::Int(10),
+                    Value::Int(0),
+                    CompareRule::SmallerIsStricter,
+                )
+                .at(&[PlaceKind::Vault, PlaceKind::Machine])
+                .sync(Sync::Install),
+            );
+            declaration
+        };
+        let alpha_decl = pack(ALPHA, KEY_ALPHA);
+        let mut b = Bench::of(&core);
+        b.tables =
+            core_pack::put_together(&core, &[alpha_decl.clone(), pack(BETA, KEY_BETA)]).unwrap();
+        let added = core_setting::keys_new_in_build(&b.view(), &b.tables.keys).unwrap();
+        b.apply(id("core"), added).unwrap();
+
+        let set = verbs().into_iter().find(|v| v.decl.name == SET).unwrap();
+        let slot = SlotValue {
+            key: KEY_ALPHA,
+            place: SettingPlace::Vault,
+            value: Value::Int(4),
+        };
+        let context = |name| b.framed(&set, pack_holder(&name), world(), encode(&slot)).1;
+        let alpha = context(ALPHA);
+        let beta = context(BETA);
+        let ghost = context(GHOST);
+        assert_eq!(
+            setting_actor(&alpha, &b.facts()).unwrap(),
+            Actor::Pack(ALPHA)
+        );
+        assert_eq!(
+            setting_actor(&ghost, &b.facts()).unwrap_err().word,
+            words::PACK_ACTOR_UNNAMED
+        );
+        let caller = GHOST;
+        let called = CoreFacts {
+            called_by: Some(&caller),
+            ..b.facts()
+        };
+        assert_eq!(setting_actor(&ghost, &called).unwrap(), Actor::Pack(GHOST));
+
+        // Once the catalogue is populated, a compiled but inactive pack is not an actor.
+        let (_, batch) =
+            core_pack::catalogue::install_given(&b.view(), &alpha_decl, false, world()).unwrap();
+        b.apply(id("core"), batch).unwrap();
+        b.folded.refresh_active_catalogue(&b.view(), &b.tables);
+        assert_eq!(
+            setting_actor(&beta, &b.facts()).unwrap_err().word,
+            words::PACK_ACTOR_UNNAMED
+        );
+        let actor = setting_actor(&alpha, &b.facts()).unwrap();
+        assert_eq!(actor, Actor::Pack(ALPHA));
+        let kin = setting_kin(&actor, &b.facts());
+        assert_eq!(kin.pack_keys, [KEY_ALPHA].into_iter().collect());
+        // Only a pack's default is its own layer, not another pack's default or a vault value.
+        let classify = |key| {
+            core_setting::classify_default(
+                &b.view(),
+                &b.tables.keys,
+                &actor,
+                &kin,
+                &key,
+                &slot.value,
+            )
+            .unwrap()
+        };
+        assert_eq!(classify(KEY_ALPHA).relation, RowRelation::OwnLayer);
+        assert_eq!(classify(KEY_ALPHA).direction, Direction::Tightens);
+        assert_eq!(classify(KEY_BETA).relation, RowRelation::Other);
+        let change: Change = output(&b.call(&SET, alpha.actor, world(), &slot).unwrap());
+        assert_eq!(change.direction, Direction::Tightens);
+        assert_eq!(change.relation, RowRelation::Other);
+        let read: ValueInForce = output(&b.call(&READ, alpha.actor, world(), &KEY_ALPHA).unwrap());
+        assert_eq!(read.value, slot.value);
+        let clear = Slot {
+            key: KEY_ALPHA,
+            place: slot.place,
+        };
+        let cleared: Change = output(&b.call(&CLEAR, alpha.actor, world(), &clear).unwrap());
+        assert_eq!(cleared.direction, Direction::Loosens);
+    }
+
+    #[test]
+    fn grantor_parent_populates_kin_children_and_writes_child_slot() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let parent = b.person("parent", PersonKind::Human);
+        let stranger = b.person("stranger", PersonKind::Human);
+        let child = b.person("child", PersonKind::Agent);
+        b.owner(owner);
+
+        for (giver, holder, powers, tag) in [
+            (
+                owner,
+                parent,
+                vec![powers::GIVE, powers::READ, SET],
+                "give-parent",
+            ),
+            (
+                owner,
+                stranger,
+                vec![powers::GIVE, powers::READ, SET],
+                "give-stranger",
+            ),
+            (parent, child, vec![powers::READ], "give-child"),
+        ] {
+            let give = core_grant::fold::Give::new(
+                holder,
+                None,
+                powers.into_iter().collect(),
+                Reach::Vault,
+                core_grant::GrantKind::Ordinary,
+            );
+            let (part, rows) = core_grant::rows::apply_on_one_machine(
+                &b.view(),
+                &b.folded.grant,
+                giver.as_person(),
+                &core_grant::fold::act_kinds::GIVE,
+                &core_grant::fold::payload(&give),
+                id(tag),
+                b.now(),
+                &b.folded.people,
+                &core_grant::default_role_table(),
+                &ParentChain::alone(world()),
+                &world(),
+            )
+            .unwrap();
+            b.folded.grant = part.into();
+            b.apply(giver.id, rows).unwrap();
+        }
+
+        let parent_kin = setting_kin(&Actor::Person(parent.id), &b.facts());
+        assert!(parent_kin.children.contains(&child.id));
+        assert!(!parent_kin.children.contains(&parent.id));
+        assert!(
+            setting_kin(&Actor::Person(stranger.id), &b.facts())
+                .children
+                .is_empty()
+        );
+
+        // Verified grantor writes child's Person slot and gets RowRelation::Child.
+        let child_set = SlotValue {
+            key: KEY_CAP,
+            place: SettingPlace::Person(child.id),
+            value: Value::Int(5),
+        };
+        let landed: Change = output(&b.call(&SET, parent, world(), &child_set).unwrap());
+        assert_eq!(landed.relation, RowRelation::Child);
+        assert_eq!(landed.direction, Direction::Tightens);
+
+        // Writing a child slot does not give read access to that person's private slot.
+        let read = Slot {
+            key: KEY_CAP,
+            place: child_set.place,
+        };
+        assert_eq!(
+            b.call(&READ_SLOT, parent, world(), &read).unwrap_err().word,
+            words::OUTSIDE_THE_PLACE
+        );
+
+        assert_eq!(
+            b.call(&SET, stranger, world(), &child_set)
+                .unwrap_err()
+                .word,
+            words::OUTSIDE_THE_PLACE
+        );
+
+        // Own slot still classifies as RowRelation::Own.
+        let own_set = SlotValue {
+            key: KEY_CAP,
+            place: SettingPlace::Person(parent.id),
+            value: Value::Int(6),
+        };
+        let own_landed: Change = output(&b.call(&SET, parent, world(), &own_set).unwrap());
+        assert_eq!(own_landed.relation, RowRelation::Own);
+
+        // Once child's Grant is taken back, parent is no longer grantor and is refused.
+        let child_grant = b.folded.grant.standing_of(&child)[0].id;
+        let tb = core_grant::fold::TakeBack { grant: child_grant };
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &b.view(),
+            &b.folded.grant,
+            parent.as_person(),
+            &core_grant::fold::act_kinds::TAKE_BACK,
+            &core_grant::fold::payload(&tb),
+            id("take-back-child"),
+            b.now(),
+            &b.folded.people,
+            &core_grant::default_role_table(),
+            &ParentChain::alone(world()),
+            &world(),
+        )
+        .expect("take back applies");
+        b.folded.grant = part.into();
+        b.apply(parent.id, rows).unwrap();
+
+        assert!(
+            setting_kin(&Actor::Person(parent.id), &b.facts())
+                .children
+                .is_empty()
+        );
+        assert_eq!(
+            b.call(&SET, parent, world(), &child_set).unwrap_err().word,
+            words::OUTSIDE_THE_PLACE
+        );
     }
 }
 

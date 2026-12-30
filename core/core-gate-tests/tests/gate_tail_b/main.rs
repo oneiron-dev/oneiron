@@ -4,6 +4,7 @@ mod pack_catalogue_setting_classes;
 mod project_read_root_lead_within_reach;
 mod run_measure;
 mod seat_spend_can_be_added_up;
+mod setting_and_checkin_authority;
 mod setting_project_grant_fold;
 mod shallow_machine_fetch;
 mod signed_seat_slot;

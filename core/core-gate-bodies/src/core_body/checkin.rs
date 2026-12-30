@@ -936,10 +936,60 @@ fn erase_entries(
     })
 }
 
+/// WRITE_MODE_ROW lets a person maintain their own rows. Policy instead requires a
+/// standing Grant of an administration power (including through Admin or Deputy).
+fn holds_policy_power(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    reach: core_grant::Reach,
+) -> bool {
+    let f = facts.folded;
+    let chain = match reach {
+        core_grant::Reach::At(place) => crate::core_body::chain_at(view, &place)
+            .unwrap_or_else(|_| core_scope::ParentChain::alone(place)),
+        core_grant::Reach::Vault => core_scope::ParentChain::default(),
+    };
+    // A standalone body may have the role table only in its act context. Never
+    // substitute that value for a declared but empty or unreadable folded table.
+    let supplied;
+    let roles = if let Some(table) = f.grant.effective_role_table() {
+        Ok(table)
+    } else if facts.tables.keys.get(&core_grant::KEY_ROLE_TABLE).is_none()
+        && let Some(value) = cx.settings.get(&core_grant::KEY_ROLE_TABLE)
+    {
+        supplied = core_grant::RoleTable::read(value);
+        supplied.as_ref()
+    } else {
+        f.role_table()
+    };
+    [&powers::ASSIGN_ROLE, &powers::GIVE]
+        .into_iter()
+        .any(|power| {
+            let verdict = core_grant::judge_with(
+                &cx.actor,
+                power,
+                &reach,
+                &f.grant,
+                roles,
+                &f.people,
+                &chain,
+                facts.times.authority,
+            );
+            verdict.into_result().is_ok_and(|allowed| {
+                allowed.under.iter().any(|under| {
+                    matches!(
+                        under.basis.grant().and_then(|id| f.grant.grant(&id)),
+                        Some((grant, core_grant::GrantState::Standing)) if !grant.kind.is_proposal()
+                    )
+                })
+            })
+        })
+}
+
 /// A mode row, judged by Check-in's rule (ARCH-0082 `#changing-title`): an Owner's explicit row
 /// loosens a guarded act for one project or one thread, never the vault, and never an agent's
 /// widening of a world. A change that "asks" is a proposal to a holder: the Gate opens that ask.
-// TRIAL[verbs-b-23]: the changer's policy power and the people it is parent of are the Gate's values (Grant, Run); built: an Owner is a policy holder, nobody else is, and nobody is anyone's parent.
 fn write_mode_row(
     cx: &ActContext,
     view: &dyn View,
@@ -948,12 +998,18 @@ fn write_mode_row(
 ) -> Result<CoreAnswer, Refusal> {
     let (change, replaced) = row_change(view, input)?;
     let me = actor(person_of(cx)?, facts);
+    let reach = match &change {
+        RowChange::Put(row) => row.at,
+        RowChange::Clear(_) => replaced
+            .as_ref()
+            .map_or(core_grant::Reach::At(cx.place), |row| row.at),
+    };
     let changer = Changer {
         person: me.person,
         kind: me.kind,
         is_owner: me.is_owner,
-        policy_holder: me.is_owner,
-        parent_of: Vec::new(),
+        policy_holder: me.is_owner || holds_policy_power(cx, view, facts, reach),
+        parent_of: crate::core_body::part_a::setting::granted_children(me.person, facts),
     };
     match core_checkin::judge_row_change(
         &change,
@@ -1289,6 +1345,319 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "a verb with no such effect"
+        );
+    }
+
+    fn give_on_bed(
+        bed: &mut Bed,
+        giver: PersonId,
+        holder: PersonId,
+        role: Option<Name>,
+        powers: &[Name],
+        reach: Reach,
+        kind: core_grant::GrantKind,
+        tag: &str,
+    ) {
+        let give = core_grant::fold::Give::new(
+            core_decls::grant::Holder::person(holder),
+            role,
+            powers.iter().cloned().collect(),
+            reach,
+            kind,
+        );
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &bed.store.snapshot(),
+            &bed.folded.grant,
+            Some(giver),
+            &core_grant::fold::act_kinds::GIVE,
+            &core_grant::fold::payload(&give),
+            id(tag),
+            core_rows::scope::Moment(bed.at),
+            &bed.folded.people,
+            &core_grant::default_role_table(),
+            &core_scope::ParentChain::alone(place()),
+            &super::super::vault_place(),
+        )
+        .expect("give applies");
+        bed.folded.grant = part.into();
+        bed.apply(rows);
+    }
+
+    fn mode_row(about: Subject, at: Reach, whom: Whom, mode: Mode, author: Author) -> ModeRow {
+        ModeRow {
+            id: core_checkin::mode_row_id(&about, &at, &whom, &author),
+            about,
+            at,
+            whom,
+            mode,
+            author,
+        }
+    }
+
+    #[test]
+    fn delegated_policy_holder_and_member_boundary() {
+        use core_decls::grant::{EndChoice, GrantKind, roles};
+
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let proj_a = core_rows::scope::Place {
+            project: core_rows::scope::Axis::One(id("proj-a")),
+            ..place()
+        };
+        let proj_b = core_rows::scope::Place {
+            project: core_rows::scope::Axis::One(id("proj-b")),
+            ..place()
+        };
+        for (name, role, reach) in [
+            ("admin", roles::ADMIN, Reach::Vault),
+            ("deputy", roles::DEPUTY, Reach::Vault),
+            ("proj_admin", roles::ADMIN, Reach::At(proj_a)),
+            ("member", roles::MEMBER, Reach::Vault),
+            ("steward", roles::STEWARD, Reach::Vault),
+            ("delegate", roles::DELEGATE, Reach::Vault),
+            ("guest", roles::GUEST, Reach::Vault),
+        ] {
+            let who = person(name);
+            bed.folded.people.admit(who, PersonKind::Human);
+            give_on_bed(
+                &mut bed,
+                ann,
+                who,
+                Some(role),
+                &[],
+                reach,
+                GrantKind::Ordinary,
+                name,
+            );
+        }
+        for (name, power) in [
+            ("explicit_admin", powers::ASSIGN_ROLE),
+            ("giver", powers::GIVE),
+            ("write_only", powers::WRITE_MODE_ROW),
+        ] {
+            let who = person(name);
+            bed.folded.people.admit(who, PersonKind::Human);
+            give_on_bed(
+                &mut bed,
+                ann,
+                who,
+                None,
+                &[power],
+                Reach::At(proj_a),
+                GrantKind::Ordinary,
+                name,
+            );
+        }
+        bed.folded
+            .people
+            .admit(person("prop_agent"), PersonKind::Agent);
+        give_on_bed(
+            &mut bed,
+            ann,
+            person("prop_agent"),
+            None,
+            &[powers::GIVE, powers::WRITE_MODE_ROW],
+            Reach::Vault,
+            GrantKind::Proposal {
+                end: EndChoice::Never,
+            },
+            "g-prop",
+        );
+
+        let w = verb("checkin.write_mode_row");
+
+        let policy = |who, at| {
+            mode_row(
+                Subject::Class(classes::OUTBOUND_SEND),
+                at,
+                Whom::Everyone,
+                Mode::AlwaysAsk,
+                Author::PolicyHolder(who),
+            )
+        };
+        let admin_row = policy(person("admin"), Reach::Vault);
+        let put = ModeChange::Put(admin_row.clone());
+        let landed = bed.run(&w, person("admin"), "put", &put).unwrap();
+        bed.apply(landed.batch);
+        let clear = ModeChange::Clear(admin_row.id);
+        let cleared = bed.run(&w, person("deputy"), "clear", &clear).unwrap();
+        bed.apply(cleared.batch);
+        assert!(
+            core_checkin::read_mode_rows(&bed.store.snapshot())
+                .rows
+                .is_empty()
+        );
+
+        // Either explicit administration power suffices, but only at the granted reach.
+        for who in [
+            person("explicit_admin"),
+            person("giver"),
+            person("proj_admin"),
+        ] {
+            let here = ModeChange::Put(policy(who, Reach::At(proj_a)));
+            let landed = bed.run(&w, who, "here", &here).unwrap();
+            bed.apply(landed.batch);
+            for reach in [Reach::Vault, Reach::At(proj_b)] {
+                let outside = ModeChange::Put(policy(who, reach));
+                assert_eq!(
+                    word(bed.run(&w, who, "outside", &outside)),
+                    core_checkin::words::NOT_A_POLICY_HOLDER
+                );
+            }
+        }
+
+        // Owner-only guards stay intact for Admin and Deputy.
+        let mut admin_loosen = loosening(Reach::At(proj_a), guarded::ERASE);
+        admin_loosen.author = Author::OwnerLoosening(person("admin"));
+        assert_eq!(
+            word(bed.run(&w, person("admin"), "a-own", &ModeChange::Put(admin_loosen))),
+            core_checkin::words::OWNER_ONLY
+        );
+        let deputy_guard = mode_row(
+            Subject::Effect(guarded::ERASE),
+            Reach::At(proj_a),
+            Whom::Everyone,
+            Mode::AskWhenUnsure,
+            Author::PolicyHolder(person("deputy")),
+        );
+        assert_eq!(
+            word(bed.run(
+                &w,
+                person("deputy"),
+                "d-guard",
+                &ModeChange::Put(deputy_guard)
+            )),
+            core_checkin::words::FLOOR_NOT_LOOSENED
+        );
+
+        let exp_row = policy(person("explicit_admin"), Reach::At(proj_a));
+        for non_policy in [
+            "member",
+            "steward",
+            "delegate",
+            "guest",
+            "write_only",
+            "prop_agent",
+        ] {
+            let p = person(non_policy);
+            let bad = policy(p, Reach::At(proj_a));
+            assert_eq!(
+                word(bed.run(&w, p, non_policy, &ModeChange::Put(bad))),
+                core_checkin::words::NOT_A_POLICY_HOLDER,
+                "{non_policy} must stay policy_holder: false"
+            );
+            assert_eq!(
+                word(bed.run(&w, p, "clear", &ModeChange::Clear(exp_row.id))),
+                core_checkin::words::LOOSENING_OWN_ROW,
+                "{non_policy} must not clear another person's row"
+            );
+        }
+
+        // Plain Member can still tighten their own row with Author::Itself.
+        let self_row = mode_row(
+            Subject::Class(classes::REVERSIBLE_WORK),
+            Reach::Vault,
+            Whom::Person(person("member")),
+            Mode::AlwaysAsk,
+            Author::Itself(person("member")),
+        );
+        bed.run(&w, person("member"), "m-own", &ModeChange::Put(self_row))
+            .expect("member tightens own row");
+    }
+
+    #[test]
+    fn grantor_parent_narrows_child_mode_row_and_non_grantor_refused() {
+        use core_decls::grant::{EndChoice, GrantKind};
+
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let parent = person("parent");
+        let stranger = person("stranger");
+        let child = person("child");
+        bed.folded.people.admit(parent, PersonKind::Human);
+        bed.folded.people.admit(stranger, PersonKind::Human);
+        bed.folded.people.admit(child, PersonKind::Agent);
+
+        give_on_bed(
+            &mut bed,
+            ann,
+            parent,
+            None,
+            &[powers::GIVE, powers::READ, powers::WRITE_MODE_ROW],
+            Reach::Vault,
+            GrantKind::Ordinary,
+            "g-parent",
+        );
+        give_on_bed(
+            &mut bed,
+            ann,
+            stranger,
+            None,
+            &[powers::GIVE, powers::READ, powers::WRITE_MODE_ROW],
+            Reach::Vault,
+            GrantKind::Ordinary,
+            "g-stranger",
+        );
+        let child_end = bed.at + 50;
+        give_on_bed(
+            &mut bed,
+            parent,
+            child,
+            None,
+            &[powers::READ],
+            Reach::Vault,
+            GrantKind::OrdinaryEnding {
+                end: EndChoice::At(core_rows::scope::Moment(child_end)),
+            },
+            "g-child",
+        );
+
+        let w = verb("checkin.write_mode_row");
+        let narrow = mode_row(
+            Subject::Class(classes::REVERSIBLE_WORK),
+            Reach::Vault,
+            Whom::Person(child),
+            Mode::AlwaysAsk,
+            Author::Parent(parent),
+        );
+        let landed = bed
+            .run(&w, parent, "p-narrow", &ModeChange::Put(narrow.clone()))
+            .expect("parent narrows child");
+        bed.apply(landed.batch);
+
+        // Non-Owner parent cannot loosen child's row again.
+        let mut loosen = narrow.clone();
+        loosen.mode = Mode::NeverAsk;
+        assert_eq!(
+            word(bed.run(&w, parent, "p-loosen", &ModeChange::Put(loosen))),
+            core_checkin::words::LOOSENING_OWN_ROW
+        );
+
+        // Unrelated non-grantor is refused NOT_YOUR_ROW.
+        let stranger_row = mode_row(
+            Subject::Class(classes::REVERSIBLE_WORK),
+            Reach::Vault,
+            Whom::Person(child),
+            Mode::AlwaysAsk,
+            Author::Parent(stranger),
+        );
+        assert_eq!(
+            word(bed.run(&w, stranger, "s-bad", &ModeChange::Put(stranger_row))),
+            core_checkin::words::NOT_YOUR_ROW
+        );
+
+        // Once child's Grant expires, parent is no longer a live grantor.
+        bed.at += 100;
+        let expired_attempt = mode_row(
+            Subject::Class(classes::OUTBOUND_SEND),
+            Reach::Vault,
+            Whom::Person(child),
+            Mode::AlwaysAsk,
+            Author::Parent(parent),
+        );
+        assert_eq!(
+            word(bed.run(&w, parent, "p-expired", &ModeChange::Put(expired_attempt))),
+            core_checkin::words::NOT_YOUR_ROW
         );
     }
 
