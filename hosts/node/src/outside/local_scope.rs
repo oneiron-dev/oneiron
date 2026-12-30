@@ -127,6 +127,65 @@ pub struct LocalScope {
     pub unit: Name,
 }
 
+impl LocalScope {
+    /// Warm inputs are named files in `state/cache` and the hashes of whole checkpoints the
+    /// trainer kept. Hidden staging files and links are not inputs. Never read the weights to
+    /// make an offer: the trainer verifies the bytes when showing them to a unit.
+    fn warm_inputs(&self) -> Vec<String> {
+        use rustix::fs::{AtFlags, Dir, statat};
+
+        let mut names = BTreeSet::new();
+        let how = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        for (folder, kept) in [("cache", false), ("train-kept/by-hash", true)] {
+            let Some((parent, leaf)) = walk_no_symlink(&self.state, Path::new(folder)) else {
+                continue;
+            };
+            let Ok(dir) = openat(&parent, leaf, how, FsMode::empty()) else {
+                continue;
+            };
+            let Ok(entries) = Dir::read_from(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(name) = entry.file_name().to_str() else {
+                    continue;
+                };
+                if name.starts_with('.') || kept && !core_base::hex::is_lower_hex(name, Some(64)) {
+                    continue;
+                }
+                let Ok(stat) = statat(&dir, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) else {
+                    continue;
+                };
+                if FileType::from_raw_mode(stat.st_mode as _) == FileType::RegularFile
+                    && (!kept || stat.st_nlink == 1 && stat.st_mode & 0o777 == 0o444)
+                {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// To drain, publish the start time in Unix milliseconds in `state/drained_since` by
+    /// rename. Remove it to resume. An unreadable marker must not reopen the machine.
+    fn drained_since(&self) -> std::io::Result<Option<Moment>> {
+        use std::io::ErrorKind;
+
+        let marker = Path::new("drained_since");
+        match fs::symlink_metadata(self.state.join(marker)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+            // A decimal u64 with an optional line ending.
+            Ok(meta) if meta.is_file() && meta.len() <= 22 => {}
+            Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        }
+        let bytes = read_regular_bytes(&self.state, marker).ok_or(ErrorKind::InvalidData)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| ErrorKind::InvalidData)?;
+        let at = text.trim().parse().map_err(|_| ErrorKind::InvalidData)?;
+        Ok(Some(Moment(at)))
+    }
+}
+
 /// Installs the private local-scope adapter for `linux-scope.host` on `opening`, with no reader of
 /// this node's load. A machine no reading was ever stored of runs its units as before; one that
 /// was measured once lets nothing go this way, for a reading that is missing never opens it. It
@@ -1294,6 +1353,8 @@ impl LocalScopePort {
         let node = self.node.as_ref();
         let offered = node.map(|node| node.programs.offered(now));
         let (cards, tools) = offered.unwrap_or_default();
+        let warm = self.scope.warm_inputs();
+        let drain = self.scope.drained_since();
         let mut guard = self.lock_runtime();
         let Some(rt) = guard.as_mut() else {
             return SendOutcome::Failed {
@@ -1311,12 +1372,20 @@ impl LocalScopePort {
         let ended = rt.durable.attempts.iter();
         let ended = ended.filter(|(_, meta)| !meta.forgotten && meta.observed_end.is_some());
 
+        // Only the standing conditions common to every launch. A native attempt can have
+        // its own wake clock, so its authority is still checked at launch.
+        let host_ready = rt.facts.execution_on
+            && rt.facts.filled_by_linux_scope
+            && rt.facts.network_empty
+            && rt.facts.room_valid
+            && rt.facts.line_generation.is_some()
+            && (rt.facts.k1_resumed || rt.facts.resumed_notes.contains_key(&self.scope.place));
         let facts = ScopeFacts {
             machine: self.scope.machine,
             scopes: vec![UNIT, TRAINER_SCOPE, JUDGED_SCOPE, EVALUATION_SCOPE],
             bounds,
             tools,
-            warm: Vec::new(),
+            warm,
             devices: cards
                 .iter()
                 .map(|card| card.offered(held.cards.get(&card.id)))
@@ -1332,8 +1401,8 @@ impl LocalScopePort {
                 .map(|(key, cutoff_at)| RunningHere { key, cutoff_at })
                 .collect(),
             ended: ended.map(|(key, _)| *key).collect(),
-            ready: true,
-            drained_since: None,
+            ready: matches!(drain, Ok(None)) && host_ready,
+            drained_since: drain.ok().flatten(),
         };
         SendOutcome::Sent {
             answer: far_answer(200, encode(&facts)),
@@ -3830,6 +3899,10 @@ fn held_here(rt: &Runtime) -> measure::Held {
             held.running.push((*key, Some(request.cutoff)));
             if let Some(card) = request.resource.device() {
                 held.cards.insert(card.into(), (*key, request.cutoff));
+                if let Resource::SharedDevice { memory_mib, .. } = &request.resource {
+                    let booked = held.shared_mib.entry(card.into()).or_default();
+                    *booked = booked.saturating_add(*memory_mib);
+                }
             }
         }
     }
@@ -4681,6 +4754,8 @@ fn read_mem_total_mib() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    mod telemetry;
+
     use super::*;
     use pack_gpu_jobs::forms::{
         DeviceClaim, DeviceFacts, Difficulty, DispatchSeen, Limits, OrderClass, PlaceArgs, Request,

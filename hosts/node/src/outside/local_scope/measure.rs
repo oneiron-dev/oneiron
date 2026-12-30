@@ -6,11 +6,11 @@
 //! that, it takes a reading of its own.
 
 use super::cards::{Programs, reading};
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
 use core_rows::scope::Moment;
-use pack_gpu_jobs::fleet::snapshot::{Capacity, Load};
+use pack_gpu_jobs::fleet::snapshot::{Capacity, Card, Load};
 use pack_gpu_jobs::forms::MachineText;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -32,6 +32,35 @@ pub(super) struct Held {
     pub running: Vec<(Id, Option<Moment>)>,
     /// Each card a job has, by its id: the job, and until when at the latest.
     pub cards: BTreeMap<String, (Id, Moment)>,
+    /// Total booked on each shared card. A held card with no share is booked whole.
+    pub shared_mib: BTreeMap<String, u64>,
+}
+
+impl Held {
+    /// The probe gives the card's identity and capacity, not its duty cycle. Report the
+    /// VRAM in use by the journal's leases and its share of that capacity.
+    fn card_load(&self, card: &super::cards::Card) -> Card {
+        const SLOT: Purpose = Purpose::new("host.local_scope.card");
+        let device = card.offered(self.cards.get(&card.id));
+        let total = device.memory_mib;
+        let leased = match device.held_by {
+            None => 0,
+            Some(_) => self.shared_mib.get(&card.id).copied().unwrap_or(total),
+        };
+        let used_mib = leased.min(total);
+        Card {
+            slot: Id::of(SLOT, &[card.id.as_bytes()]),
+            kind: device.kind,
+            vram: Capacity {
+                total,
+                free: total.saturating_sub(leased),
+                leased,
+                ceiling: total,
+            },
+            used_mib,
+            use_pct: (u128::from(used_mib) * 100 / u128::from(total.max(1))) as u32,
+        }
+    }
 }
 
 impl Node {
@@ -66,6 +95,22 @@ impl Node {
     /// taken off it; the bookings stand beside it.
     pub(super) fn read(&self, threads: u32, held: &Held) -> Load {
         let threads = u64::from(threads);
+        let ram = self.ram_mib().map(|(total, free)| Capacity {
+            total,
+            free,
+            leased: held.memory_mib,
+            ceiling: total,
+        });
+        let unheld_mib = ram
+            .as_ref()
+            .map(|r| r.total.saturating_sub(r.free).saturating_sub(r.leased));
+        let cards: Vec<_> = self
+            .programs
+            .cards()
+            .iter()
+            .map(|card| held.card_load(card))
+            .collect();
+        let strengths: BTreeSet<_> = cards.iter().map(|card| card.kind.clone()).collect();
         Load {
             threads: Some(Capacity {
                 total: threads,
@@ -73,18 +118,13 @@ impl Node {
                 leased: held.threads,
                 ceiling: threads,
             }),
-            ram: self.ram_mib().map(|(total, free)| Capacity {
-                total,
-                free,
-                leased: held.memory_mib,
-                ceiling: total,
-            }),
-            unheld_mib: None,
+            ram,
+            unheld_mib,
             load_milli: self.load_milli(),
             pressure: self.pressure_permille(),
-            cards: Vec::new(),
+            cards,
             running: held.running.clone(),
-            strengths: Vec::new(),
+            strengths: strengths.into_iter().collect(),
         }
     }
 
@@ -395,6 +435,42 @@ mod tests {
             "some avg10=99.00 avg60=98.00 avg300={avg300} total=5\n\
              full avg10=97.00 avg60=96.00 avg300=95.00 total=4\n"
         )
+    }
+
+    #[test]
+    fn local_scope_measure_read_populates_unheld_mib_cards_and_strengths() {
+        use core_base::register::Name;
+        use proofs_host::cards::{CARDS, two_cards};
+        use proofs_host::seats::id;
+
+        let mem = "MemTotal: 8388608 kB\nMemAvailable: 5242880 kB\n";
+        let (dir, node) = node(&[("meminfo", mem)]);
+        let node = node.with_programs(two_cards());
+        let mut held = Held {
+            memory_mib: 1024,
+            cards: BTreeMap::from([(CARDS[1].into(), (id("running"), Moment(1000)))]),
+            ..Held::default()
+        };
+        let load = node.read(8, &held);
+        assert_eq!(load.unheld_mib, Some(2048));
+        assert_eq!(load.strengths, [Name::new("gpu")]);
+        let [free, busy] = load.cards.as_slice() else {
+            panic!("both probed cards must be reported");
+        };
+        assert_ne!(free.slot, busy.slot);
+        assert_eq!((free.vram.total, free.vram.free), (24_564, 24_564));
+        assert_eq!((busy.vram.leased, busy.vram.free), (24_564, 0));
+        assert_eq!((busy.used_mib, busy.use_pct), (24_564, 100));
+
+        held.memory_mib = 4096;
+        held.shared_mib.insert(CARDS[1].into(), 12_282);
+        let shared = node.read(8, &held);
+        assert_eq!(shared.unheld_mib, Some(0));
+        let card = &shared.cards[1];
+        assert_eq!(card.slot, busy.slot);
+        assert_eq!((card.vram.free, card.use_pct), (12_282, 50));
+        fs::remove_file(dir.path().join("meminfo")).unwrap();
+        assert_eq!(node.read(8, &held).unheld_mib, None);
     }
 
     #[test]
