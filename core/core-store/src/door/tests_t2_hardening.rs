@@ -433,6 +433,15 @@ fn store_compaction_pending_room_preflight_duplicate_terms_and_format_order() {
             "duplicate terms must not produce a word document"
         );
 
+        let mut many_dup: Vec<Id> = (0u8..20).map(|i| Id::of(P, &[b"dup-many", &[i]])).collect();
+        many_dup.push(many_dup[3]);
+        ops(&mut w, vec![word_list_op(&key("dup-many"), many_dup)]).unwrap();
+        let snap = store.snapshot();
+        assert!(
+            snap.scan(&TABLE_POSTING, b"").is_empty(),
+            "large list with duplicate terms must not be packed into postings"
+        );
+
         ops(&mut w, vec![word_list_op(&key("ok"), vec![t0, t1])]).unwrap();
         let snap = store.snapshot();
         assert_eq!(snap.scan(&TABLE_POSTING, b"").len(), 2);

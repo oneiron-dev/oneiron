@@ -90,6 +90,22 @@ pub(crate) fn encoded(row: &RowKey) -> Vec<u8> {
 // The dictionary
 // ---------------------------------------------------------------------------------------------
 
+fn has_duplicate_terms(terms: &[Id]) -> bool {
+    if terms.len() <= 16 {
+        for (i, term) in terms.iter().enumerate().skip(1) {
+            if terms[..i].contains(term) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let mut unique = std::collections::HashSet::with_capacity_and_hasher(
+        terms.len(),
+        BuildHasherDefault::<OfAnId>::default(),
+    );
+    terms.iter().any(|term| !unique.insert(*term))
+}
+
 /// The hash of an id is its own first bytes: an id is a hash already.
 #[derive(Default)]
 struct OfAnId(u64);
@@ -662,8 +678,7 @@ impl Words {
         if !fits {
             return None;
         }
-        let mut unique = std::collections::HashSet::with_capacity(terms.len());
-        if terms.iter().any(|term| !unique.insert(*term)) {
+        if has_duplicate_terms(&terms) {
             return None;
         }
         let mut doc = Doc { list: Some(Rest { edges, text }), ..Doc::empty(of, row, seq, counted.length) };

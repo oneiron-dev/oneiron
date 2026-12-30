@@ -410,13 +410,12 @@ impl WriteHandle {
     /// Pre-flight room check before writing side effects (such as `ERASE_DEBT`) so `store.no_room`
     /// never persists phantom erase debt.
     pub(super) fn check_room_for(&self, commit: &Grouped, room: Room) -> Result<(), Refusal> {
-        if room != Room::Ordinary {
+        if room != Room::Ordinary || !self.room_limited {
             return Ok(());
         }
-        let inner = self.inner.clone();
-        let tail = hold(&inner.tail);
-        let needed = inner.encoded_len(commit)?;
-        inner.engine.check_room((tail.bytes + needed) as u64)
+        let tail = hold(&self.inner.tail);
+        let needed = self.inner.encoded_len(commit)?;
+        self.inner.engine.check_room((tail.bytes + needed) as u64)
     }
 
     /// One commit's record, under the tail held: it waits when `may_wait` and the engine and the bound let it (true),

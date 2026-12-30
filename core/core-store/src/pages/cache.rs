@@ -374,7 +374,7 @@ impl Cache {
                 }
                 found.push(held);
             }
-            inner.files.contains_key(&name)
+            !missing.is_empty() && inner.files.contains_key(&name)
         };
         if missing.is_empty() {
             return Ok(found.into_iter().flatten().collect());

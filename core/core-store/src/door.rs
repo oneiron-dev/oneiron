@@ -150,6 +150,8 @@ pub struct WriteHandle {
     /// The step profile's handle of the call whose commit is next ([`WriteHandle::carry_steps`]), until
     /// [`WriteHandle::apply_proved`] takes it.
     steps: Option<StepHandle>,
+    /// True while a byte ceiling is set via [`WriteHandle::keep_within_room`].
+    room_limited: bool,
 }
 
 impl Drop for WriteHandle {
@@ -270,20 +272,28 @@ impl Snapshot {
         copy
     }
 
+    #[cold]
+    #[inline(never)]
+    fn note_let_go(&self) {
+        if let Some(under) = &self.lower.under
+            && under.fault.seen().is_none()
+        {
+            under.fault.note(crate::pages::file::Unread::LetGo);
+        }
+    }
+
     /// True when an erase or scrub ran since this snapshot was taken (even at the same `seq`):
     /// the snapshot has let go, notes `Unread::LetGo` on its fault cell/store counter, reads
     /// nothing more, and says so in [`Snapshot::fault`].
+    #[inline]
     fn let_go(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         let gone = self
             .erased
             .as_ref()
             .is_some_and(|(mark, taken)| mark.load(SeqCst) != *taken);
-        if gone
-            && let Some(under) = &self.lower.under
-            && under.fault.seen().is_none()
-        {
-            under.fault.note(crate::pages::file::Unread::LetGo);
+        if gone {
+            self.note_let_go();
         }
         gone
     }
@@ -1246,6 +1256,7 @@ impl Store {
             folder_bytes: Box::default(),
             beside: None,
             steps: None,
+            room_limited: false,
         };
         (Store { inner }, handle)
     }
@@ -1897,11 +1908,20 @@ impl WriteHandle {
         let deleted: BTreeSet<RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key.clone()) } else { None }).collect();
         let any_token = self.relaxed.token_used_twice;
         let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
-        self.check_room_for(&commit, room)?;
         // The debt of the erase is durable before the delete lands (need G38): a crash after the
         // record, or a reach that fails, leaves it owed for the next tick or open. A row the
         // change puts back is not erased.
-        self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains(key)).cloned().collect())?;
+        if !deleted.is_empty() {
+            let erased: BTreeSet<RowKey> = deleted
+                .iter()
+                .filter(|key| !built.next.rows.contains(key))
+                .cloned()
+                .collect();
+            if !erased.is_empty() {
+                self.check_room_for(&commit, room)?;
+                self.owe_erase(&erased)?;
+            }
+        }
         let waits = self.commit_change(commit, built.next, steps, may_wait, room)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
         for hash in &bound {
@@ -2003,6 +2023,7 @@ impl WriteHandle {
     /// new open: room is kept back from ordinary writes for it (the bytes of the journal's records, of the file of
     /// the words and of the largest file of pages, and 64 KiB). A merge of files that has no room does not begin.
     pub fn keep_within_room(&mut self, bytes: Option<u64>) {
+        self.room_limited = bytes.is_some();
         self.inner.engine.keep_within(bytes);
     }
 
