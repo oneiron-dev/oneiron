@@ -408,6 +408,77 @@ fn lane_arm_admit_assigns_deterministic_cohort_in_two_rule_period() {
     }
 }
 
+#[test]
+fn lane_arm_admit_keeps_track_positions_after_family_changes_track_in_same_period() {
+    use Track::{Demand, Interest};
+    use pack_lane_economy::cohort::{BLOCK_ARMS, cohort_rule};
+    use pack_lane_economy::forms::FamilyRef;
+
+    let (mut vault, lane) = a_lane();
+    set_at(
+        &mut vault,
+        lane,
+        keys::RULE,
+        Value::List(vec![
+            Value::Name(Name::new("payoff")),
+            Value::Name(Name::new("even")),
+        ]),
+    );
+    set_at(&mut vault, lane, keys::PINNED_SEAT_CAP, Value::Int(1));
+    let (a, b) = (family(1), family(2));
+    for family in [a, b] {
+        let seat = SeatArgs {
+            family,
+            track: Demand,
+        };
+        let _: SeatOutcome = vault.owner(verbs::SEAT, &seat, lane);
+    }
+    // Start with both seats funded at the mint. All admissions and the move are in this period.
+    vault.tick_after(DAY_MS);
+    let mut admitted = Vec::new();
+    let mut admit = |vault: &mut Vault, family, track, position| {
+        let args = AdmitArgs {
+            family,
+            contract_sha256: format!("{:064x}", admitted.len()),
+            ..admit_args(None)
+        };
+        let outcome: ArmOutcome = vault.owner(verbs::ADMIT, &args, lane);
+        admitted.push((outcome.arm, track, position));
+    };
+    for position in 0..3 {
+        admit(&mut vault, a, Demand, position);
+    }
+    admit(&mut vault, b, Demand, 3);
+    let _: SeatOutcome = vault.owner(verbs::UNSEAT, &FamilyRef { family: a }, lane);
+    let moved = SeatArgs {
+        family: a,
+        track: Interest,
+    };
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &moved, lane);
+
+    // Demand continues at 4, Interest starts at 0. One rule can match by chance, but a
+    // shift of three cannot match two whole blocks: a repeating triple cannot split both 2:2.
+    for offset in 0..2 * BLOCK_ARMS {
+        admit(&mut vault, b, Demand, 4 + offset);
+        admit(&mut vault, a, Interest, offset);
+    }
+    let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    vault.tick_after(DAY_MS);
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let period = seen.period.expect("the minted period");
+    let seed = period
+        .row
+        .cohort_seed
+        .expect("the ended period reveals its seed");
+    for (id, track, position) in admitted {
+        let arm = arms.iter().find(|a| a.arm == id).expect("the admitted arm");
+        assert_eq!(arm.row.period, period.index);
+        let expected = cohort_rule(&period.row.division.policy.rules, Some(&seed), track, position)
+            .expect("a rule for each position");
+        assert_eq!(arm.row.cohort, Some(expected), "{track:?} at {position}");
+    }
+}
+
 /// The division's rule for two rules in force: the market pool is halved, and the period's seed is drawn at its
 /// mint; its commit is stored, and the seed is hidden from a read until the period has ended.
 #[test]

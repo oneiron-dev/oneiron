@@ -131,6 +131,9 @@ pub struct ArmRow {
     pub admitted_at: Moment,
     /// The period the arm was admitted in.
     pub period: u32,
+    /// The seat's track at admission, even if the family moves. Absent on legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) admitted_track: Option<Track>,
     /// The declared runner: the author of the arm's forecasts, and one of those who do not review its rungs.
     pub runner: Id,
     pub state: ArmState,
@@ -234,9 +237,35 @@ pub struct ArmListArgs {
     pub open_only: bool,
 }
 
+// `lane.arm.list` is positional. Keep the admission track in the named stored row only.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ArmRow")]
+struct ListedArm {
+    family: Id,
+    title: String,
+    contract_path: String,
+    contract_sha256: String,
+    runner_model: String,
+    ledger_rows: Vec<LedgerRowRef>,
+    card_digest: Option<String>,
+    supersedes: Option<Id>,
+    cohort: Option<RuleRef>,
+    first_allowance: Option<AllowanceHold>,
+    first_allowance_ended: Option<HoldEnd>,
+    admitted_by: Id,
+    admitted_at: Moment,
+    period: u32,
+    #[serde(skip)]
+    admitted_track: Option<Track>,
+    runner: Id,
+    state: ArmState,
+    rungs: Vec<RungRow>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArmSeen {
     pub arm: Id,
+    #[serde(with = "ListedArm")]
     pub row: ArmRow,
     pub reviews: Vec<ReviewRow>,
 }

@@ -285,7 +285,9 @@ impl LaneBody {
                     .iter()
                     .filter(|(_, _, arm)| arm.period == now.index && arm.first_allowance.is_some())
                     .filter(|(_, _, arm)| {
-                        seat_of(arm.family).is_some_and(|terms| terms.track == seat.track)
+                        arm.admitted_track
+                            .or_else(|| seat_of(arm.family).map(|terms| terms.track))
+                            == Some(seat.track)
                     })
                     .count();
                 let position = u32::try_from(prior).map_err(|_| {
@@ -313,6 +315,7 @@ impl LaneBody {
             admitted_by: cx.actor.id,
             admitted_at: cx.at,
             period: now.index,
+            admitted_track: seat.map(|terms| terms.track),
             runner: args.runner.unwrap_or(cx.actor.id),
             state: ArmState::Open,
             rungs: vec![open_rung()],
