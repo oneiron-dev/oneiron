@@ -316,9 +316,13 @@ pub(crate) enum RunPhase {
         left: Option<Vec<u8>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         undone: Vec<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<Name>,
     },
     Reserved {
         owner_act: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<Name>,
         left: Option<Vec<u8>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         undone: Vec<Id>,
@@ -328,6 +332,8 @@ pub(crate) enum RunPhase {
         owner_act: Option<Id>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         undone: Vec<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<Name>,
     },
     Unknown,
 }
@@ -382,6 +388,8 @@ pub(crate) enum CursorMove {
         expected: u64,
         owner_act: Id,
         source: RowKey,
+        #[serde(default)]
+        seat: Option<Name>,
     },
     SettleEnded {
         run: Id,
@@ -416,6 +424,8 @@ pub(crate) enum CursorMove {
         expected: u64,
         owner_act: Id,
         sources: Vec<RowKey>,
+        #[serde(default)]
+        seat: Option<Name>,
     },
     SettleRoomEnded {
         run: Id,

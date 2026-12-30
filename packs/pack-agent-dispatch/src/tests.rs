@@ -123,6 +123,7 @@ fn cursor_state_machine_enforces_single_use_fence_due_and_unknown() {
         attempt,
         expected,
         owner_act,
+        seat: None,
     };
 
     // First visit must expect 0.
@@ -694,47 +695,18 @@ mod hold_defect_unit_tests {
     };
     use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
     use core_pack_api::rows::store::{
-        Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Stamp, View,
+        Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Stamp, View, Want,
     };
     use core_pack_api::{
         ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, HeldAct,
         InnerCall, PortAnswer, PortCall, SettingsInForce,
     };
+    use forms_agentdef::SeatOf;
     use forms_tasks::{Role, TaskSeen, TaskState};
+    use proofs_host::models::{Rows as UnitView, encode, id};
     use serde::Serialize;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, VecDeque};
-
-    #[derive(Default)]
-    struct UnitView {
-        rows: BTreeMap<(Name, Vec<u8>), Row>,
-    }
-
-    impl UnitView {
-        fn insert(&mut self, key: RowKey, row: Row) {
-            self.rows.insert((key.table, key.key), row);
-        }
-    }
-
-    impl View for UnitView {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.rows
-                .get(&(key.table.clone(), key.key.clone()))
-                .cloned()
-        }
-
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.rows
-                .iter()
-                .filter(|((t, k), _)| t == table && k.starts_with(prefix))
-                .map(|((_, k), r)| (k.clone(), r.clone()))
-                .collect()
-        }
-
-        fn seq(&self) -> u64 {
-            1
-        }
-    }
 
     struct UnitMemory {
         writer: Id,
@@ -760,10 +732,10 @@ mod hold_defect_unit_tests {
             _: &dyn View,
             _: &KindDecl,
             _: &WriteContext,
-            _: Draft,
+            draft: Draft,
             _: &[RowKey],
         ) -> Result<Batch, Refusal> {
-            Ok(Batch::default())
+            Ok(Batch::new().put(draft))
         }
 
         fn writer(&self) -> Option<Writer> {
@@ -788,26 +760,49 @@ mod hold_defect_unit_tests {
 
     struct UnitCore {
         memory: UnitMemory,
-        tasks_get: RefCell<InnerCall>,
+        prepare_at: Option<(ActContext, UnitView)>,
+        preparing: Cell<bool>,
+        prepared: RefCell<Batch>,
+        reads: BTreeMap<Name, Vec<u8>>,
+        seat_reads: Cell<usize>,
         cursor_moves: RefCell<VecDeque<InnerCall>>,
         recorded_moves: RefCell<Vec<CursorMove>>,
         port_answers: RefCell<VecDeque<PortAnswer>>,
         port_calls: RefCell<usize>,
-        prior_fill: RefCell<Option<PortAnswer>>,
+        runs: RefCell<Vec<Name>>,
+        probes: RefCell<Vec<Name>>,
+        prior_fills: RefCell<BTreeMap<Name, PortAnswer>>,
     }
 
     impl UnitCore {
         fn new(agent: Id, seen: TaskSeen) -> Self {
-            let bytes = postcard::to_allocvec(&seen).expect("TaskSeen encodes");
             Self {
                 memory: UnitMemory { writer: agent },
-                tasks_get: RefCell::new(InnerCall::Done(bytes)),
+                prepare_at: None,
+                preparing: Cell::new(false),
+                prepared: RefCell::default(),
+                reads: BTreeMap::from([(outside::TASKS_GET, encode(&seen))]),
+                seat_reads: Cell::new(0),
                 cursor_moves: RefCell::new(VecDeque::new()),
                 recorded_moves: RefCell::new(Vec::new()),
                 port_answers: RefCell::new(VecDeque::new()),
                 port_calls: RefCell::new(0),
-                prior_fill: RefCell::new(None),
+                runs: RefCell::default(),
+                probes: RefCell::default(),
+                prior_fills: RefCell::default(),
             }
+        }
+
+        fn bind(&mut self, seat: Name, on: bool, retired: bool) {
+            let binding = SeatOf {
+                definition: id("definition"),
+                version: 1,
+                on,
+                retired,
+                seat,
+            };
+            self.reads
+                .insert(outside::AGENTDEF_SEAT_OF, encode(&binding));
         }
 
         fn push_cursor_move(&self, call: InnerCall) {
@@ -819,25 +814,45 @@ mod hold_defect_unit_tests {
         }
 
         fn set_prior_fill(&self, fill: Option<PortAnswer>) {
-            *self.prior_fill.borrow_mut() = fill;
+            let mut fills = self.prior_fills.borrow_mut();
+            if let Some(fill) = fill {
+                fills.insert(outside::LOOP_PACK, fill);
+            } else {
+                fills.remove(&outside::LOOP_PACK);
+            }
         }
     }
 
     impl CoreCalls for UnitCore {
+        fn calling_pack(&self) -> Option<Name> {
+            self.preparing.get().then_some(crate::PACK)
+        }
+
         fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
             if verb == &outside::AGENTDEF_SEAT_OF {
-                return InnerCall::Refused(Refusal::new(
-                    outside::AGENTDEF_NO_SUCH_AGENT, "no bound seat",
-                ));
+                self.seat_reads.set(self.seat_reads.get() + 1);
             }
-            if verb == &outside::TASKS_GET {
-                return self.tasks_get.borrow().clone();
+            if let Some(bytes) = self.reads.get(verb) {
+                return InnerCall::Done(bytes.clone());
+            }
+            if verb == &outside::AGENTDEF_SEAT_OF {
+                return InnerCall::Refused(Refusal::new(
+                    outside::AGENTDEF_NO_SUCH_AGENT,
+                    "no bound seat",
+                ));
             }
             if verb == &verbs::CURSOR_MOVE {
                 let frame: ActInput = postcard::from_bytes(input).expect("ActInput decodes");
                 let mov: CursorMove =
                     postcard::from_bytes(&frame.args).expect("CursorMove decodes");
                 self.recorded_moves.borrow_mut().push(mov);
+                if let Some((cx, view)) = &self.prepare_at {
+                    self.preparing.set(true);
+                    let answer = body().call(verb, cx, view, input, self).unwrap();
+                    self.preparing.set(false);
+                    self.prepared.replace(answer.batch);
+                    return InnerCall::Done(answer.output);
+                }
                 return self
                     .cursor_moves
                     .borrow_mut()
@@ -847,8 +862,10 @@ mod hold_defect_unit_tests {
             panic!("unexpected call_verb: {verb}");
         }
 
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            *self.port_calls.borrow_mut() += 1;
+        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            assert_eq!(call.operation, crate::ports::SEAT_RUN);
+            self.runs.borrow_mut().push(call.filler.clone().unwrap());
+            *self.port_calls.borrow_mut() = self.runs.borrow().len();
             self.port_answers
                 .borrow_mut()
                 .pop_front()
@@ -873,8 +890,11 @@ mod hold_defect_unit_tests {
             &self.memory
         }
 
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            self.prior_fill.borrow().clone()
+        fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+            assert_eq!(call.operation, crate::ports::SEAT_RUN);
+            let seat = call.filler.as_ref().unwrap();
+            self.probes.borrow_mut().push(seat.clone());
+            self.prior_fills.borrow().get(seat).cloned()
         }
     }
 
@@ -991,7 +1011,7 @@ mod hold_defect_unit_tests {
         ) {
             let draft = Draft::in_form(key, kind, place, value).expect("draft encodes");
             let (k, row) = draft.stamped(&self.stamp_agent);
-            view.insert(k, row);
+            view.0.insert(k, row);
         }
 
         fn base_view(&self, wake_place: Place, fact_place: Place) -> UnitView {
@@ -1013,7 +1033,7 @@ mod hold_defect_unit_tests {
                 fact_place,
                 &fact,
             );
-            view.insert(
+            view.0.insert(
                 RowKey::by_id(TABLE_ENTITY, self.task),
                 Row::new(
                     Name::new("tasks.task"),
@@ -1074,8 +1094,276 @@ mod hold_defect_unit_tests {
                 generation: 1,
                 landed: 0,
                 sequence_fence: 1,
-                phase: RunPhase::Reserved { owner_act, left, undone: Vec::new() },
+                phase: RunPhase::Reserved {
+                    owner_act,
+                    left,
+                    undone: Vec::new(),
+                    seat: None,
+                },
             }
+        }
+
+        fn wakes(&self) -> [AdvanceWake; 2] {
+            [
+                AdvanceWake::Task {
+                    cause: self.cause.clone(),
+                },
+                AdvanceWake::Room {
+                    room: id("room"),
+                    turn: id("turn"),
+                },
+            ]
+        }
+
+        // A single complete HEAD turn, with the same message in Talk and in storage.
+        fn room_head(&self, view: &mut UnitView, core: &mut UnitCore, room: Id, turn: Id) {
+            use crate::room::{conversation_of, message_row_key, turn_row_key};
+            use core_pack_api::rows::conversation::{
+                MessageBody, SessionId, TABLE_MESSAGE, TABLE_TURN, TurnBody, TurnId,
+            };
+            use core_pack_api::rows::form;
+            use forms_talk::{
+                End, Message, MessageKept, MessageSeen, RoomPage, Turn, TurnKept, TurnRead,
+                TurnSeen,
+            };
+
+            let conversation = conversation_of(room);
+            let message = id("message");
+            let row = Turn {
+                room,
+                session: id("session"),
+                author: self.agent,
+                at: self.stamp_agent.when,
+                follows: None,
+                thread: None,
+                answers: None,
+                addressed_to: Vec::new(),
+                once_for: None,
+                regenerates: None,
+                asks_again: None,
+                started_session: None,
+                end: End::Complete,
+                mark: None,
+            };
+            let kept = TurnKept {
+                room,
+                answers: None,
+                addressed_to: Vec::new(),
+                once_for: None,
+                regenerates: None,
+                asks_again: None,
+                started_session: None,
+                end: row.end,
+                mark: None,
+            };
+            self.insert_in_form(
+                view,
+                turn_row_key(room, turn),
+                TABLE_TURN,
+                self.place_p,
+                &TurnBody {
+                    conversation,
+                    session: SessionId(row.session),
+                    author: row.author,
+                    at: row.at,
+                    follows: None,
+                    thread: None,
+                    text: String::new(),
+                    level: 1,
+                    kept: form::encode(&kept).unwrap(),
+                },
+            );
+            let part = Message {
+                turn,
+                order: 0,
+                parent: None,
+                answers: None,
+                quote: None,
+                end: Some(row.end),
+            };
+            let text = String::from("advance");
+            let kept = MessageKept {
+                parent: None,
+                answers: None,
+                quote: None,
+                end: part.end,
+                host_ended: false,
+            };
+            self.insert_in_form(
+                view,
+                message_row_key(room, turn, message),
+                TABLE_MESSAGE,
+                self.place_p,
+                &MessageBody {
+                    conversation,
+                    turn: TurnId(turn),
+                    order: 0,
+                    text: text.clone(),
+                    level: 1,
+                    kept: form::encode(&kept).unwrap(),
+                },
+            );
+            let seen = TurnSeen {
+                turn,
+                row,
+                messages: vec![MessageSeen {
+                    message,
+                    row: part,
+                    text: Some(text),
+                    reactions: Vec::new(),
+                }],
+                end: End::Complete,
+                answered: None,
+                reactions: Vec::new(),
+            };
+            let page = RoomPage {
+                turns: Vec::new(),
+                next_after: None,
+                head: Some(turn),
+                read_on: None,
+                turn_headers: Vec::new(),
+            };
+            let read = TurnRead {
+                turn: Some(seen),
+                exchange: None,
+            };
+            core.reads.insert(outside::TALK_READ_ROOM, encode(&page));
+            core.reads.insert(outside::TALK_READ_TURN, encode(&read));
+        }
+
+        fn advance(
+            &self,
+            core: &UnitCore,
+            view: &UnitView,
+            wake: &AdvanceWake,
+            act: Id,
+            expected: u64,
+        ) -> Result<core_pack_api::Answer, Refusal> {
+            let request = AdvanceRequest {
+                wake: wake.clone(),
+                expected,
+            };
+            let input = ActInput {
+                args: encode(&request),
+                ..ActInput::default()
+            };
+            body().call(
+                &verbs::ADVANCE,
+                &self.cx(self.place_p, act),
+                view,
+                &input.encode(),
+                core,
+            )
+        }
+
+        fn commit_cursor(&self, view: &mut UnitView, batch: Batch) -> RunPhase {
+            let [Want::Put(draft)] = batch.wants.as_slice() else {
+                panic!("expected a cursor write");
+            };
+            let (key, row) = draft.clone().stamped(&self.stamp_agent);
+            let cursor = row.read_in_form::<CursorRow>().unwrap();
+            view.0.insert(key, row);
+            match cursor {
+                CursorRow::Run(cur) => cur.phase,
+                CursorRow::RoomRun(cur) => cur.phase,
+                CursorRow::Wake(_) => panic!("expected a run"),
+            }
+        }
+
+        fn held_on_a(&self, wake: &AdvanceWake) -> (UnitCore, UnitView) {
+            let mut core = UnitCore::new(self.agent, self.live_seen());
+            let mut view = self.base_view(self.place_p, self.place_p);
+            if let AdvanceWake::Room { room, turn } = wake {
+                self.room_head(&mut view, &mut core, *room, *turn);
+            }
+            core.bind(SEAT_A, true, false);
+            // Let the inner move produce the actual reservation seen when the act resumes.
+            core.prepare_at = Some((self.cx(self.place_p, self.act1), view.clone()));
+            let held = HeldAct(id("held"));
+            core.push_port_answer(PortAnswer::Held(held));
+            let answer = self.advance(&core, &view, wake, self.act1, 0).unwrap();
+            assert_eq!(answer.waits_on, Some(held));
+            assert_eq!(*core.runs.borrow(), [SEAT_A]);
+
+            core.prepare_at = None;
+            let phase = self.commit_cursor(&mut view, core.prepared.take());
+            assert!(matches!(phase, RunPhase::Reserved { seat: Some(s), .. } if s == SEAT_A));
+            (core, view)
+        }
+
+        fn settle_a(
+            &self,
+            core: &UnitCore,
+            view: &mut UnitView,
+            wake: &AdvanceWake,
+            end: SeatEnd,
+        ) -> RunPhase {
+            let ended = SeatEnded {
+                end,
+                undone: Vec::new(),
+                streams: Vec::new(),
+            };
+            core.prior_fills
+                .borrow_mut()
+                .insert(SEAT_A, PortAnswer::Answered(encode(&ended)));
+            let answer = self.advance(core, view, wake, self.act1, 0).unwrap();
+            let advanced: Advanced = proofs_host::decode(&answer.output);
+            assert_eq!(advanced.seat, ended);
+            assert_eq!(advanced.landed, 1);
+            assert_eq!(
+                core.seat_reads.get(),
+                1,
+                "only the initial prepare resolves"
+            );
+            assert_eq!(*core.probes.borrow(), [SEAT_A]);
+            assert_eq!(*core.runs.borrow(), [SEAT_A], "no second send");
+            let phase = self.commit_cursor(view, answer.batch);
+
+            // The same act may also return after settlement, before its answer was delivered.
+            let replay = self.advance(core, view, wake, self.act1, 0).unwrap();
+            assert_eq!(proofs_host::decode::<Advanced>(&replay.output).seat, ended);
+            core.prior_fills.borrow_mut().clear();
+            phase
+        }
+    }
+
+    const SEAT_A: Name = Name::new("seat.a");
+    const SEAT_B: Name = Name::new("seat.b");
+
+    #[test]
+    fn reserved_advance_settles_when_definition_turned_off_or_retired() {
+        let f = Fixture::new("disabled");
+        for wake in f.wakes() {
+            for (on, retired, word) in [
+                (false, false, outside::AGENTDEF_OFF),
+                (true, true, outside::AGENTDEF_RETIRED),
+            ] {
+                let (mut core, mut view) = f.held_on_a(&wake);
+                core.bind(SEAT_A, on, retired);
+                let end = SeatEnd::Parked {
+                    after_ms: 0,
+                    left: vec![7],
+                };
+                let phase = f.settle_a(&core, &mut view, &wake, end);
+                assert!(matches!(phase, RunPhase::Idle { .. }));
+                let next = f.advance(&core, &view, &wake, f.act2, 1).unwrap_err();
+                assert_eq!(next.word, word);
+                assert_eq!(*core.runs.borrow(), [SEAT_A]);
+            }
+        }
+    }
+
+    #[test]
+    fn reserved_advance_reconciles_original_seat_after_rebind_no_double_send() {
+        let f = Fixture::new("rebound");
+        for wake in f.wakes() {
+            let (mut core, mut view) = f.held_on_a(&wake);
+            core.bind(SEAT_B, true, false);
+            let phase = f.settle_a(&core, &mut view, &wake, SeatEnd::Ended);
+            assert!(matches!(phase, RunPhase::Terminal { .. }));
+            let next = f.advance(&core, &view, &wake, f.act2, 1).unwrap_err();
+            assert_eq!(next.word, words::RUN_ENDED);
+            assert_eq!(*core.runs.borrow(), [SEAT_A]);
         }
     }
 
@@ -1400,6 +1688,7 @@ mod room_wake_unit_tests {
             sources: sources.clone(),
             expected,
             owner_act,
+            seat: None,
         };
 
         let act0 = Id::of(p, &[b"act0"]);
