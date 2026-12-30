@@ -160,14 +160,18 @@ fn first_mark(
     call: &Call<'_>,
     newest_wake: Option<Id>,
     rows: &mut u64,
-    taken: &mut BTreeSet<String>,
+    taken: &mut Vec<Id>,
 ) -> WakeMark {
     for note in tagged(call, "wake-taken", true, rows) {
-        taken.extend(text_of(call, note.id).split_whitespace().map(str::to_owned));
+        taken.extend(
+            text_of(call, note.id)
+                .split_whitespace()
+                .filter_map(parse_id_hex),
+        );
     }
     WakeMark {
         read_on: None,
-        wake: newest_wake.filter(|id| taken.contains(&id.to_hex())),
+        wake: newest_wake.filter(|id| taken.contains(id)),
         took: Vec::new(),
         by: call.cx.actor.id,
         at: call.cx.at,
@@ -214,34 +218,24 @@ fn evaluate_wake_with_control(
         }
     };
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
-    let (target, previous) = LeadMark::load(call, args)?;
+    let (mut target, previous) = LeadMark::load(call, args)?;
     let page = call.body.page_rows(
         call.cx,
         Some(args.page.unwrap_or(64).max(1)),
         &keys::READ_ROOM_PAGE_MAX,
     )?;
-    let mut noted_taken = BTreeSet::new();
+    let taken_ids = &mut target.tail.taken_since_cursor;
     let mark = previous.unwrap_or_else(|| {
         first_mark(
             call,
             newest_wake.as_ref().map(|w| w.id),
             &mut rows,
-            &mut noted_taken,
+            taken_ids,
         )
     });
-    let taken = |id: Id| {
-        mark.wake == Some(id) || (!noted_taken.is_empty() && noted_taken.contains(&id.to_hex()))
-    };
-    let wake_batch::RoomBatch {
-        read_on,
-        seen,
-        mut due,
-        took,
-        newest,
-        first_at,
-        newest_at,
-        pings,
-    } = wake_batch::since(
+    taken_ids.sort_unstable();
+    let taken = |id: Id| mark.wake == Some(id) || taken_ids.binary_search(&id).is_ok();
+    let mut room = wake_batch::since(
         call,
         args.room,
         args.lead,
@@ -250,23 +244,19 @@ fn evaluate_wake_with_control(
         taken,
         args.filter.as_ref(),
     )?;
-    rows += seen as u64;
+    rows += room.seen as u64;
 
+    // Only this conversation's burst settles; a timer, watch or stop never waits for it.
     let mut later = None;
-    // A burst of turns wakes the lead once, when it has settled (`talk.wake.debounce_ms`): until then the room's
-    // turns are not due, name no due token (a clock reads a quiet line), and the line says when they will be. A timer
-    // or a watch hit is never held back.
-    let mut newest = newest;
     let mut settling = false;
-    if due.is_some()
-        && let (Some(first), Some(newest_at)) = (first_at, newest_at)
-        && let Some(at) = settles_at(first, newest_at, debounce_ms(call), call.cx.at)
+    if let (Some(first), Some(last)) = (room.first_at, room.newest_at)
+        && let Some(at) = settles_at(first, last, debounce_ms(call), call.cx.at)
     {
-        let reason = due.take().unwrap_or_default();
+        let reason = room.due.take().unwrap_or_default();
         later = Some((Some(at.div_ceil(1_000)), format!("settling, {reason}")));
-        newest = None;
         settling = true;
     }
+    let mut due = room.due.take();
     let mut wake_due = None;
     let mut wake_entry = None;
     if let Some(w) = newest_wake.filter(|w| !taken(w.id)) {
@@ -286,6 +276,8 @@ fn evaluate_wake_with_control(
             },
         }
     }
+    room.plan_take(mark.read_on, &mut target.tail, settling);
+    let newest = room.turns.last().map(|t| t.turn);
     let paused = matches!(control, Control::Paused(_));
     // A watch rule's hits due for this lead, each checked again now; none while paused.
     let watched = super::watch::due(call, args, paused);
@@ -310,18 +302,20 @@ fn evaluate_wake_with_control(
         pings: if paused || settling {
             Vec::new()
         } else {
-            pings
+            room.pings
         },
+        turns: if paused { Vec::new() } else { room.turns },
+        stop_turn: room.stops.last().copied().filter(|_| !paused),
     };
     Ok(WakeEval {
         control,
         target,
         mark,
-        read_on,
-        seen,
+        read_on: room.read_on,
+        seen: room.seen,
         page,
         due,
-        took,
+        took: room.took,
         wake_due,
         watched,
         answer,
@@ -348,7 +342,11 @@ pub(in crate::body) fn wake_with_control(
     if !take || args.expect_entry != eval.answer.entry {
         return Ok(done(&eval.answer, Batch::new()));
     }
-    if let Some(reason) = eval.due.take() {
+    let reason = eval
+        .due
+        .take()
+        .or_else(|| eval.answer.stop_turn.map(|_| "owner stop".into()));
+    if let Some(reason) = reason {
         let (answer, batch) = eval.finish_take(call, &args, reason, event)?;
         Ok(done(&answer, batch))
     } else if !eval.settling

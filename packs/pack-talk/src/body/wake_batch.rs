@@ -5,7 +5,7 @@ use super::Call;
 use super::kept::{self, owner_words};
 use crate::forms::{
     End, RoomAfter, Turn, TurnMark, TurnSeen, WAKE_ADMIT_MAX, WAKE_PINGS_MAX, WakeFilter, WakeGate,
-    WakePing,
+    WakeMarkTail, WakePing, WakeTurn,
 };
 use crate::kept_forms::{conversation_of, message_of, own_id, turn_of_in, turn_row_key_in};
 use core_pack_api::base::fingerprint::Id;
@@ -18,6 +18,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Upper bound of turn ids recorded in `WakeMark::took` (`finish_take` / `guarded_claim` truncate to 64).
 const MAX_TOOK: usize = 64;
 
+struct Eligible {
+    turn: WakeTurn,
+    at: Moment,
+    owner_words: bool,
+    job_end: bool,
+}
+
+#[derive(Default)]
+struct Scan {
+    seen: usize,
+    eligible: Vec<Eligible>,
+    stops: Vec<Id>,
+    pings: Vec<(WakePing, Option<Id>)>,
+}
+
 pub(super) struct RoomBatch {
     pub read_on: Option<RoomAfter>,
     pub seen: usize,
@@ -25,9 +40,12 @@ pub(super) struct RoomBatch {
     /// The Owner's words to the lead, then the other turns, each in the room's order.
     /// The first is the cause of the take, whatever a summary cuts from the end.
     pub took: Vec<Id>,
-    /// The newest due turn in the room's order, whichever turn is the cause: the due
-    /// token names it, so work that arrives after a read always changes the token.
-    pub newest: Option<Id>,
+    /// Unlike the limited take summary, the complete batch is in room order.
+    pub turns: Vec<WakeTurn>,
+    pub stops: Vec<Id>,
+    /// Whether other targets or undecided pings will still pin the cursor after this batch.
+    pending: bool,
+    covered_pings: Vec<Id>,
     /// The moments of the first and the newest due turn (the settle debounce reads them).
     pub first_at: Option<Moment>,
     pub newest_at: Option<Moment>,
@@ -74,7 +92,7 @@ fn turn_end_and_texts(
     id: Id,
     turn_end: End,
     keep_texts: bool,
-) -> (End, Vec<String>) {
+) -> (End, Option<Id>, Vec<String>) {
     let prefix = turn_row_key_in(conv, id).key;
     if !keep_texts {
         let mut last: Option<(u32, Id, End)> = None;
@@ -90,7 +108,11 @@ fn turn_end_and_texts(
                 last = Some((body.order, mid, end));
             }
         }
-        return (last.map_or(turn_end, |(_, _, end)| end), Vec::new());
+        return (
+            last.map_or(turn_end, |(_, _, end)| end),
+            last.map(|(_, mid, _)| mid),
+            Vec::new(),
+        );
     }
     let mut held: Vec<(u32, Id, String, End)> = Vec::new();
     for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
@@ -104,8 +126,116 @@ fn turn_end_and_texts(
     }
     held.sort_by_key(|(order, mid, _, _)| (*order, *mid));
     let end = held.last().map_or(turn_end, |(_, _, _, end)| *end);
+    let newest = held.last().map(|(_, mid, _, _)| *mid);
     let texts = held.into_iter().map(|(_, _, text, _)| text).collect();
-    (end, texts)
+    (end, newest, texts)
+}
+
+/// Read just the beginning of the joined message text, even when a word spans parts.
+fn stop_word<'a>(texts: impl Iterator<Item = &'a str>) -> bool {
+    let mut text = texts.flat_map(str::chars).skip_while(|c| c.is_whitespace());
+    "/stop".chars().all(|c| text.next() == Some(c))
+        && text.next().is_none_or(|c| c.is_ascii_whitespace())
+}
+
+fn is_owner_stop(owners: &BTreeSet<Id>, turn: &TurnSeen) -> bool {
+    turn.end == End::Complete
+        && owners.contains(&turn.row.author)
+        && stop_word(turn.messages.iter().filter_map(|m| m.text.as_deref()))
+}
+
+impl Scan {
+    fn select(mut self, read_on: Option<RoomAfter>) -> RoomBatch {
+        let first_owner = self.eligible.iter().find(|t| t.owner_words);
+        let selected = first_owner
+            .or_else(|| self.eligible.first())
+            .and_then(|t| t.turn.thread);
+        let count = self.eligible.len();
+        self.eligible.retain(|t| t.turn.thread == selected);
+        let mut pending = self.eligible.len() < count;
+        let turns = &self.eligible;
+        let first_at = turns.first().map(|t| t.at);
+        let newest_at = turns.last().map(|t| t.at);
+        let due = turns.last().map(|last| {
+            if turns.iter().any(|t| t.owner_words) && turns.iter().any(|t| !t.owner_words) {
+                "the Owner's words in the room"
+            } else if last.job_end {
+                "a job's end in the room"
+            } else {
+                "an answer in the room"
+            }
+            .to_owned()
+        });
+        let took = [true, false]
+            .into_iter()
+            .flat_map(|owner| {
+                turns
+                    .iter()
+                    .filter(move |t| t.owner_words == owner)
+                    .map(|t| t.turn.turn)
+            })
+            .take(MAX_TOOK)
+            .collect();
+
+        // A normal take reads through earlier pings in that conversation only. Later pings,
+        // other targets and every ping on a stop-only or settling take remain undecided.
+        let mut covered_pings = Vec::new();
+        for (ping, thread) in &self.pings {
+            if *thread == selected
+                && turns
+                    .last()
+                    .is_some_and(|last| (ping.at, ping.turn) < (last.at, last.turn.turn))
+            {
+                covered_pings.push(ping.turn);
+            } else {
+                pending = true;
+            }
+        }
+        let skip = self.pings.len().saturating_sub(WAKE_PINGS_MAX);
+        RoomBatch {
+            read_on,
+            seen: self.seen,
+            due,
+            took,
+            turns: self.eligible.into_iter().map(|t| t.turn).collect(),
+            stops: self.stops,
+            pending,
+            covered_pings,
+            first_at,
+            newest_at,
+            pings: self.pings.into_iter().skip(skip).map(|(p, _)| p).collect(),
+        }
+    }
+}
+
+impl RoomBatch {
+    /// Plan the same mark for a guarded claim and a plain take. Reads and losing
+    /// takes never commit it. A timer or stop can win while this batch settles.
+    pub(super) fn plan_take(
+        &mut self,
+        before: Option<RoomAfter>,
+        tail: &mut WakeMarkTail,
+        settling: bool,
+    ) {
+        if settling {
+            self.turns.clear();
+            self.took.clear();
+            self.covered_pings.clear();
+        }
+        let ids = &mut tail.taken_since_cursor;
+        if !self.pending && !settling {
+            ids.clear();
+            return;
+        }
+        self.read_on = before;
+        // At most one id per consumed turn in the pinned window. Never truncate
+        // to the 64-id display summary: doing so would redeliver a long batch.
+        ids.extend(&self.stops);
+        ids.extend(self.turns.iter().map(|t| t.turn));
+        ids.append(&mut self.covered_pings);
+        ids.sort_unstable();
+        ids.dedup();
+    }
 }
 
 pub(super) fn since(
@@ -122,40 +252,10 @@ pub(super) fn since(
         .map(|f| f.admit.iter().take(WAKE_ADMIT_MAX).copied().collect())
         .unwrap_or_default();
     let mut trunk_authors: BTreeMap<Id, Option<Id>> = BTreeMap::new();
-    let mut seen = 0;
-    let mut due = None;
-    let mut newest = None;
-    let mut first_at = None;
-    let mut newest_at = None;
-    let mut pings = Vec::new();
-    let mut took = Vec::new();
-    let mut others = Vec::new();
-    let mut saw_owner = false;
-    let mut saw_other = false;
-
-    // Indexed fast path: stream turns directly from the room index without building,
-    // enriching, or round-tripping `RoomPage`s or `TurnSeen` vectors.
+    let owners: BTreeSet<_> = call.core.owners().unwrap_or_default().into_iter().collect();
     let mut judge = owner_words::OwnerWordsJudge::new(call, lead);
-    if let Some(next_read_on) = kept::walk_room_for_wake(call, room, read_on, page, |id, turn| {
-        seen += 1;
-        if turn.author == lead || taken(id) {
-            return;
-        }
-        let maybe_owner = judge.might_be_owner(call, &turn);
-        let (effective_end, texts) = turn_end_and_texts(call, conv, id, turn.end, maybe_owner);
-        if effective_end != End::Complete {
-            return;
-        }
-        let is_owner = maybe_owner
-            && judge
-                .classify_texts(
-                    call,
-                    id,
-                    &turn,
-                    texts.first().map(String::as_str),
-                    texts.iter().map(String::as_str),
-                )
-                .is_some();
+    let mut scan = Scan::default();
+    let mut consider = |scan: &mut Scan, id, turn: &Turn, message, owner_words| {
         if let Some(filter) = filter
             && !passes(
                 call,
@@ -165,140 +265,135 @@ pub(super) fn since(
                 filter,
                 &admitted,
                 id,
-                &turn,
-                is_owner,
+                turn,
+                owner_words,
                 &mut trunk_authors,
             )
         {
-            pings.push(WakePing {
-                turn: id,
-                author: turn.author,
-                owner: judge.is_owner(turn.author),
+            scan.pings.push((
+                WakePing {
+                    turn: id,
+                    author: turn.author,
+                    owner: owners.contains(&turn.author),
+                    at: turn.at,
+                },
+                turn.thread,
+            ));
+        } else {
+            scan.eligible.push(Eligible {
+                turn: WakeTurn {
+                    turn: id,
+                    thread: turn.thread,
+                    message,
+                },
                 at: turn.at,
+                owner_words,
+                job_end: turn.mark == Some(TurnMark::JobEnd),
             });
-            if pings.len() > WAKE_PINGS_MAX {
-                pings.remove(0);
-            }
+        }
+    };
+
+    // The index streams headers. Read the newest message id with its effective end;
+    // retain text only for possible Owner words (including stops addressed elsewhere).
+    if let Some(next) = kept::walk_room_for_wake(call, room, read_on, page, |id, turn| {
+        scan.seen += 1;
+        if taken(id) || turn.author == lead {
             return;
         }
-        newest = Some(id);
-        first_at = Some(first_at.map_or(turn.at, |f: Moment| Moment(f.0.min(turn.at.0))));
-        newest_at = Some(newest_at.map_or(turn.at, |n: Moment| Moment(n.0.max(turn.at.0))));
-        if is_owner {
-            saw_owner = true;
-            if took.len() < MAX_TOOK {
-                took.push(id);
-            }
-        } else {
-            saw_other = true;
-            if others.len() < MAX_TOOK {
-                others.push(id);
-            }
+        let direct = owners.contains(&turn.author);
+        let maybe_owner = judge.might_be_owner(call, &turn);
+        let (end, message, texts) =
+            turn_end_and_texts(call, conv, id, turn.end, direct || maybe_owner);
+        if end != End::Complete {
+            return;
         }
-        due = Some(match turn.mark {
-            Some(TurnMark::JobEnd) => "a job's end in the room",
-            _ => "an answer in the room",
-        });
+        if direct && stop_word(texts.iter().map(String::as_str)) {
+            scan.stops.push(id);
+            return;
+        }
+        let owner_words = maybe_owner
+            && judge
+                .classify_texts(
+                    call,
+                    id,
+                    &turn,
+                    texts.first().map(String::as_str),
+                    texts.iter().map(String::as_str),
+                )
+                .is_some();
+        consider(&mut scan, id, &turn, message, owner_words);
     })? {
-        if saw_owner && saw_other {
-            due = Some("the Owner's words in the room");
-        }
-        let remaining = MAX_TOOK.saturating_sub(took.len());
-        took.extend(others.into_iter().take(remaining));
-        return Ok(RoomBatch {
-            read_on: next_read_on.or(read_on),
-            seen,
-            due: due.map(str::to_owned),
-            took,
-            newest,
-            first_at,
-            newest_at,
-            pings,
-        });
+        return Ok(scan.select(next.or(read_on)));
     }
 
-    // Legacy unindexed fallback: keep exact paged behavior while bounding retained id vectors.
-    let eligible =
-        |turn: &TurnSeen| turn.row.author != lead && turn.end == End::Complete && !taken(turn.turn);
-    let read_on = kept::for_each_wake_page(
-        call,
-        room,
-        lead,
-        read_on,
-        page,
-        &taken,
-        |page_seen, turns| {
-            seen += page_seen;
-            if turns.is_empty() {
-                return;
-            }
-            for turn in turns.into_iter().filter(eligible) {
-                let start = turn.messages.first().and_then(|m| m.text.as_deref());
-                let texts = turn.messages.iter().filter_map(|m| m.text.as_deref());
-                let is_owner = judge
-                    .classify_texts(call, turn.turn, &turn.row, start, texts)
-                    .is_some();
-                if let Some(filter) = filter
-                    && !passes(
-                        call,
-                        conv,
-                        room,
-                        lead,
-                        filter,
-                        &admitted,
-                        turn.turn,
-                        &turn.row,
-                        is_owner,
-                        &mut trunk_authors,
-                    )
-                {
-                    pings.push(WakePing {
-                        turn: turn.turn,
-                        author: turn.row.author,
-                        owner: judge.is_owner(turn.row.author),
-                        at: turn.row.at,
-                    });
-                    if pings.len() > WAKE_PINGS_MAX {
-                        pings.remove(0);
-                    }
+    let read_on =
+        kept::for_each_wake_page(call, room, lead, read_on, page, &taken, |seen, turns| {
+            scan.seen += seen;
+            for turn in turns {
+                if is_owner_stop(&owners, &turn) {
+                    scan.stops.push(turn.turn);
                     continue;
                 }
-                newest = Some(turn.turn);
-                first_at =
-                    Some(first_at.map_or(turn.row.at, |f: Moment| Moment(f.0.min(turn.row.at.0))));
-                newest_at =
-                    Some(newest_at.map_or(turn.row.at, |n: Moment| Moment(n.0.max(turn.row.at.0))));
-                if is_owner {
-                    saw_owner = true;
-                    if took.len() < MAX_TOOK {
-                        took.push(turn.turn);
-                    }
-                } else {
-                    saw_other = true;
-                    if others.len() < MAX_TOOK {
-                        others.push(turn.turn);
+                let start = turn.messages.first().and_then(|m| m.text.as_deref());
+                let texts = turn.messages.iter().filter_map(|m| m.text.as_deref());
+                let owner_words = judge
+                    .classify_texts(call, turn.turn, &turn.row, start, texts)
+                    .is_some();
+                let message = turn.messages.last().map(|m| m.message);
+                consider(&mut scan, turn.turn, &turn.row, message, owner_words);
+            }
+        })?;
+    Ok(scan.select(read_on))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use proptest::prelude::*;
+
+    // More than a summary's worth of turns can lie beyond one pending turn.
+    // Rescanning from the pinned cursor must neither repeat nor lose any of them.
+    proptest! {
+        #[test]
+        fn a_pinned_window_delivers_every_turn_once(
+            targets in prop::collection::vec((0u8..4, any::<bool>()), 1..160),
+            long_batch in 65..100usize,
+        ) {
+            let id = |n: usize| Id::of(Purpose::new("talk.wake_test"), &[&n.to_le_bytes()]);
+            let mut posts = targets;
+            posts.push((1, false));
+            posts.extend(std::iter::repeat_n((0, true), long_batch));
+            let end = Some(RoomAfter { at: Moment(posts.len() as u64), turn: id(posts.len()-1) });
+            let mut tail = WakeMarkTail::default();
+            let mut delivered = BTreeSet::new();
+            for _ in 0..4 {
+                let mut scan = Scan::default();
+                for (i, &(target, owner_words)) in posts.iter().enumerate() {
+                    let turn = id(i);
+                    if tail.taken_since_cursor.binary_search(&turn).is_err() {
+                        let thread = (target != 0).then(|| id(posts.len() + usize::from(target)));
+                        scan.eligible.push(Eligible {
+                            turn: WakeTurn { turn, thread, message: None },
+                            at: Moment(i as u64 + 1), owner_words, job_end: false,
+                        });
                     }
                 }
-                due = Some(match turn.row.mark {
-                    Some(TurnMark::JobEnd) => "a job's end in the room",
-                    _ => "an answer in the room",
-                });
+                let mut batch = scan.select(end);
+                batch.plan_take(None, &mut tail, false);
+                prop_assert!(!batch.turns.is_empty());
+                for turn in batch.turns {
+                    prop_assert!(delivered.insert(turn.turn));
+                }
+                if batch.read_on == end {
+                    prop_assert!(tail.taken_since_cursor.is_empty());
+                    break;
+                }
+                prop_assert!(batch.read_on.is_none());
+                prop_assert!(tail.taken_since_cursor.iter().copied().eq(delivered.iter().copied()));
             }
-        },
-    )?;
-    if saw_owner && saw_other {
-        due = Some("the Owner's words in the room");
+            prop_assert_eq!(delivered.len(), posts.len());
+            prop_assert!(tail.taken_since_cursor.is_empty());
+        }
     }
-    let remaining = MAX_TOOK.saturating_sub(took.len());
-    took.extend(others.into_iter().take(remaining));
-    Ok(RoomBatch {
-        read_on,
-        seen,
-        due: due.map(str::to_owned),
-        took,
-        newest,
-        first_at,
-        newest_at,
-        pings,
-    })
 }

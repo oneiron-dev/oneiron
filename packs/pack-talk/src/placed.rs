@@ -119,7 +119,7 @@ pub struct OutcomeRef {
 
 /// Output of a done guarded `talk.wake.read` or `talk.wake.take`.
 /// Wire prefix order is fixed: `line`, `binding`, `revision`, `admitted`, `active`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GuardedWake {
     pub line: WakeLine,
     pub binding: Binding,
@@ -132,6 +132,7 @@ pub struct GuardedWake {
 
 /// Walked input form for `talk.wake.args`: plain `WakeArgs` or guarded `seat` form.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum WakeInput {
     Plain(WakeArgs),
     SeatRead(WakeArgs),
@@ -140,6 +141,7 @@ pub enum WakeInput {
 
 /// Walked output form for `talk.wake.line`: plain `WakeLine` or `GuardedWake`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum WakeOutput {
     Plain(WakeLine),
     Guarded(GuardedWake),
@@ -625,26 +627,79 @@ struct GuardedTail {
     last_failure: Option<OutcomeRef>,
 }
 
-struct GuardedTailProbe(Option<GuardedTail>);
-impl<'de> Deserialize<'de> for GuardedTailProbe {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Probe;
-        impl<'de> Visitor<'de> for Probe {
-            type Value = GuardedTailProbe;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("optional guarded wake answer tail")
+impl GuardedTail {
+    fn with_line(self, line: WakeLine) -> GuardedWake {
+        GuardedWake {
+            line,
+            binding: self.binding,
+            revision: self.revision,
+            admitted: self.admitted,
+            active: self.active,
+            last_complete: self.last_complete,
+            last_failure: self.last_failure,
+        }
+    }
+}
+
+// A pre-turns guarded answer has no delimiter between pings and the binding. Decode
+// a whole frame so we can retry that exact shape, never a partial field or suffix.
+struct WakeFrame;
+impl<'de> Visitor<'de> for WakeFrame {
+    type Value = WakeOutput;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a plain or guarded wake answer")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut bytes = Vec::new();
+        while let Ok(Some(byte)) = seq.next_element::<u8>() {
+            bytes.push(byte);
+        }
+        if let Ok((line, rest)) = postcard::take_from_bytes::<WakeLine>(&bytes) {
+            if rest.is_empty() {
+                return Ok(WakeOutput::Plain(line));
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                if seq.size_hint().is_none() {
-                    return Ok(GuardedTailProbe(None));
-                }
-                let tail: GuardedTail = seq
-                    .next_element()?
-                    .ok_or_else(|| de::Error::custom("truncated guarded wake answer"))?;
-                Ok(GuardedTailProbe(Some(tail)))
+            if let Ok((tail, [])) = postcard::take_from_bytes::<GuardedTail>(rest) {
+                return Ok(WakeOutput::Guarded(tail.with_line(line)));
             }
         }
-        d.deserialize_tuple(1, Probe)
+        let Ok(((line, taken, rows, takes, clock, watch_ids, entry, pings, tail), [])) =
+            postcard::take_from_bytes::<(_, _, _, _, _, _, _, _, GuardedTail)>(&bytes)
+        else {
+            return Err(de::Error::custom("invalid wake answer"));
+        };
+        Ok(WakeOutput::Guarded(tail.with_line(WakeLine {
+            line,
+            taken,
+            rows,
+            takes,
+            clock,
+            watch_ids,
+            entry,
+            pings,
+            turns: Vec::new(),
+            stop_turn: None,
+        })))
+    }
+}
+
+impl<'de> Deserialize<'de> for GuardedWake {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if d.is_human_readable() {
+            #[derive(Deserialize)]
+            struct Nested {
+                line: WakeLine,
+                #[serde(flatten)]
+                tail: GuardedTail,
+            }
+            let fields = Nested::deserialize(d)?;
+            return Ok(fields.tail.with_line(fields.line));
+        }
+        match WakeOutput::deserialize(d)? {
+            WakeOutput::Guarded(guarded) => Ok(guarded),
+            WakeOutput::Plain(_) => Err(de::Error::custom("missing guarded wake answer tail")),
+        }
     }
 }
 
@@ -661,7 +716,7 @@ struct HumanGuardedOutputRef<'a> {
 impl Serialize for HumanGuardedOutputRef<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut out = s.serialize_struct("HumanGuardedOutputRef", 14)?;
+        let mut out = s.serialize_struct("HumanGuardedOutputRef", 16)?;
         out.serialize_field("line", &self.line.line)?;
         out.serialize_field("taken", &self.line.taken)?;
         out.serialize_field("rows", &self.line.rows)?;
@@ -670,6 +725,8 @@ impl Serialize for HumanGuardedOutputRef<'_> {
         out.serialize_field("watch_ids", &self.line.watch_ids)?;
         out.serialize_field("entry", &self.line.entry)?;
         out.serialize_field("pings", &self.line.pings)?;
+        out.serialize_field("turns", &self.line.turns)?;
+        out.serialize_field("stop_turn", &self.line.stop_turn)?;
         out.serialize_field("binding", self.binding)?;
         out.serialize_field("revision", &self.revision)?;
         out.serialize_field("admitted", &self.admitted)?;
@@ -694,6 +751,10 @@ struct HumanWakeOutputOwned {
     entry: Option<String>,
     #[serde(default)]
     pings: Vec<forms::WakePing>,
+    #[serde(default)]
+    turns: Vec<forms::WakeTurn>,
+    #[serde(default)]
+    stop_turn: Option<Id>,
     #[serde(default)]
     binding: Option<Binding>,
     #[serde(default)]
@@ -745,6 +806,8 @@ impl<'de> Deserialize<'de> for WakeOutput {
                 watch_ids: h.watch_ids,
                 entry: h.entry,
                 pings: h.pings,
+                turns: h.turns,
+                stop_turn: h.stop_turn,
             };
             return match (h.binding, h.revision, h.admitted) {
                 (None, None, None)
@@ -768,20 +831,7 @@ impl<'de> Deserialize<'de> for WakeOutput {
                 _ => Err(de::Error::custom("incomplete guarded wake fields")),
             };
         }
-        let (line, GuardedTailProbe(tail), ExpectEof) =
-            <(WakeLine, GuardedTailProbe, ExpectEof)>::deserialize(d)?;
-        Ok(match tail {
-            None => WakeOutput::Plain(line),
-            Some(t) => WakeOutput::Guarded(GuardedWake {
-                line,
-                binding: t.binding,
-                revision: t.revision,
-                admitted: t.admitted,
-                active: t.active,
-                last_complete: t.last_complete,
-                last_failure: t.last_failure,
-            }),
-        })
+        d.deserialize_tuple(usize::MAX, WakeFrame)
     }
 }
 
@@ -942,6 +992,8 @@ mod tests {
             watch_ids: vec![],
             entry: None,
             pings: vec![],
+            turns: vec![],
+            stop_turn: None,
         };
         let plain_bytes = postcard::to_allocvec(&WakeOutput::Plain(plain.clone())).unwrap();
         assert_eq!(plain_bytes, postcard::to_allocvec(&plain).unwrap());
@@ -1066,6 +1118,8 @@ mod tests {
                 watch_ids: vec![],
                 entry: None,
                 pings: vec![ping],
+                turns: vec![],
+                stop_turn: None,
             },
             binding: sample_binding(1),
             revision: tid(77),

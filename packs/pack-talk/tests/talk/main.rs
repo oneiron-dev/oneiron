@@ -11,3 +11,4 @@ mod laboratory;
 mod board;
 mod gate;
 mod keeper;
+mod wake_threads_and_stop;

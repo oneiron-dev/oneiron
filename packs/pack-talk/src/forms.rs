@@ -1422,6 +1422,15 @@ pub struct WakePing {
     pub at: Moment,
 }
 
+/// One turn taken (or due) in a wake batch: its turn id, its thread trunk id (`None` on the trunk),
+/// and its newest message id (when present) for `--answers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeTurn {
+    pub turn: Id,
+    pub thread: Option<Id>,
+    pub message: Option<Id>,
+}
+
 /// What a wake read says, in ONE line: "paused", "due now: <reason>", "not before <unix seconds>: <reason>", "on a
 /// turn in the room: <reason>" or "nothing due"; a take that took: "taken: <reason>" and `taken` true. Where
 /// `talk.wake.clock` names the place and yet wakes no lead here, any line but "paused" goes on "; no clock: <why>".
@@ -1447,6 +1456,13 @@ pub struct WakeLine {
     /// [`WAKE_PINGS_MAX`]. Empty with no gate, while paused, and on old answers.
     #[serde(default, deserialize_with = "read_wake_tail")]
     pub pings: Vec<WakePing>,
+    /// The turns in the selected single-thread (or trunk) batch, oldest first (empty when none due or paused).
+    #[serde(default, deserialize_with = "read_wake_tail")]
+    pub turns: Vec<WakeTurn>,
+    /// The newest untaken Complete turn of an Owner in this room whose text begins with `/stop` (never a peer's;
+    /// `None` when none or while paused). Never pauses the room and never wakes a model on its own.
+    #[serde(default, deserialize_with = "read_wake_tail")]
+    pub stop_turn: Option<Id>,
 }
 
 /// Postcard does not apply `serde(default)` at EOF. Probe for one trailing field:
@@ -1501,6 +1517,18 @@ pub struct WakeMark {
     pub at: Moment,
     /// How many takes moved the point, this one too.
     pub takes: u64,
+}
+
+/// Stored directly after `WakeMark` in the same row. The public mark stays a usable
+/// prefix for existing readers and writers; a drained cursor needs no extension.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct WakeMarkTail {
+    #[serde(
+        default,
+        deserialize_with = "read_wake_tail",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub taken_since_cursor: Vec<Id>,
 }
 
 /// `talk.read.place_asks`: the open asks and requests at the frame's ONE place; `room`: of that room alone.

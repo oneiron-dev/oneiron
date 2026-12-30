@@ -17,7 +17,7 @@ use super::{Call, done, refuse};
 use crate::forms::{
     Addressed, CarryArgs, Decision, End, Handler, ItemDecision, PartArgs, PlaceAsk, PlaceAsksArgs,
     PostArgs, RoomAfter, RoutedAsks, Turn, TurnMark, TurnPlacing, WaitReason, WakeArgs, WakeClock,
-    WakeLine, WakeMark,
+    WakeLine, WakeMark, WakeMarkTail,
 };
 use crate::kept_forms::{
     conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
@@ -30,7 +30,7 @@ use core_pack_api::decls::setting::{SetBy, Value, place_key};
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Newest, Seen, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place, Window};
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View, Want};
 use std::collections::{BTreeMap, BTreeSet};
 use wake_decision::control;
 pub(crate) use wake_decision::wake;
@@ -57,6 +57,7 @@ pub fn mark_key(room: Id) -> RowKey {
 pub(super) struct LeadMark {
     key: RowKey,
     pub(super) expected: Expected,
+    tail: WakeMarkTail,
 }
 
 impl LeadMark {
@@ -69,12 +70,19 @@ impl LeadMark {
         let expected = own
             .as_ref()
             .map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let target = Self { key, expected };
+        let mut target = Self {
+            key,
+            expected,
+            tail: WakeMarkTail::default(),
+        };
         let Some(row) = own.or_else(|| call.view.get(&baseline)) else {
             return Ok((target, None));
         };
         match postcard::take_from_bytes(&row.body) {
-            Ok((mark, [])) if row.kind == kinds::WAKE_MARK => Ok((target, Some(mark))),
+            Ok(((mark, tail), [])) if row.kind == kinds::WAKE_MARK => {
+                target.tail = tail;
+                Ok((target, Some(mark)))
+            }
             _ => Err(refuse(
                 words::INPUT_UNREADABLE,
                 "the wake's mark does not read back".into(),
@@ -83,7 +91,7 @@ impl LeadMark {
     }
 
     pub(super) fn put(self, place: Place, mark: &WakeMark) -> Result<Batch, Refusal> {
-        let body = postcard::to_allocvec(mark).map_err(|_| {
+        let body = postcard::to_allocvec(&(mark, self.tail)).map_err(|_| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the wake's mark does not encode".into(),
@@ -318,14 +326,37 @@ impl WakeEval {
         })?;
         let batch = if let Some(found) = event.into_found() {
             let next = WakeMark {
-                read_on: self.mark.read_on,
+                read_on: if self.answer.stop_turn.is_some() {
+                    self.read_on
+                } else {
+                    self.mark.read_on
+                },
                 wake: self.mark.wake,
                 took: vec![found.id()],
                 by: call.cx.actor.id,
                 at: call.cx.at,
                 takes: self.answer.takes,
             };
-            found.spend(call, args, self.target, &next)?
+            // Event spending writes the public mark directly. Keep the lead's cursor
+            // extension on that same draft; the event's spent receipt needs none.
+            let key = self.target.key.clone();
+            let tail = std::mem::take(&mut self.target.tail);
+            let mut batch = found.spend(call, args, self.target, &next)?;
+            if !tail.taken_since_cursor.is_empty() {
+                for want in &mut batch.wants {
+                    if let Want::Put(draft) = want
+                        && draft.key == key
+                    {
+                        draft.body.extend(postcard::to_allocvec(&tail).map_err(|_| {
+                            refuse(
+                                words::INPUT_UNREADABLE,
+                                "the wake's cursor does not encode".into(),
+                            )
+                        })?);
+                    }
+                }
+            }
+            batch
         } else {
             self.took.extend(self.wake_due);
             self.took.truncate(64);
@@ -991,6 +1022,7 @@ fn decide_ask(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decide_request(
     call: &Call<'_>,
     args: &PlaceAsksArgs,
