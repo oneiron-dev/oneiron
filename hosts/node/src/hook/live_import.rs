@@ -630,7 +630,10 @@ pub(super) fn recover(hook: &Hook, session: Option<&str>, from_kit: bool) {
 /// How long a hook may keep its harness waiting: the seat's own setting, as a start and an end read it. More than a day
 /// is a day, so that there is a moment at its end.
 fn limit(hook: &Hook) -> Duration {
-    let _held = Deadline::enter(Instant::now() + share(USUAL));
+    if let Some(known) = hook.known_deadline.get() {
+        return known;
+    }
+    let _held = Deadline::enter(Instant::now() + USUAL);
     let key = json!(stream::LIMIT).to_string();
     let read = tell(hook, hook.place.as_deref(), "setting.read", &key).ok();
     let set = stream::deadline_ms(read.as_ref().map(|done| &done["output"]));

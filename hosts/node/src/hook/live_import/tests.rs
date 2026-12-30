@@ -1,7 +1,51 @@
 //! What holds of every log, whoever wrote it: its pieces make it again to the byte, whatever the door says of how far
 //! it came, and it is told whose it is by the rules the import of a folder has.
 use super::*;
+use proofs_host::native::StandInDoor;
 use proptest::prelude::*;
+
+fn hook_at(door: &StandInDoor) -> Hook {
+    Hook {
+        started: Instant::now(),
+        count_set: false,
+        initial_limit: RefCell::new(None),
+        known_deadline: std::cell::Cell::new(None),
+        notice: RefCell::new(None),
+        silent: Default::default(),
+        door: door.door.clone(),
+        key: None,
+        folder: None,
+        place: None,
+        room: None,
+        placing: Default::default(),
+        table: None,
+        handoff: Default::default(),
+    }
+}
+
+#[test]
+fn live_import_limit_reuses_hooks_resolved_start_deadline() {
+    let door = StandInDoor::new(|_, _| Value::Null);
+    let hook = hook_at(&door);
+    let resolved = Duration::from_millis(180_000);
+    hook.known_deadline.set(Some(resolved));
+
+    assert_eq!(limit(&hook), resolved);
+    assert!(door.heard().is_empty());
+}
+
+#[test]
+fn without_a_start_deadline_the_setting_read_gets_the_full_usual_wait() {
+    let clock = host_door_client::ManualClock::default();
+    let _entered = clock.enter();
+    let door = StandInDoor::new(move |_, params| {
+        if params["verb"] == "setting.read" {
+            clock.advance(Duration::from_secs(9));
+        }
+        json!({"result": {"answer": "done", "output": {"value": {"Int": 60_000}}}})
+    });
+    assert_eq!(limit(&hook_at(&door)), Duration::from_secs(60));
+}
 
 proptest! {
     /// The door may have the first bytes of this version from a hook that was cut off, and takes as much of each piece

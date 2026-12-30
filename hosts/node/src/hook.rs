@@ -1383,6 +1383,8 @@ struct Hook {
     started: Instant,
     count_set: bool,
     initial_limit: RefCell<Option<Deadline>>,
+    /// The start's limit for log recovery, so a slow second read cannot shorten it.
+    known_deadline: std::cell::Cell<Option<Duration>>,
     notice: RefCell<Option<String>>,
     /// Whether the path to the door went silent under the last call.
     silent: std::cell::Cell<bool>,
@@ -1515,6 +1517,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         started,
         count_set: count.is_some(),
         initial_limit: RefCell::new(initial_limit),
+        known_deadline: std::cell::Cell::new(None),
         notice: RefCell::new(None),
         silent: Default::default(),
         door: at,
@@ -6087,8 +6090,12 @@ impl Hook {
             .collect();
         let elapsed = reading.elapsed();
         self.initial_limit.take();
-        let _limit = stream::active(&answered, "board")
-            .then(|| Deadline::enter(stream::deadline(self, &answered).1));
+        let _limit = stream::active(&answered, "board").then(|| {
+            let (deadline_ms, deadline) = stream::deadline(self, &answered);
+            self.known_deadline
+                .set(Some(Duration::from_millis(deadline_ms.min(86_400_000))));
+            Deadline::enter(deadline)
+        });
         let mut start_view = start_blocks::View::read(self, &answered, asked_at);
         let mut board = stream::Policy::read(self, &answered, count, &start_view)
             .map(|policy| frame::Frame::new(policy, &answered));
@@ -9158,6 +9165,7 @@ mod tests {
             started: Instant::now(),
             count_set: false,
             initial_limit: RefCell::new(None),
+            known_deadline: std::cell::Cell::new(None),
             notice: RefCell::new(None),
             silent: Default::default(),
             door: at,
