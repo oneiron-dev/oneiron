@@ -1497,7 +1497,7 @@ impl Host {
             if self.started_as.is_some() && self.awaits_proof(began, looked, grace) {
                 looked = Instant::now();
                 for side in sides {
-                    while side.take_one() && looked.elapsed() < ACCEPT_LOOK {}
+                    while side.take_one().is_ok() && looked.elapsed() < ACCEPT_LOOK {}
                 }
             } else if talks.end(began, grace) <= stops.len() {
                 break;
@@ -3930,42 +3930,62 @@ struct Acceptor {
     steps: Option<Arc<StepObserver>>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum AcceptWait {
+    None,
+    Poll {
+        events: libc::c_short,
+        timeout_ms: libc::c_int,
+    },
+    Sleep(Duration),
+}
+
+fn accept_wait(result: io::Result<()>) -> AcceptWait {
+    match result {
+        Ok(()) => AcceptWait::None,
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => AcceptWait::Poll {
+            events: libc::POLLIN,
+            timeout_ms: ACCEPT_LOOK.as_millis().min(libc::c_int::MAX as u128) as libc::c_int,
+        },
+        // With EMFILE the connection stays queued, so polling would wake immediately.
+        Err(_) => AcceptWait::Sleep(ACCEPT_LOOK),
+    }
+}
+
 impl Acceptor {
     #[allow(unsafe_code)] // one libc::poll call on a stack-allocated pollfd
     fn run(self) -> Self {
-        let timeout_ms = ACCEPT_LOOK
-            .as_millis()
-            .min(libc::c_int::MAX as u128) as libc::c_int;
         while !self.talks.stopped.load(Ordering::SeqCst) {
-            if self.take_one() {
-                continue;
+            match accept_wait(self.take_one()) {
+                AcceptWait::None => continue,
+                _ if self.talks.stopped.load(Ordering::SeqCst) => break,
+                AcceptWait::Sleep(delay) => std::thread::sleep(delay),
+                AcceptWait::Poll { events, timeout_ms } => {
+                    let mut pfd = libc::pollfd {
+                        fd: self.listener.as_raw_fd(),
+                        events,
+                        revents: 0,
+                    };
+                    // SAFETY: `pfd` is initialized and valid for the duration of `poll`.
+                    let _ = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                }
             }
-            if self.talks.stopped.load(Ordering::SeqCst) {
-                break;
-            }
-            let mut pfd = libc::pollfd {
-                fd: self.listener.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: `pfd` is initialized and valid for the duration of `poll`.
-            let _ = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         }
         self
     }
 
-    fn take_one(&self) -> bool {
+    fn take_one(&self) -> io::Result<()> {
+        let (stream, _) = self.listener.accept()?;
         // A listener looked at without blocking hands on that mode where it is inherited
-        // (macOS): a conversation reads its lines blocking.
-        let stream = self.listener.accept().map(|(stream, _)| stream);
-        let stream = stream.and_then(|stream| stream.set_nonblocking(false).map(|()| stream));
-        let Ok(stream) = stream else { return false };
+        // (macOS): a conversation reads its lines blocking. Only WouldBlock from accept
+        // means the listener has no connection ready.
+        stream.set_nonblocking(false).map_err(io::Error::other)?;
         let talk = self.talks.take(stream);
         let (side, send, given) = (self.side, self.send.clone(), self.given.clone());
         let (waiting, steps) = (self.waiting.clone(), self.steps.clone());
         let accepted = unix_ms();
         std::thread::spawn(move || converse(talk, side, send, given, waiting, accepted, steps));
-        true
+        Ok(())
     }
 }
 
@@ -4442,6 +4462,25 @@ mod tests {
     use super::refused_call;
     use core_base::register::{Name, Refusal};
     use core_gate::words::{OPENING_REQUIRED, STALE};
+
+    #[test]
+    fn unix_door_acceptor_sleeps_on_non_wouldblock_accept_error() {
+        use super::{ACCEPT_LOOK, AcceptWait, accept_wait};
+        use std::io;
+
+        assert_eq!(accept_wait(Ok(())), AcceptWait::None);
+        assert_eq!(
+            accept_wait(Err(io::ErrorKind::WouldBlock.into())),
+            AcceptWait::Poll {
+                events: libc::POLLIN,
+                timeout_ms: ACCEPT_LOOK.as_millis() as libc::c_int,
+            }
+        );
+        assert_eq!(
+            accept_wait(Err(io::Error::from_raw_os_error(libc::EMFILE))),
+            AcceptWait::Sleep(ACCEPT_LOOK)
+        );
+    }
 
     // Guards against a second host taking the door socket of a living host.
     #[test]
