@@ -702,3 +702,860 @@ fn browser_ticket_is_bound_to_pkce_and_owner_decision_controls_both_endpoints() 
     let _ = UnixStream::connect(path);
     worker.join().unwrap();
 }
+
+struct MockVaultConn {
+    connection: String,
+    projects: Vec<String>,
+    length: String,
+    state: String,
+    seat: Value,
+    expires_at: Option<u64>,
+}
+
+struct MockVaultLedger {
+    default_projects: Vec<String>,
+    allowed_place: Value,
+    next_seq: usize,
+    pending_ticket: Option<Value>,
+    pending_seat: Value,
+    connections: Vec<MockVaultConn>,
+    refuse_list: bool,
+    refuse_update: bool,
+    update_calls: Vec<Value>,
+}
+
+struct MockVaultDoor {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    ledger: Arc<Mutex<MockVaultLedger>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl MockVaultDoor {
+    fn start(keys_dir: &std::path::Path, default_projects: Vec<String>) -> Self {
+        use host_door_client::door_in;
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let path = door_in(keys_dir);
+        let listener = UnixListener::bind(&path).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = stop.clone();
+        let ledger = Arc::new(Mutex::new(MockVaultLedger {
+            default_projects,
+            allowed_place: json!({"world":"w1"}),
+            next_seq: 0,
+            pending_ticket: None,
+            pending_seat: Value::Null,
+            connections: Vec::new(),
+            refuse_list: false,
+            refuse_update: false,
+            update_calls: Vec::new(),
+        }));
+        let shared = ledger.clone();
+        let worker = thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    break;
+                };
+                if ended.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut wire = &stream;
+                for line in BufReader::new(&stream).lines().map_while(Result::ok) {
+                    let rpc: Value = serde_json::from_str(&line).unwrap();
+                    let result = if rpc["method"] == "beat" {
+                        json!({"beat": true})
+                    } else {
+                        let verb = rpc["params"]["verb"].as_str().unwrap_or("");
+                        let a = &rpc["params"]["args"];
+                        let mut guard = shared.lock().unwrap();
+                        match verb {
+                            "mcp.issuer.status" => {
+                                let ready = if let Some(ticket) = a.get("ticket")
+                                    && !ticket.is_null()
+                                {
+                                    guard.pending_ticket.as_ref() == Some(ticket)
+                                } else {
+                                    false
+                                };
+                                json!({"answer": "done", "output": {"ready": ready}})
+                            }
+                            "mcp.issuer.change" => {
+                                if !a["Register"].is_null() || a == "Sweep" {
+                                    json!({"answer": "done", "output": {}})
+                                } else if !a["Begin"].is_null() {
+                                    guard.pending_ticket = Some(a["Begin"]["ticket"].clone());
+                                    guard.pending_seat =
+                                        a["Begin"]["registration"]["seats"][0].clone();
+                                    json!({
+                                        "answer": "done",
+                                        "output": {
+                                            "residents": [{"subject": "alice"}],
+                                            "projects": []
+                                        }
+                                    })
+                                } else if !a["Finish"].is_null() {
+                                    let expected = guard.pending_ticket.take();
+                                    if expected.as_ref() == Some(&a["Finish"]["ticket"]) {
+                                        guard.next_seq += 1;
+                                        let id = format!("conn_{}", guard.next_seq);
+                                        let seat = guard.pending_seat.clone();
+                                        let projects = guard.default_projects.clone();
+                                        guard.connections.push(MockVaultConn {
+                                            connection: id.clone(),
+                                            projects,
+                                            length: "30d".to_string(),
+                                            state: "active".to_string(),
+                                            seat: seat.clone(),
+                                            expires_at: Some(2_000_000_000_000),
+                                        });
+                                        json!({
+                                            "answer": "done",
+                                            "output": {
+                                                "connection": id,
+                                                "seat": seat,
+                                                "length": "30d"
+                                            }
+                                        })
+                                    } else {
+                                        json!({"answer": "refused", "output": null})
+                                    }
+                                } else if !a["Token"].is_null() {
+                                    let conn_id = a["Token"]["connection"].as_str().unwrap_or("");
+                                    let presented_seat = &a["Token"]["seat"];
+                                    let allowed = guard.allowed_place.clone();
+                                    if let Some(conn) =
+                                        guard.connections.iter().find(|c| c.connection == conn_id)
+                                        && conn.state == "active"
+                                        && &conn.seat == presented_seat
+                                    {
+                                        json!({
+                                            "answer": "done",
+                                            "output": {
+                                                "length": conn.length,
+                                                "places": [allowed]
+                                            }
+                                        })
+                                    } else {
+                                        json!({"answer": "refused", "output": null})
+                                    }
+                                } else if !a["End"].is_null() {
+                                    let conn_id = a["End"]["connection"].as_str().unwrap_or("");
+                                    if let Some(conn) = guard
+                                        .connections
+                                        .iter_mut()
+                                        .find(|c| c.connection == conn_id)
+                                        && conn.state == "active"
+                                    {
+                                        conn.state = "revoked".to_string();
+                                    }
+                                    json!({"answer": "done", "output": {}})
+                                } else {
+                                    json!({"answer": "refused", "output": null})
+                                }
+                            }
+                            "mcp.oauth.list" => {
+                                if guard.refuse_list {
+                                    json!({"answer": "refused", "output": null})
+                                } else {
+                                    let rows: Vec<Value> = guard
+                                        .connections
+                                        .iter()
+                                        .map(|c| {
+                                            json!({
+                                                "connection": c.connection,
+                                                "client": "mock-client",
+                                                "client_id": "mock-cid",
+                                                "redirect_host": "chatgpt.com",
+                                                "person": "0000000000000000000000000000000000000000000000000000000000000001",
+                                                "projects": c.projects,
+                                                "length": c.length,
+                                                "state": c.state,
+                                                "connected_at": 1_800_000_000_000u64,
+                                                "last_used_at": null,
+                                                "refreshed_at": null,
+                                                "expires_at": c.expires_at,
+                                            })
+                                        })
+                                        .collect();
+                                    json!({
+                                        "answer": "done",
+                                        "output": {
+                                            "endpoint": PUBLIC_RESOURCE,
+                                            "connections": rows,
+                                            "requests": [],
+                                            "locked": []
+                                        }
+                                    })
+                                }
+                            }
+                            "mcp.oauth.update" => {
+                                guard.update_calls.push(a.clone());
+                                if guard.refuse_update {
+                                    json!({"answer": "refused", "output": null})
+                                } else {
+                                    let conn_id = a["connection"].as_str().unwrap_or("");
+                                    let new_len = a["length"].as_str().unwrap_or("");
+                                    let new_projects: Option<Vec<String>> =
+                                        a["projects"].as_array().and_then(|arr| {
+                                            arr.iter()
+                                                .map(|v| v.as_str().map(str::to_string))
+                                                .collect()
+                                        });
+                                    if let (Some(projects), Some(conn)) = (
+                                        new_projects,
+                                        guard
+                                            .connections
+                                            .iter_mut()
+                                            .find(|c| c.connection == conn_id),
+                                    ) && conn.state == "active"
+                                    {
+                                        conn.projects = projects;
+                                        conn.length = new_len.to_string();
+                                        conn.expires_at = if new_len == "until_revoked" {
+                                            None
+                                        } else {
+                                            Some(2_100_000_000_000)
+                                        };
+                                        json!({"answer": "done", "output": null})
+                                    } else {
+                                        json!({"answer": "refused", "output": null})
+                                    }
+                                }
+                            }
+                            _ => json!({"answer": "refused", "output": null}),
+                        }
+                    };
+                    let response = json!({"id": rpc["id"], "jsonrpc": "2.0", "result": result});
+                    if writeln!(wire, "{response}").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            path,
+            stop,
+            ledger,
+            worker: Some(worker),
+        }
+    }
+
+    fn set_state(&self, conn_id: &str, state: &str) {
+        let mut guard = self.ledger.lock().unwrap();
+        let conn = guard
+            .connections
+            .iter_mut()
+            .find(|c| c.connection == conn_id)
+            .expect("vault connection present");
+        conn.state = state.to_string();
+    }
+
+    fn remove_connection(&self, conn_id: &str) {
+        let mut guard = self.ledger.lock().unwrap();
+        guard.connections.retain(|c| c.connection != conn_id);
+    }
+
+    fn connection_snapshot(&self, conn_id: &str) -> (String, String, Vec<String>, Option<u64>) {
+        let guard = self.ledger.lock().unwrap();
+        let conn = guard
+            .connections
+            .iter()
+            .find(|c| c.connection == conn_id)
+            .expect("vault connection present");
+        (
+            conn.state.clone(),
+            conn.length.clone(),
+            conn.projects.clone(),
+            conn.expires_at,
+        )
+    }
+
+    fn set_refuse_update(&self, refuse: bool) {
+        self.ledger.lock().unwrap().refuse_update = refuse;
+    }
+
+    fn update_calls(&self) -> Vec<Value> {
+        self.ledger.lock().unwrap().update_calls.clone()
+    }
+
+    fn shutdown(&mut self) {
+        use std::os::unix::net::UnixStream;
+
+        if self.worker.is_none() {
+            return;
+        }
+        self.stop.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&self.path);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for MockVaultDoor {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn managed_authorize_and_exchange_raw(
+    svc: &OAuthService,
+    client_id: &str,
+    verifier: &str,
+    state_val: &str,
+    now: u64,
+) -> Response {
+    let challenge = pkce_s256_challenge(verifier);
+    let query = form_encode(&[
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("resource", PUBLIC_RESOURCE),
+        ("scope", DEFAULT_SCOPE),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", &challenge),
+        ("state", state_val),
+    ]);
+    let get_resp = svc.handle(
+        Request {
+            method: "GET",
+            target: &format!("/oauth/authorize?{query}"),
+            headers: &[("Host", PUBLIC_HOST)],
+            body: "",
+        },
+        now,
+    );
+    assert_eq!(get_resp.status, 200, "{}", get_resp.body);
+    let ticket = get_resp
+        .body
+        .split("name=\"ticket\" value=\"")
+        .nth(1)
+        .expect("ticket hidden input")
+        .split('"')
+        .next()
+        .expect("ticket value");
+    let poll_body = format!("{query}&decision=poll&ticket={ticket}");
+    let poll_resp = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/authorize",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &poll_body,
+        },
+        now + 1,
+    );
+    assert_eq!(poll_resp.status, 200, "{}", poll_resp.body);
+    let loc = resp_json(&poll_resp)["location"]
+        .as_str()
+        .expect("redirect location")
+        .to_string();
+    let args = parse_redirect_query(&loc);
+    let code = args.get("code").expect("authorization code");
+    let tok_form = form_encode(&[
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("resource", PUBLIC_RESOURCE),
+        ("code_verifier", verifier),
+    ]);
+    svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/token",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &tok_form,
+        },
+        now + 2,
+    )
+}
+
+fn managed_mint_grant(
+    svc: &OAuthService,
+    client_id: &str,
+    verifier: &str,
+    state_val: &str,
+    now: u64,
+) -> (String, String) {
+    let resp = managed_authorize_and_exchange_raw(svc, client_id, verifier, state_val, now);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let parsed = resp_json(&resp);
+    (
+        parsed["access_token"].as_str().unwrap().to_string(),
+        parsed["refresh_token"].as_str().unwrap().to_string(),
+    )
+}
+
+#[test]
+fn oauth_hold_set_length_updates_vault_ledger_and_persists_across_refresh() {
+    use crate::oauth::server::reconcile_managed_connections_in;
+
+    let bx = TestBox::new("hold-set-len");
+    bx.register_alice();
+    let mut door = MockVaultDoor::start(
+        &bx.keys_dir,
+        vec!["proj_alpha".to_string(), "proj_beta".to_string()],
+    );
+    let svc = bx.make_service();
+    assert!(svc.config().managed);
+
+    let now = 1_800_950_000;
+    let client = register_public_client(&svc, now);
+    let (_access_1, refresh_1) =
+        managed_mint_grant(&svc, &client, RFC7636_VERIFIER, "set-len-1", now);
+    let fam_init = family_by_refresh_token(&bx.keys_dir, &refresh_1);
+    assert_eq!(fam_init.connection.as_deref(), Some("conn_1"));
+    assert_eq!(fam_init.session_length, SessionLength::Days30);
+
+    // 1. set_connection_length_in -> 7d updates vault ledger preserving projects and persists across refresh.
+    let updated_7d = set_connection_length_in(
+        &bx.keys_dir,
+        &fam_init.family_id,
+        SessionLength::Days7,
+        now + 10,
+    )
+    .expect("managed set_connection_length_in 7d");
+    assert_eq!(updated_7d.session_length, SessionLength::Days7);
+    assert_eq!(updated_7d.expires_at, Some(now + 10 + 7 * 86_400));
+
+    let (state, length, projects, _) = door.connection_snapshot("conn_1");
+    assert_eq!(state, "active");
+    assert_eq!(length, "7d");
+    assert_eq!(projects, vec!["proj_alpha", "proj_beta"]);
+    assert_eq!(
+        door.update_calls().last(),
+        Some(&json!({
+            "connection": "conn_1",
+            "projects": ["proj_alpha", "proj_beta"],
+            "length": "7d"
+        }))
+    );
+
+    let (_access_2, refresh_2) =
+        refresh_pair(&post_refresh_token(&svc, &client, &refresh_1, now + 20));
+    let fam_after_refresh_7d = family_by_refresh_token(&bx.keys_dir, &refresh_2);
+    assert_eq!(fam_after_refresh_7d.session_length, SessionLength::Days7);
+    assert_eq!(fam_after_refresh_7d.expires_at, Some(now + 20 + 7 * 86_400));
+
+    // 2. set_connection_length_in -> until_revoked updates vault ledger and persists across refresh.
+    let updated_inf = set_connection_length_in(
+        &bx.keys_dir,
+        &fam_init.family_id,
+        SessionLength::UntilRevoked,
+        now + 30,
+    )
+    .expect("managed set_connection_length_in until_revoked");
+    assert_eq!(updated_inf.session_length, SessionLength::UntilRevoked);
+    assert_eq!(updated_inf.expires_at, None);
+
+    let (_, length, projects, expires_at) = door.connection_snapshot("conn_1");
+    assert_eq!(length, "until_revoked");
+    assert_eq!(projects, vec!["proj_alpha", "proj_beta"]);
+    assert_eq!(expires_at, None);
+
+    let (_access_3, refresh_3) =
+        refresh_pair(&post_refresh_token(&svc, &client, &refresh_2, now + 40));
+    let fam_after_refresh_inf = family_by_refresh_token(&bx.keys_dir, &refresh_3);
+    assert_eq!(
+        fam_after_refresh_inf.session_length,
+        SessionLength::UntilRevoked
+    );
+    assert_eq!(fam_after_refresh_inf.expires_at, None);
+
+    // 3. If mcp.oauth.update refuses, set_connection_length_in returns Err without mutating local state.
+    door.set_refuse_update(true);
+    assert!(
+        set_connection_length_in(
+            &bx.keys_dir,
+            &fam_init.family_id,
+            SessionLength::Days90,
+            now + 50,
+        )
+        .is_err()
+    );
+    let fam_after_refuse = family_by_refresh_token(&bx.keys_dir, &refresh_3);
+    assert_eq!(fam_after_refuse.session_length, SessionLength::UntilRevoked);
+    assert_eq!(fam_after_refuse.expires_at, None);
+    assert!(!fam_after_refuse.revoked);
+
+    // 4. If the Owner door is unavailable, set_connection_length_in fails without mutating local state,
+    //    and neither list_connections_in nor reconcile_managed_connections_in revokes active families.
+    door.shutdown();
+    assert!(
+        set_connection_length_in(
+            &bx.keys_dir,
+            &fam_init.family_id,
+            SessionLength::Days90,
+            now + 60,
+        )
+        .is_err()
+    );
+    assert!(reconcile_managed_connections_in(&bx.keys_dir).is_err());
+    let listed_offline = list_connections_in(&bx.keys_dir).expect("best-effort list offline");
+    assert_eq!(listed_offline.len(), 1);
+    assert!(!listed_offline[0].revoked);
+    assert_eq!(
+        listed_offline[0].session_length,
+        SessionLength::UntilRevoked
+    );
+    let books_offline = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_offline
+            .entries
+            .iter()
+            .any(|e| e.connection.as_deref() == Some("conn_1") && !e.revoked)
+    );
+}
+
+#[test]
+fn oauth_hold_vault_revoke_and_rotate_sync_state_books_and_refuse_set_length() {
+    use crate::http::books::SeatEntry;
+    use std::io::ErrorKind;
+
+    let bx = TestBox::new("hold-revoke-sync");
+    bx.register_alice();
+    let bob_dir = bx.root.join("seat-bob");
+    fs::create_dir_all(&bob_dir).unwrap();
+    let _ = OwnKey::make(&bob_dir).unwrap();
+
+    // Add one unmanaged static entry in mcp-books.json to prove reconciliation never touches it.
+    let books_path = mcp_books_in(&bx.keys_dir);
+    Books::with_lock(&books_path, || {
+        let mut books = Books::load(&books_path)?;
+        books.add_entry(
+            SeatEntry {
+                connection: None,
+                digest: BearerDigest::for_bearer(PUBLIC_ISSUER, "static-bob-bearer-token-123456"),
+                issuer: PUBLIC_ISSUER.to_string(),
+                subject: "bob".to_string(),
+                scope: DEFAULT_SCOPE.to_string(),
+                key_folder: bob_dir.clone(),
+                place: r#"{"world":"w1"}"#.to_string(),
+                revoked: false,
+                expires_at: None,
+                tools: None,
+                reply_budget: None,
+                reply_view: None,
+            },
+            Some(&bx.keys_dir),
+        )?;
+        books.save_atomic(&books_path)
+    })
+    .unwrap();
+
+    let door = MockVaultDoor::start(&bx.keys_dir, vec!["proj_alpha".to_string()]);
+    let svc = bx.make_service();
+    let now = 1_800_960_000;
+    let client = register_public_client(&svc, now);
+
+    let (_, refresh_1) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-verifier-one-with-enough-unreserved-characters-012345",
+        "s1",
+        now,
+    );
+    // Rotate conn_1 once so mcp-books.json contains both a revoked rotated entry and an active entry.
+    let (_, refresh_1b) = refresh_pair(&post_refresh_token(&svc, &client, &refresh_1, now + 5));
+    let fam_1_id = family_by_refresh_token(&bx.keys_dir, &refresh_1b).family_id;
+
+    let (_, refresh_2) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-verifier-two-with-enough-unreserved-characters-012345",
+        "s2",
+        now + 10,
+    );
+    let fam_2_id = family_by_refresh_token(&bx.keys_dir, &refresh_2).family_id;
+
+    let (_, refresh_3) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-verifier-three-with-enough-unreserved-characters-0123",
+        "s3",
+        now + 20,
+    );
+    let fam_3_id = family_by_refresh_token(&bx.keys_dir, &refresh_3).family_id;
+
+    let (_, refresh_4) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-verifier-four-with-enough-unreserved-characters-01234",
+        "s4",
+        now + 30,
+    );
+    let fam_4_id = family_by_refresh_token(&bx.keys_dir, &refresh_4).family_id;
+
+    // 1. Vault mcp.oauth.revoke on conn_1 -> list_connections_in reconciles state + purges all conn_1 books entries.
+    door.set_state("conn_1", "revoked");
+    let listed = list_connections_in(&bx.keys_dir).unwrap();
+    assert!(
+        listed
+            .iter()
+            .find(|c| c.family_id == fam_1_id)
+            .unwrap()
+            .revoked
+    );
+    assert!(
+        !listed
+            .iter()
+            .find(|c| c.family_id == fam_2_id)
+            .unwrap()
+            .revoked
+    );
+    assert!(
+        !listed
+            .iter()
+            .find(|c| c.family_id == fam_3_id)
+            .unwrap()
+            .revoked
+    );
+    assert!(
+        !listed
+            .iter()
+            .find(|c| c.family_id == fam_4_id)
+            .unwrap()
+            .revoked
+    );
+    let books_after_1 = Books::load(&books_path).unwrap();
+    assert!(
+        !books_after_1
+            .entries
+            .iter()
+            .any(|e| e.connection.as_deref() == Some("conn_1")),
+        "both rotated and active entries for revoked conn_1 must be purged from mcp-books.json"
+    );
+    let err_1 = set_connection_length_in(&bx.keys_dir, &fam_1_id, SessionLength::Days7, now + 40)
+        .unwrap_err();
+    assert_eq!(err_1.kind(), ErrorKind::InvalidInput);
+
+    // 2. Vault mcp.oauth.rotate (signed_out) on conn_2 -> set_connection_length_in reconciles & refuses directly.
+    door.set_state("conn_2", "signed_out");
+    let err_2 = set_connection_length_in(&bx.keys_dir, &fam_2_id, SessionLength::Days7, now + 50)
+        .unwrap_err();
+    assert_eq!(err_2.kind(), ErrorKind::InvalidInput);
+    let state_after_2 = OAuthState::load(&oauth_state_in(&bx.keys_dir)).unwrap();
+    assert!(
+        state_after_2
+            .families
+            .iter()
+            .find(|f| f.family_id == fam_2_id)
+            .unwrap()
+            .revoked
+    );
+    let books_after_2 = Books::load(&books_path).unwrap();
+    assert!(
+        !books_after_2
+            .entries
+            .iter()
+            .any(|e| e.connection.as_deref() == Some("conn_2"))
+    );
+
+    // 3. Vault expiry on conn_3 -> handle_token_refresh rejects 400 invalid_grant AND reconciles state + books.
+    door.set_state("conn_3", "expired");
+    let refresh_resp = post_refresh_token(&svc, &client, &refresh_3, now + 60);
+    assert_eq!(refresh_resp.status, 400, "{}", refresh_resp.body);
+    assert_eq!(resp_json(&refresh_resp)["error"], json!("invalid_grant"));
+    let state_after_3 = OAuthState::load(&oauth_state_in(&bx.keys_dir)).unwrap();
+    assert!(
+        state_after_3
+            .families
+            .iter()
+            .find(|f| f.family_id == fam_3_id)
+            .unwrap()
+            .revoked
+    );
+    let books_after_3 = Books::load(&books_path).unwrap();
+    assert!(
+        !books_after_3
+            .entries
+            .iter()
+            .any(|e| e.connection.as_deref() == Some("conn_3"))
+    );
+
+    // 4. Connection absent from vault listing on conn_4 -> maintain reconciles state + purges books.
+    door.remove_connection("conn_4");
+    let mut last = None;
+    svc.maintain(&mut last)
+        .expect("maintain reconciles dead conn_4");
+    let state_after_4 = OAuthState::load(&oauth_state_in(&bx.keys_dir)).unwrap();
+    assert!(
+        state_after_4
+            .families
+            .iter()
+            .find(|f| f.family_id == fam_4_id)
+            .unwrap()
+            .revoked
+    );
+    let books_after_4 = Books::load(&books_path).unwrap();
+    assert!(
+        !books_after_4
+            .entries
+            .iter()
+            .any(|e| e.connection.as_deref() == Some("conn_4"))
+    );
+    assert!(
+        books_after_4
+            .entries
+            .iter()
+            .any(|e| e.subject == "bob" && e.connection.is_none() && !e.revoked),
+        "unmanaged static books entries must remain untouched"
+    );
+}
+
+#[test]
+fn oauth_hold_reauthorize_after_vault_revoke_with_changed_projection_and_place_succeeds() {
+    let bx = TestBox::new("hold-reauth-change");
+    bx.register_alice();
+    let door = MockVaultDoor::start(&bx.keys_dir, vec!["proj_alpha".to_string()]);
+    let svc = bx.make_service();
+    let now = 1_800_970_000;
+    let client = register_public_client(&svc, now);
+
+    // Mint conn_1 and refresh once so mcp-books.json holds BOTH a rotated revoked entry and an active entry.
+    let (_, refresh_1) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-reauth-verifier-one-with-plenty-of-unreserved-chars-1",
+        "reauth-1",
+        now,
+    );
+    let (_, refresh_1b) = refresh_pair(&post_refresh_token(&svc, &client, &refresh_1, now + 5));
+    let fam_1_id = family_by_refresh_token(&bx.keys_dir, &refresh_1b).family_id;
+
+    // Revoke conn_1 in the vault WITHOUT calling list_connections_in or maintain beforehand.
+    door.set_state("conn_1", "revoked");
+
+    // Reconfigure alice with a brand-new key folder, place, tools, reply_budget, and reply_view.
+    let seat_dir_2 = bx.root.join("seat-alice-rotated");
+    fs::create_dir_all(&seat_dir_2).unwrap();
+    let _ = OwnKey::make(&seat_dir_2).unwrap();
+    let seats_path = oauth_seats_in(&bx.keys_dir);
+    let mut seats = OAuthSeats::load(&seats_path).unwrap();
+    seats.remove_seat("alice");
+    seats
+        .add_seat(
+            OAuthSeat {
+                subject: "alice".into(),
+                key_folder: seat_dir_2.clone(),
+                place: r#"{"world":"w2"}"#.into(),
+                tools: Some(vec!["notes.list".into()]),
+                reply_budget: Some(8_000),
+                reply_view: Some("whole".into()),
+            },
+            &bx.keys_dir,
+            true,
+        )
+        .unwrap();
+    seats.save_atomic(&seats_path).unwrap();
+
+    // Fresh OAuth authorization-code exchange must reconcile dead conn_1 and succeed with HTTP 200.
+    let (_, refresh_2) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-reauth-verifier-two-with-plenty-of-unreserved-chars-2",
+        "reauth-2",
+        now + 20,
+    );
+    let fam_2 = family_by_refresh_token(&bx.keys_dir, &refresh_2);
+    assert_eq!(fam_2.connection.as_deref(), Some("conn_2"));
+    assert!(!fam_2.revoked);
+
+    let state = OAuthState::load(&oauth_state_in(&bx.keys_dir)).unwrap();
+    assert!(
+        state
+            .families
+            .iter()
+            .find(|f| f.family_id == fam_1_id)
+            .unwrap()
+            .revoked
+    );
+    let books = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert_eq!(books.entries.len(), 1);
+    let entry_2 = &books.entries[0];
+    assert_eq!(entry_2.connection.as_deref(), Some("conn_2"));
+    assert_eq!(entry_2.key_folder, fs::canonicalize(&seat_dir_2).unwrap());
+    assert_eq!(entry_2.place, r#"{"world":"w2"}"#);
+    assert_eq!(entry_2.tools, Some(vec!["notes.list".to_string()]));
+    assert_eq!(entry_2.reply_budget, Some(8_000));
+    assert_eq!(entry_2.reply_view.as_deref(), Some("whole"));
+
+    // Repeat after vault mcp.oauth.rotate (signed_out) with another place & projection edit.
+    door.set_state("conn_2", "signed_out");
+    let mut seats = OAuthSeats::load(&seats_path).unwrap();
+    seats.remove_seat("alice");
+    seats
+        .add_seat(
+            OAuthSeat {
+                subject: "alice".into(),
+                key_folder: seat_dir_2.clone(),
+                place: r#"{"world":"w3"}"#.into(),
+                tools: Some(vec!["notes.create".into()]),
+                reply_budget: Some(4_000),
+                reply_view: Some("model".into()),
+            },
+            &bx.keys_dir,
+            true,
+        )
+        .unwrap();
+    seats.save_atomic(&seats_path).unwrap();
+
+    let (_, refresh_3) = managed_mint_grant(
+        &svc,
+        &client,
+        "hold-reauth-verifier-three-with-plenty-of-unreserved-chars",
+        "reauth-3",
+        now + 40,
+    );
+    let fam_3 = family_by_refresh_token(&bx.keys_dir, &refresh_3);
+    assert_eq!(fam_3.connection.as_deref(), Some("conn_3"));
+    let books_3 = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert_eq!(books_3.entries.len(), 1);
+    assert_eq!(books_3.entries[0].connection.as_deref(), Some("conn_3"));
+    assert_eq!(books_3.entries[0].place, r#"{"world":"w3"}"#);
+
+    // Books::validate must STILL refuse a conflicting projection while conn_3 remains ACTIVE in the vault!
+    let mut seats = OAuthSeats::load(&seats_path).unwrap();
+    seats.remove_seat("alice");
+    seats
+        .add_seat(
+            OAuthSeat {
+                subject: "alice".into(),
+                key_folder: seat_dir_2,
+                place: r#"{"world":"w3"}"#.into(),
+                tools: Some(vec!["notes.list".into()]),
+                reply_budget: Some(4_000),
+                reply_view: Some("model".into()),
+            },
+            &bx.keys_dir,
+            true,
+        )
+        .unwrap();
+    seats.save_atomic(&seats_path).unwrap();
+
+    let conflict_resp = managed_authorize_and_exchange_raw(
+        &svc,
+        &client,
+        "hold-reauth-verifier-four-with-plenty-of-unreserved-chars4",
+        "reauth-4",
+        now + 60,
+    );
+    assert_eq!(conflict_resp.status, 403, "{}", conflict_resp.body);
+    let books_after_conflict = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_after_conflict
+            .entries
+            .iter()
+            .any(|e| e.connection.as_deref() == Some("conn_3") && !e.revoked),
+        "genuinely active conn_3 must remain intact when conflicting conn_4 is rejected"
+    );
+}

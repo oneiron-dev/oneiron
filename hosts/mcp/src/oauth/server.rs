@@ -191,9 +191,55 @@ pub fn mint_consent_code_in(
     Ok((raw_code, expires_at))
 }
 
+/// Reconciles managed OAuth families in `<keys>/mcp-oauth-state.json` and managed seat entries in
+/// `<keys>/mcp-books.json` against the vault's `mcp.oauth.list` snapshot over the Owner door.
+///
+/// Only performs vault-driven revocations and purges when `mcp.oauth.list` succeeds cleanly: if
+/// the Owner door is unreachable or refuses, returns `Err` without mutating state or books.
+pub fn reconcile_managed_connections_in(keys_dir: &Path) -> io::Result<bool> {
+    let state_path = oauth_state_in(keys_dir);
+    let books_path = mcp_books_in(keys_dir);
+    OAuthState::with_lock(&state_path, || {
+        let mut state = OAuthState::load_or_empty(&state_path)?;
+        let has_active_managed_family = state
+            .families
+            .iter()
+            .any(|f| f.connection.is_some() && !f.revoked);
+        let has_managed_book = match Books::load(&books_path) {
+            Ok(books) => books.entries.iter().any(|e| e.connection.is_some()),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        if !has_active_managed_family && !has_managed_book {
+            return Ok(false);
+        }
+        let listing = bridge::list_connections(keys_dir)?;
+        reconcile_locked_state_and_books(&mut state, &state_path, &books_path, &listing)
+    })
+}
+
 /// Lists all OAuth connections (refresh token families) under `keys_dir` as digest-free summaries.
+/// When any managed connection exists, best-effort reconciles vault-side revocations, rotations,
+/// and expiries against `mcp.oauth.list` over the Owner door first.
 pub fn list_connections_in(keys_dir: &Path) -> io::Result<Vec<ConnectionSummary>> {
-    let state = OAuthState::load_or_empty(&oauth_state_in(keys_dir))?;
+    let state_path = oauth_state_in(keys_dir);
+    let state = OAuthState::load_or_empty(&state_path)?;
+    if state.families.iter().any(|f| f.connection.is_some()) {
+        let books_path = mcp_books_in(keys_dir);
+        return OAuthState::with_lock(&state_path, || {
+            let mut locked = OAuthState::load_or_empty(&state_path)?;
+            if locked.families.iter().any(|f| f.connection.is_some())
+                && let Ok(listing) = bridge::list_connections(keys_dir)
+            {
+                reconcile_locked_state_and_books(&mut locked, &state_path, &books_path, &listing)?;
+            }
+            Ok(locked
+                .families
+                .iter()
+                .map(ConnectionSummary::from)
+                .collect())
+        });
+    }
     Ok(state.families.iter().map(ConnectionSummary::from).collect())
 }
 
@@ -225,7 +271,9 @@ pub fn revoke_connection_in(keys_dir: &Path, family_id: &str) -> io::Result<Conn
 }
 
 /// Updates the sliding `session_length` (and recomputes `expires_at` from `now`) for one active
-/// OAuth connection. Refuses revoked connections.
+/// OAuth connection. Refuses revoked connections. For vault-managed connections, verifies active
+/// status via `mcp.oauth.list` and propagates the length update to `mcp.oauth.ledger` via
+/// `mcp.oauth.update` before updating `<keys>/mcp-oauth-state.json`.
 pub fn set_connection_length_in(
     keys_dir: &Path,
     family_id: &str,
@@ -233,23 +281,41 @@ pub fn set_connection_length_in(
     now: u64,
 ) -> io::Result<ConnectionSummary> {
     let state_path = oauth_state_in(keys_dir);
+    let books_path = mcp_books_in(keys_dir);
     OAuthState::with_lock(&state_path, || {
         let mut state = OAuthState::load_or_empty(&state_path)?;
-        let Some(fam) = state.families.iter_mut().find(|f| f.family_id == family_id) else {
+        let Some(idx) = state.families.iter().position(|f| f.family_id == family_id) else {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
                 format!("OAuth connection {family_id:?} not found"),
             ));
         };
-        if fam.revoked {
+        if state.families[idx].revoked {
             return Err(invalid_input(format!(
                 "cannot change session length of revoked OAuth connection {family_id:?}"
             )));
         }
+        let mut reconciled_dead = None;
+        if let Some(conn_id) = state.families[idx].connection.clone() {
+            let listing = bridge::list_connections(keys_dir)?;
+            let Some(vault_conn) = listing.get(&conn_id).filter(|c| c.state.is_active()) else {
+                reconcile_locked_state_and_books(&mut state, &state_path, &books_path, &listing)?;
+                return Err(invalid_input(format!(
+                    "cannot change session length of revoked OAuth connection {family_id:?}"
+                )));
+            };
+            bridge::update_connection(keys_dir, &conn_id, &vault_conn.projects, length)?;
+            let (_, dead_digests) = apply_vault_listing_to_state(&mut state, &listing);
+            reconciled_dead = Some((listing, dead_digests));
+        }
+        let fam = &mut state.families[idx];
         fam.session_length = length;
         fam.expires_at = length.expires_at_from(now);
         let summary = ConnectionSummary::from(&*fam);
         state.save_atomic(&state_path)?;
+        if let Some((listing, dead_digests)) = reconciled_dead {
+            purge_dead_managed_in_books(&books_path, &dead_digests, &listing)?;
+        }
         Ok(summary)
     })
 }
@@ -1072,7 +1138,7 @@ impl OAuthService {
     }
 
     // A time boundary must cause a commit even with no browser left to poll it.
-    fn maintain(&self, last: &mut Option<Value>) -> io::Result<()> {
+    pub(super) fn maintain(&self, last: &mut Option<Value>) -> io::Result<()> {
         let keys = &self.config.keys_dir;
         let (_, endpoint) = self.load_books_context().map_err(|_| bridge::denied())?;
         let seats = OAuthSeats::load_or_empty(&self.seats_path())?;
@@ -1084,6 +1150,7 @@ impl OAuthService {
         if bridge::status(keys, None)?["ready"] == true {
             bridge::change(keys, json!("Sweep"))?;
         }
+        let _ = reconcile_managed_connections_in(keys);
         Ok(())
     }
 
@@ -1431,6 +1498,21 @@ impl OAuthService {
                     };
                     session_length = length;
                 }
+                let reconcile_ctx = if self.config.managed
+                    || rec.connection.is_some()
+                    || state.families.iter().any(|f| f.connection.is_some())
+                    || books.entries.iter().any(|e| e.connection.is_some())
+                {
+                    bridge::list_connections(&self.config.keys_dir)
+                        .ok()
+                        .map(|listing| {
+                            let (_, dead_digests) =
+                                apply_vault_listing_to_state(&mut state, &listing);
+                            (listing, dead_digests)
+                        })
+                } else {
+                    None
+                };
                 let access_token = mint_opaque_token()?;
                 let refresh_token = mint_opaque_token()?;
                 let family_id = mint_random_id("fam")?;
@@ -1481,6 +1563,11 @@ impl OAuthService {
                         return Err(invalid_input(
                             "books issuer or scope changed during issuance",
                         ));
+                    }
+                    if let Some((ref listing, ref dead_digests)) = reconcile_ctx {
+                        live_books.entries.retain(|existing| {
+                            !is_dead_managed_book_entry(existing, dead_digests, listing)
+                        });
                     }
                     live_books.add_entry(entry, Some(&self.config.keys_dir))?;
                     live_books.save_atomic(&books_path)?;
@@ -1629,8 +1716,18 @@ impl OAuthService {
                 };
 
                 let mut session_length = fam.session_length;
-                if let Some(id) = &fam.connection {
-                    let Ok(length) = self.live_length(id, &seat, "Refresh") else {
+                if let Some(id) = fam.connection.clone() {
+                    let Ok(length) = self.live_length(&id, &seat, "Refresh") else {
+                        if let Ok(listing) = bridge::list_connections(&self.config.keys_dir)
+                            && !listing.is_active(&id)
+                        {
+                            reconcile_locked_state_and_books(
+                                &mut state,
+                                &state_path,
+                                &books_path,
+                                &listing,
+                            )?;
+                        }
                         return Ok(Err(error_json(
                             400,
                             "invalid_grant",
@@ -1639,6 +1736,7 @@ impl OAuthService {
                     };
                     session_length = length;
                 }
+                let fam = &state.families[idx];
                 let new_access = mint_opaque_token()?;
                 let new_refresh = mint_opaque_token()?;
                 let new_access_digest = BearerDigest::for_bearer(&books.issuer, &new_access);
@@ -1879,6 +1977,68 @@ impl OAuthService {
         }
         Ok(())
     }
+}
+
+fn apply_vault_listing_to_state(
+    state: &mut OAuthState,
+    listing: &bridge::VaultListing,
+) -> (bool, Vec<BearerDigest>) {
+    let mut state_changed = false;
+    let mut dead_digests = Vec::new();
+    for fam in &mut state.families {
+        if let Some(id) = &fam.connection
+            && !listing.is_active(id)
+        {
+            if fam.mark_revoked() {
+                state_changed = true;
+            }
+            dead_digests.push(fam.active_access_digest);
+        }
+    }
+    (state_changed, dead_digests)
+}
+
+fn is_dead_managed_book_entry(
+    entry: &SeatEntry,
+    dead_digests: &[BearerDigest],
+    listing: &bridge::VaultListing,
+) -> bool {
+    dead_digests.iter().any(|d| entry.digest.ct_eq(d))
+        || entry
+            .connection
+            .as_deref()
+            .is_some_and(|id| !listing.is_active(id))
+}
+
+fn purge_dead_managed_in_books(
+    books_path: &Path,
+    dead_digests: &[BearerDigest],
+    listing: &bridge::VaultListing,
+) -> io::Result<bool> {
+    let mut purged = false;
+    update_books(books_path, |books| {
+        let before = books.entries.len();
+        books
+            .entries
+            .retain(|entry| !is_dead_managed_book_entry(entry, dead_digests, listing));
+        purged = books.entries.len() != before;
+        purged
+    })?;
+    Ok(purged)
+}
+
+fn reconcile_locked_state_and_books(
+    state: &mut OAuthState,
+    state_path: &Path,
+    books_path: &Path,
+    listing: &bridge::VaultListing,
+) -> io::Result<bool> {
+    let (state_changed, dead_digests) = apply_vault_listing_to_state(state, listing);
+    if state_changed {
+        state.save_atomic(state_path)?;
+    }
+    let books_changed = purge_dead_managed_in_books(books_path, &dead_digests, listing)?;
+    Ok(state_changed || books_changed)
 }
 
 fn purge_digests_in_books(books_path: &Path, digests: &[BearerDigest]) -> io::Result<()> {
