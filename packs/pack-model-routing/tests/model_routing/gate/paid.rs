@@ -3,13 +3,19 @@
 use super::*;
 use core_gate::types::{CallAnswer, Receipt};
 use core_line::{HeldFor, HoldRow, TABLE_HOLD};
-use core_pack_api::{ActInput, Cost};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+use core_pack_api::{
+    ActInput, AnswerNotAtHand, BoundEnvelope, CoreCalls, Cost, InnerCall, PortAnswer, PortCall,
+};
 use pack_model_routing::UNIT_MICRO_USD;
 use pack_model_routing::forms::{
-    AttemptAnswered, ImageContent, Model, OfferRow, Part, Prices, Provider, RowsChanged,
+    AttemptAnswered, Finish, ImageContent, Model, OfferRow, Part, Prices, Provider, RowsChanged,
 };
 use pack_model_routing::quote::{AtMost, largest_cost, settled_cost};
-use proofs_host::{decode, done};
+use proofs_host::{Steered, Steps, decode, done};
+use std::sync::Arc;
 
 fn attempt_at(pack: &str) -> AttemptAsked {
     AttemptAsked {
@@ -261,6 +267,113 @@ fn paid_media_quote_and_settlement_charge_images_and_audio_and_ignore_unsent_cap
         spent += 5 + media;
         assert_eq!(held_and_spent(&mut vault, line), (0, spent));
     }
+}
+
+// The Gate can hand a simple kept answer straight to fill_outcome. Withhold it only
+// from that requestless lookup: the Gate still checks the request and hands back the
+// real filler's answer on call_port.
+struct KeptUntilRequested<'a>(&'a dyn CoreCalls);
+
+impl CoreCalls for KeptUntilRequested<'_> {
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+        match self.0.fill_outcome(call) {
+            Some(PortAnswer::Answered(_)) => {
+                Some(PortAnswer::DoneNotAtHand(AnswerNotAtHand::Withheld))
+            }
+            other => other,
+        }
+    }
+
+    fn call_port(&self, call: &PortCall, ask: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+        self.0.call_port(call, ask, bound)
+    }
+
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        self.0.call_verb(verb, input)
+    }
+
+    fn memory(&self) -> &dyn MemoryCalls {
+        self.0.memory()
+    }
+
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        self.0.stage_blob(bytes)
+    }
+
+    fn read_blob(
+        &self,
+        view: &dyn View,
+        row: &RowKey,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.0.read_blob(view, row, hash, range)
+    }
+}
+
+#[test]
+fn paid_asks_first_filler_keeping_answer_recovers_and_settles_reported_usage() {
+    let mut vault = vault_with(&[Offered {
+        paid: PaidBy::Use,
+        asks_first: true,
+        asks_and_keeps_no_answer: false,
+        ..offered("filler-a", serves)
+    }]);
+    let prices = rows_in_form::<Model>(&mut vault, &kinds::MODEL)[0].prices;
+    let quote = chat_quote(&prices);
+    let member = vault.let_in("member-a", Some(home()));
+    let unit = Unit::new(UnitClass::Cash, UNIT_MICRO_USD);
+    let line = vault.open_line(member.person, unit, home());
+    let frame = ActInput {
+        args: postcard::to_allocvec(&chat()).unwrap(),
+        ..ActInput::default()
+    };
+    let held = vault.call(Some(member.key), verbs::GENERATE, frame.clone(), home());
+    let CallAnswer::Held { receipt, .. } = held else {
+        panic!("the call waits for approval: {held:?}");
+    };
+    assert_eq!(held_and_spent(&mut vault, line), (quote, 0));
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0);
+
+    let steps = Steps::default();
+    let routing = vault
+        .build
+        .bodies
+        .iter_mut()
+        .find(|body| body.pin().name == pack_model_routing::PACK)
+        .unwrap();
+    *routing = Arc::new(Steered::new(pack_model_routing::body(), steps.clone()));
+    vault.reopen();
+    steps.next(verbs::ATTEMPT_PAID, |call| {
+        let core = KeptUntilRequested(call.core);
+        let mut call = call;
+        call.core = &core;
+        call.answer()
+    });
+    vault.confirm_the_one_open_ask();
+
+    let replay = vault.call_with_id(
+        Some(member.key),
+        receipt.call,
+        verbs::GENERATE,
+        frame,
+        home(),
+    );
+    let (bytes, receipt) = done(replay, &verbs::GENERATE);
+    assert_eq!(receipt.word, Some(words::SERVED));
+    let answer: CallAnswered = decode(&bytes);
+    assert!(matches!(
+        answer.parts.as_slice(),
+        [Part::Text { text, .. }] if text == ANSWER_WORDS
+    ));
+    assert_eq!(answer.finish, Finish::Stop);
+    assert!(answer.partial.is_none());
+    let usage = answer.usage.expect("the kept answer reports usage");
+    let settled = settled_cost(&prices, Some(&usage), quote);
+    assert!(0 < settled && settled < quote);
+    assert_eq!(answer.served.cost, Some(settled));
+    assert_eq!(held_and_spent(&mut vault, line), (0, settled));
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1);
 }
 
 #[test]

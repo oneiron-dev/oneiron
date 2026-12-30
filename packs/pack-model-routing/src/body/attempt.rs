@@ -215,9 +215,6 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         if let PortAnswer::Refused(refusal) = outcome {
             return not_taken(of_refused_standing(refusal.clone()));
         }
-        if is_paid && matches!(outcome, PortAnswer::DoneNotAtHand(_)) {
-            return not_taken(not_confirmed("the paid fill's answer is not at hand"));
-        }
         if marked_rung {
             // A held fill ends without running. A paid answer we must discard can still be billed.
             if matches!(outcome, PortAnswer::Held(_))
