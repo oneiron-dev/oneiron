@@ -304,15 +304,9 @@ pub(super) fn written(
     };
     // The new rows are sources of the entity's entry as every row of its document is (`crate::indexing::entity_sources`):
     // a reader not given their sources finds the entity by no word, as a read withholds the document from them.
-    batch.and(entry_with_document_rows(
-        view,
-        kind,
-        cx,
-        entity,
-        (row, body),
-        words,
-        lineage,
-    ))
+    let index =
+        entry_with_document_rows(view, kind, cx, entity, (row, body), words, lineage, &batch);
+    batch.and(index)
 }
 
 /// The lines of the kind's layout. `None` for a kind that declares none, where the call asks nothing of one (`asked`).

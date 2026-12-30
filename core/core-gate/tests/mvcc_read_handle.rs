@@ -406,3 +406,45 @@ fn agent_pure_read_with_due_grant_last_use_defers_to_gate_writer() {
         PureReadOutcome::Done { .. }
     ));
 }
+
+#[test]
+fn gate_registers_lineage_by_source_index_on_open() {
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use core_memory::lineage::LINEAGE_BY_SOURCE;
+    use core_memory::shapes::KIND_RECORD;
+    use core_pack_api::ActInput;
+    use core_rows::memory::Source;
+    use core_rows::scope::level;
+    use core_rows::store::{RowKey, View};
+    use proofs_host::Build;
+
+    let mut vault = Vault::open(Build::default());
+    let place = log_place();
+    let source = vault.keep_record("source record", place);
+    let put = PutRecordInput {
+        kind: KIND_RECORD,
+        text: "derived record".into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: vec![source.clone()],
+        origin: b"gate-lineage-index-derived".to_vec(),
+        occurred: None,
+    };
+    let frame = ActInput {
+        place: Some(place),
+        args: postcard::to_allocvec(&put).expect("encode PutRecordInput"),
+        ..ActInput::default()
+    };
+    let derived: RowKey = decode(&done(vault.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD).0);
+
+    let snapshot = vault.host().gate().store_snapshot();
+    let indexed = snapshot
+        .indexed(&LINEAGE_BY_SOURCE, &core_memory::lineage_key(&source).key)
+        .expect("Gate::new must register LINEAGE_BY_SOURCE on open");
+    let expected = core_memory::lineage_key(&derived).key;
+    assert!(
+        indexed.iter().any(|(k, _)| *k == expected),
+        "LINEAGE_BY_SOURCE must contain the derived row under its source key"
+    );
+}

@@ -261,28 +261,32 @@ fn stored_lineage(view: &dyn View, row: &RowKey) -> Held {
     }
 }
 
-/// Prove a late source at this snapshot, including its own sources. Do not
-/// recurse through an arriving graph: a cycle must leave an unknown reading.
-/// A kept level means there was a prior reading (possibly two incompatible
-/// states), not just a missing row. Only a rewrite can settle that case.
+/// Prove late sources at this snapshot, including their own sources, without
+/// depending on key sort order. Do not recurse through an arriving graph: a
+/// cycle must leave an unknown reading. A genuinely pre-existing kept level
+/// means there was a prior reading (possibly two incompatible states), not just
+/// a missing row; only a rewrite can settle that case.
 fn resolve_waiting(view: &dyn View, row: &RowKey, lineage: &mut Lineage) {
-    let mut waiting: Vec<_> = lineage
+    let initially_kept: BTreeSet<RowKey> = lineage.kept_levels.keys().cloned().collect();
+    let mut waiting: Vec<RowKey> = lineage
         .sources
         .iter()
-        .filter_map(|(key, mark)| (*mark == SourceMark::Unknown).then(|| key.clone()))
+        .filter_map(|(key, mark)| {
+            (*mark == SourceMark::Unknown && !initially_kept.contains(key)).then(|| key.clone())
+        })
         .collect();
     let mut tried = BTreeSet::from([row.clone()]);
+    let mut arrived: BTreeMap<RowKey, (SourceMark, Option<Lineage>)> = BTreeMap::new();
     while let Some(key) = waiting.pop() {
-        if !tried.insert(key.clone()) || lineage.kept_levels.contains_key(&key) {
+        if !tried.insert(key.clone()) || initially_kept.contains(&key) {
             continue;
         }
         let Some(mark) = arrived_source(view, &key) else {
             continue;
         };
-        let held = stored_lineage(view, &key);
-        match held {
+        let own = match stored_lineage(view, &key) {
             Held::Unreadable => continue,
-            Held::Ground => {}
+            Held::Ground => None,
             Held::Lineage(own) => {
                 if own.sealed.is_some()
                     || own.sources.contains_key(row)
@@ -290,17 +294,84 @@ fn resolve_waiting(view: &dyn View, row: &RowKey, lineage: &mut Lineage) {
                 {
                     continue;
                 }
-                for (source, reading) in own.sources {
-                    if reading == SourceMark::Unknown {
+                for (source, reading) in &own.sources {
+                    if *reading == SourceMark::Unknown
+                        && !own.kept_levels.contains_key(source)
+                        && !initially_kept.contains(source)
+                    {
                         waiting.push(source.clone());
                     }
-                    let kept = own.kept_levels.get(&source).copied();
-                    lineage.add(source, reading, kept);
                 }
+                Some(own)
+            }
+        };
+        arrived.insert(key, (mark, own));
+    }
+    if arrived.is_empty() {
+        return;
+    }
+    let acyclic = acyclic_arrived(&arrived);
+    if acyclic.is_empty() {
+        return;
+    }
+    // Remove only unblocked Unknown placeholders that arrived cleanly and acyclically;
+    // unresolved keys and pre-existing kept_levels conflicts stay Unknown so no peer reading
+    // can falsely rescue them.
+    for key in &acyclic {
+        if lineage.sources.get(key) == Some(&SourceMark::Unknown) && !initially_kept.contains(key) {
+            lineage.sources.remove(key);
+        }
+    }
+    for key in &acyclic {
+        let Some((mark, own)) = arrived.remove(key) else {
+            continue;
+        };
+        lineage.add(key.clone(), mark, None);
+        if let Some(own) = own {
+            for (source, reading) in own.sources {
+                let kept = own.kept_levels.get(&source).copied();
+                if reading == SourceMark::Unknown && kept.is_none() && acyclic.contains(&source) {
+                    continue;
+                }
+                lineage.add(source, reading, kept);
             }
         }
-        lineage.set(key, mark, None);
     }
+}
+
+/// Keep only arrived keys whose dependency subgraph inside `arrived` is acyclic,
+/// so multi-node cycles (e.g. A <-> B) fail closed as Unknown.
+fn acyclic_arrived(arrived: &BTreeMap<RowKey, (SourceMark, Option<Lineage>)>) -> BTreeSet<RowKey> {
+    let mut deps_left: BTreeMap<RowKey, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<RowKey, Vec<RowKey>> = BTreeMap::new();
+    for (key, (_, own)) in arrived {
+        let mut count = 0usize;
+        for src in own.iter().flat_map(|own| own.sources.keys()) {
+            if arrived.contains_key(src) {
+                count += 1;
+                dependents.entry(src.clone()).or_default().push(key.clone());
+            }
+        }
+        deps_left.insert(key.clone(), count);
+    }
+    let mut ready: Vec<RowKey> = deps_left
+        .iter()
+        .filter_map(|(k, &c)| (c == 0).then(|| k.clone()))
+        .collect();
+    let mut acyclic: BTreeSet<RowKey> = BTreeSet::new();
+    while let Some(key) = ready.pop() {
+        if !acyclic.insert(key.clone()) {
+            continue;
+        }
+        for parent in dependents.get(&key).into_iter().flatten() {
+            let count = deps_left.get_mut(parent).expect("parent in deps_left");
+            *count -= 1;
+            if *count == 0 {
+                ready.push(parent.clone());
+            }
+        }
+    }
+    acyclic
 }
 
 fn arrived_source(view: &dyn View, key: &RowKey) -> Option<SourceMark> {
@@ -751,6 +822,25 @@ impl ReverseLineage {
 pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
     let index = ReverseLineage::default();
     let mut todo: Vec<_> = sources.iter().map(key_bytes).collect();
+    let mut found = BTreeMap::new();
+    while let Some(key) = todo.pop() {
+        for derived in index.under(view, &key) {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                found.entry(key_bytes(&derived))
+            {
+                todo.push(waiting_key(&derived));
+                entry.insert(derived);
+            }
+        }
+    }
+    found.into_values().collect()
+}
+
+/// Every row whose stored lineage holds any key in `sources` as `SourceMark::Unknown`
+/// (waiting edges), walked transitively so chained waiting rows `S -> B -> D` all refresh.
+pub(crate) fn waiting_dependents(view: &dyn View, sources: &[RowKey]) -> Vec<RowKey> {
+    let index = ReverseLineage::default();
+    let mut todo: Vec<Vec<u8>> = sources.iter().map(waiting_key).collect();
     let mut found = BTreeMap::new();
     while let Some(key) = todo.pop() {
         for derived in index.under(view, &key) {

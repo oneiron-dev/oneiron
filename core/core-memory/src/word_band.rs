@@ -843,6 +843,36 @@ impl View for BatchView<'_> {
     fn seq(&self) -> u64 {
         self.view.seq()
     }
+
+    fn indexed(
+        &self,
+        index: &core_rows::store::RowIndex,
+        under: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        let mut rows: BTreeMap<Vec<u8>, Row> =
+            self.view.indexed(index, under)?.into_iter().collect();
+        let mut touched: BTreeSet<Vec<u8>> = BTreeSet::new();
+        for want in &self.batch.wants {
+            match want {
+                Want::Put(d) if d.key.table == index.table => {
+                    touched.insert(d.key.key.clone());
+                }
+                Want::Delete(k) if k.table == index.table => {
+                    touched.insert(k.key.clone());
+                }
+                _ => {}
+            }
+        }
+        for key in touched {
+            rows.remove(&key);
+            if let Some(row) = self.get(&RowKey::new(index.table.clone(), key.as_slice()))
+                && (index.keys)(&row).contains(under)
+            {
+                rows.insert(key, row);
+            }
+        }
+        Some(rows.into_iter().collect())
+    }
 }
 
 fn want_key(want: &Want) -> Option<&RowKey> {

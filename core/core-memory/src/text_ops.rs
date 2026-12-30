@@ -87,8 +87,11 @@ pub fn op_rows(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, (RowKey, Row
         let key = RowKey::new(TABLE_DOCUMENT, k);
         let Some((of, id)) = op_of_key(&key) else { continue };
         let Some(body) = row.body::<OpRow>() else { continue };
-        let bound = if body.op.emptied > 0 {
-            body.op.insert.is_empty() && crate::marks::mark_of(view, &key).is_some_and(|mark| mark.keeps_out())
+        let mark = crate::marks::mark_of(view, &key);
+        let bound = if matches!(mark, Some(crate::marks::Mark::Redacted { .. })) {
+            true
+        } else if body.op.emptied > 0 {
+            body.op.insert.is_empty() && mark.is_some_and(|mark| mark.keeps_out())
         } else {
             op_id(&body) == id
         };
@@ -412,6 +415,26 @@ pub(crate) fn depths<T: Caused>(ops: &BTreeMap<OpId, T>) -> Option<BTreeMap<OpId
 /// (the operations a write's cursors name) is left out of `order` and of the walk: it adds no character and no run
 /// hangs on it, so the text, `places` and every kept cursor's place are the same, and a read or a write costs the
 /// characters that can still show. [`Loaded`] gives it the base of the old door's edits the set holds.
+fn run_pos_of(len: u32, split: u32, index: u32) -> u32 {
+    if split == 0 {
+        index
+    } else if index >= split {
+        index - split
+    } else {
+        (len - split) + index
+    }
+}
+
+fn run_char_index(len: u32, split: u32, pos: u32) -> u32 {
+    if split == 0 {
+        pos
+    } else if pos < len - split {
+        split + pos
+    } else {
+        pos - (len - split)
+    }
+}
+
 fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
     let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
     let depth = depths(&chosen)?;
@@ -422,21 +445,36 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     in_order.sort();
     // Which operations are placed: an anchor is a character of the base or of an operation placed before.
-    let (mut lens, mut placed, mut skipped) = (BTreeMap::new(), Vec::new(), Vec::new());
+    let (mut lens, mut splits, mut placed, mut skipped) =
+        (BTreeMap::new(), BTreeMap::new(), Vec::new(), Vec::new());
     for (d, id) in in_order {
         let op = chosen[&id];
-        let len = if op.emptied > 0 { op.emptied } else { u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX) };
-        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !base_places.contains(&after) && lens.get(&after.op).is_none_or(|l| after.index >= *l)) {
+        let insert_len = u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX);
+        let len = op.emptied.saturating_add(insert_len);
+        if op.emptied > MOST_CHARS_OF_ONE_OP
+            || insert_len > MOST_CHARS_OF_ONE_OP
+            || op.after.is_some_and(|after| {
+                !base_places.contains(&after)
+                    && lens.get(&after.op).is_none_or(|l| after.index >= *l)
+            })
+        {
             skipped.push(id);
             continue;
         }
         lens.insert(id, len);
+        if op.emptied > 0 && insert_len > 0 {
+            splits.insert(id, op.emptied);
+        }
         placed.push((d, id, op, len));
     }
     // Every span of every placed operation, merged: the characters of each operation it hides.
     let mut spans: Vec<(OpId, u32, u32)> = placed.iter().flat_map(|(_, _, op, _)| &op.delete).map(|s| (s.op, s.from, s.to)).collect();
     spans.sort();
-    let (mut merged, mut hidden): (Vec<(OpId, u32, u32)>, BTreeMap<OpId, u32>) = (Vec::new(), BTreeMap::new());
+    let (mut merged, mut hidden, mut orig_hidden): (
+        Vec<(OpId, u32, u32)>,
+        BTreeMap<OpId, u32>,
+        BTreeMap<OpId, u32>,
+    ) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     let mut walked: Option<(OpId, u32)> = None;
     for (op, from, to) in spans {
         let from = match walked {
@@ -446,25 +484,44 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
         if from < to {
             let len = lens.get(&op).copied().unwrap_or(0);
             *hidden.entry(op).or_default() += to.min(len).saturating_sub(from);
+            if let Some(&split) = splits.get(&op)
+                && from < split
+            {
+                *orig_hidden.entry(op).or_default() += to.min(split).saturating_sub(from);
+            }
             merged.push((op, from, to));
             walked = Some((op, to));
         }
     }
     let hangs: BTreeSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
-    // The runs: each placed operation's characters (`None`: hidden), and the runs that hang on each anchor
-    // (`None`: the start), each with its (depth, id) priority.
-    let mut runs: Vec<(OpId, Vec<Option<char>>)> = Vec::new();
+    // The runs: each placed operation's characters (`None`: hidden), with `split` non-zero for a
+    // redacted op carrying replacement text: walk positions `0..rep_len` hold the replacement at
+    // `CharId` indexes `split..len`, followed by the preserved `None` slots `0..split`, so anchors
+    // on the original slots stay valid and never split the replacement text.
+    let mut runs: Vec<(OpId, Vec<Option<char>>, u32)> = Vec::new();
     let mut run_of: BTreeMap<OpId, usize> = BTreeMap::new();
     let mut kids: BTreeMap<Option<CharId>, Vec<(u64, OpId, usize)>> = BTreeMap::new();
     for (d, id, op, len) in placed {
-        let gone = op.emptied > 0 || hidden.get(&id).is_some_and(|h| *h >= len);
+        let orig_all_deleted = splits
+            .get(&id)
+            .is_some_and(|&split| orig_hidden.get(&id).copied().unwrap_or(0) >= split);
+        let emptied_blank = (op.emptied > 0 && op.insert.is_empty()) || orig_all_deleted;
+        let gone = emptied_blank || hidden.get(&id).is_some_and(|h| *h >= len);
         if len == 0 || (gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id))) {
             continue;
         }
-        let chars: Vec<Option<char>> = if op.emptied > 0 { vec![None; len as usize] } else { op.insert.chars().map(Some).collect() };
+        let (chars, split) = if emptied_blank {
+            (vec![None; len as usize], 0)
+        } else if op.emptied > 0 {
+            let mut chars: Vec<Option<char>> = op.insert.chars().map(Some).collect();
+            chars.resize(len as usize, None);
+            (chars, op.emptied)
+        } else {
+            (op.insert.chars().map(Some).collect(), 0)
+        };
         kids.entry(op.after).or_default().push((d, id, runs.len()));
         run_of.insert(id, runs.len());
-        runs.push((id, chars));
+        runs.push((id, chars, split));
     }
     for k in kids.values_mut() {
         k.sort();
@@ -472,11 +529,18 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
     // The merged spans, walked over the characters that exist: of a run, or of the base.
     let mut base_hidden: BTreeMap<OpId, Vec<(u32, u32)>> = BTreeMap::new();
     for (op, from, to) in merged {
-        if let Some(r) = run_of.get(&op) {
-            let chars = &mut runs[*r].1;
-            let to = (to as usize).min(chars.len());
-            for c in chars.iter_mut().take(to).skip(from as usize) {
-                *c = None;
+        if let Some(&r) = run_of.get(&op) {
+            let (_, chars, split) = &mut runs[r];
+            let len = chars.len() as u32;
+            let to = to.min(len);
+            if *split == 0 {
+                for c in chars.iter_mut().take(to as usize).skip(from as usize) {
+                    *c = None;
+                }
+            } else {
+                for idx in from..to {
+                    chars[run_pos_of(len, *split, idx) as usize] = None;
+                }
             }
         }
         base_hidden.entry(op).or_default().push((from, to));
@@ -484,12 +548,14 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
     let base_shown = |place: &CharId, c: Option<char>| {
         c.filter(|_| base_hidden.get(&place.op).is_none_or(|spans| !spans.iter().any(|(from, to)| *from <= place.index && place.index < *to)))
     };
-    // Where a run stops to give way to the runs that hang on one of its characters: the indexes, in order.
+    // Where a run stops to give way to the runs that hang on one of its characters: walk positions, in order.
     let mut stops: Vec<Vec<u32>> = vec![Vec::new(); runs.len()];
     let mut base_stops: BTreeSet<CharId> = BTreeSet::new();
     for at in kids.keys().flatten() {
         match run_of.get(&at.op) {
-            Some(r) if (at.index as usize) < runs[*r].1.len() => stops[*r].push(at.index),
+            Some(&r) if (at.index as usize) < runs[r].1.len() => {
+                stops[r].push(run_pos_of(runs[r].1.len() as u32, runs[r].2, at.index));
+            }
             _ => {
                 base_stops.insert(*at);
             }
@@ -538,11 +604,15 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
                 }
             },
             Frame::Run(r, from) => {
-                let (id, chars) = (&runs[r].0, &runs[r].1);
+                let (id, chars, split) = (&runs[r].0, &runs[r].1, runs[r].2);
+                let len = chars.len() as u32;
                 let stop = stops[r].get(stops[r].partition_point(|s| *s < from)).copied();
                 let to = stop.map_or(chars.len(), |s| s as usize + 1);
-                for (index, c) in chars.iter().enumerate().take(to).skip(from as usize) {
-                    let place = CharId { op: *id, index: index as u32 };
+                for (pos, c) in chars.iter().enumerate().take(to).skip(from as usize) {
+                    let place = CharId {
+                        op: *id,
+                        index: run_char_index(len, split, pos as u32),
+                    };
                     folded.order.push((place, c.is_some()));
                     if let Some(c) = c {
                         folded.text.push(*c);
@@ -553,7 +623,13 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
                     if (s as usize) + 1 < chars.len() {
                         stack.push(Frame::Run(r, s + 1));
                     }
-                    push(&mut stack, Some(CharId { op: *id, index: s }));
+                    push(
+                        &mut stack,
+                        Some(CharId {
+                            op: *id,
+                            index: run_char_index(len, split, s),
+                        }),
+                    );
                 }
             }
         }

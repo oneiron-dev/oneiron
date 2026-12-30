@@ -49,6 +49,23 @@ impl View for Reading<'_> {
     fn seq(&self) -> u64 {
         self.view.seq()
     }
+    fn indexed(
+        &self,
+        index: &core_rows::store::RowIndex,
+        under: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        let mut rows: BTreeMap<Vec<u8>, Row> =
+            self.view.indexed(index, under)?.into_iter().collect();
+        for (key, row) in &self.known {
+            if key.table == index.table {
+                rows.remove(&key.key);
+                if (index.keys)(row).contains(under) {
+                    rows.insert(key.key.clone(), row.clone());
+                }
+            }
+        }
+        Some(rows.into_iter().collect())
+    }
 }
 
 /// [`crate::put_table_row`] for a row whose source is put by the SAME batch (`batch`: what the act's body has so

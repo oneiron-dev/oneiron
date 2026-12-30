@@ -14,8 +14,8 @@ use crate::belief::{
 };
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
 use crate::indexing::{
-    PendingEdit, claim_text, entity_sources, entity_text, index_into, record_words,
-    reindex_entities_losing_edits, reindex_in_place,
+    PendingEdit, claim_text, entity_sources, entity_text, index_into, landed_content_keys,
+    record_words, reindex_entities_losing_edits, reindex_in_place, reindex_waiting_for_batch,
 };
 use crate::life::{
     APPROVAL_LIFE, ApprovalMove, ApprovalState, BELIEF_LIFE, BeliefMove, BeliefState,
@@ -325,6 +325,7 @@ pub(crate) fn put_record_read(
             ),
             Some(&words),
         );
+        reindex_waiting_for_batch(view, &batch, cx, &mut ix, std::slice::from_ref(&key));
     }
     Ok((id, batch.and(ix.finish())))
 }
@@ -465,6 +466,8 @@ pub(crate) fn put_entity_read(
         doc.text = Some(entity_text(view, id, body, edit, kind.document_layout.is_some()));
         doc.sources = entity_sources(view, id, body.level, &lineage, edit.map(|_| PendingEdit { place, at: cx.at, lineage: &edit_lineage }));
         index_into(ix, kind, &doc, None);
+        let landed = landed_content_keys(&batch);
+        reindex_waiting_for_batch(view, &batch, cx, ix, &landed);
     } else {
         // A rewrite that seals the entity takes out what an earlier version had in the index.
         ix.remove(&key);
@@ -621,7 +624,9 @@ fn write_ops(
     };
     let text = std::iter::once(loaded.head_text_with(view, entity, made));
     let words = crate::indexing::entity_words(body, text.chain(blocks));
-    Ok((version, batch.and(entry_with_document_rows(view, kind, cx, entity, (row, body), words, lineage))))
+    let index =
+        entry_with_document_rows(view, kind, cx, entity, (row, body), words, lineage, &batch);
+    Ok((version, batch.and(index)))
 }
 
 /// Need G37: one edit of `document` made at the version `at` (see `MemoryCalls::edit`), through the view as given:
@@ -799,13 +804,24 @@ pub fn edit_document(
     let lineage = lineage_for(view, &change.written_from)?;
     let (_, batch) = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage, false)?;
     let words = entity_text(view, entity, &body, Some(&edit), kind.document_layout.is_some());
-    Ok(batch.and(entry_with_document_rows(view, kind, cx, entity, (&row, &body), words, &lineage)))
+    let index = entry_with_document_rows(
+        view,
+        kind,
+        cx,
+        entity,
+        (&row, &body),
+        words,
+        &lineage,
+        &batch,
+    );
+    Ok(batch.and(index))
 }
 
 /// The entity's index entry made again for rows of its document written in the same batch (an edit, text operations,
 /// layout operations): `words` as the entry will hold them, and the new rows as one more source of them, at the
 /// entity's place, the write's moment and their `lineage` (a sealed one admits no one). The entity's row is not
 /// rewritten, so its entry keeps the entity's own moment.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn entry_with_document_rows(
     view: &dyn View,
     kind: &KindDecl,
@@ -814,6 +830,7 @@ pub(crate) fn entry_with_document_rows(
     (row, body): (&Row, &EntityBody),
     words: String,
     lineage: &Lineage,
+    written: &Batch,
 ) -> Batch {
     let ekey = entity_key(entity);
     let mut ix = Upkeep::new(view);
@@ -836,6 +853,8 @@ pub(crate) fn entry_with_document_rows(
         }),
     );
     index_into(&mut ix, kind, &doc, None);
+    let landed = landed_content_keys(written);
+    reindex_waiting_for_batch(view, written, cx, &mut ix, &landed);
     ix.finish()
 }
 
@@ -1027,6 +1046,7 @@ fn claim_batch(
             ),
             Some(&words),
         );
+        reindex_waiting_for_batch(view, &batch, cx, ix, std::slice::from_ref(&key));
     }
     Ok((id, body, batch))
 }
@@ -1577,6 +1597,7 @@ pub fn accept_claim(
         ),
         Some(&words),
     );
+    reindex_waiting_for_batch(view, &batch, cx, &mut ix, std::slice::from_ref(&key));
     Ok(batch.and(ix.finish()))
 }
 
@@ -1652,6 +1673,7 @@ pub(crate) fn put_edge_read(
         let mut doc = written_doc(&key, new.place, cx.at, body.level, None, &lineage);
         doc.edges = vec![(body.from.0, body.to.0, body.weight)];
         index_into(&mut ix, kind, &doc, None);
+        reindex_waiting_for_batch(view, &batch, cx, &mut ix, std::slice::from_ref(&key));
     }
     Ok(batch.and(ix.finish()))
 }
@@ -1963,6 +1985,28 @@ pub fn redact(
             return Err(not_redactable());
         }
         b.insert = redacted;
+        crate::stored::bytes(&b)
+    } else if key.table == TABLE_DOCUMENT && row.kind == KIND_DOCUMENT_OP {
+        let mut b = row.body::<OpRow>().ok_or_else(not_redactable)?;
+        let Some((entity, id)) = crate::text_ops::op_of_key(key) else {
+            return Err(not_redactable());
+        };
+        let already_redacted = matches!(mark_of(view, key), Some(Mark::Redacted { .. }));
+        if b.op.document.entity != entity
+            || (!already_redacted && (b.op.emptied > 0 || crate::text_ops::op_id(&b) != id))
+        {
+            return Err(not_redactable());
+        }
+        let prev_insert = u32::try_from(b.op.insert.chars().count()).unwrap_or(u32::MAX);
+        let next_emptied = b.op.emptied.saturating_add(prev_insert);
+        let next_insert = u32::try_from(redacted.chars().count()).unwrap_or(u32::MAX);
+        if next_emptied > crate::text_ops::MOST_CHARS_OF_ONE_OP
+            || next_insert > crate::text_ops::MOST_CHARS_OF_ONE_OP
+        {
+            return Err(not_redactable());
+        }
+        b.op.emptied = next_emptied;
+        b.op.insert = redacted;
         crate::stored::bytes(&b)
     } else {
         return Err(not_redactable());

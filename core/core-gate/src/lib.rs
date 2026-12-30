@@ -457,6 +457,7 @@ impl Gate {
         // and the records by kind, kept the same way.
         handle.keep_index(core_memory::read::ENTITY_BY_KIND);
         handle.keep_index(core_memory::read::RECORD_BY_KIND);
+        handle.keep_index(core_memory::lineage::LINEAGE_BY_SOURCE);
         // A list of what is about one thing reads the entities that name it.
         handle.keep_index(core_rows::memory::ENTITY_BY_ABOUT);
         // Half a pair whose other row is gone is found by what it names (row vault-ids-bind-a-number-once).

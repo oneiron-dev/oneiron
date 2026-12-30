@@ -134,11 +134,11 @@ pub use life::{
     PRESENCE_LIFE, PresenceMove, PresenceState,
 };
 pub use lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached,
-    SealCause, SourceMark, Walk, admits, band_and_sources, derived_from, erase_statement,
-    erased_with, lineage_draft, lineage_for, lineage_held, lineage_key, lineage_of, parts_of,
-    plain_row_shown_to, plain_row_shown_to_acting_for_its_holder, plain_row_shown_to_with_packs,
-    seal_arrival,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, LINEAGE_BY_SOURCE, Lineage,
+    Reach, Reached, SealCause, SourceMark, Walk, admits, band_and_sources, derived_from,
+    erase_statement, erased_with, lineage_draft, lineage_for, lineage_held, lineage_key,
+    lineage_of, parts_of, plain_row_shown_to, plain_row_shown_to_acting_for_its_holder,
+    plain_row_shown_to_with_packs, seal_arrival,
 };
 pub use marks::{
     EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, erase_marks_by_key,

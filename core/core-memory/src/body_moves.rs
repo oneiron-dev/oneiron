@@ -258,6 +258,10 @@ pub(crate) fn entity_with_claims(
         stated.push(claim_id);
         batch = batch.and(claim_batch);
     }
+    if !stated.is_empty() {
+        let landed = crate::indexing::landed_content_keys(&batch);
+        crate::indexing::reindex_waiting_for_batch(view, &batch, cx, &mut ix, &landed);
+    }
     Ok((id, stated, batch.and(ix.finish())))
 }
 

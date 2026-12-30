@@ -10,12 +10,15 @@
 //! `crate::plain_search` may hand it the cut.
 
 use crate::stored::Body;
-use crate::index::{IndexDoc, RowEntries, TABLE_ROW, Upkeep, encode_row_key};
+use crate::index::{IndexDoc, RowEntries, TABLE_ORDER_ROW, TABLE_ROW, Upkeep, encode_row_key};
 use crate::life::{ApprovalState, PresenceState};
 use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_carried};
 use crate::marks::presence;
 use crate::moves::splice;
-use crate::shapes::{ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, entity_key};
+use crate::shapes::{
+    ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
+    TABLE_RECORD, WriteContext, entity_key,
+};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
@@ -336,10 +339,99 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
 /// are taken out (a row that arrived sealed, an archived one, a claim still proposed, a row whose
 /// kind this machine does not know). An edit of an entity's document indexes the entity. The
 /// batch expects every index row it read, so one built on an old moment is refused stale.
+/// Re-indexes every stored row whose lineage was waiting on any key in `landed` (walked
+/// transitively via `LINEAGE_BY_SOURCE`'s waiting edges so chains `S -> B -> D` all refresh).
+/// `after` must already expose the newly landed rows (for write batches, via `BatchView`).
+pub(crate) fn reindex_waiting_dependents(
+    after: &dyn View,
+    ix: &mut Upkeep<'_>,
+    landed: &[RowKey],
+    kinds: Option<&Register<KindDecl>>,
+    already_indexed: &BTreeSet<RowKey>,
+) {
+    if landed.is_empty() {
+        return;
+    }
+    let waiting = crate::lineage::waiting_dependents(after, landed);
+    if waiting.is_empty() {
+        return;
+    }
+    let mut seen: BTreeSet<RowKey> = already_indexed.clone();
+    for waiting_key in waiting {
+        let Some(target) = indexed_key_of(after, &waiting_key) else {
+            continue;
+        };
+        if !seen.insert(target.clone()) {
+            continue;
+        }
+        if let Some(kinds) = kinds {
+            index_stored(after, ix, &target, kinds);
+            continue;
+        }
+        let Some((_, doc, words)) = stored_doc(after, &target) else {
+            continue;
+        };
+        if let Some(indexed) = indexed_before(after, &target) {
+            index_doc(ix, &doc, &indexed, words.as_deref());
+        } else if after
+            .get(&RowKey::new(TABLE_ORDER_ROW, encode_row_key(&target)))
+            .is_some()
+        {
+            ix.order(&doc);
+        }
+    }
+}
+
+/// Every content-table row put by `batch`.
+pub(crate) fn landed_content_keys(batch: &Batch) -> Vec<RowKey> {
+    batch
+        .wants
+        .iter()
+        .filter_map(|want| match want {
+            core_rows::store::Want::Put(d) if crate::shapes::is_content_table(&d.key.table) => {
+                Some(d.key.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Refreshes index entries of rows waiting on `landed`, reading the newly written rows through a
+/// `BatchView` stamped at `cx`.
+pub(crate) fn reindex_waiting_for_batch(
+    view: &dyn View,
+    batch: &Batch,
+    cx: &WriteContext,
+    ix: &mut Upkeep<'_>,
+    landed: &[RowKey],
+) {
+    if landed.is_empty() {
+        return;
+    }
+    let stamp = core_rows::store::Stamp {
+        who: cx.writer.id,
+        when: cx.at,
+        basis: *crate::lineage::UNNAMED,
+        machine: *crate::lineage::UNNAMED,
+    };
+    let after = crate::word_band::BatchView {
+        view,
+        batch,
+        stamp: &stamp,
+        use_draft_wb_stamp: false,
+    };
+    let already_indexed: BTreeSet<RowKey> = landed.iter().cloned().collect();
+    reindex_waiting_dependents(&after, ix, landed, None, &already_indexed);
+}
+
 pub fn index_arrived(view: &dyn View, row: &RowKey, kinds: &Register<KindDecl>) -> Batch {
     let Some(key) = indexed_key_of(view, row) else { return Batch::new() };
     let mut ix = Upkeep::new(view);
     index_stored(view, &mut ix, &key, kinds);
+    if view.get(row).is_some() && presence(view, row) == Some(PresenceState::Shown) {
+        let already = BTreeSet::from([key]);
+        reindex_waiting_dependents(view, &mut ix, std::slice::from_ref(row), Some(kinds), &already);
+    }
     ix.finish()
 }
 
@@ -351,11 +443,18 @@ pub fn index_arrived(view: &dyn View, row: &RowKey, kinds: &Register<KindDecl>) 
 pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<KindDecl>) -> Batch {
     let mut ix = Upkeep::new(view);
     let mut seen: BTreeSet<RowKey> = BTreeSet::new();
-    for key in rows.iter().filter_map(|row| indexed_key_of(view, row)) {
-        if seen.insert(key.clone()) {
+    let mut landed: Vec<RowKey> = Vec::new();
+    for row in rows {
+        if let Some(key) = indexed_key_of(view, row)
+            && seen.insert(key.clone())
+        {
             index_stored(view, &mut ix, &key, kinds);
         }
+        if view.get(row).is_some() && presence(view, row) == Some(PresenceState::Shown) {
+            landed.push(row.clone());
+        }
     }
+    reindex_waiting_dependents(view, &mut ix, &landed, Some(kinds), &seen);
     ix.finish()
 }
 
