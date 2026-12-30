@@ -273,7 +273,10 @@ pub(crate) fn take(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
     }
 }
 
-fn check_slot_fence_for_plain_take(call: &Call<'_>, args: &WakeArgs) -> Result<(), Refusal> {
+fn check_slot_fence_for_plain_take(
+    call: &Call<'_>,
+    args: &WakeArgs,
+) -> Result<Option<(Control, u64)>, Refusal> {
     let slot = SlotRow::load(call)?;
     if slot.state.active.is_some() {
         return Err(refuse(
@@ -282,10 +285,11 @@ fn check_slot_fence_for_plain_take(call: &Call<'_>, args: &WakeArgs) -> Result<(
         ));
     }
     if !slot.existed {
-        return Ok(());
+        return Ok(None);
     }
-    let control = carrier::wake_control(call, args);
-    if let Control::Resumed { clock, .. } = control
+    let mut rows = 0;
+    let control = carrier::effective_control(call, args, &mut rows);
+    if let Control::Resumed { ref clock, .. } = control
         && !slot
             .state
             .allows_start(clock.gap_s, clock.per_hour, call.cx.at.0)
@@ -295,7 +299,7 @@ fn check_slot_fence_for_plain_take(call: &Call<'_>, args: &WakeArgs) -> Result<(
             "recent placed wake starts still bound this place".into(),
         ));
     }
-    Ok(())
+    Ok(Some((control, rows)))
 }
 
 fn plain_take(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
@@ -312,8 +316,8 @@ fn plain_take(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
         }
         PlacementState::Unbound => {}
     }
-    check_slot_fence_for_plain_take(call, &args)?;
-    carrier::wake(call, args, true)
+    let precomputed = check_slot_fence_for_plain_take(call, &args)?;
+    carrier::wake_with_control(call, args, true, precomputed)
 }
 
 fn guarded_take(call: &Call<'_>, args: WakeArgs, action: Action) -> Result<Answer, Refusal> {

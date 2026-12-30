@@ -4,54 +4,156 @@
 use super::Call;
 use crate::body::relay::{BindingRow, RelayBinding, binding_key};
 use crate::forms::{End, RelayEvidence, RelayKind, TurnMark, TurnSeen, WordSource, opens_carried};
-use crate::kept_forms::turn_row_key;
+use crate::kept_forms::{conversation_of, conversation_prefix_of, turn_row_key_in};
 use crate::kinds;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::conversation::ConversationId;
 use core_pack_api::rows::store::{RowKey, View};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Reusable Owner-word classifier for a page or streaming wake scan: probes `RELAY_EVIDENCE`
+/// once per room and caches decoded `RelayBinding` rows across turns.
+pub(crate) struct OwnerWordsJudge {
+    lead: Id,
+    owners: Option<Vec<Id>>,
+    convs: BTreeMap<Id, ConversationId>,
+    relay_rooms: BTreeMap<Id, bool>,
+    bindings: BTreeMap<(Id, Id), Option<RelayBinding>>,
+}
+
+impl OwnerWordsJudge {
+    pub(crate) fn new(call: &Call<'_>, lead: Id) -> Self {
+        Self {
+            lead,
+            owners: call.core.owners().ok(),
+            convs: BTreeMap::new(),
+            relay_rooms: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn is_owner(&self, author: Id) -> bool {
+        self.owners
+            .as_deref()
+            .is_some_and(|owners| owners.contains(&author))
+    }
+
+    fn conv_for(&mut self, room: Id) -> ConversationId {
+        *self
+            .convs
+            .entry(room)
+            .or_insert_with(|| conversation_of(room))
+    }
+
+    fn room_has_relay(&mut self, call: &Call<'_>, room: Id) -> bool {
+        if let Some(&has) = self.relay_rooms.get(&room) {
+            return has;
+        }
+        let conv = self.conv_for(room);
+        let prefix = conversation_prefix_of(conv);
+        let end = super::prefix_upper_bound(&prefix);
+        let has = !call
+            .view
+            .scan_range(&kinds::RELAY_EVIDENCE, &prefix, end.as_deref(), 1)
+            .is_empty();
+        self.relay_rooms.insert(room, has);
+        has
+    }
+
+    /// Cheap turn-header prefilter: whether `turn` can possibly carry Owner words for `self.lead`.
+    pub(crate) fn might_be_owner(&mut self, call: &Call<'_>, turn: &crate::forms::Turn) -> bool {
+        let Some(owners) = self.owners.as_deref() else {
+            return false;
+        };
+        if turn.author == self.lead
+            || !(turn.addressed_to.is_empty() || turn.addressed_to.contains(&self.lead))
+            || !matches!(turn.mark, None | Some(TurnMark::HostEnded))
+            || turn.asks_again.is_some()
+        {
+            return false;
+        }
+        owners.contains(&turn.author) || self.room_has_relay(call, turn.room)
+    }
+
+    /// How an Owner speaks in `(room, turn_id, author)`: carried by a relay (`Some(true)`),
+    /// directly signed (`Some(false)`), or not an Owner (`None`).
+    /// The evidence is asked first: a relay made an Owner since has still not signed what it carried.
+    fn through_a_relay(
+        &mut self,
+        call: &Call<'_>,
+        room: Id,
+        turn_id: Id,
+        author: Id,
+    ) -> Option<bool> {
+        let has_relay = self.room_has_relay(call, room);
+        if !has_relay {
+            return self.is_owner(author).then_some(false);
+        }
+        let conv = self.conv_for(room);
+        let key = RowKey::new(kinds::RELAY_EVIDENCE, turn_row_key_in(conv, turn_id).key);
+        let Some(row) = call.view.get(&key) else {
+            return self.is_owner(author).then_some(false);
+        };
+        let proof: RelayEvidence = row.read_in_form().ok()?;
+        let bound = self
+            .bindings
+            .entry((room, proof.binding))
+            .or_insert_with(|| {
+                let row = call.view.get(&binding_key(room, proof.binding))?;
+                bound_by(&row.body)
+            })
+            .as_ref()?;
+        let owners = self.owners.as_deref()?;
+        carried_for_an_owner(&proof, bound, room, author, owners).then_some(true)
+    }
+
+    /// Classifies one complete turn whose ordered message texts are already held.
+    pub(crate) fn classify_texts<'a>(
+        &mut self,
+        call: &Call<'_>,
+        turn_id: Id,
+        turn: &crate::forms::Turn,
+        start: Option<&'a str>,
+        texts: impl Iterator<Item = &'a str> + Clone,
+    ) -> Option<bool> {
+        if !self.might_be_owner(call, turn) {
+            return None;
+        }
+        let relayed = self.through_a_relay(call, turn.room, turn_id, turn.author)?;
+        let words = if relayed {
+            carried_words_texts(start, texts)
+        } else {
+            has_words_texts(texts)
+                || crate::body::turn_files::holds_a_file(call, turn.room, turn_id)
+        };
+        words.then_some(relayed)
+    }
+}
 
 /// Only the Gate can identify an Owner. If it cannot tell us, the page still reads,
 /// but nothing on it is attributed.
 pub(crate) fn sources(call: &Call<'_>, lead: Id, turns: &[TurnSeen]) -> Vec<WordSource> {
-    let Ok(owners) = call.core.owners() else {
+    if turns.is_empty() {
         return Vec::new();
-    };
+    }
+    let mut judge = OwnerWordsJudge::new(call, lead);
+    if judge.owners.is_none() {
+        return Vec::new();
+    }
     let mut seen = BTreeSet::new();
     turns
         .iter()
-        .filter(|t| t.row.author != lead)
-        .filter(|t| t.row.addressed_to.is_empty() || t.row.addressed_to.contains(&lead))
-        // Who wrote its end's words says nothing of whose turn it is.
-        .filter(|t| matches!(t.row.mark, None | Some(TurnMark::HostEnded)))
-        .filter(|t| t.end == End::Complete && t.row.asks_again.is_none())
+        .filter(|t| t.end == End::Complete)
         .filter_map(|t| {
-            let relayed = through_a_relay(call, t, &owners)?;
-            let words = if relayed {
-                carried_words(t)
-            } else {
-                has_words(t) || crate::body::turn_files::holds_a_file(call, t.row.room, t.turn)
-            };
-            (words && seen.insert(t.turn)).then_some(WordSource {
+            let start = t.messages.first().and_then(|m| m.text.as_deref());
+            let texts = t.messages.iter().filter_map(|m| m.text.as_deref());
+            let relayed = judge.classify_texts(call, t.turn, &t.row, start, texts)?;
+            seen.insert(t.turn).then_some(WordSource {
                 turn: t.turn,
                 relayed,
             })
         })
         .collect()
-}
-
-/// How an Owner speaks in this turn: carried by a relay, or signed. `None`: no Owner does.
-/// The evidence is the row `talk.read.turn` shows, asked only of a turn the reader was served.
-/// It is asked first: a relay made an Owner since has still not signed what it carried.
-fn through_a_relay(call: &Call<'_>, turn: &TurnSeen, owners: &[Id]) -> Option<bool> {
-    let (room, author) = (turn.row.room, turn.row.author);
-    let key = RowKey::new(kinds::RELAY_EVIDENCE, turn_row_key(room, turn.turn).key);
-    let Some(row) = call.view.get(&key) else {
-        return owners.contains(&author).then_some(false);
-    };
-    let proof: RelayEvidence = row.read_in_form().ok()?;
-    let row = call.view.get(&binding_key(room, proof.binding))?;
-    let bound = bound_by(&row.body)?;
-    carried_for_an_owner(&proof, &bound, room, author, owners).then_some(true)
 }
 
 /// The binding a stored row holds. The ceiling behind it is for what the phone is shown, and
@@ -83,25 +185,36 @@ fn carried_for_an_owner(
 
 /// The phone's own words, below the line that says they were carried. No heading among them is a
 /// mover's: he sent them himself.
+#[cfg(test)]
 fn carried_words(turn: &TurnSeen) -> bool {
     let start = turn.messages.first().and_then(|m| m.text.as_deref());
     let texts = turn.messages.iter().filter_map(|m| m.text.as_deref());
+    carried_words_texts(start, texts)
+}
+
+fn carried_words_texts<'a>(start: Option<&'a str>, texts: impl Iterator<Item = &'a str>) -> bool {
     let mut chars = texts.flat_map(str::chars);
     opens_carried(start) && chars.any(|c| c == '\n') && chars.any(|c| !c.is_whitespace())
 }
 
-fn has_words(turn: &TurnSeen) -> bool {
-    let mut texts = turn.messages.iter().filter_map(|m| m.text.as_deref());
+fn has_words_texts<'a>(mut texts: impl Iterator<Item = &'a str> + Clone) -> bool {
     if !texts.clone().any(|text| !text.trim().is_empty()) {
         return false;
     }
+    let Some(first) = texts.next() else {
+        return false;
+    };
     // A mover posts one part, which Talk can split between messages. Read only its
     // title and blank line, never search the body for a mention of the move.
-    // Ordinary single-line posts need no copy, however long they are.
+    // Ordinary single-message posts (single-line or multi-line) need no copy.
+    if let Some((line, rest)) = first.split_once('\n') {
+        let next = rest.chars().next().or_else(|| texts.next()?.chars().next());
+        return !(next == Some('\n') && moved(line));
+    }
     if !texts.clone().any(|text| text.contains('\n')) {
         return true;
     }
-    let mut title = String::new();
+    let mut title = String::from(first);
     while let Some(text) = texts.next() {
         if let Some((line, rest)) = text.split_once('\n') {
             title.push_str(line);
@@ -158,7 +271,9 @@ fn resident_letter(letter: &str) -> bool {
     ]
     .iter()
     .filter_map(|marker| letter.rsplit_once(marker))
-    .any(|(file, _)| file.to_ascii_uppercase().ends_with(".MD"))
+    .any(|(file, _)| {
+        file.len() >= 3 && file.as_bytes()[file.len() - 3..].eq_ignore_ascii_case(b".md")
+    })
 }
 
 #[cfg(test)]

@@ -143,22 +143,35 @@ impl Default for TalkBody {
 pub(crate) struct Served<'a> {
     view: &'a dyn View,
     strictest: std::cell::Cell<Option<u8>>,
+    /// Only verbs that can write kept rows inspect `strictest()`; read-only and non-kept verbs
+    /// skip per-row `stamped_level` decoding completely.
+    track_strictest: bool,
 }
 
 impl Served<'_> {
-    fn served(
-        &self,
-        key: &core_pack_api::rows::store::RowKey,
-        row: &core_pack_api::rows::store::Row,
-    ) {
+    fn served_kept(&self, table: &Name, body: &[u8]) {
         self.raise(
-            core_pack_api::rows::conversation::stamped_level(&key.table, &row.body)
+            core_pack_api::rows::conversation::stamped_level(table, body)
                 .unwrap_or(core_pack_api::rows::scope::level::UNSTAMPED),
         );
     }
+    fn served_rows(&self, table: &Name, rows: &[(Vec<u8>, core_pack_api::rows::store::Row)]) {
+        if !self.track_strictest || rows.is_empty() {
+            return;
+        }
+        if core_pack_api::rows::conversation::KEPT_TABLES.contains(table) {
+            for (_, row) in rows {
+                self.served_kept(table, &row.body);
+            }
+        } else {
+            self.raise(core_pack_api::rows::scope::level::UNSTAMPED);
+        }
+    }
     /// An inner call's read (the roster's): the core counts it at the unstamped floor, so the stamp counts it too.
     pub(crate) fn inner_read(&self) {
-        self.raise(core_pack_api::rows::scope::level::UNSTAMPED);
+        if self.track_strictest {
+            self.raise(core_pack_api::rows::scope::level::UNSTAMPED);
+        }
     }
     fn raise(&self, band: u8) {
         self.strictest.set(Some(
@@ -167,8 +180,27 @@ impl Served<'_> {
     }
     /// The strictest band of every row given so far; `None`: none was given.
     pub(crate) fn strictest(&self) -> Option<u8> {
+        debug_assert!(
+            self.track_strictest,
+            "Served::strictest called on a verb missing from tracks_strictest"
+        );
         self.strictest.get()
     }
+}
+
+/// Verbs whose execution can reach `kept::write_post` and therefore stamp kept rows with `Served::strictest`.
+fn tracks_strictest(name: &Name) -> bool {
+    name == &verbs::TURN_POST
+        || name == &verbs::TURN_JOB_END
+        || name == &verbs::TURN_ASK_AGAIN
+        || name == &verbs::TURN_CARRY_ANSWER
+        || name == &verbs::TURN_CHOICE
+        || name == &verbs::RELAY_SAY
+        || name == &verbs::RELAY_PRESS
+        || name == &verbs::STREAM_APPEND
+        || name == &verbs::STREAM_FINISH
+        || name == &verbs::STREAM_CANCEL
+        || name == &verbs::STREAM_END_IDLE
 }
 
 impl View for Served<'_> {
@@ -177,17 +209,18 @@ impl View for Served<'_> {
         key: &core_pack_api::rows::store::RowKey,
     ) -> Option<core_pack_api::rows::store::Row> {
         let row = self.view.get(key)?;
-        self.served(key, &row);
+        if self.track_strictest {
+            if core_pack_api::rows::conversation::KEPT_TABLES.contains(&key.table) {
+                self.served_kept(&key.table, &row.body);
+            } else {
+                self.raise(core_pack_api::rows::scope::level::UNSTAMPED);
+            }
+        }
         Some(row)
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
         let rows = self.view.scan(table, prefix);
-        for (key, row) in &rows {
-            self.served(
-                &core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()),
-                row,
-            );
-        }
+        self.served_rows(table, &rows);
         rows
     }
     fn scan_range(
@@ -198,12 +231,7 @@ impl View for Served<'_> {
         limit: usize,
     ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
         let rows = self.view.scan_range(table, from, to, limit);
-        for (key, row) in &rows {
-            self.served(
-                &core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()),
-                row,
-            );
-        }
+        self.served_rows(table, &rows);
         rows
     }
     fn seq(&self) -> u64 {
@@ -259,6 +287,7 @@ impl CompiledBody for TalkBody {
         let served = Served {
             view,
             strictest: std::cell::Cell::new(None),
+            track_strictest: tracks_strictest(name),
         };
         let call = Call {
             body: self,

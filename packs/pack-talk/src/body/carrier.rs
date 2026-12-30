@@ -10,14 +10,14 @@ mod wake_batch;
 mod wake_decision;
 
 use super::kept::{
-    self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRoom, ReadAsk, prefix_upper_bound,
+    self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRoom, prefix_upper_bound,
 };
 use super::watch;
 use super::{Call, done, refuse};
 use crate::forms::{
     Addressed, CarryArgs, Decision, End, Handler, ItemDecision, PartArgs, PlaceAsk, PlaceAsksArgs,
-    PostArgs, ReadRoomInput, RoomAfter, RoomPage, RoutedAsks, Turn, TurnMark, TurnPlacing,
-    WaitReason, WakeArgs, WakeClock, WakeLine, WakeMark,
+    PostArgs, RoomAfter, RoutedAsks, Turn, TurnMark, TurnPlacing, WaitReason, WakeArgs, WakeClock,
+    WakeLine, WakeMark,
 };
 use crate::kept_forms::{
     conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
@@ -34,7 +34,7 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 use wake_decision::control;
 pub(crate) use wake_decision::wake;
-pub(super) use wake_decision::{Control, evaluate_wake, wake_control};
+pub(super) use wake_decision::{Control, effective_control, evaluate_wake, wake_with_control};
 
 /// The kinds a note's row is stored as (the pack `notes`): a note, and a note for its writer alone (held).
 const NOTE_KINDS: [Name; 2] = [Name::new("notes.note"), Name::new("notes.private_note")];
@@ -204,12 +204,28 @@ fn text_of(call: &Call<'_>, note: Id) -> String {
 
 /// The words on one line, at most `n` characters.
 fn one_line(text: &str, n: usize) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(n)
-        .collect()
+    let mut out = String::with_capacity(n.min(text.len()));
+    let mut count = 0usize;
+    for word in text.split_whitespace() {
+        if count == n {
+            break;
+        }
+        if count > 0 {
+            out.push(' ');
+            count += 1;
+            if count == n {
+                break;
+            }
+        }
+        for ch in word.chars() {
+            if count == n {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out
 }
 
 /// A wake's time in unix seconds, `None` for a wake on the next turn in the room.
@@ -1361,25 +1377,7 @@ fn whole_answering_turns(
 /// The room's head as a page of it reads it, inside the vault: for a writer whose Grant holds no `talk.read.room` (a
 /// carrier's carried answer and its job's end, q102).
 pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal> {
-    let page = call
-        .body
-        .page_rows(call.cx, Some(1), &keys::READ_ROOM_PAGE_MAX)?;
-    let read = ReadRoomInput {
-        room,
-        after: None,
-        rows: Some(1),
-        order: None,
-        limit: None,
-        exchange: false,
-    };
-    let answer = kept::keep(call, Ask::Read(ReadAsk::Room(read), page))?;
-    let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| {
-        refuse(
-            words::INPUT_UNREADABLE,
-            "a page of the room does not read back".into(),
-        )
-    })?;
-    Ok(got.head)
+    kept::room_head(call, room)
 }
 
 /// `talk.turn.carry_answer` (q84; row m3-carried-answer-on-one-ask): the Owner's answer on ONE ask or request at the

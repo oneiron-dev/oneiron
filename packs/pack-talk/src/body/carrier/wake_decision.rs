@@ -175,7 +175,12 @@ fn first_mark(
     }
 }
 
-fn wake_control_counted(call: &Call<'_>, args: &WakeArgs, rows: &mut u64) -> Control {
+/// Evaluates only the wake clock/control state for a place without scanning room turns or watches.
+pub(in crate::body) fn effective_control(
+    call: &Call<'_>,
+    args: &WakeArgs,
+    rows: &mut u64,
+) -> Control {
     let mut control = control(call, rows);
     // An act at a place inside a world is also shown the rooms around it. The place's clock is for
     // the leads of its own room and wakes nobody there.
@@ -188,18 +193,26 @@ fn wake_control_counted(call: &Call<'_>, args: &WakeArgs, rows: &mut u64) -> Con
     control
 }
 
-/// Evaluates only the wake clock/control state for a place without scanning room turns or watches.
-pub(in crate::body) fn wake_control(call: &Call<'_>, args: &WakeArgs) -> Control {
-    let mut rows = 0;
-    wake_control_counted(call, args, &mut rows)
-}
-
 pub(in crate::body) fn evaluate_wake(
     call: &Call<'_>,
     args: &WakeArgs,
 ) -> Result<WakeEval, Refusal> {
-    let mut rows = 0;
-    let mut control = wake_control_counted(call, args, &mut rows);
+    evaluate_wake_with_control(call, args, None)
+}
+
+fn evaluate_wake_with_control(
+    call: &Call<'_>,
+    args: &WakeArgs,
+    precomputed: Option<(Control, u64)>,
+) -> Result<WakeEval, Refusal> {
+    let (mut control, mut rows) = match precomputed {
+        Some(pair) => pair,
+        None => {
+            let mut rows = 0;
+            let control = effective_control(call, args, &mut rows);
+            (control, rows)
+        }
+    };
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
     let (target, previous) = LeadMark::load(call, args)?;
     let page = call.body.page_rows(
@@ -318,7 +331,16 @@ pub(in crate::body) fn evaluate_wake(
 
 /// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
 pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
-    let mut eval = evaluate_wake(call, &args)?;
+    wake_with_control(call, args, take, None)
+}
+
+pub(in crate::body) fn wake_with_control(
+    call: &Call<'_>,
+    args: WakeArgs,
+    take: bool,
+    precomputed: Option<(Control, u64)>,
+) -> Result<Answer, Refusal> {
+    let mut eval = evaluate_wake_with_control(call, &args, precomputed)?;
     if matches!(eval.control, Control::Paused(_)) {
         return Ok(done(&eval.answer, Batch::new()));
     }

@@ -7,9 +7,7 @@
 //! contact checks.
 
 use super::{Ask, Call, ReadAsk, done, refuse};
-use crate::forms::{
-    RelayTurnRead, RepliesPage, RoomPage, RoomPageWithSources, SpanRead, ThreadPage, TurnModels,
-};
+use crate::forms::{RoomPage, RoomPageWithSources};
 use crate::kept_forms::{conversation_prefix, conversation_row_key, turn_row_key};
 use crate::words;
 use core_pack_api::Answer;
@@ -339,30 +337,6 @@ fn read_out_of_sight(
     verdict == ReadEmptyVerdict::DenyNotInRoom
 }
 
-fn read_is_empty(kind: ReadKind, output: &[u8]) -> bool {
-    if matches!(kind, ReadKind::Room) || output.first() != Some(&0) {
-        return false;
-    }
-    match kind {
-        ReadKind::Room => false,
-        ReadKind::Turn => {
-            postcard::from_bytes::<RelayTurnRead>(output).is_ok_and(|read| read.turn.is_none())
-        }
-        ReadKind::Thread => {
-            postcard::from_bytes::<ThreadPage>(output).is_ok_and(|page| page.turns.is_empty())
-        }
-        ReadKind::Replies => {
-            postcard::from_bytes::<RepliesPage>(output).is_ok_and(|page| page.replies.is_empty())
-        }
-        ReadKind::Span => {
-            postcard::from_bytes::<SpanRead>(output).is_ok_and(|read| read.turns.is_empty())
-        }
-        ReadKind::TurnModels => {
-            postcard::from_bytes::<TurnModels>(output).is_ok_and(|page| page.turns.is_empty())
-        }
-    }
-}
-
 fn read_kind(read_ask: &ReadAsk) -> ReadKind {
     match read_ask {
         ReadAsk::Room(_) => ReadKind::Room,
@@ -386,9 +360,10 @@ fn read_named_turns(read_ask: &ReadAsk) -> [Option<Id>; 2] {
 }
 
 /// Guards one `kept::keep` call so Talk writes and by-id reads remain scoped to the actual room.
+/// `run` returns `(answer, empty_subread)` so the guard avoids re-decoding serialized read pages.
 pub(super) fn guard<F>(call: &Call<'_>, ask: Ask, run: F) -> Result<Answer, Refusal>
 where
-    F: FnOnce(&Call<'_>, Ask) -> Result<Answer, Refusal>,
+    F: FnOnce(&Call<'_>, Ask) -> Result<(Answer, bool), Refusal>,
 {
     let plan = match &ask {
         Ask::Post { ask, stream, .. } => {
@@ -451,9 +426,9 @@ where
     };
 
     match plan {
-        AccessPlan::Allowed => run(call, ask),
+        AccessPlan::Allowed => run(call, ask).map(|(answer, _)| answer),
         AccessPlan::VerifyMemberIfWrites(room) => {
-            let answer = run(call, ask)?;
+            let (answer, _) = run(call, ask)?;
             if !answer.batch.is_empty() {
                 require_room_member(call, room)?;
             }
@@ -466,20 +441,17 @@ where
         } => {
             let result = run(call, ask);
             match (kind, result) {
-                (ReadKind::Room, result) => result,
+                (ReadKind::Room, result) => result.map(|(answer, _)| answer),
                 (ReadKind::Span, Err(refusal))
                     if refusal.word == words::SHAPE_REFUSED
                         && read_out_of_sight(call, room, kind, &named_turns) =>
                 {
                     Err(not_in_room(room))
                 }
-                (kind, Ok(answer))
-                    if read_is_empty(kind, &answer.output)
-                        && read_out_of_sight(call, room, kind, &named_turns) =>
-                {
+                (kind, Ok((_, true))) if read_out_of_sight(call, room, kind, &named_turns) => {
                     Err(not_in_room(room))
                 }
-                (_, result) => result,
+                (_, result) => result.map(|(answer, _)| answer),
             }
         }
     }

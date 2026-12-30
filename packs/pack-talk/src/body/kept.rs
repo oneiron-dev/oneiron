@@ -687,7 +687,39 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     house_access::guard(call, ask, keep_inner)
 }
 
-fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
+/// This room's visible head for internal callers (`carrier`, `inward`, `job_end`) without
+/// assembling or round-tripping a `RoomPage`.
+pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal> {
+    if house_access::conversation_match(call, room) == house_access::ConversationMatch::Mismatch {
+        return Ok(None);
+    }
+    if let Some(head) = room_index::head_for_room(call, room) {
+        return Ok(head);
+    }
+    Ok(read_room(call, room, Roster::Unread)?.standing.head_shown())
+}
+
+/// Streams visible turns after `after` in oldest-first order for `wake_batch` when indexed.
+/// Returns `Ok(None)` when the room is not indexed so `wake_batch` falls back to paged reads.
+pub(crate) fn walk_room_for_wake(
+    call: &Call<'_>,
+    room: Id,
+    after: Option<RoomAfter>,
+    page: usize,
+    on_turn: impl FnMut(Id, Turn),
+) -> Result<Option<Option<RoomAfter>>, Refusal> {
+    if house_access::conversation_match(call, room) == house_access::ConversationMatch::Mismatch {
+        return Ok(Some(after));
+    }
+    match room_index::walk_for_wake(call, room, after, page, on_turn) {
+        Some(Ok(read_on)) => Ok(Some(read_on)),
+        Some(Err(err)) => Err(err),
+        None => Ok(None),
+    }
+}
+
+fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
+    let write_ok = |res: Result<Answer, Refusal>| res.map(|answer| (answer, false));
     match ask {
         Ask::Post {
             ask,
@@ -717,12 +749,14 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             };
             if let Some(read) = try_read_private_thread_post(call, &ask, stream.is_some(), roster)?
             {
-                return write_post(
+                return write_ok(write_post(
                     call, &read, &ask, None, stated, origin, true, &files, host_ended,
-                );
+                ));
             }
-            // A plain post in an indexed room reads what it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
-            let read = match room_index::read_for_post(call, &ask).filter(|_| stream.is_none()) {
+            // A plain or streaming post at its stream's exact place in an indexed room reads what
+            // it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
+            let stream_at_act_place = stream.as_ref().is_none_or(|s| s.place == call.cx.place);
+            let read = match room_index::read_for_post(call, &ask).filter(|_| stream_at_act_place) {
                 Some(mut read) => {
                     if roster != Roster::Unread {
                         let (members, aliases) =
@@ -734,9 +768,9 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 }
                 None => read_room(call, ask.placing.room, roster)?,
             };
-            write_post(
+            write_ok(write_post(
                 call, &read, &ask, stream, stated, origin, false, &files, host_ended,
-            )
+            ))
         }
         Ask::Carry { ask, asker } => {
             // In an indexed room a carried answer reads what it names, as a plain post does (row
@@ -749,7 +783,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 person: asker,
                 handles: Vec::new(),
             }];
-            write_post(
+            write_ok(write_post(
                 call,
                 &read,
                 &ask,
@@ -759,7 +793,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 false,
                 &[],
                 false,
-            )
+            ))
         }
         Ask::Bound { ask, lead } => {
             let mut read = match room_index::read_for_post(call, &ask) {
@@ -770,7 +804,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 person: lead,
                 handles: Vec::new(),
             }];
-            write_post(
+            write_ok(write_post(
                 call,
                 &read,
                 &ask,
@@ -780,7 +814,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 false,
                 &[],
                 false,
-            )
+            ))
         }
         Ask::Press {
             ask,
@@ -795,7 +829,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 person: lead,
                 handles: Vec::new(),
             }];
-            write_post(
+            write_ok(write_post(
                 call,
                 &read,
                 &ask,
@@ -805,14 +839,14 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 false,
                 &[],
                 false,
-            )
+            ))
         }
         Ask::AskAgain(args) => {
             // By the index when the turn asked about is on the trunk (row m3-talk-other-verbs-flat-in-old-vault): the
             // request follows the head and answers the turn's last message; a thread turn's request follows the
             // thread's newest turn, which only the whole room's read finds.
             // A thread turn's request follows its thread's newest turn: read by the family by thread.
-            let tip = |read: &Read| -> Option<Option<Id>> {
+            let tip = |read: &Read| -> Option<Option<(Id, Id)>> {
                 let anchor = read
                     .standing
                     .turns
@@ -822,19 +856,21 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                     .thread;
                 match anchor {
                     None => Some(None),
-                    Some(anchor) => room_index::thread_tip(call, args.room, anchor),
+                    Some(anchor) => Some(
+                        room_index::thread_tip(call, args.room, anchor)?.map(|tip| (anchor, tip)),
+                    ),
                 }
             };
             let indexed =
-                room_index::read_named(call, args.room, &[Some(args.ask.turn)], &[], None)
+                room_index::read_named_for_ask_again(call, args.room, args.ask.turn, None, None)
                     .and_then(|read| match tip(&read)? {
                         None => Some(read),
-                        Some(tip) => room_index::read_named(
+                        Some((anchor, tip)) => room_index::read_named_for_ask_again(
                             call,
                             args.room,
-                            &[Some(args.ask.turn), Some(tip)],
-                            &[],
-                            None,
+                            args.ask.turn,
+                            Some(anchor),
+                            Some(tip),
                         ),
                     });
             let read = match indexed {
@@ -856,7 +892,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 args.ask,
             )
             .map_err(refused)?;
-            write_post(
+            write_ok(write_post(
                 call,
                 &read,
                 &ask,
@@ -866,10 +902,10 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 false,
                 &[],
                 false,
-            )
+            ))
         }
-        Ask::React { args, put } => super::reactions::react(call, args, put),
-        Ask::TakeOut(named) => super::turn_files::take_out(call, named),
+        Ask::React { args, put } => write_ok(super::reactions::react(call, args, put)),
+        Ask::TakeOut(named) => write_ok(super::turn_files::take_out(call, named)),
         Ask::HeadMove(args) => {
             // By the index when this machine's line stands whole (q117 of row m3-talk-other-verbs-flat-in-old-vault):
             // only the marks from the first turn the head and `to` share down to `to` that differ. Else the room is
@@ -914,7 +950,10 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                     state.to_vec(),
                 ));
             }
-            Ok(done(&HeadMoved { head }, batch).ending_in(receipts::HEAD_MOVED))
+            Ok((
+                done(&HeadMoved { head }, batch).ending_in(receipts::HEAD_MOVED),
+                false,
+            ))
         }
         Ask::SessionClose(args) => {
             // The room's open session (`turn_plan::open_session`) ends: one row under its key, born once. The next turn
@@ -944,7 +983,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 }
                 None => Batch::new(),
             };
-            Ok(done(&SessionClosed { session }, batch))
+            Ok((done(&SessionClosed { session }, batch), false))
         }
         Ask::Read(read_ask, rows) => {
             // A room whose index is complete is read by it: a page costs its own turns, not the room's length. A room
@@ -1812,7 +1851,7 @@ fn answer_read(
     ask: ReadAsk,
     rows: usize,
     fresh: Freshness,
-) -> Result<Answer, Refusal> {
+) -> Result<(Answer, bool), Refusal> {
     let mut by_time: Vec<&StandingTurn> = read
         .standing
         .turns
@@ -1869,7 +1908,10 @@ fn answer_read(
             // The head's id only when its turn is shown to this act: a reader not shown it posts and moves the head
             // with none (the plan takes this machine's head), and learns no id and no turn's standing.
             let head = read.standing.head_shown();
-            room_page(call, &args, turns, next_after, head, read_on)
+            (
+                room_page(call, &args, turns, next_after, head, read_on),
+                false,
+            )
         }
         ReadAsk::Thread(args) => {
             let anchor_shown = thread_anchor_shown(args.room, args.thread);
@@ -1884,16 +1926,20 @@ fn answer_read(
             let live = list
                 .last()
                 .is_some_and(|t| fresh.now.0.saturating_sub(t.row.at.0) <= fresh.fresh_for_ms);
-            done(
-                &ThreadPage {
-                    turns,
-                    next_after,
-                    count: list.len() as u64,
-                    last_at: list.last().map(|t| t.row.at),
-                    live,
-                    turn_files,
-                },
-                Batch::new(),
+            let empty = turns.is_empty();
+            (
+                done(
+                    &ThreadPage {
+                        turns,
+                        next_after,
+                        count: list.len() as u64,
+                        last_at: list.last().map(|t| t.row.at),
+                        live,
+                        turn_files,
+                    },
+                    Batch::new(),
+                ),
+                empty,
             )
         }
         ReadAsk::Replies(args) => {
@@ -1916,14 +1962,18 @@ fn answer_read(
                         .map(|quote| strip(read, message.message, quote))
                 })
                 .collect();
-            done(
-                &RepliesPage {
-                    replies,
-                    strips,
-                    next_after,
-                    turn_files,
-                },
-                Batch::new(),
+            let empty = replies.is_empty();
+            (
+                done(
+                    &RepliesPage {
+                        replies,
+                        strips,
+                        next_after,
+                        turn_files,
+                    },
+                    Batch::new(),
+                ),
+                empty,
             )
         }
         ReadAsk::Turn(args) => {
@@ -1931,7 +1981,8 @@ fn answer_read(
                 .shown
                 .get(&args.turn)
                 .map(|&i| seen_by(read, &read.messages, &read.standing.turns[i]));
-            super::inward::read(call, turn)
+            let empty = turn.is_none();
+            (super::inward::read(call, turn), empty)
         }
         ReadAsk::Span(args) => {
             if !shown(args.after) || !shown(args.through) {
@@ -1948,7 +1999,8 @@ fn answer_read(
                 .collect();
             super::reactions::mark(call, &mut turns);
             let turn_files = super::turn_files::beside(call, &turns);
-            done(&SpanRead { turns, turn_files }, Batch::new())
+            let empty = turns.is_empty();
+            (done(&SpanRead { turns, turn_files }, Batch::new()), empty)
         }
         ReadAsk::TurnModels(args) => {
             let list = match args.thread {
@@ -1961,19 +2013,23 @@ fn answer_read(
             };
             let cut = crate::room_pages::cut_page_after(&list, |t| t.id, args.after, rows)
                 .map_err(page_refused)?;
-            let turns = list[cut.start..cut.end]
+            let turns: Vec<_> = list[cut.start..cut.end]
                 .iter()
                 .map(|t| TurnModel {
                     turn: t.id,
                     model: call.core.turn_making_model(&turn_row_key(args.room, t.id)),
                 })
                 .collect();
-            done(
-                &TurnModels {
-                    turns,
-                    next_after: cut.next_after,
-                },
-                Batch::new(),
+            let empty = turns.is_empty();
+            (
+                done(
+                    &TurnModels {
+                        turns,
+                        next_after: cut.next_after,
+                    },
+                    Batch::new(),
+                ),
+                empty,
             )
         }
     };
@@ -2129,11 +2185,6 @@ pub(super) fn for_each_wake_page(
         return Ok(read_on);
     }
     let page = page.max(1);
-    if let Some(res) =
-        room_index::for_each_wake_page(call, room, lead, read_on, page, taken, &mut on_page)
-    {
-        return res;
-    }
     let read = read_room(call, room, Roster::Unread)?;
     let mut by_time: Vec<&StandingTurn> = read
         .standing
@@ -2745,6 +2796,7 @@ mod tests {
         let served = Served {
             view: &view,
             strictest: Cell::new(None),
+            track_strictest: true,
         };
         let call = test_call(&body, &verb, &cx, &served, &core);
 
@@ -2804,6 +2856,7 @@ mod tests {
         let served_without_root = Served {
             view: &view_without_root,
             strictest: Cell::new(None),
+            track_strictest: true,
         };
         let call_without_root = test_call(&body, &verb, &cx, &served_without_root, &core);
         assert!(!is_public_thread_at_place(
@@ -2929,6 +2982,7 @@ mod tests {
         let served = Served {
             view: &view,
             strictest: Cell::new(None),
+            track_strictest: true,
         };
         let call = test_call(&body, &verb, &cx, &served, &core);
 
@@ -3050,6 +3104,7 @@ mod tests {
         let served = Served {
             view: &view,
             strictest: Cell::new(None),
+            track_strictest: true,
         };
         let call = test_call(&body, &verb, &cx, &served, &core);
 
@@ -3151,6 +3206,7 @@ mod tests {
         let served_indexed = Served {
             view: &view_indexed,
             strictest: Cell::new(None),
+            track_strictest: true,
         };
         let call_indexed = test_call(&body, &verb, &cx, &served_indexed, &core);
         let (tp_dup_batch, _) = thread_participants(

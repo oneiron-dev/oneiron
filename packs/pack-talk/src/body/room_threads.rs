@@ -11,13 +11,14 @@ use super::room_index;
 use crate::body::{Call, done, refuse};
 use crate::forms::{LinkOriginArgs, Linked, ReadThreadsArgs, ThreadLinks, ThreadName, ThreadsRead};
 use crate::kept_forms::{
-    conversation_prefix, conversation_row_key, message_row_key, own_id, turn_row_key,
+    conversation_of, conversation_prefix_of, conversation_row_key_in, message_row_key_in, own_id,
+    turn_row_key_in,
 };
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN, TurnId};
+use core_pack_api::rows::conversation::{ConversationId, TABLE_MESSAGE, TABLE_TURN, TurnId};
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -32,10 +33,10 @@ struct RoomOrigin {
     project: Id,
 }
 
-fn origin_key(room: Id) -> RowKey {
+fn origin_key_in(conv: ConversationId) -> RowKey {
     RowKey::new(
         kinds::ROOM_ORIGIN,
-        [conversation_row_key(room).key.as_slice(), b"/origin"].concat(),
+        [conversation_row_key_in(conv).key.as_slice(), b"/origin"].concat(),
     )
 }
 
@@ -56,13 +57,14 @@ pub(crate) fn link_origin(call: &Call<'_>, args: LinkOriginArgs) -> Result<Answe
             "no room of that id at this place whose roster this act may read".into(),
         ));
     }
-    let own = turn_row_key(args.room, args.origin);
+    let conv = conversation_of(args.room);
+    let own = turn_row_key_in(conv, args.origin);
     if call.view.get(&own).is_some() {
         return refused(
             "the origin is a turn of this very room: a home room is born from another's",
         );
     }
-    let key = origin_key(args.room);
+    let key = origin_key_in(conv);
     let link = RoomOrigin {
         origin: args.origin,
         project,
@@ -97,6 +99,7 @@ fn row_thread(room: Id, here: Place, id: Id, row: &Row) -> Option<ThreadName> {
 /// `talk.read.threads`.
 pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Refusal> {
     let (room, here) = (args.room, call.cx.place);
+    let conv = conversation_of(room);
     let turns: RefCell<BTreeMap<Id, Option<ThreadName>>> = RefCell::default();
     let root_ats: RefCell<BTreeMap<Id, Option<Moment>>> = RefCell::default();
     let turn_thread = |id: Id| -> Option<ThreadName> {
@@ -105,7 +108,7 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
         }
         let thread = call
             .view
-            .get(&turn_row_key(room, id))
+            .get(&turn_row_key_in(conv, id))
             .and_then(|row| row_thread(room, here, id, &row));
         turns.borrow_mut().insert(id, thread);
         thread
@@ -114,7 +117,7 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
         if let Some(held) = root_ats.borrow().get(&id) {
             return *held;
         }
-        let at = call.view.get(&turn_row_key(room, id)).and_then(|row| {
+        let at = call.view.get(&turn_row_key_in(conv, id)).and_then(|row| {
             let thread = row_thread(room, here, id, &row)?;
             turns.borrow_mut().entry(id).or_insert(Some(thread));
             row.field_in_form::<Moment>("at").ok()
@@ -133,6 +136,7 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
             whole_room(
                 call,
                 room,
+                conv,
                 here,
                 &mut turns.borrow_mut(),
                 &mut root_ats.borrow_mut(),
@@ -154,7 +158,7 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
     let of_message = |message: Id| {
         let under = |turn: &Id| {
             call.view
-                .get(&message_row_key(room, *turn, message))
+                .get(&message_row_key_in(conv, *turn, message))
                 .is_some()
         };
         let private = || apart.iter().map(|(_, turn)| *turn).find(under);
@@ -162,7 +166,7 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
             .or_else(|| {
                 trunk.is_none().then(|| {
                     whole_messages
-                        .get_or_init(|| whole_room_messages(call, room))
+                        .get_or_init(|| whole_room_messages(call, conv))
                         .get(&message)
                         .copied()
                 })?
@@ -202,7 +206,9 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
 
     let shown = |thread: &ThreadName, reply: &Id| turn_thread(*reply).is_some_and(|t| t == *thread);
     for held in replies.values_mut() {
-        held.sort_unstable();
+        if !held.is_sorted() {
+            held.sort_unstable();
+        }
         held.dedup();
     }
     let mut last_pos: BTreeMap<ThreadName, usize> = BTreeMap::new();
@@ -259,12 +265,13 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
 fn whole_room(
     call: &Call<'_>,
     room: Id,
+    conv: ConversationId,
     here: Place,
     turns: &mut BTreeMap<Id, Option<ThreadName>>,
     root_ats: &mut BTreeMap<Id, Option<Moment>>,
 ) -> Vec<(Id, Moment, Id)> {
     let mut out = Vec::new();
-    for (key, row) in call.view.scan(&TABLE_TURN, &conversation_prefix(room)) {
+    for (key, row) in call.view.scan(&TABLE_TURN, &conversation_prefix_of(conv)) {
         let Some(id) = own_id(&key) else {
             continue;
         };
@@ -294,9 +301,12 @@ fn whole_room(
 
 /// Maps every visible Talk message id of an unindexed room to its turn id in one scan without
 /// decoding message text.
-fn whole_room_messages(call: &Call<'_>, room: Id) -> BTreeMap<Id, Id> {
+fn whole_room_messages(call: &Call<'_>, conv: ConversationId) -> BTreeMap<Id, Id> {
     let mut out = BTreeMap::new();
-    for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(room)) {
+    for (key, row) in call
+        .view
+        .scan(&TABLE_MESSAGE, &conversation_prefix_of(conv))
+    {
         let Some(message) = own_id(&key) else {
             continue;
         };
