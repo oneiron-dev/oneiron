@@ -477,6 +477,69 @@ fn room_heard_passes_over_a_row_that_is_no_posted_turn_and_reads_the_turn_after_
     assert_eq!(told, Wakes { turns: 1, wakes: 0 });
 }
 
+#[test]
+fn addressed_turns_land_in_dispatch_inbox_without_never_ask() {
+    use core_pack_api::Access;
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use pack_agent_dispatch::forms::{InboxArgs, InboxShown};
+    use pack_agent_dispatch::verbs::{INBOX, WAKE};
+
+    let dispatch = pack_agent_dispatch::declaration();
+    let wake = dispatch.verbs.iter().find(|v| v.name == WAKE).unwrap();
+    let Access::Write { class, .. } = &wake.access else {
+        panic!("dispatch.wake must be a write");
+    };
+    assert_eq!(class, &REVERSIBLE_WORK);
+
+    // The Member presets grant posting and inbox reads. No agent has a local seat.
+    let mut scene = Scene::open();
+    let room = scene.room;
+    let agent_a = scene.agent;
+    let agent_b = agent(&mut scene.vault, "Agent B");
+    let agent_c = agent(&mut scene.vault, "Agent C");
+    for who in [agent_b, agent_c] {
+        scene.vault.add_to_room(home(), room, who.person);
+    }
+
+    let inbox = |vault: &mut Vault, who: LetIn| -> InboxShown {
+        let args = InboxArgs {
+            agent: who.person.0,
+            cursor: Vec::new(),
+            size: None,
+        };
+        vault.done_by(Some(who.key), INBOX, &args, home())
+    };
+    let check_delivery = |vault: &mut Vault, turn, recipient| {
+        let ticked = vault.ticks(8);
+        let asks = vault.open_asks();
+        assert!(asks.is_empty(), "open asks after {turn:?}: {asks:?}");
+        assert!(own_acts(&ticked, &verbs::HEARD) > 0, "{ticked:?}");
+
+        let wakes = inbox(vault, recipient).wakes;
+        assert_eq!(wakes.len(), 1, "expected one wake for {turn:?}: {wakes:?}");
+        assert_eq!(wakes[0].cause.row, turn_row_key(room, turn));
+        let unaddressed = inbox(vault, agent_c).wakes;
+        assert!(unaddressed.is_empty(), "Agent C got {unaddressed:?}");
+    };
+
+    let first = scene.post(scene.to_the_agent(None));
+    check_delivery(&mut scene.vault, first, agent_a);
+
+    // The Owner's mention at the head invites A to speak under room.guard_speech.
+    let reply = said(TurnPlacing {
+        addressed: vec![Addressed::Person(agent_b.person.0)],
+        ..in_thread(room, None, Some(first))
+    });
+    let second: Posted = placed_done(
+        &mut scene.vault,
+        Some(agent_a.key),
+        TURN_POST,
+        &reply,
+        home(),
+    );
+    check_delivery(&mut scene.vault, second.turn, agent_b);
+}
+
 /// NOTES table line 1 (real `pack-talk` through the Gate):
 /// - A member's turn naming two standing agents produces two wakes, the speaker gets none, and ticking again produces
 ///   no third wake (nor does hearing the same feed entry twice in one stretch);
