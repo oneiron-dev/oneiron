@@ -275,9 +275,8 @@ impl ResolveBody {
     /// `resolve.unsettle`: a settled link is given back the link before the settle, only where it is still the
     /// settled one; a KNOWN link the lookup made is taken back as "not that entity" (`rungs::unsettled`). A settle
     /// that named an entity on the name's provisional row ("someone new", or a confirm) is taken back whole: the row
-    /// names no entity any more, and every link that named the entity through it (`TakeBack`) goes
-    /// back to the provisional id, so the next mention finds the provisional row and nobody known,
-    /// and no sender acts for the entity.
+    /// names no entity any more. Links through it go back to the provisional id, except that a tie
+    /// the confirm broke for another name is left undecided (`TakeBack`).
     pub(super) fn unsettle(&self, cx: &ActContext, view: &dyn View, args: UnsettleArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (row, link) = link_of(view, &args.mention)
             .filter(|(row, _)| row.place.is_inside(&cx.place))
@@ -341,7 +340,7 @@ impl ResolveBody {
 enum Fate {
     /// It stands without the confirm, and stays as it is.
     Stays,
-    /// It stood on the confirm, and names what the link it stood on is given back.
+    /// It stood on the confirm and must be given this binding instead.
     GoesBack(Binding),
     /// What it stood on is not told: it is left UNSURE with its binding. No sender acts on it
     /// unasked, it is bound to no row it may not be of, and its observation heard again decides it.
@@ -353,7 +352,8 @@ enum Fate {
 /// key made stands on its own name: it goes back only where that is the row's name and the key does
 /// not find the entity by it under the label of THAT mention, for another label of the row's kind
 /// may match another way (`rungs::finds`). One taken from the mention it goes back to (a pronoun,
-/// or a name the key misses) stands on that mention's link, and shares its fate. A person's answer
+/// or a name the key misses) shares that mention's fate. A hint can also depend on an antecedent,
+/// but losing a tie-break for a different name must not bind it to this row. A person's answer
 /// stands by itself.
 struct TakeBack<'a> {
     body: &'a ResolveBody,
@@ -447,35 +447,44 @@ impl<'a> TakeBack<'a> {
             .is_some_and(|before| before.binding == row)
     }
 
-    /// Follows a link back to the first one that stands by itself. Every link on the way shares its
-    /// fate and is asked once, however long the way is. Two turns may each be read as going back to
-    /// the other: a link that comes back to itself is not told.
+    /// Follow antecedents once per mention. Two turns can point back to each other, in which
+    /// case the whole path is unsure. Cache from the ancestor outwards: a hint for another name
+    /// loses the pick, but neither it nor its dependents belong to the ancestor's row.
     fn fate(&mut self, other: &Link, place: Place) -> Result<Fate, Refusal> {
-        let mut way = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut way = Vec::new();
         let mut next = (other.clone(), place);
-        let fate = loop {
-            let (link, place) = &next;
+        let mut fate = loop {
+            let (link, place) = next;
             if let Some(found) = self.fates.get(&link.mention) {
                 break found.clone();
             }
-            if !way.insert(link.mention.clone()) {
+            if !seen.insert(link.mention.clone()) {
                 break Fate::NotTold;
             }
-            match self.step(link, *place)? {
+            let mut other_name = false;
+            let step = self.step(&link, place, &mut other_name)?;
+            way.push((link.mention, other_name));
+            match step {
                 Break(fate) => break fate,
                 Continue(antecedent) => next = antecedent,
             }
         };
-        let shared = way.into_iter().map(|mention| (mention, fate.clone()));
-        self.fates.extend(shared);
+        for (mention, other_name) in way.into_iter().rev() {
+            if other_name && matches!(fate, Fate::GoesBack(_)) {
+                fate = Fate::GoesBack(Binding::Candidates(Vec::new()));
+            }
+            self.fates.insert(mention, fate.clone());
+        }
         Ok(fate)
     }
 
-    /// One link's fate, or the link of the mention it was taken from.
+    /// One link's fate, or its antecedent's link. Mark hints for a different name on the way.
     fn step(
         &mut self,
         link: &Link,
         place: Place,
+        other_name: &mut bool,
     ) -> Result<ControlFlow<Fate, (Link, Place)>, Refusal> {
         let to_the_row = Fate::GoesBack(Binding::Provisional(self.row.id));
         if self.settle_wrote(link) {
@@ -504,14 +513,23 @@ impl<'a> TakeBack<'a> {
         let (body, cx, view, core) = (self.body, self.cx, self.view, self.core);
         let own = by_its_name.then(|| body.row_of(cx, view, core, read, link, place));
         if let Some(own) = own.flatten() {
-            let finds = |entity: &Row| rungs::finds(entity, &own.label, &own.kind, &own.name);
-            // A name alone did not decide a tie that a saved confirmation broke.
-            let stays = own.id != self.row.id
-                || (link.rung == Rung::ExactKey && self.entity.as_ref().is_some_and(finds));
-            return Ok(Break(if stays { Fate::Stays } else { to_the_row }));
+            if link.rung == Rung::ExactKey {
+                let finds = |entity: &Row| rungs::finds(entity, &own.label, &own.kind, &own.name);
+                let stays = own.id != self.row.id || self.entity.as_ref().is_some_and(finds);
+                return Ok(Break(if stays { Fate::Stays } else { to_the_row }));
+            }
+            if own.id == self.row.id {
+                return Ok(Break(to_the_row));
+            }
+            // Another name's hint may still have used this confirmation to break a tie.
+            *other_name = true;
         }
         let Some(antecedent) = antecedent_of(read, &link.mention) else {
-            return Ok(Break(Fate::NotTold));
+            return Ok(Break(if *other_name {
+                Fate::Stays
+            } else {
+                Fate::NotTold
+            }));
         };
         if antecedent == self.link.mention {
             return Ok(Break(Fate::GoesBack(self.restored.binding.clone())));

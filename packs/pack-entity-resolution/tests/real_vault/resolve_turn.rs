@@ -12,8 +12,9 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::Draft;
+use pack_entity_resolution::forms::LinkState;
 use pack_entity_resolution::tag_forms::{
-    Freshness, ReadOutput as Tags, SpeakerLink, SpeakerTarget, TurnObserved,
+    ContextLink, Freshness, ReadOutput as Tags, SpeakerLink, SpeakerTarget, TurnObserved,
 };
 use proofs_host::models::{Rows, encode, id, stamp};
 use proofs_host::{Steered, Steps, decode};
@@ -250,4 +251,134 @@ fn a_saved_confirmation_breaks_a_name_tie_until_taken_back() {
     );
     let _: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention }, home());
     assert_ne!(need_of(&mut vault, &later), Need::Settled(samuel));
+}
+
+fn named(vault: &mut Vault, name: &str) -> MentionAt {
+    let said = turn(vault, name);
+    let mention = observe(vault, &said, &[(0, name.len() as u32)]).remove(0);
+    vault.tick_after(1_000);
+    mention
+}
+
+fn in_context(vault: &mut Vault, word: &str, label: &str, back: &MentionAt) -> MentionAt {
+    let turn = turn(vault, word);
+    let end = word.len() as u32;
+    let mut observation = observation(&[(0, end)], Moment(0));
+    observation.mentions[0].label = label.into();
+    observation.context_links.push(ContextLink {
+        mention: 0,
+        turn: back.turn.clone(),
+        message: back.message,
+        start: back.start,
+        end: back.end,
+        confidence: 0.9,
+    });
+    let said = Observe {
+        turn: turn.clone(),
+        observation,
+    };
+    let _: Id = vault.owner(tag::OBSERVE, &said, home());
+    vault.tick_after(1_000);
+    MentionAt {
+        turn,
+        message: 0,
+        start: 0,
+        end,
+    }
+}
+
+fn confirm(vault: &mut Vault, mention: &MentionAt, who: EntityId) {
+    let args = SettleArgs {
+        mention: mention.clone(),
+        choice: Choice::Entity(who),
+    };
+    let settled: SettleOutput = vault.owner(verbs::SETTLE, &args, home());
+    assert_eq!(settled.binding, Binding::Known(who));
+}
+
+fn take_back(vault: &mut Vault, mention: &MentionAt) {
+    let args = UnsettleArgs {
+        mention: mention.clone(),
+    };
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &args, home());
+    assert!(undone.restored);
+}
+
+fn stored<'a>(links: &'a [Link], mention: &MentionAt) -> &'a Link {
+    links
+        .iter()
+        .find(|link| &link.mention == mention)
+        .expect("the listener stored this mention")
+}
+
+#[test]
+fn antecedent_hint_tie_break_is_taken_back_across_different_names() {
+    let mut vault = vault();
+    let sam = person(&mut vault, "Sam", home());
+    person(&mut vault, "Sam", home());
+    let sammy = named(&mut vault, "Sammy");
+    confirm(&mut vault, &sammy, sam);
+    let tied = in_context(&mut vault, "Sam", "person", &sammy);
+
+    // A different provisional row also names Sam, but this tie has no antecedent.
+    let first = named(&mut vault, "Samantha");
+    confirm(&mut vault, &first, sam);
+    let samantha = person(&mut vault, "Samantha", home());
+    let independent = named(&mut vault, "Samantha");
+    let before = stored_links(&mut vault);
+    for mention in [&tied, &independent] {
+        let link = stored(&before, mention);
+        assert_eq!(link.binding, Binding::Known(sam));
+        assert_eq!((link.rung, link.state), (Rung::Hint, LinkState::Suggested));
+    }
+
+    take_back(&mut vault, &sammy);
+    let after = stored_links(&mut vault);
+    assert_eq!(stored(&after, &tied).binding, Binding::Candidates(vec![]));
+    assert_eq!(stored(&after, &independent).binding, Binding::Known(sam));
+    assert!(matches!(need_of(&mut vault, &tied), Need::Asked { .. }));
+
+    confirm(&mut vault, &sammy, samantha);
+    let again = stored_links(&mut vault);
+    assert_eq!(stored(&again, &tied).binding, Binding::Candidates(vec![]));
+    assert!(matches!(need_of(&mut vault, &tied), Need::Asked { .. }));
+}
+
+#[test]
+fn transitive_context_to_hint_tie_break_is_taken_back_on_unsettle() {
+    let mut vault = vault();
+    let sam = person(&mut vault, "Sam", home());
+    person(&mut vault, "Sam", home());
+    let sammy = named(&mut vault, "Sammy");
+    confirm(&mut vault, &sammy, sam);
+    let he = in_context(&mut vault, "he", "pronoun", &sammy);
+
+    // Only a settled earlier turn can break a tie. Confirm the pronoun's existing choice,
+    // then restore its context link so the hint depends on Sammy through that link.
+    confirm(&mut vault, &he, sam);
+    let tied = in_context(&mut vault, "Sam", "person", &he);
+    take_back(&mut vault, &he);
+    let later = in_context(&mut vault, "he", "pronoun", &tied);
+    let before = stored_links(&mut vault);
+    for (mention, rung) in [
+        (&he, Rung::Context),
+        (&tied, Rung::Hint),
+        (&later, Rung::Context),
+    ] {
+        let link = stored(&before, mention);
+        assert_eq!(link.binding, Binding::Known(sam));
+        assert_eq!((link.rung, link.state), (rung, LinkState::Suggested));
+    }
+
+    take_back(&mut vault, &sammy);
+    let after = stored_links(&mut vault);
+    let row = &stored(&after, &sammy).binding;
+    assert!(matches!(row, Binding::Provisional(_)));
+    assert_eq!(&stored(&after, &he).binding, row);
+    for mention in [&tied, &later] {
+        assert_eq!(stored(&after, mention).binding, Binding::Candidates(vec![]));
+    }
+    for mention in [&he, &tied, &later] {
+        assert!(matches!(need_of(&mut vault, mention), Need::Asked { .. }));
+    }
 }
