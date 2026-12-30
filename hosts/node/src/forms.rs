@@ -33,11 +33,13 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod field_help;
 mod model_ids;
 mod setting_help;
 mod unit_help;
 mod view_sources;
 
+pub use field_help::{FIELD_DOCS, FormFieldDocs};
 pub use unit_help::{FormUnits, UNITS};
 
 /// The word of a line whose arguments are not the verb's form: nothing reaches the Gate.
@@ -315,7 +317,8 @@ impl Forms {
     /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
     /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
     /// walked no such form. The forms of Setting's two writes also say which keys are about claims, and show one
-    /// whole call ([`setting_help`]); in every form each number that has a unit says it ([`unit_help`]).
+    /// whole call ([`setting_help`]). Numbers say their units ([`unit_help`]) and selected fields
+    /// say what to give them ([`field_help`]).
     pub fn schema(&self, form: &Name) -> Option<Value> {
         if self.bytes.contains(form) {
             return Some(
@@ -325,6 +328,7 @@ impl Forms {
         let fields = self.type_schema(form)?.clone();
         let fields = setting_help::annotated(form, fields);
         let fields = unit_help::annotated(form, fields);
+        let fields = field_help::annotated(form, fields);
         Some(view_sources::annotated(form, fields))
     }
 

@@ -7,7 +7,7 @@
 
 use core_pack_api::base::register::Name;
 use host_mcp::Server;
-use host_node::forms::{FormUnits, Forms, UNITS};
+use host_node::forms::{FIELD_DOCS, FormFieldDocs, FormUnits, Forms, UNITS};
 use serde_json::{Value, json};
 
 /// The ends of a field's name that tell by themselves that its number has a unit.
@@ -85,16 +85,13 @@ fn a_form_with_its_units_is_the_schema_of_its_type_and_words() {
     for (form, units) in UNITS {
         let form = Name::new(*form);
         let own = forms.type_schema(&form).unwrap();
-        let mut said = forms.schema(&form).unwrap();
-        let args = json!({"type": "object", "properties": {"args": said}});
-        let tool = json!({"name": form, "inputSchema": args});
-        assert_eq!(Server::tool_schema_fault(&tool), None);
+        let mut said = tool_schema(&forms, &form);
 
         let (base, served) = (own.to_string().len(), said.to_string().len());
         println!("{form}: {base} -> {served} bytes, {} more", served - base);
         all = (all.0 + base, all.1 + served);
 
-        let notes = take_out(&mut said, units);
+        let notes = take_out(&mut said, own, "", units, for_form(&form, FIELD_DOCS));
         assert!(notes >= units.len(), "{form} says {notes} of its units");
         assert_eq!(said, *own, "{form}");
     }
@@ -106,21 +103,131 @@ fn a_form_with_its_units_is_the_schema_of_its_type_and_words() {
     );
 }
 
-/// Takes the words of `units` out of `schema`, and tells how often they stood there.
-fn take_out(schema: &mut Value, units: &[(&str, &str)]) -> usize {
-    match schema {
-        Value::Array(nodes) => nodes.iter_mut().map(|node| take_out(node, units)).sum(),
-        Value::Object(words) => {
-            let says = words.get("description").and_then(Value::as_str);
-            let noted = says.is_some_and(|says| units.iter().any(|(_, unit)| *unit == says));
-            if noted {
+/// The schema as a tool lists it, with the form inside `args`.
+fn tool_schema(forms: &Forms, form: &Name) -> Value {
+    let said = forms.schema(form).unwrap();
+    let args = json!({"type": "object", "properties": {"args": said}});
+    let tool = json!({"name": form, "inputSchema": args});
+    assert_eq!(Server::tool_schema_fault(&tool), None);
+    said
+}
+
+fn for_form(form: &Name, table: &[FormFieldDocs]) -> &'static [(&'static str, &'static str)] {
+    table
+        .iter()
+        .find_map(|(name, words)| (*name == form.as_str()).then_some(*words))
+        .unwrap_or_default()
+}
+
+/// Remove only the exact additions registered at this path. An id, for instance, already says how
+/// to write it: its original words must still be there. Only units count towards the unit total.
+fn take_out(
+    schema: &mut Value,
+    own: &Value,
+    at: &str,
+    units: &[(&str, &str)],
+    docs: &[(&str, &str)],
+) -> usize {
+    let Value::Object(words) = schema else {
+        return 0;
+    };
+    let mut notes = 0;
+    if let Some(says) = words.get("description").and_then(Value::as_str) {
+        let before = own["description"].as_str();
+        let unit = units
+            .iter()
+            .find(|(path, _)| *path == at)
+            .map(|(_, unit)| *unit);
+        let doc = docs
+            .iter()
+            .find(|(path, _)| *path == at)
+            .map(|(_, doc)| *doc);
+        let expected = [before, unit, doc]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; ");
+        if (unit.is_some() || doc.is_some()) && says == expected {
+            if let Some(before) = before {
+                words.insert("description".into(), Value::from(before));
+            } else {
                 words.remove("description");
             }
-            let within = words.values_mut().map(|node| take_out(node, units));
-            usize::from(noted) + within.sum::<usize>()
+            notes += usize::from(unit.is_some());
         }
-        _ => 0,
     }
+    let child = |name: &str| {
+        if at.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{at}.{name}")
+        }
+    };
+    for (key, node) in words {
+        let original = &own[key];
+        match (key.as_str(), node) {
+            ("properties", Value::Object(fields)) => {
+                for (name, field) in fields {
+                    notes += take_out(field, &original[name], &child(name), units, docs);
+                }
+            }
+            ("prefixItems" | "anyOf" | "oneOf", Value::Array(items)) => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    let path = if key == "prefixItems" {
+                        child(&i.to_string())
+                    } else {
+                        at.to_owned()
+                    };
+                    notes += take_out(item, &original[i], &path, units, docs);
+                }
+            }
+            ("items" | "additionalProperties", field) => {
+                notes += take_out(field, original, at, units, docs);
+            }
+            _ => {}
+        }
+    }
+    notes
+}
+
+#[test]
+fn form_field_docs_stand_in_every_linked_form() {
+    let forms = served();
+    assert!(FIELD_DOCS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert_eq!(forms.dead_field_docs(FIELD_DOCS), Vec::<String>::new());
+    for (form, docs) in FIELD_DOCS {
+        let form = Name::new(*form);
+        let own = forms.type_schema(&form).unwrap();
+        let mut said = tool_schema(&forms, &form);
+        take_out(&mut said, own, "", for_form(&form, UNITS), docs);
+        assert_eq!(said, *own, "{form}");
+    }
+
+    for (name, path, words) in [
+        (
+            "talk.form.post_args",
+            "/properties/placing/properties/answers/description",
+            "message id",
+        ),
+        (
+            "notes.form.create_args",
+            "/properties/kind/description",
+            "notes.kind.list",
+        ),
+        ("dispatch.form.inbox", "/description", "talk.read.asks"),
+    ] {
+        let schema = forms.schema(&Name::new(name)).unwrap();
+        let said = schema.pointer(path).and_then(Value::as_str).unwrap();
+        assert!(said.contains(words), "{name} at {path}: {said}");
+    }
+    let stale: FormFieldDocs = (
+        "notes.form.create_args",
+        &[("overrides.renamed", "old default")],
+    );
+    assert_eq!(
+        forms.dead_field_docs(&[stale]),
+        ["notes.form.create_args overrides.renamed"]
+    );
 }
 
 /// Of every form that is walked, not only of those in the table: where a field's own name tells that its number has a
