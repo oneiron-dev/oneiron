@@ -21,7 +21,7 @@ fn hook_at(door: &StandInDoor) -> Hook {
         table: None,
         handoff: Default::default(),
         cwd: None,
-        attachments: RefCell::default(),
+        attachments: Default::default(),
     }
 }
 

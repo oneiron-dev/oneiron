@@ -596,7 +596,22 @@ mod tests {
         let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
         match step {
             GuestStep::OutOfFuel => assert_eq!(fuel, 0),
-            GuestStep::Trapped { word } => assert_eq!(word, GUEST_TRAPPED),
+            GuestStep::Trapped { word } => {
+                assert_eq!(word, GUEST_TRAPPED);
+                let said = String::from_utf8(
+                    guest
+                        .trap_text()
+                        .expect(
+                            "metaclass fallback trap must emit formatted trap_text, not a deadline kill",
+                        )
+                        .into_bytes(),
+                )
+                .unwrap();
+                assert!(
+                    said.contains("Evil") || said.contains("Exception"),
+                    "unexpected trap_text for metaclass fallback: {said}"
+                );
+            }
             other => panic!("unexpected step for metaclass str-subclass fallback: {other:?}"),
         }
 
