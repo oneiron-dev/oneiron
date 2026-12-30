@@ -205,10 +205,6 @@ impl GateReadView {
         {
             return false;
         }
-        // `talk.read.session` reconstructs span custody with keystore unwrapping on the Gate loop.
-        if verb.as_str() == "talk.read.session" {
-            return false;
-        }
         match &row.body {
             VerbBody::Core(_) => {
                 if *verb == super::RETURN_DELETED
