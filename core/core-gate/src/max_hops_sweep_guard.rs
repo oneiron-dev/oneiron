@@ -28,8 +28,8 @@ use core_checkin::{ProofKind as CheckinProofKind, Reply, RungKind};
 use core_decls::grant::{GrantKind, Holder, act_power_name, powers, roles};
 use core_decls::schedule::{ArmBy, JobDecl, JobPlace, When};
 use core_decls::setting::{
-    ChangeSigner, CompareRule, KEY_MODEL_ROLES, KeyDecl, Loss, PlaceKind, SeatSlotChange,
-    SeatSlotWrite, SettingPlace, SlotValue, Value, WriteMode,
+    CompareRule, KEY_MODEL_ROLES, KeyDecl, Loss, PlaceKind, SeatSlotChange, SeatSlotWrite,
+    SettingPlace, Slot, SlotValue, SlotValueWithMode, SlotWithMode, Value, WriteMode,
 };
 use core_gate_read::opening::{OpeningRequest, REQUEST_OPENING};
 use core_gate_read::setting_authority::{SetGrantVerdict, SettingAuthority};
@@ -1557,43 +1557,155 @@ impl SweepHarness {
         gid
     }
 
+    fn max_hops_call_place_and_chain(
+        &self,
+        place: SettingPlace,
+    ) -> (Place, core_scope::ParentChain) {
+        match place {
+            SettingPlace::Vault => (vault_place(), core_scope::ParentChain::default()),
+            SettingPlace::Project(pid) => {
+                let snap = self.gate.store.snapshot();
+                let call_place = core_project::read_in_force(&snap, ProjectId(pid))
+                    .expect("project in force for max_hops")
+                    .place;
+                let chain = core_project::parent_chain(&snap, ProjectId(pid))
+                    .expect("parent chain for max_hops");
+                (call_place, chain)
+            }
+            other => panic!("unexpected SettingPlace for max_hops: {other:?}"),
+        }
+    }
+
     fn set_max_hops(&mut self, place: SettingPlace, hops: i64) {
-        let batch = core_setting::set(
-            &self.gate.store.snapshot(),
-            &self.gate.tables.keys,
-            &core_decls::grant::keys::MAX_HOPS,
+        let (call_place, chain) = self.max_hops_call_place_and_chain(place);
+        let args = SlotValueWithMode {
+            slot: SlotValue {
+                key: core_decls::grant::keys::MAX_HOPS,
+                place,
+                value: Value::Int(hops),
+            },
+            mode: WriteMode::Value,
+        };
+        self.owner_apply_or_approve(setting_verbs::SET, &args, call_place);
+        let slot = core_setting::SlotId {
+            key: core_decls::grant::keys::MAX_HOPS,
             place,
-            Value::Int(hops),
-        )
-        .expect("set max_hops");
-        self.apply_batch(batch, "set-max-hops");
+        };
+        let rev = self
+            .gate
+            .folded
+            .setting
+            .slot_revision(&slot, &self.gate.tables.keys)
+            .expect("folded max_hops slot revision");
+        assert!(
+            !rev.heads.is_empty() && rev.value == Some(Value::Int(hops)),
+            "signed setting.set must fold into gate.folded.setting at {place:?}: {rev:?}"
+        );
+        let effective = self
+            .gate
+            .folded
+            .max_hops_in_force(&self.gate.tables.keys, &chain);
+        assert_eq!(
+            effective,
+            hops.max(0) as usize,
+            "folded max_hops_in_force at {place:?} must reflect set_max_hops({hops})"
+        );
     }
 
     fn clear_max_hops(&mut self, place: SettingPlace) {
-        let batch = core_setting::clear_as(
-            &self.gate.store.snapshot(),
-            &self.gate.tables.keys,
-            &core_decls::grant::keys::MAX_HOPS,
+        let (call_place, chain) = self.max_hops_call_place_and_chain(place);
+        let args = SlotWithMode {
+            slot: Slot {
+                key: core_decls::grant::keys::MAX_HOPS,
+                place,
+            },
+            mode: WriteMode::Value,
+        };
+        self.owner_apply_or_approve(setting_verbs::CLEAR, &args, call_place);
+        let slot = core_setting::SlotId {
+            key: core_decls::grant::keys::MAX_HOPS,
             place,
-            ChangeSigner::Owner,
-            None,
-        )
-        .expect("clear max_hops");
-        self.apply_batch(batch, "clear-max-hops");
+        };
+        let rev = self
+            .gate
+            .folded
+            .setting
+            .slot_revision(&slot, &self.gate.tables.keys)
+            .expect("folded max_hops slot revision");
+        assert!(
+            !rev.heads.is_empty() && rev.value.is_none(),
+            "signed setting.clear must clear gate.folded.setting at {place:?}: {rev:?}"
+        );
+        let expected = match place {
+            SettingPlace::Vault => self
+                .gate
+                .tables
+                .keys
+                .get(&core_decls::grant::keys::MAX_HOPS)
+                .expect("MAX_HOPS decl")
+                .default
+                .as_int()
+                .expect("MAX_HOPS int default")
+                .max(0) as usize,
+            SettingPlace::Project(pid) => {
+                let parent_chain = core_scope::ParentChain {
+                    ancestors: chain
+                        .ancestors
+                        .iter()
+                        .copied()
+                        .filter(|(_, p)| p.project != Axis::One(pid))
+                        .collect(),
+                };
+                self.gate
+                    .folded
+                    .max_hops_in_force(&self.gate.tables.keys, &parent_chain)
+            }
+            other => panic!("unexpected SettingPlace for max_hops: {other:?}"),
+        };
+        let effective = self
+            .gate
+            .folded
+            .max_hops_in_force(&self.gate.tables.keys, &chain);
+        assert_eq!(
+            effective, expected,
+            "folded max_hops_in_force at {place:?} must reflect clear_max_hops"
+        );
     }
 
     fn pin_max_hops(&mut self, place: SettingPlace, hops: i64) {
-        let batch = core_setting::pin_as(
-            &self.gate.store.snapshot(),
-            &self.gate.tables.keys,
-            &core_decls::grant::keys::MAX_HOPS,
+        let (call_place, chain) = self.max_hops_call_place_and_chain(place);
+        let args = SlotValueWithMode {
+            slot: SlotValue {
+                key: core_decls::grant::keys::MAX_HOPS,
+                place,
+                value: Value::Int(hops),
+            },
+            mode: WriteMode::Pin,
+        };
+        self.owner_apply_or_approve(setting_verbs::SET, &args, call_place);
+        let slot = core_setting::SlotId {
+            key: core_decls::grant::keys::MAX_HOPS,
             place,
-            Value::Int(hops),
-            ChangeSigner::Owner,
-            None,
-        )
-        .expect("pin max_hops");
-        self.apply_batch(batch, "pin-max-hops");
+        };
+        let rev = self
+            .gate
+            .folded
+            .setting
+            .pin_revision(&slot, &self.gate.tables.keys)
+            .expect("folded max_hops pin revision");
+        assert!(
+            !rev.heads.is_empty() && rev.value == Some(Value::Int(hops)),
+            "signed setting.set (Pin) must fold into gate.folded.setting at {place:?}: {rev:?}"
+        );
+        let effective = self
+            .gate
+            .folded
+            .max_hops_in_force(&self.gate.tables.keys, &chain);
+        assert_eq!(
+            effective,
+            hops.max(0) as usize,
+            "folded max_hops_in_force at {place:?} must reflect pin_max_hops({hops})"
+        );
     }
 
     fn proved_person(&self, person: PersonId, dev: &DeviceKey) -> crate::judge::ProvedActor {
@@ -1861,16 +1973,11 @@ fn max_hops_sweep_guard_required_power_and_act_power_live() {
     // Helper to exercise opening::resume (resume_key_only line ~609) on a 1-hop delegated grant.
     let check_resume = |h: &mut SweepHarness, place: Place, expect_admit: bool, label: &str| {
         // Temporarily open a fresh key-only opening request while max_hops=0 so it holds cleanly.
-        let prev_vault = core_setting::value_in_force(
-            &h.gate.store.snapshot(),
-            &h.gate.tables.keys,
-            &core_decls::grant::keys::MAX_HOPS,
-            &core_setting::ReadAt::vault(),
-        )
-        .expect("vault val")
-        .value
-        .as_int()
-        .expect("int");
+        let prev_vault = h
+            .gate
+            .folded
+            .max_hops_in_force(&h.gate.tables.keys, &core_scope::ParentChain::default())
+            as i64;
         h.set_max_hops(SettingPlace::Vault, 0);
         let req = OpeningRequest {
             key: bp.clone(),
