@@ -30,9 +30,9 @@ pub const ROTATE: Name = Name::new("mcp.oauth.rotate");
 pub const CODE: Name = Name::new("mcp.oauth.consent_code");
 // The two issuer calls are not alternative public forms for any of the seven verbs.
 const BRIDGE: Name = Name::new("mcp.issuer.change");
-const STATUS: Name = Name::new("mcp.issuer.status");
+pub const STATUS: Name = Name::new("mcp.issuer.status");
 const TABLE: Name = Name::new("mcp.oauth.ledger");
-pub(crate) const REFUSED: Name = Name::new("mcp.consent_refused");
+pub const REFUSED: Name = Name::new("mcp.consent_refused");
 const WAIT_MS: u64 = 300_000;
 const DAY_MS: u64 = 86_400_000;
 const MAX_PENDING: usize = 128;
@@ -150,7 +150,7 @@ struct Request {
     ends_at: u64,
     ask: Option<Id>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Listing {
     endpoint: Option<String>,
     connections: Vec<Connection>,
@@ -212,8 +212,8 @@ enum Change {
     Sweep,
 }
 #[derive(Serialize, Deserialize)]
-struct Probe {
-    ticket: Option<String>,
+pub struct Probe {
+    pub ticket: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Reply {
@@ -670,6 +670,12 @@ fn list(
     _: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
+    if owner(cx, facts).is_err() {
+        return Ok(CoreAnswer {
+            output: output(&Listing::default()),
+            ..CoreAnswer::default()
+        });
+    }
     let (book, _) = load(cx, view, facts)?;
     let locked = book
         .tiles(view, facts)
@@ -824,8 +830,14 @@ fn status(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let (book, _) = load(cx, view, facts)?;
     let a: Probe = args(&STATUS, input)?;
+    if owner(cx, facts).is_err() {
+        return Ok(CoreAnswer {
+            output: output(&Reply::default()),
+            ..CoreAnswer::default()
+        });
+    }
+    let (book, _) = load(cx, view, facts)?;
     let ready = match a.ticket {
         Some(ticket) => {
             let p = book

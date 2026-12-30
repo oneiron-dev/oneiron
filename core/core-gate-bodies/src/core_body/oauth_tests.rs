@@ -278,12 +278,37 @@ fn code_is_single_use_selection_bound_and_revocation_blocks_all_resource_workers
 #[test]
 fn every_form_is_owner_only_and_the_four_axes_fail_closed() {
     let mut f = Fixture::new();
-    for verb in [
-        LIST, APPROVE, DENY, UPDATE, REVOKE, ROTATE, CODE, STATUS, BRIDGE,
-    ] {
+    for verb in [APPROVE, DENY, UPDATE, REVOKE, ROTATE, CODE, BRIDGE] {
         let not = f.bench.call(&verb, f.user, world(), &()).unwrap_err();
         assert_eq!(not.word, words::OWNERS_ONLY);
     }
+
+    let request = f.begin("approved");
+    f.call(
+        APPROVE,
+        Approve {
+            request: request.request,
+            person: f.user.id,
+            projects: vec![f.project],
+            length: Length::Week,
+        },
+    )
+    .unwrap();
+    f.begin("pending");
+    assert_eq!(f.list().connections[0].state, State::Active);
+    let probe = Probe {
+        ticket: Some("approved".into()),
+    };
+    let reply: Reply = decode(&f.call(STATUS, &probe).unwrap());
+    assert!(reply.ready);
+
+    let listing = f.bench.call(&LIST, f.user, world(), &()).unwrap();
+    assert_eq!(listing.output, output(&Listing::default()));
+    let status = f.bench.call(&STATUS, f.user, world(), &probe).unwrap();
+    assert_eq!(status.output, output(&Reply::default()));
+    let malformed = f.bench.call(&STATUS, f.user, world(), &()).unwrap_err();
+    assert_eq!(malformed.word, words::INPUT_UNREADABLE);
+
     let view = f.bench.view();
     let facts = f.bench.facts();
     for place in [

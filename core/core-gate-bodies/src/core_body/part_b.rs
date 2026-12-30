@@ -113,7 +113,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     all
 }
 
-/// The words a refusal of a part-B body can end in (joined into `crate::words::words()` at the merge).
+/// The Gate's refusal words from part B. The core verbs declare the OAuth refusal separately.
 pub mod words {
     use core_base::register::Name;
     /// The input's frame or its arguments do not decode as the verb's input form.
@@ -160,9 +160,7 @@ pub mod words {
 }
 
 pub fn words() -> Vec<Name> {
-    let mut all = words::ALL.to_vec();
-    all.push(oauth::REFUSED);
-    all
+    words::ALL.to_vec()
 }
 
 /// The effects part B's verbs reach that are no guarded act. Each write names at least one (a
@@ -431,6 +429,8 @@ pub(crate) mod testing {
             .expect("part B's declaration puts together alone")
     }
 
+    type PersonLabelsOf = dyn Fn(&PersonId) -> Option<(Option<String>, Vec<String>)>;
+
     pub struct Bed {
         pub store: Store,
         pub handle: WriteHandle,
@@ -438,8 +438,7 @@ pub(crate) mod testing {
         pub tables: Tables,
         pub machine: Id,
         pub at: u64,
-        person_labels_of:
-            Box<dyn Fn(&core_people::PersonId) -> Option<(Option<String>, Vec<String>)>>,
+        person_labels_of: Box<PersonLabelsOf>,
     }
 
     impl Bed {

@@ -1644,6 +1644,8 @@ pub fn gate_words() -> Vec<Name> {
 /// part already declares: they are not declared again.
 fn core_verbs_part(core_verbs: &[VerbDecl], pack: &NotionPart) -> NotionPart {
     let mut p = empty("gate.core_body");
+    p.part.kinds = vec![crate::core_body::part_b::oauth::kind()];
+    p.part.words.error_words = vec![crate::core_body::part_b::oauth::REFUSED];
     p.part.verbs = core_verbs.iter().filter(|v| !pack.part.verbs.contains(v)).cloned().collect();
     p.part.effects = [crate::core_body::part_a::effects(), crate::core_body::part_b::effect_decls()].concat();
     p
@@ -2421,6 +2423,14 @@ pub(crate) mod tests {
         // The vocabulary that can read the first bytes (step 2, 4.5).
         assert!(core.kinds.iter().any(|k| k.name == core_vault::log::KIND_SIGNED_ACT), "the kind of a signed act");
         assert!(core.kinds.iter().any(|k| k.name == core_pack::KIND_CATALOGUE), "the kind of a catalogue row");
+    }
+
+    #[test]
+    fn the_core_declaration_keeps_the_oauth_ledger_and_refusal() {
+        use crate::core_body::part_b::oauth;
+        let core = core();
+        assert!(core.kinds.contains(&oauth::kind()));
+        assert!(core.words.error_words.contains(&oauth::REFUSED));
     }
 
     #[test]

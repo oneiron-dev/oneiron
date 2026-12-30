@@ -16,6 +16,7 @@ use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowS
 use core_gate::core_body::part_b::act_switch::{self as act_switch_verbs, WhoMayArgs};
 use core_gate::core_body::part_b::grant as grant_verbs;
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
+use core_gate::core_body::part_b::oauth;
 use core_grant::{BindingId, Change, ChangeSet, EndMembership, Membership};
 use core_pack_api::decls::grant::Holder;
 use core_people::PersonId;
@@ -191,6 +192,10 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
             })
         })
         .collect()
+    } else if *name == oauth::STATUS {
+        [None, Some("no ticket of the bench".to_owned())]
+            .map(|ticket| encode(&oauth::Probe { ticket }))
+            .to_vec()
     } else if *name == vault_verbs::RECEIPTS {
         // The Owner's list of receipts (no reader of the bench is the Owner): over the whole history and over a past
         // stretch.
