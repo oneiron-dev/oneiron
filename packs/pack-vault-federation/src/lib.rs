@@ -23,6 +23,7 @@ pub(crate) mod person_link;
 pub mod received_place;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod relationship_label;
+pub mod sync_merge;
 #[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
 pub(crate) mod unsend;
 
