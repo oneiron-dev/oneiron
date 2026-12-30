@@ -1044,7 +1044,7 @@ fn codex_metadata_only_fork_keeps_first_own_session_id() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.8.0 d6333bf96ee9be0caf8f9300b261e001442915a6c27a8063bb8126c6277c336f",
+        "0.9.0 63f7d386fd79accabdfd29e0a7d30a94f294c0a3717c425309c83c76098a8123",
     );
 }
 
