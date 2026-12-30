@@ -3,7 +3,7 @@
 //! for a multiple of that time, linked from nothing and read by nobody. Neither deletes a row.
 // PORTED FROM crates/oneiron/src/note/tombstone_review.rs and vault_cleanup/retention.rs (the scan; the rules are `note_aging`).
 
-use super::note::{Note, hangs_on, note_and_part, note_key};
+use super::note::{Note, ROW_KINDS, hangs_on, note_and_part, note_key};
 use super::reads::{READ_RECORD_BY_NOTE, READ_RECORD_UNKEYED, RecordedReads, indexed_rows};
 use super::{Act, by_rule, wrote};
 use crate::forms::Proposed;
@@ -16,7 +16,7 @@ use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowIndex};
 use core_pack_api::{ActInput, Answer, InnerCall};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What stands beside a note that `notes.age` archived: when, and when its deletion was proposed to the Owner for
 /// this same archive, with the days of its kind then. Ids and moments only.
@@ -32,19 +32,21 @@ pub struct AgedRow {
     pub proposed_days: Option<u32>,
 }
 
-/// Internal slice carried by self-calls of `notes.age` so ordinary notes (`notes.note`) commit with
-/// no held served floor, and each `writer_only` (`notes.private_note`) commits in isolation without
-/// tainting ordinary notes or another writer's private notes.
+/// Internal slice carried by self-calls of `notes.age` so untainted ordinary notes (`notes.note`)
+/// commit by explicit id list with no held served floor, and each held note (`notes.private_note`
+/// or a held `notes.note`) commits in isolation without tainting ordinary notes or another
+/// writer's notes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum AgeSlice {
-    Open(Place),
+    Open(Vec<Id>),
     OneNote(Id),
 }
 
-/// Internal slice carried by self-calls of `notes.tombstone.review` for the same isolation.
+/// Internal slice carried by self-calls of `notes.tombstone.review` so each aged note commits in
+/// its own isolated inner act and a held derived row seen by `rows_written_from` never taints an
+/// unrelated note's `AGED` row.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum ReviewSlice {
-    Open(Place),
     OneNote(Id),
 }
 
@@ -127,17 +129,20 @@ impl Act<'_> {
     }
 }
 
-fn note_is_due(act: &Act, note: &Note, own: bool) -> bool {
+fn note_is_due_with_aged(act: &Act, note: &Note, own: bool, aged: Option<&Row>) -> bool {
     if !own && act.note(note.id).is_err() {
         return false;
     }
-    let restored = act
-        .view
-        .get(&hangs_on(kinds::AGED, note.id, "/aged"))
+    let restored = aged
         .and_then(|row| row.read_in_form::<AgedRow>().ok())
         .and_then(|aged| aged.restored_at);
     let born = note.row.stamp.when.max(restored.unwrap_or(Moment(0)));
     note_past_its_time(&act.defaults_of(note), secs(born), secs(act.cx.at))
+}
+
+fn note_is_due(act: &Act, note: &Note, own: bool) -> bool {
+    let aged = act.view.get(&hangs_on(kinds::AGED, note.id, "/aged"));
+    note_is_due_with_aged(act, note, own, aged.as_ref())
 }
 
 fn archive_one_note(act: &Act, note: &Note) -> Result<Batch, Refusal> {
@@ -158,27 +163,21 @@ fn archive_one_note(act: &Act, note: &Note) -> Result<Batch, Refusal> {
         )?))
 }
 
-fn age_open_at_place(act: &Act) -> Result<(u64, Batch), Refusal> {
+fn age_open_ids(act: &Act, ids: &[Id]) -> Result<(u64, Batch), Refusal> {
     let own = act.cx.is_own_act_of(&PACK);
     let mut batch = Batch::new();
     let mut archived = 0u64;
-    for seen in act.core.memory().read_rows(
-        act.view,
-        &TABLE_ENTITY,
-        &act.job_filter_for(kinds::NOTE, false),
-        0,
-    ) {
-        let Some(id) = Id::from_stored(&seen.key.key) else {
+    for &id in ids {
+        let Some(row) = act.core.memory().read_row(act.view, &note_key(id)) else {
             continue;
         };
-        let Some(body) = seen.row.read() else {
+        if row.kind != kinds::NOTE || row.readers.is_some() || !row.place.is_inside(&act.cx.place) {
+            continue;
+        }
+        let Some(body) = row.read() else {
             continue;
         };
-        let note = Note {
-            id,
-            row: seen.row,
-            body,
-        };
+        let note = Note { id, row, body };
         if !note_is_due(act, &note, own) {
             continue;
         }
@@ -188,12 +187,12 @@ fn age_open_at_place(act: &Act) -> Result<(u64, Batch), Refusal> {
     Ok((archived, batch))
 }
 
-fn age_one_private_note(act: &Act, id: Id) -> Result<(u64, Batch), Refusal> {
+fn age_one_note(act: &Act, id: Id) -> Result<(u64, Batch), Refusal> {
     let own = act.cx.is_own_act_of(&PACK);
     let Some(row) = act.core.memory().read_row(act.view, &note_key(id)) else {
         return Ok((0, Batch::new()));
     };
-    if row.kind != kinds::PRIVATE_NOTE || !row.place.is_inside(&act.cx.place) {
+    if !ROW_KINDS.contains(&row.kind) || !row.place.is_inside(&act.cx.place) {
         return Ok((0, Batch::new()));
     }
     let Some(body) = row.read() else {
@@ -208,19 +207,22 @@ fn age_one_private_note(act: &Act, id: Id) -> Result<(u64, Batch), Refusal> {
 }
 
 /// The job `notes.age`: each note past its kind's time (its own override first) is archived, once: an archived
-/// note is no longer among the rows the job reads. Ordinary notes (`notes.note`) and each `writer_only` note
-/// (`notes.private_note`) commit in isolated inner acts so a `writer_only` note never taints ordinary notes'
-/// `AGED` rows or another writer's `AGED` rows. Its output: how many it archived.
+/// note is no longer among the rows the job reads. Untainted ordinary notes (`notes.note`) commit by explicit
+/// id list per place with no held served floor, and each held note (`notes.private_note` or a held `notes.note`)
+/// commits in its own isolated inner act so no held row taints ordinary notes' `AGED` rows or another writer's
+/// `AGED` rows. Its output: how many it archived.
 pub fn age(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     if act.core.calling_pack().as_ref() == Some(&PACK) {
         let (archived, batch) = match decode_slice::<AgeSlice>(input) {
-            Some(AgeSlice::Open(_)) | None => age_open_at_place(act)?,
-            Some(AgeSlice::OneNote(id)) => age_one_private_note(act, id)?,
+            Some(AgeSlice::Open(ids)) => age_open_ids(act, &ids)?,
+            Some(AgeSlice::OneNote(id)) => age_one_note(act, id)?,
+            None => (0, Batch::new()),
         };
         return wrote(&archived, batch);
     }
     let own = act.cx.is_own_act_of(&PACK);
-    let mut open_places = BTreeSet::new();
+    let mut open_due: BTreeMap<Place, Vec<Id>> = BTreeMap::new();
+    let mut held_due: Vec<(Id, Place)> = Vec::new();
     for seen in act.core.memory().read_rows(
         act.view,
         &TABLE_ENTITY,
@@ -238,14 +240,25 @@ pub fn age(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
             row: seen.row,
             body,
         };
-        if note_is_due(act, &note, own) {
-            open_places.insert(if own { note.row.place } else { act.cx.place });
+        let prior_aged = act.view.get(&hangs_on(kinds::AGED, id, "/aged"));
+        if !note_is_due_with_aged(act, &note, own, prior_aged.as_ref()) {
+            continue;
+        }
+        let held =
+            note.row.readers.is_some() || prior_aged.is_some_and(|row| row.readers.is_some());
+        if held {
+            held_due.push((id, note.row.place));
+        } else {
+            open_due
+                .entry(if own { note.row.place } else { act.cx.place })
+                .or_default()
+                .push(id);
         }
     }
     let mut total = 0u64;
-    for place in open_places {
+    for (place, ids) in open_due {
         let target = own.then_some(place);
-        match call_job_slice(act, &job::AGE, target, &AgeSlice::Open(place), true)? {
+        match call_job_slice(act, &job::AGE, target, &AgeSlice::Open(ids), true)? {
             Ok(n) => total += n,
             Err(held) => {
                 return Ok(Answer {
@@ -255,7 +268,6 @@ pub fn age(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
             }
         }
     }
-    let mut private_due: Vec<(Id, Place)> = Vec::new();
     for seen in act.core.memory().read_rows(
         act.view,
         &TABLE_ENTITY,
@@ -274,10 +286,10 @@ pub fn age(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
             body,
         };
         if note_is_due(act, &note, own) {
-            private_due.push((id, note.row.place));
+            held_due.push((id, note.row.place));
         }
     }
-    for (id, place) in private_due {
+    for (id, place) in held_due {
         let target = own.then_some(place);
         if let Ok(n) = call_job_slice(act, &job::AGE, target, &AgeSlice::OneNote(id), false)? {
             total += n;
@@ -386,35 +398,7 @@ fn unkeyed_and_fallback_reads(act: &Act) -> (Option<RecordedReads>, Option<Recor
     (unkeyed_reads, fallback_reads)
 }
 
-fn review_open_at_place(act: &Act) -> Result<(u64, Batch), Refusal> {
-    let propose_after =
-        u64::try_from(act.setting_int(&keys::TOMBSTONE_PROPOSE_AFTER).unwrap_or(2)).unwrap_or(0);
-    let (unkeyed_reads, fallback_reads) = unkeyed_and_fallback_reads(act);
-    let mut batch = Batch::new();
-    let mut proposed = 0u64;
-    for (key, row) in aged_rows(act, false) {
-        let (Some((id, _)), Ok(aged)) = (note_and_part(&key), row.read_in_form::<AgedRow>()) else {
-            continue;
-        };
-        if row.kind != kinds::AGED || !row.place.is_inside(&act.cx.place) {
-            continue;
-        }
-        if let Some(draft) = review_one_aged_row(
-            act,
-            id,
-            aged,
-            propose_after,
-            unkeyed_reads.as_ref(),
-            fallback_reads.as_ref(),
-        )? {
-            batch = batch.put(draft);
-            proposed += 1;
-        }
-    }
-    Ok((proposed, batch))
-}
-
-fn review_one_held_note(act: &Act, id: Id) -> Result<(u64, Batch), Refusal> {
+fn review_one_note(act: &Act, id: Id) -> Result<(u64, Batch), Refusal> {
     let Some(row) = act.view.get(&hangs_on(kinds::AGED, id, "/aged")) else {
         return Ok((0, Batch::new()));
     };
@@ -441,38 +425,46 @@ fn review_one_held_note(act: &Act, id: Id) -> Result<(u64, Batch), Refusal> {
     Ok((1, Batch::new().put(draft)))
 }
 
+fn unproposed_aged_candidates(act: &Act, held: bool, own: bool) -> Vec<(Id, Place)> {
+    let mut candidates = Vec::new();
+    for (key, row) in aged_rows(act, held) {
+        let (Some((id, _)), Ok(aged)) = (note_and_part(&key), row.read_in_form::<AgedRow>()) else {
+            continue;
+        };
+        if row.kind != kinds::AGED
+            || (!own && !row.place.is_inside(&act.cx.place))
+            || aged.proposed_at.is_some()
+        {
+            continue;
+        }
+        candidates.push((id, row.place));
+    }
+    candidates
+}
+
 /// The job `notes.tombstone.review`: for each note that `notes.age` archived and that stayed archived longer than
 /// `notes.tombstone.propose_after` times its kind's days, one proposal, once for this archive. It deletes nothing:
-/// the proposal is a mark on the note's aged row, and the delete is the Owner's own act. Its output: how many it proposed.
+/// the proposal is a mark on the note's aged row, and the delete is the Owner's own act. Each aged note commits in
+/// its own isolated inner act so a held derived row seen by `rows_written_from` never taints an unrelated note's
+/// `AGED` row. Its output: how many it proposed.
 pub fn tombstone_review(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     if act.core.calling_pack().as_ref() == Some(&PACK) {
         let (proposed, batch) = match decode_slice::<ReviewSlice>(input) {
-            Some(ReviewSlice::Open(_)) | None => review_open_at_place(act)?,
-            Some(ReviewSlice::OneNote(id)) => review_one_held_note(act, id)?,
+            Some(ReviewSlice::OneNote(id)) => review_one_note(act, id)?,
+            None => (0, Batch::new()),
         };
         return wrote(&proposed, batch);
     }
     let own = act.cx.is_own_act_of(&PACK);
-    let mut open_places = BTreeSet::new();
-    for (_, row) in aged_rows(act, false) {
-        if row.kind != kinds::AGED || (!own && !row.place.is_inside(&act.cx.place)) {
-            continue;
-        }
-        if row
-            .read_in_form::<AgedRow>()
-            .is_ok_and(|aged| aged.proposed_at.is_none())
-        {
-            open_places.insert(if own { row.place } else { act.cx.place });
-        }
-    }
+    let open_candidates = unproposed_aged_candidates(act, false, own);
     let mut total = 0u64;
-    for place in open_places {
+    for (id, place) in open_candidates {
         let target = own.then_some(place);
         match call_job_slice(
             act,
             &job::TOMBSTONE_REVIEW,
             target,
-            &ReviewSlice::Open(place),
+            &ReviewSlice::OneNote(id),
             true,
         )? {
             Ok(n) => total += n,
@@ -484,19 +476,7 @@ pub fn tombstone_review(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
             }
         }
     }
-    let mut held_candidates: Vec<(Id, Place)> = Vec::new();
-    for (key, row) in aged_rows(act, true) {
-        let (Some((id, _)), Ok(aged)) = (note_and_part(&key), row.read_in_form::<AgedRow>()) else {
-            continue;
-        };
-        if row.kind != kinds::AGED
-            || (!own && !row.place.is_inside(&act.cx.place))
-            || aged.proposed_at.is_some()
-        {
-            continue;
-        }
-        held_candidates.push((id, row.place));
-    }
+    let held_candidates = unproposed_aged_candidates(act, true, own);
     for (id, place) in held_candidates {
         let target = own.then_some(place);
         if let Ok(n) = call_job_slice(

@@ -911,12 +911,13 @@ impl MemoryCalls for ActMemory<'_> {
             shown,
         })
     }
-    /// The rows of a kind the calling pack declared that the act's own view gives and that were written from a
-    /// source it gives.
+    /// The rows of a kind the calling pack declared that the act's own view gives and that were
+    /// written from a source it gives (or from an archived row of the calling pack's own kind
+    /// that every reader of the act is shown).
     fn rows_written_from(&self, _handed: &dyn View, source: &RowKey) -> Vec<RowKey> {
         core_memory::rows_written_from(
             SideRows(&self.0.whole()),
-            &|key| self.shown(key),
+            &|key| self.shown(key) || (key == source && self.archived_of_own_kind(key).is_some()),
             &|kind| self.own_kind_named(kind),
             source,
         )
@@ -2468,5 +2469,348 @@ mod tests {
                 .read_archived_document(&caller_denied, own_entity)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn act_memory_rows_written_from_admits_own_archived_source_only_when_shown() {
+        use core_pack_api::BodyForm;
+        use core_rows::memory::{EntityBody, TABLE_ENTITY};
+        use core_rows::readers::Readers;
+        use core_rows::scope::{Sight, Window, level};
+        use core_rows::store::{Change, DocumentForm, ReaderRule, Stamp, Want};
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+
+        let notes_open = n("notes.note");
+        let notes_held = n("notes.private_note");
+        let mail_open = n("mail.msg");
+        let mail_held = n("mail.private_msg");
+
+        let mut notes = Declaration::new(n("notes"), Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        notes.kinds = vec![
+            KindDecl::new(
+                notes_open.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            ),
+            KindDecl::new(
+                notes_held.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            )
+            .read_by(ReaderRule::Holders),
+        ];
+
+        let mut mail = Declaration::new(n("mail"), Version::new(1, 0, 0));
+        mail.body = BodyForm::Compiled;
+        mail.kinds = vec![
+            KindDecl::new(
+                mail_open.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            ),
+            KindDecl::new(
+                mail_held.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            )
+            .read_by(ReaderRule::Holders),
+        ];
+
+        let tables = Arc::new(
+            core_pack::put_together(&core, &[notes, mail]).expect("declarations assemble"),
+        );
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds registered");
+
+        let place = Place::whole_world(id("world"));
+        let writer_id = id("writer");
+        let other_id = id("other");
+        let pack_id = id("pack-notes");
+        let machine_id = id("this machine");
+        let writer_readers = Some(Readers::named([writer_id]));
+
+        let (
+            own_held,
+            live_child_of_held,
+            arch_child_of_held,
+            own_open,
+            live_held_child,
+            foreign_open,
+            foreign_held,
+        ) = {
+            let mut seed_entity = |kind_name: &Name,
+                                   tag: &str,
+                                   readers: Option<Readers>,
+                                   written_from: &[RowKey],
+                                   when: u64|
+             -> EntityId {
+                let kind_decl = tables.kinds.get(kind_name).expect("kind declared").clone();
+                let entity = core_memory::entity_id(kind_name, format!("origin-{tag}").as_bytes());
+                let mut body = EntityBody::new(kind_name.clone(), format!("note-{tag}"));
+                body.level = level::PRIVATE;
+                let cx = WriteContext {
+                    writer: Writer {
+                        id: writer_id,
+                        class: WriterClass::Human,
+                    },
+                    at: Moment(when),
+                };
+                let stamp = Stamp {
+                    who: writer_id,
+                    when: Moment(when),
+                    basis: id(&format!("put-{tag}")),
+                    machine: machine_id,
+                };
+                let base = store.snapshot();
+                let mut batch = core_memory::put_entity(
+                    &base,
+                    &kind_decl,
+                    &cx,
+                    entity,
+                    place,
+                    &body,
+                    written_from,
+                )
+                .expect("put_entity");
+                if let Some(held) = readers {
+                    for want in &mut batch.wants {
+                        if let Want::Put(draft) = want {
+                            draft.readers = Some(held.clone());
+                        }
+                    }
+                }
+                write
+                    .apply(Change::from_batch(batch, &stamp))
+                    .expect("apply entity");
+                entity
+            };
+
+            let own_held = seed_entity(&notes_held, "own-held", writer_readers.clone(), &[], 10);
+            let own_held_key = core_memory::entity_key(own_held);
+            let live_child_of_held =
+                seed_entity(&notes_open, "live-from-held", None, &[own_held_key.clone()], 12);
+            let arch_child_of_held =
+                seed_entity(&notes_open, "arch-from-held", None, &[own_held_key], 14);
+
+            let own_open = seed_entity(&notes_open, "own-open", None, &[], 20);
+            let own_open_key = core_memory::entity_key(own_open);
+            let live_held_child = seed_entity(
+                &notes_held,
+                "held-from-open",
+                writer_readers.clone(),
+                &[own_open_key],
+                22,
+            );
+
+            let foreign_open = seed_entity(&mail_open, "foreign-open", None, &[], 30);
+            let foreign_open_key = core_memory::entity_key(foreign_open);
+            let _live_from_foreign_open = seed_entity(
+                &notes_open,
+                "notes-from-foreign-open",
+                None,
+                &[foreign_open_key],
+                32,
+            );
+
+            let foreign_held =
+                seed_entity(&mail_held, "foreign-held", writer_readers.clone(), &[], 40);
+            let foreign_held_key = core_memory::entity_key(foreign_held);
+            let _live_from_foreign_held = seed_entity(
+                &notes_open,
+                "notes-from-foreign-held",
+                None,
+                &[foreign_held_key],
+                42,
+            );
+
+            (
+                own_held,
+                live_child_of_held,
+                arch_child_of_held,
+                own_open,
+                live_held_child,
+                foreign_open,
+                foreign_held,
+            )
+        };
+
+        for (entity, tag, when) in [
+            (own_held, "own-held", 50),
+            (arch_child_of_held, "arch-from-held", 52),
+            (own_open, "own-open", 54),
+            (foreign_open, "foreign-open", 56),
+            (foreign_held, "foreign-held", 58),
+        ] {
+            let cx = WriteContext {
+                writer: Writer {
+                    id: writer_id,
+                    class: WriterClass::Human,
+                },
+                at: Moment(when),
+            };
+            let stamp = Stamp {
+                who: writer_id,
+                when: Moment(when),
+                basis: id(&format!("arch-{tag}")),
+                machine: machine_id,
+            };
+            let base = store.snapshot();
+            let arch_batch = core_memory::archive(&base, &cx, &core_memory::entity_key(entity))
+                .expect("archive");
+            write
+                .apply(Change::from_batch(arch_batch, &stamp))
+                .expect("apply archive");
+        }
+        drop(write);
+
+        let own_held_key = core_memory::entity_key(own_held);
+        let live_child_of_held_key = core_memory::entity_key(live_child_of_held);
+        let own_open_key = core_memory::entity_key(own_open);
+        let live_held_child_key = core_memory::entity_key(live_held_child);
+        let foreign_open_key = core_memory::entity_key(foreign_open);
+        let foreign_held_key = core_memory::entity_key(foreign_held);
+
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(Folded::empty()),
+            tables,
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: machine_id,
+            times: Times {
+                recording: Moment(100),
+                authority: Moment(100),
+            },
+        };
+        let scope_for = |who: Id| {
+            Reader::Value(core_rows::scope::ScopeValue {
+                reader: who,
+                at: Moment(100),
+                sights: vec![Sight {
+                    place,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                }],
+            })
+        };
+
+        // 1. OwnJob: sees live own-kind child of archived own-kind source (not archived child)
+        //    and records taint from held archived source or held derived row.
+        let own_job_held = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(pack_id),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        assert_eq!(
+            own_job_held
+                .memory()
+                .rows_written_from(&own_job_held, &own_held_key),
+            vec![live_child_of_held_key.clone()]
+        );
+        assert!(own_job_held.served_floor().is_some());
+
+        let own_job_open = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(pack_id),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        assert_eq!(
+            own_job_open
+                .memory()
+                .rows_written_from(&own_job_open, &own_open_key),
+            vec![live_held_child_key]
+        );
+        assert!(own_job_open.served_floor().is_some());
+
+        // Foreign archived sources (even open ones) are never admitted.
+        let own_job_foreign = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(pack_id),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        assert!(
+            own_job_foreign
+                .memory()
+                .rows_written_from(&own_job_foreign, &foreign_open_key)
+                .is_empty()
+        );
+        assert!(
+            own_job_foreign
+                .memory()
+                .rows_written_from(&own_job_foreign, &foreign_held_key)
+                .is_empty()
+        );
+        assert!(own_job_foreign.served_floor().is_none());
+
+        // 2. Caller (holder + pack): admits own archived held source; refuses foreign archived.
+        let caller_ok = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(writer_id),
+            vec![scope_for(pack_id)],
+        )
+        .with_packs_on_the_way(&[false, true]);
+        assert_eq!(
+            caller_ok
+                .memory()
+                .rows_written_from(&caller_ok, &own_held_key),
+            vec![live_child_of_held_key]
+        );
+        assert!(caller_ok.served_floor().is_some());
+        assert!(
+            caller_ok
+                .memory()
+                .rows_written_from(&caller_ok, &foreign_open_key)
+                .is_empty()
+        );
+        assert!(
+            caller_ok
+                .memory()
+                .rows_written_from(&caller_ok, &foreign_held_key)
+                .is_empty()
+        );
+
+        // 3. Caller (non-holder + pack): hidden archived own-kind source returns empty even when
+        //    its child is open; open archived source hides held child and leaves floor untainted.
+        let caller_denied = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(other_id),
+            vec![scope_for(pack_id)],
+        )
+        .with_packs_on_the_way(&[false, true]);
+        assert!(
+            caller_denied
+                .memory()
+                .rows_written_from(&caller_denied, &own_held_key)
+                .is_empty()
+        );
+        assert!(
+            caller_denied
+                .memory()
+                .rows_written_from(&caller_denied, &own_open_key)
+                .is_empty()
+        );
+        assert!(caller_denied.served_floor().is_none());
     }
 }
