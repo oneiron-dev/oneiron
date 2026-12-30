@@ -3,7 +3,9 @@
 //! asks `dispatch.wake` for each; it writes no row. The hook only refuses more: it gives nothing.
 
 use super::claim::{line_of, line_rows};
-use super::turn::{PostedTurn, RoomTurns, StampedTurn, any_turn, post_target, posted_turn, turn_at};
+use super::turn::{
+    PostedTurn, RoomTurns, StampedTurn, any_turn, post_target, posted_turn, turn_for_post,
+};
 use super::{RoomBody, encode, offer, over_bound, task};
 use crate::claim_line::{Line, PostOnALine, PostRead, SkipFor, guard_agent_post};
 use crate::forms::{CardRef, Cause, TurnPlacing, WakeArgs, Wakes};
@@ -256,7 +258,7 @@ fn may_speak(
         agent,
     };
     let answered = target
-        .and_then(|id| turn_at(view, &cx.place, placing.room, id))
+        .and_then(|id| turn_for_post(view, &cx.place, placing.room, thread, id))
         .filter(|turn| in_thread(turn, thread));
     let takes_part = answered
         .as_ref()
@@ -299,7 +301,7 @@ fn may_speak(
             .chain(thread)
             .filter(|id| Some(*id) != target);
         if nearby.any(|id| {
-            turn_at(view, &cx.place, placing.room, id)
+            turn_for_post(view, &cx.place, placing.room, thread, id)
                 .as_ref()
                 .is_some_and(participated)
         }) || any_turn(view, &cx.place, placing.room, participated)
@@ -308,12 +310,25 @@ fn may_speak(
         }
     }
     // Only an assignment from this turn's thread counts.
-    let (Some(turn), Some(facts)) = (answered, answer.as_mut()) else {
-        return false;
-    };
-    if task::holds(view, &cx.place, turn.thread.unwrap_or(turn.id), agent) {
-        facts.task_holders.insert(agent);
-        return admits(Some(facts), takes_part);
+    let origin = answered
+        .as_ref()
+        .map(|t| t.thread.unwrap_or(t.id))
+        .or(thread);
+    if let Some(origin) = origin
+        && task::holds(view, &cx.place, origin, agent)
+    {
+        if let Some(ref mut facts) = answer {
+            facts.task_holders.insert(agent);
+            return admits(Some(facts), takes_part);
+        }
+        let facts = AnsweredTurn {
+            in_this_room: true,
+            speaker: ActorClass::Neither,
+            named: Vec::new(),
+            task_holders: BTreeSet::from([agent]),
+            claim_holder: holder,
+        };
+        return admits(Some(&facts), takes_part);
     }
     false
 }

@@ -79,9 +79,27 @@ fn visible_post(key: &RowKey, row: &Row, place: &Place, room: Id) -> Option<Post
     posted_turn(key, row).filter(|post| post.turn.room == room)
 }
 
-pub(super) fn turn_at(view: &dyn View, place: &Place, room: Id, id: Id) -> Option<StampedTurn> {
+/// The stamped turn `id` as visible to a post at `place` in `room` and `thread`.
+/// A private thread's root turn stands at the room's trunk place rather than inside
+/// the private thread's place; `view.get` already enforces the Gate's sight check.
+pub(super) fn turn_for_post(
+    view: &dyn View,
+    place: &Place,
+    room: Id,
+    thread: Option<Id>,
+    id: Id,
+) -> Option<StampedTurn> {
     let key = turn_key(conversation(room), TurnId(id));
-    visible_post(&key, &view.get(&key)?, place, room).map(|post| post.turn)
+    let row = view.get(&key)?;
+    if row.place.is_inside(place) {
+        return visible_post(&key, &row, place, room).map(|post| post.turn);
+    }
+    if thread == Some(id) {
+        return posted_turn(&key, &row)
+            .filter(|post| post.turn.room == room && post.turn.thread.is_none())
+            .map(|post| post.turn);
+    }
+    None
 }
 
 /// A post usually names its turn directly, or answers a message of its head.
@@ -94,14 +112,16 @@ pub(super) fn post_target(view: &dyn View, place: &Place, placing: &TurnPlacing)
         return placing.head.or(placing.thread);
     };
     let room = placing.room;
-    if turn_at(view, place, room, id).is_some() {
+    if turn_for_post(view, place, room, placing.thread, id).is_some() {
         return Some(id);
     }
     for turn in placing.head.into_iter().chain(placing.thread) {
         let key = message_key(conversation(room), TurnId(turn), MessageId(id));
         if let Some(row) = view.get(&key)
             && row.kind == TABLE_MESSAGE
-            && row.place.is_inside(place)
+            && (row.place.is_inside(place)
+                || (placing.thread == Some(turn)
+                    && turn_for_post(view, place, room, placing.thread, turn).is_some()))
             && row.field_in_form::<TurnId>("turn").ok() == Some(TurnId(turn))
         {
             return Some(turn);

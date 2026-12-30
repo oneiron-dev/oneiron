@@ -2,10 +2,10 @@
 //! reads `scope.read_roster` at each heard turn's place (room or private thread), and wakes named standing agents via
 //! `dispatch.wake`. No stand-in kind is declared anywhere.
 
-use crate::{agent, at, home, own_acts, owner, write_as};
+use crate::{agent, at, home, own_acts, owner, write_as, write_as_at};
 use core_gate::core_body::part_a::scope::{
-    ADD_TO_THREAD, History, LEAVE_ROOM, REMOVE_FROM_ROOM, REMOVE_FROM_THREAD, RoomMember,
-    START_THREAD, ThreadAdd, ThreadMember,
+    ADD_TO_ROOM, ADD_TO_THREAD, History, LEAVE_ROOM, REMOVE_FROM_ROOM, REMOVE_FROM_THREAD, RoomAdd,
+    RoomMember, START_THREAD, ThreadAdd, ThreadMember,
 };
 use core_gate::core_body::part_b::checkin::{
     ANSWER as CHECKIN_ANSWER, OPEN_ASKS as CHECKIN_OPEN_ASKS,
@@ -32,9 +32,9 @@ use pack_room_participation::forms::{
 use pack_room_participation::{
     RoomBody, StampedTurn, body, declaration, keys, receipts, stamped_turn, verbs, words,
 };
-use pack_talk::forms::{Addressed, End, PartArgs, PostArgs, Posted, Turn};
+use pack_talk::forms::{Addressed, End, PartArgs, PostArgs, Posted, StreamBeginArgs, Turn};
 use pack_talk::kept_forms::{conversation_of, turn_body, turn_row_key};
-use pack_talk::verbs::TURN_POST;
+use pack_talk::verbs::{STREAM_BEGIN, TURN_POST};
 use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
 use proofs_host::{Build, KeyHandle, LetIn, Steered, Steps, Vault, decode, done};
 use std::collections::BTreeMap;
@@ -2142,4 +2142,122 @@ fn private_thread_reply_wakes_only_thread_members_and_hides_from_non_members() {
         turn
     );
     assert_eq!(attention(&mut vault, &steps, outside, private).total, 0);
+}
+
+#[test]
+fn private_thread_task_holder_and_addressed_agent_may_reply_directly_to_root() {
+    let mut vault = room_wake_vault();
+    vault.never_ask_for(core_pack_api::decls::checkin::classes::MEMBER_ADD);
+    let task_holder = speaking_agent(&mut vault, "private task holder");
+    let addressed = speaking_agent(&mut vault, "addressed on root");
+    let from_now = speaking_agent(&mut vault, "from-now task holder");
+    let uninvited = speaking_agent(&mut vault, "uninvited private member");
+
+    let place = rel_place("trunk");
+    let private = rel_place("thread");
+    let room = vault.make_room(
+        place,
+        &[task_holder.person, addressed.person, uninvited.person],
+    );
+
+    let mut root_placing = in_thread(room, None, None);
+    root_placing
+        .addressed
+        .push(Addressed::Person(addressed.person.0));
+    let root = post_at(&mut vault, None, None, place, root_placing);
+
+    let thread: Id = placed_done(&mut vault, None, START_THREAD, &room, private);
+    for who in [task_holder.person.0, addressed.person.0, uninvited.person.0] {
+        let add = ThreadAdd {
+            thread,
+            who,
+            history: History::Full,
+        };
+        done(
+            vault.owner_frame(ADD_TO_THREAD, at(&add, private), private),
+            &ADD_TO_THREAD,
+        );
+    }
+
+    // No intervening Owner turn inside `private`: replies target `root` directly.
+    let direct_root = in_thread(room, Some(root), Some(root));
+    let direct_post = said(direct_root.clone());
+
+    // (d) Uninvited private-thread member with no task and not addressed by `root` is refused.
+    let denied = write_as_at(&mut vault, &uninvited, TURN_POST, &direct_post, private)
+        .expect_err("uninvited private thread member without task or mention must be refused");
+    assert!(
+        denied.why.contains(words::NOT_IN_THREAD.as_str()),
+        "{denied:?}"
+    );
+
+    // (a) Open task holder for `root` at `private` can reply directly to `root`.
+    assign_work(&mut vault, private, root, &task_holder);
+    write_as_at(&mut vault, &task_holder, TURN_POST, &direct_post, private)
+        .expect("task holder for root at private may reply directly to root");
+
+    // (b) Agent addressed by `root` (added with `History::Full`, holding no task) can reply directly.
+    write_as_at(&mut vault, &addressed, TURN_POST, &direct_post, private)
+        .expect("agent addressed by root may reply directly in private thread");
+
+    // (d) Uninvited member stays refused after others have replied.
+    let still_denied = write_as_at(&mut vault, &uninvited, TURN_POST, &direct_post, private)
+        .expect_err("uninvited member remains refused after others reply");
+    assert!(
+        still_denied.why.contains(words::NOT_IN_THREAD.as_str()),
+        "{still_denied:?}"
+    );
+
+    // (c) Agent added with `History::FromNow` after `root` cannot see `root`, is refused without
+    // a task, and is admitted by `guard_speech` once it holds an open task for `root` at `private`.
+    let add_room = RoomAdd {
+        room,
+        who: from_now.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    done(
+        vault.owner_frame(ADD_TO_ROOM, at(&add_room, place), place),
+        &ADD_TO_ROOM,
+    );
+    let add_thread = ThreadAdd {
+        thread,
+        who: from_now.person.0,
+        history: History::FromNow,
+    };
+    done(
+        vault.owner_frame(ADD_TO_THREAD, at(&add_thread, private), private),
+        &ADD_TO_THREAD,
+    );
+
+    let without_task = write_as_at(&mut vault, &from_now, TURN_POST, &direct_post, private)
+        .expect_err("from-now member without task must be refused by guard_speech");
+    assert!(
+        without_task.why.contains(words::NOT_IN_THREAD.as_str()),
+        "{without_task:?}"
+    );
+
+    assign_work(&mut vault, private, root, &from_now);
+    let post_refused = write_as_at(&mut vault, &from_now, TURN_POST, &direct_post, private)
+        .expect_err("talk.turn.post still refuses because History::FromNow hides root");
+    assert_eq!(
+        post_refused.word,
+        pack_talk::words::LINK_REFUSED,
+        "guard_speech must admit (reaching talk.link_refused, not room.not_in_thread): {post_refused:?}"
+    );
+    assert!(
+        !post_refused.why.contains(words::NOT_IN_THREAD.as_str()),
+        "{post_refused:?}"
+    );
+    write_as_at(
+        &mut vault,
+        &from_now,
+        STREAM_BEGIN,
+        &StreamBeginArgs {
+            placing: direct_root,
+            quote: None,
+        },
+        private,
+    )
+    .expect("guard_speech admits History::FromNow task holder on talk.stream.begin");
 }
