@@ -37,7 +37,7 @@ pub use identity::{BindingFault, EndpointBinding, TransportIdentity};
 pub use mesh::{Lane, Mesh, MeshCounts, MeshFault};
 pub use receipt::{Outcome, PathKind, PathReceipt, Side};
 pub use roster::Judgement;
-pub use ticket::{PeerTicket, TicketFault};
+pub use ticket::{LONGEST_TICKET, MAX_DIRECT_ADDRS, MAX_RELAYS, PeerTicket, TicketFault};
 
 /// The application protocols of the mesh, one ALPN each.
 pub mod alpn {

@@ -1,7 +1,11 @@
 //! The configuration of one machine's mesh.
 
+use iroh::RelayUrl;
 use std::net::SocketAddr;
 use std::time::Duration;
+
+/// Maximum number of relays accepted in a private relay map.
+const MAX_PRIVATE_RELAYS: usize = 16;
 
 /// The environment variable that lets a release build use n0's public relays. They are for development and local
 /// tests alone (cross-arch-0024 §4: production uses the house's own `iroh-relay` or Iroh Services).
@@ -58,14 +62,15 @@ impl Default for MeshConfig {
             stream_window: 1 << 20,
             connection_window: 64 << 20,
             largest_frame: 512 << 20,
-            largest_batch: 4 << 30,
+            largest_batch: usize::try_from(4u64 << 30).unwrap_or(usize::MAX),
             receipts_kept: 512,
         }
     }
 }
 
 impl MeshConfig {
-    /// Refuses n0's public relays in a release build unless the development variable is set.
+    /// Refuses n0's public relays in a release build unless the development variable is set, and rejects invalid
+    /// relay URLs or degenerate limits before the endpoint binds.
     pub fn check(&self) -> Result<(), String> {
         if self.relay == RelayChoice::PublicForDevelopment
             && !cfg!(debug_assertions)
@@ -75,16 +80,38 @@ impl MeshConfig {
                 "n0's public relays are for development alone; a release build uses a private relay map (set {PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR}=1 to develop with them)"
             ));
         }
-        if let RelayChoice::Private(urls) = &self.relay
-            && urls.is_empty()
-        {
-            return Err("a private relay map names at least one relay".into());
+        if let RelayChoice::Private(urls) = &self.relay {
+            if urls.is_empty() {
+                return Err("a private relay map names at least one relay".into());
+            }
+            if urls.len() > MAX_PRIVATE_RELAYS {
+                return Err(format!(
+                    "a private relay map names at most {MAX_PRIVATE_RELAYS} relays"
+                ));
+            }
+            for url in urls {
+                if url.parse::<RelayUrl>().is_err() {
+                    return Err(format!("not a relay URL: {url}"));
+                }
+            }
+        }
+        if self.largest_frame == 0 {
+            return Err("the largest frame must be at least one byte".into());
         }
         if self.largest_batch < self.largest_frame {
             return Err("a batch must be allowed at least one frame of the largest size".into());
         }
+        if self.stream_window == 0 {
+            return Err("the stream's window must be non-zero".into());
+        }
         if self.connection_window <= self.stream_window {
             return Err("the connection's window must be larger than one stream's".into());
+        }
+        if self.dial_wait.is_zero() || self.judge_wait.is_zero() {
+            return Err("dial_wait and judge_wait must be non-zero".into());
+        }
+        if self.receipts_kept == 0 {
+            return Err("receipts_kept must be at least one".into());
         }
         Ok(())
     }

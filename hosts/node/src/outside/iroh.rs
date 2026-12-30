@@ -23,8 +23,8 @@ use core_gate::Gate;
 use core_machine::MachineId;
 use core_replica::path::Port;
 pub use host_iroh_transport::{
-    Judgement, Lane, Mesh, MeshConfig, MeshCounts, Outcome, PathKind, PathReceipt, PeerTicket,
-    RelayChoice, Side, TransportIdentity, alpn, words,
+    Judgement, LONGEST_TICKET, Lane, Mesh, MeshConfig, MeshCounts, Outcome, PathKind, PathReceipt,
+    PeerTicket, RelayChoice, Side, TransportIdentity, alpn, words,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -73,6 +73,7 @@ impl IrohOptions {
             "--iroh" => match value {
                 "on" => {
                     self.off = false;
+                    self.direct_paths = true;
                     Ok(())
                 }
                 "off" => {
@@ -80,6 +81,7 @@ impl IrohOptions {
                     Ok(())
                 }
                 "relay-only" => {
+                    self.off = false;
                     self.direct_paths = false;
                     Ok(())
                 }
@@ -124,8 +126,11 @@ impl IrohOptions {
             }
             "--iroh-peer" => {
                 let text = match value.strip_prefix('@') {
-                    Some(file) => match std::fs::read_to_string(file) {
-                        Ok(text) => text,
+                    Some(file) => match read_bounded_bytes(Path::new(file), LONGEST_TICKET + 64) {
+                        Ok(bytes) => match String::from_utf8(bytes) {
+                            Ok(text) => text,
+                            Err(_) => return Some(Err(format!("--iroh-peer {file} is not UTF-8"))),
+                        },
                         Err(e) => return Some(Err(format!("--iroh-peer cannot read {file}: {e}"))),
                     },
                     None => value.to_string(),
@@ -158,10 +163,25 @@ impl IrohOptions {
     }
 }
 
+const MAX_ROOT_CERT_FILE: usize = 1 << 20;
+
+fn read_bounded_bytes(file: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    f.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > limit {
+        return Err(format!("file exceeds the {limit}-byte bound"));
+    }
+    Ok(bytes)
+}
+
 fn read_roots(file: &Path) -> Result<Vec<Vec<u8>>, String> {
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject;
-    let bytes = std::fs::read(file)
+    let bytes = read_bounded_bytes(file, MAX_ROOT_CERT_FILE)
         .map_err(|e| format!("--iroh-relay-root cannot read {}: {e}", file.display()))?;
     let pem: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(&bytes)
         .filter_map(Result::ok)
@@ -260,14 +280,15 @@ impl IrohPath {
     pub fn ticket(&self) -> Option<PeerTicket> {
         self.with_mesh(Mesh::ticket)
     }
-    /// Takes a peer's ticket: kept for a mesh that starts later, handed to a running one at once.
+    /// Takes a peer's ticket: validated first, handed to a running mesh at once, and kept for a mesh that starts later.
     pub fn add_peer(&self, ticket: PeerTicket) -> Result<MachineId, String> {
+        ticket.check().map_err(|fault| fault.to_string())?;
         let machine = ticket.machine();
-        lock(&self.inner.options).keep_peer(ticket.clone());
-        match self.with_mesh(|mesh| mesh.add_peer(ticket)) {
-            Some(Err(fault)) => Err(fault.to_string()),
-            _ => Ok(machine),
+        if let Some(Err(fault)) = self.with_mesh(|mesh| mesh.add_peer(ticket.clone())) {
+            return Err(fault.to_string());
         }
+        lock(&self.inner.options).keep_peer(ticket);
+        Ok(machine)
     }
     /// Whether the mesh has a way to `machine`: a live connection, or a ticket to dial.
     pub fn routes_to(&self, machine: MachineId) -> bool {
@@ -281,9 +302,10 @@ impl IrohPath {
     pub fn path_to(&self, machine: MachineId) -> Option<PathKind> {
         self.with_mesh(|mesh| mesh.path_to(machine)).flatten()
     }
-    /// The path receipts, newest first.
+    /// The path receipts, newest first (preserved across offline periods).
     pub fn receipts(&self) -> Vec<PathReceipt> {
-        self.with_mesh(Mesh::receipts).unwrap_or_default()
+        self.with_mesh(Mesh::receipts)
+            .unwrap_or_else(|| lock(&self.inner.earlier_receipts).clone())
     }
     pub fn counts(&self) -> MeshCounts {
         self.with_mesh(Mesh::counts).unwrap_or_default()
@@ -315,8 +337,12 @@ impl IrohPath {
                 }
                 drop(options);
                 mesh.close();
-                if let Some(keys) = &self.inner.keys {
-                    write_receipts(keys, &mesh);
+                if let Some(keys) = &self.inner.keys
+                    && write_receipts(keys, &mesh)
+                {
+                    self.inner
+                        .written_receipts
+                        .store(mesh.receipts_seq(), Ordering::Relaxed);
                 }
                 *lock(&self.inner.earlier_receipts) = mesh.receipts();
             }
@@ -441,20 +467,36 @@ pub fn receipt_json(receipt: &PathReceipt) -> Value {
     row
 }
 
-/// Writes a file the owner alone reads (mode 0600), whole or not at all.
+/// Writes a file the owner alone reads (mode 0600), whole or not at all, using an exclusive per-call temporary
+/// file (`O_CREAT | O_EXCL`, mode 0600) so there is no create-then-chmod window, symlink risk, or writer collision.
 fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let partial = file.with_extension("partial");
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&partial)?;
-    out.write_all(bytes)?;
-    out.sync_all()?;
-    std::fs::rename(&partial, file)
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    let stem = file.file_name().and_then(|n| n.to_str()).unwrap_or("iroh");
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
+    let written = (|| -> std::io::Result<()> {
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, file) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// A frame of large bytes travels on a bulk stream of its own; every other frame in order on the interactive one.
@@ -555,7 +597,10 @@ impl Port for DoorAndIrohPath {
         }
         let sent = self.door.send(from, to, units);
         if sent.is_err() && self.iroh.routes_to(to) {
-            self.door_failed.insert(to, std::time::Instant::now());
+            let now = std::time::Instant::now();
+            self.door_failed
+                .retain(|_, at| now.saturating_duration_since(*at) < DOOR_FAILED_FOR);
+            self.door_failed.insert(to, now);
         } else if sent.is_ok() {
             self.door_failed.remove(&to);
         }
@@ -694,5 +739,50 @@ mod tests {
             Lane::Interactive
         );
         assert_eq!(lane_of(&[]), Lane::Interactive);
+    }
+
+    #[test]
+    fn write_private_uses_atomic_0600_temp_files_and_refuses_oversized_ticket_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("oneiron-iroh-private-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join(TICKET_FILE);
+        write_private(&target, b"first\n").unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"first\n");
+
+        write_private(&target, b"second\n").unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"second\n");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "no temporary files left behind: {entries:?}"
+        );
+
+        let huge = dir.join("huge-ticket");
+        std::fs::write(&huge, vec![b'a'; LONGEST_TICKET + 1024]).unwrap();
+        let mut options = IrohOptions::default();
+        assert!(
+            options
+                .read_flag("--iroh-peer", &format!("@{}", huge.display()))
+                .unwrap()
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

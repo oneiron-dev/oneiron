@@ -3,7 +3,9 @@
 //! service: every endpoint is built by `Mesh::start` itself, the production path.
 
 use core_machine::MachineId;
-use core_replica::path::{PURPOSE_PEER_PROOF, PURPOSE_TRANSPORT_BINDING};
+use core_replica::path::{
+    PURPOSE_PEER_PROOF, PURPOSE_TRANSPORT_BINDING, transport_binding_message,
+};
 use core_secret::Keystore;
 use host_iroh_transport::{
     BindingFault, EndpointBinding, Judgement, Lane, Mesh, MeshConfig, Outcome, PathKind,
@@ -779,5 +781,199 @@ fn a_send_larger_than_a_block_arrives_whole_as_one_batch() {
         got.iter()
             .zip(&frames)
             .all(|((from, f), (_, sent))| *from == ma && f == sent)
+    );
+}
+
+#[test]
+fn a_revoked_machine_cannot_bypass_revocation_by_presenting_a_fresh_endpoint_binding() {
+    let mut keystore = Keystore::in_memory();
+    let handle = keystore.generate();
+    let signer = keystore
+        .signer_for(&handle, PURPOSE_TRANSPORT_BINDING)
+        .unwrap();
+    let id_a = TransportIdentity::of_machine(&signer).unwrap();
+    let mut a = Node {
+        mesh: Mesh::start(&id_a, loopback(), true).unwrap(),
+        admits: BTreeSet::new(),
+    };
+    let mut b = Node::start(loopback(), true);
+    let (ma, mb) = pair(&mut a, &mut b);
+
+    send_when_connected(
+        "initial connect",
+        &mut a,
+        &mut b,
+        mb,
+        vec![(Lane::Interactive, b"before".to_vec())],
+    );
+    assert_eq!(take_until("before", &mut b, &mut a, 1).len(), 1);
+
+    // Revoke A on B.
+    b.admits.remove(&ma);
+    assert_eq!(b.follow(), vec![ma]);
+    assert!(!b.mesh.is_connected(ma));
+
+    // A signs a brand-new random iroh endpoint id with its machine key and presents it on alpn::BIND.
+    let alt_secret = iroh::SecretKey::from_bytes(&[99u8; 32]);
+    let alt_endpoint = *alt_secret.public().as_bytes();
+    let alt_sig = signer.sign(&transport_binding_message(ma, &alt_endpoint));
+    let alt_binding = EndpointBinding {
+        machine: ma,
+        key: signer.public(),
+        endpoint: alt_endpoint,
+        signature: alt_sig,
+    };
+    let b_ticket = b.mesh.ticket();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let closed = runtime.block_on(async {
+        let rogue = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(alt_secret)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let addr = iroh::EndpointAddr::from_parts(
+            b_ticket.binding.check().unwrap(),
+            b_ticket.direct.iter().copied().map(iroh::TransportAddr::Ip),
+        );
+        let conn = rogue
+            .connect(addr, alpn::BIND)
+            .await
+            .expect("bind handshake completes");
+        let mut send = conn.open_uni().await.unwrap();
+        let bytes = postcard::to_allocvec(&alt_binding).unwrap();
+        send.write_all(&bytes).await.unwrap();
+        let _ = send.finish();
+        let reason = conn.closed().await;
+        rogue.close().await;
+        reason
+    });
+    assert!(
+        format!("{closed:?}").contains(words::MACHINE_REVOKED),
+        "rotated endpoint must still be refused as revoked: {closed:?}"
+    );
+    assert_eq!(
+        b.mesh.receipts()[0].outcome,
+        Outcome::Refused(words::MACHINE_REVOKED.into())
+    );
+}
+
+#[test]
+fn a_frame_at_largest_frame_and_multi_block_split_under_small_limit_cross_cleanly() {
+    let small_limit = || MeshConfig {
+        largest_frame: 64 << 10,
+        largest_batch: 512 << 10,
+        ..loopback()
+    };
+    let (mut a, mut b) = (
+        Node::start(small_limit(), true),
+        Node::start(small_limit(), true),
+    );
+    let (ma, mb) = pair(&mut a, &mut b);
+
+    // A single interactive frame of exact `largest_frame` bytes (plain = largest_frame + 4).
+    let exact_max = vec![0x5Au8; 64 << 10];
+    send_when_connected(
+        "exact largest_frame",
+        &mut a,
+        &mut b,
+        mb,
+        vec![(Lane::Interactive, exact_max.clone())],
+    );
+    assert_eq!(
+        take_until("takes exact largest_frame", &mut b, &mut a, 1),
+        vec![(ma, exact_max)]
+    );
+
+    // Four 32 KiB frames (128 KiB total > largest_frame = 64 KiB, <= largest_batch = 512 KiB):
+    // must split at `largest_frame` rather than 8 MiB BLOCK_BUDGET, and still arrive whole as one batch.
+    let frames: Vec<(Lane, Vec<u8>)> = (0..4u8)
+        .map(|i| (Lane::Interactive, vec![i.wrapping_add(1); 32 << 10]))
+        .collect();
+    send_when_connected(
+        "multi-block under small largest_frame",
+        &mut a,
+        &mut b,
+        mb,
+        frames.clone(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let got = loop {
+        a.follow();
+        b.follow();
+        let got = b.mesh.take();
+        if !got.is_empty() {
+            break got;
+        }
+        assert!(Instant::now() < deadline, "the split batch did not arrive");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(got.len(), 4, "all four frames arrive whole as one batch");
+    assert!(
+        got.iter()
+            .zip(&frames)
+            .all(|((from, f), (_, sent))| *from == ma && f == sent)
+    );
+}
+
+#[test]
+fn outbound_direct_dial_fails_closed_for_refused_and_revoked_machines() {
+    // 1. A refused machine whose ticket is known is never dialed, even via direct Mesh::dial.
+    let mut a = Node::start(loopback(), true);
+    let mut b = Node::start(loopback(), true);
+    let mb = b.mesh.machine();
+    a.mesh.add_peer(b.mesh.ticket()).unwrap();
+    a.follow();
+    a.mesh.dial(mb);
+    std::thread::sleep(Duration::from_millis(200));
+    b.follow();
+    assert_eq!(
+        b.mesh.counts().connections + b.mesh.counts().accepts_refused,
+        0,
+        "refused peer must see zero inbound dial attempts"
+    );
+    assert_eq!(
+        a.mesh.receipts()[0].outcome,
+        Outcome::Refused("machine.unknown_machine".into())
+    );
+
+    // 2. A revoked machine is never dialed again even after add_peer + direct Mesh::dial.
+    let mut c = Node::start(loopback(), true);
+    let (ma, mc) = pair(&mut a, &mut c);
+    send_when_connected(
+        "connect a to c",
+        &mut a,
+        &mut c,
+        mc,
+        vec![(Lane::Interactive, b"hi".to_vec())],
+    );
+    assert_eq!(
+        take_until("c takes hi", &mut c, &mut a, 1),
+        vec![(ma, b"hi".to_vec())]
+    );
+    let before_conns = c.mesh.counts().connections;
+    let before_refused = c.mesh.counts().accepts_refused;
+
+    a.admits.remove(&mc);
+    assert_eq!(a.follow(), vec![mc]);
+    assert!(!a.mesh.is_connected(mc));
+
+    a.mesh.add_peer(c.mesh.ticket()).unwrap();
+    a.mesh.dial(mc);
+    std::thread::sleep(Duration::from_millis(200));
+    a.follow();
+    c.follow();
+    assert!(!a.mesh.is_connected(mc));
+    assert_eq!(c.mesh.counts().connections, before_conns);
+    assert_eq!(
+        c.mesh.counts().accepts_refused,
+        before_refused,
+        "revoked peer must not be redialed after add_peer + dial"
+    );
+    assert_eq!(
+        a.mesh.receipts()[0].outcome,
+        Outcome::Refused(words::MACHINE_REVOKED.into())
     );
 }

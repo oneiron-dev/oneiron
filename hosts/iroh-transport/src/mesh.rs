@@ -4,8 +4,8 @@
 use crate::config::{MeshConfig, RelayChoice};
 use crate::identity::{EndpointBinding, TransportIdentity};
 use crate::receipt::{Outcome, PathKind, PathReceipt, ReceiptBook, Side};
-use crate::roster::{Judgement, RosterDesk, Standing};
-use crate::ticket::{PeerTicket, TicketFault};
+use crate::roster::{Judgement, OfferFault, RosterDesk, Standing};
+use crate::ticket::{MAX_DIRECT_ADDRS, MAX_RELAYS, PeerTicket, TicketFault};
 use crate::wire;
 use crate::{alpn, words};
 use core_base::register::Refusal;
@@ -21,12 +21,13 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, Watcher};
 use n0_future::StreamExt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
 
 /// The largest binding a peer may present on [`alpn::BIND`].
 pub const LARGEST_BINDING: usize = 4096;
@@ -38,6 +39,25 @@ const CLOSE_REFUSED: u32 = 403;
 const CLOSE_DUPLICATE: u32 = 409;
 const CLOSE_REVOKED: u32 = 410;
 const CLOSE_STOPPING: u32 = 0;
+
+/// Maximum length of a remote peer's close reason stored in a receipt.
+const MAX_CLOSE_WORD: usize = 64;
+/// Maximum concurrent bulk unidirectional streams per connection (both inbound and outbound).
+const MAX_CONCURRENT_BULK_STREAMS: u32 = 16;
+/// Maximum queued outbound bulk frames per live connection before `send` applies backpressure.
+const MAX_BULK_QUEUED: usize = 256;
+/// Bounded interactive batch queue per live connection before `send` applies backpressure.
+const INTERACTIVE_QUEUE_BATCHES: usize = 256;
+/// Maximum concurrent inbound `alpn::BIND` presentations across the endpoint.
+const MAX_CONCURRENT_BINDS: usize = 32;
+/// Backpressure watermark on the unread inbound queue (bytes); readers pause once reached so QUIC flow control
+/// throttles peers instead of exhausting memory.
+const INBOUND_BACKPRESSURE_BYTES: usize = 256 << 20;
+/// Lazy network-read growth step (prevents upfront multi-megabyte allocations from untrusted length headers).
+const READ_GROW_STEP: usize = 64 << 10;
+/// QUIC stream scheduling priorities: interactive frames always preempt bulk transfers under congestion.
+const INTERACTIVE_PRIORITY: i32 = 10;
+const BULK_PRIORITY: i32 = -10;
 
 /// The lane a frame travels on: interactive frames keep their order on one compressed stream; a bulk frame has a
 /// stream of its own, so it never stands in front of an interactive one.
@@ -100,8 +120,16 @@ impl From<TicketFault> for MeshFault {
 struct Link {
     id: u64,
     conn: Connection,
-    interactive: mpsc::UnboundedSender<Vec<u8>>,
+    interactive: mpsc::Sender<Vec<Vec<u8>>>,
+    bulk_slots: Arc<Semaphore>,
+    bulk_queued: Arc<AtomicUsize>,
     side: Side,
+}
+
+#[derive(Default)]
+struct InboundQueue {
+    frames: VecDeque<(MachineId, Vec<u8>)>,
+    bytes: usize,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -116,16 +144,23 @@ struct Shared {
     tickets: Mutex<BTreeMap<MachineId, PeerTicket>>,
     links: Mutex<BTreeMap<MachineId, Link>>,
     dialing: Mutex<BTreeSet<MachineId>>,
+    /// Per-machine redial backoff updated when a dial finishes without connecting (never while a dial is in flight).
+    redial: Mutex<BTreeMap<MachineId, (tokio::time::Instant, Duration)>>,
+    dial_wake: Notify,
     presented: Mutex<BTreeSet<MachineId>>,
-    inbound: Mutex<VecDeque<(MachineId, Vec<u8>)>>,
+    inbound: Mutex<InboundQueue>,
+    inbound_drained: Notify,
     counters: Counters,
     wake: Mutex<Option<Wake>>,
     bulk_hold: watch::Sender<bool>,
+    bind_slots: Arc<Semaphore>,
+    max_bulk_streams: usize,
     next_link: AtomicU64,
     /// The machines a link to came up since the host last asked ([`Mesh::take_new_links`]).
-    new_links: Mutex<Vec<MachineId>>,
-    /// Set when the mesh stops: nothing is dialed any more.
-    stopping: std::sync::atomic::AtomicBool,
+    new_links: Mutex<BTreeSet<MachineId>>,
+    /// Set when the mesh stops: nothing is dialed or installed any more.
+    stopping: AtomicBool,
+    stop: watch::Sender<bool>,
     config: MeshConfig,
 }
 
@@ -148,6 +183,25 @@ fn note(
     lock(receipts).note(side, endpoint, machine, protocol, outcome);
 }
 
+/// Runs an async future on `handle` safely even when called from inside another Tokio runtime.
+fn block_on_safe<F, R>(handle: &Handle, fut: F) -> R
+where
+    F: Future<Output = R> + Send,
+    R: Send,
+{
+    if Handle::try_current().is_ok() {
+        let h = handle.clone();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || h.block_on(fut))
+                .join()
+                .expect("mesh blocking call did not panic")
+        })
+    } else {
+        handle.block_on(fut)
+    }
+}
+
 /// The kind of the path a connection sends on now: its selected path, else any direct one.
 fn kind_of(paths: &PathList<'_>) -> Option<PathKind> {
     let selected = paths.iter().find(|p| p.is_selected());
@@ -161,12 +215,113 @@ fn kind_of(paths: &PathList<'_>) -> Option<PathKind> {
     })
 }
 
+fn sanitize_close_reason(reason: &[u8]) -> String {
+    if !reason.is_empty()
+        && reason.len() <= MAX_CLOSE_WORD
+        && reason
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        String::from_utf8_lossy(reason).into_owned()
+    } else {
+        words::CONNECTION_ENDED.to_string()
+    }
+}
+
+/// Extracts a bounded, sanitized protocol word from a remote peer's close reason; rejects control characters,
+/// whitespace, or oversized untrusted strings so remote peers cannot inject arbitrary bytes into receipts.
 fn close_word(reason: &ConnectionError) -> String {
     match reason {
-        ConnectionError::ApplicationClosed(close) if !close.reason.is_empty() => {
-            String::from_utf8_lossy(&close.reason).into_owned()
-        }
+        ConnectionError::ApplicationClosed(close) => sanitize_close_reason(&close.reason),
         _ => words::CONNECTION_ENDED.to_string(),
+    }
+}
+
+/// Applies ±20% jitter to a redial wait so peers do not synchronize into repeated duplicate-dial collisions.
+fn jittered(base: Duration, to: MachineId) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as u64);
+    let stored = to.0.to_stored();
+    let id_mix = stored
+        .get(..8)
+        .and_then(|s| <[u8; 8]>::try_from(s).ok())
+        .map_or(0, u64::from_le_bytes);
+    let mut mix = nanos ^ id_mix;
+    mix ^= mix >> 33;
+    mix = mix.wrapping_mul(0xff51afd7ed558ccd);
+    mix ^= mix >> 33;
+    let pct = 80 + (mix % 41);
+    Duration::from_millis((base.as_millis() as u64).saturating_mul(pct) / 100)
+}
+
+/// RAII guard ensuring `dialing` is cleared even if a dial task is cancelled or panics.
+struct DialGuard {
+    shared: Arc<Shared>,
+    to: MachineId,
+}
+
+impl Drop for DialGuard {
+    fn drop(&mut self) {
+        lock(&self.shared.dialing).remove(&self.to);
+        self.shared.wake_host();
+    }
+}
+
+/// RAII guard for one queued outbound bulk frame slot.
+struct BulkQueuedGuard(Arc<AtomicUsize>);
+
+impl Drop for BulkQueuedGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Reserves `count` bulk queue slots atomically, rolling back if dropped before [`PendingBulk::into_guards`].
+struct PendingBulk {
+    queued: Arc<AtomicUsize>,
+    count: usize,
+}
+
+impl PendingBulk {
+    fn reserve(queued: &Arc<AtomicUsize>, count: usize) -> Option<PendingBulk> {
+        if count == 0 {
+            return Some(PendingBulk {
+                queued: queued.clone(),
+                count: 0,
+            });
+        }
+        let mut cur = queued.load(Ordering::Relaxed);
+        loop {
+            let next = cur.checked_add(count)?;
+            if next > MAX_BULK_QUEUED {
+                return None;
+            }
+            match queued.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => {
+                    return Some(PendingBulk {
+                        queued: queued.clone(),
+                        count,
+                    });
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+    fn into_guards(mut self) -> Vec<BulkQueuedGuard> {
+        let count = self.count;
+        self.count = 0;
+        (0..count)
+            .map(|_| BulkQueuedGuard(self.queued.clone()))
+            .collect()
+    }
+}
+
+impl Drop for PendingBulk {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.queued.fetch_sub(self.count, Ordering::Relaxed);
+        }
     }
 }
 
@@ -187,15 +342,30 @@ impl Shared {
     ) {
         note(&self.receipts, side, endpoint, machine, protocol, outcome);
     }
+    fn is_connected(&self, machine: MachineId) -> bool {
+        lock(&self.links)
+            .get(&machine)
+            .is_some_and(|l| l.conn.close_reason().is_none())
+    }
     /// Closes a connection that is not admitted, before any stream of it is read, and keeps the refusal.
     fn refuse(&self, side: Side, conn: &Connection, word: &str) {
+        let machine = self.desk.machine_of(&conn.remote_id());
+        self.refuse_machine(side, conn, machine, word);
+    }
+    fn refuse_machine(
+        &self,
+        side: Side,
+        conn: &Connection,
+        machine: Option<MachineId>,
+        word: &str,
+    ) {
         conn.close(VarInt::from_u32(CLOSE_REFUSED), word.as_bytes());
         add(&self.counters.accepts_refused, 1);
         let remote = conn.remote_id();
         self.note(
             side,
             short(&remote),
-            self.desk.machine_of(&remote),
+            machine,
             conn.alpn(),
             Outcome::Refused(word.to_string()),
         );
@@ -210,10 +380,38 @@ impl Shared {
         side: Side,
         first: Option<RecvStream>,
     ) {
+        if self.stopping.load(Ordering::Acquire) {
+            conn.close(
+                VarInt::from_u32(CLOSE_STOPPING),
+                words::MESH_STOPPED.as_bytes(),
+            );
+            return;
+        }
+        if let Err(word) = self.desk.admits_machine(machine, alpn::REPLICA) {
+            self.refuse_machine(side, &conn, Some(machine), &word);
+            return;
+        }
         let id = self.next_link.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(INTERACTIVE_QUEUE_BATCHES);
+        let bulk_slots = Arc::new(Semaphore::new(self.max_bulk_streams));
+        let bulk_queued = Arc::new(AtomicUsize::new(0));
+        // Defer all `self.note(...)` calls until after `links` lock is dropped to maintain strict lock ordering.
+        let displaced_note: Option<(Side, String, Outcome)>;
         {
             let mut links = lock(&self.links);
+            if self.stopping.load(Ordering::Acquire) {
+                drop(links);
+                conn.close(
+                    VarInt::from_u32(CLOSE_STOPPING),
+                    words::MESH_STOPPED.as_bytes(),
+                );
+                return;
+            }
+            if let Err(word) = self.desk.admits_machine(machine, alpn::REPLICA) {
+                drop(links);
+                self.refuse_machine(side, &conn, Some(machine), &word);
+                return;
+            }
             if let Some(old) = links.get(&machine)
                 && old.conn.close_reason().is_none()
             {
@@ -239,32 +437,23 @@ impl Shared {
                     VarInt::from_u32(CLOSE_DUPLICATE),
                     words::DUPLICATE_CONNECTION.as_bytes(),
                 );
-                let outcome = Outcome::Closed(words::DUPLICATE_CONNECTION.into());
-                self.note(
+                displaced_note = Some((
                     old.side,
                     short(&old.conn.remote_id()),
-                    Some(machine),
-                    alpn::REPLICA,
-                    outcome,
-                );
+                    Outcome::Closed(words::DUPLICATE_CONNECTION.into()),
+                ));
             } else if let Some(old) = links.get(&machine)
                 && let Some(reason) = old.conn.close_reason()
             {
                 // A link that ended and whose watcher has not run yet: its close is kept here, as the watcher will
                 // find this link in its place.
-                let outcome = Outcome::Closed(close_word(&reason));
-                self.note(
+                displaced_note = Some((
                     old.side,
                     short(&old.conn.remote_id()),
-                    Some(machine),
-                    alpn::REPLICA,
-                    outcome,
-                );
-            }
-            if let Err(word) = self.desk.admits_machine(machine, alpn::REPLICA) {
-                drop(links);
-                self.refuse(side, &conn, &word);
-                return;
+                    Outcome::Closed(close_word(&reason)),
+                ));
+            } else {
+                displaced_note = None;
             }
             links.insert(
                 machine,
@@ -272,13 +461,25 @@ impl Shared {
                     id,
                     conn: conn.clone(),
                     interactive: tx,
+                    bulk_slots,
+                    bulk_queued,
                     side,
                 },
             );
         }
+        if let Some((old_side, old_endpoint, outcome)) = displaced_note {
+            self.note(
+                old_side,
+                old_endpoint,
+                Some(machine),
+                alpn::REPLICA,
+                outcome,
+            );
+        }
+        lock(&self.redial).remove(&machine);
         let path = kind_of(&conn.paths()).unwrap_or(PathKind::Direct);
         add(&self.counters.connections, 1);
-        lock(&self.new_links).push(machine);
+        lock(&self.new_links).insert(machine);
         self.note(
             side,
             short(&conn.remote_id()),
@@ -286,28 +487,66 @@ impl Shared {
             alpn::REPLICA,
             Outcome::Connected(path),
         );
-        tokio::spawn(write_interactive(conn.clone(), rx));
+        tokio::spawn(write_interactive(self.clone(), conn.clone(), rx));
         tokio::spawn(read_streams(self.clone(), conn.clone(), machine, first));
         tokio::spawn(watch_paths(self.clone(), conn.clone(), machine, side));
         tokio::spawn(watch_close(self.clone(), conn, machine, id, side));
         self.wake_host();
     }
     /// Keeps frames that arrived from `machine`, while it is admitted: what comes after its revocation is dropped.
-    fn deliver(&self, machine: MachineId, frames: Vec<Vec<u8>>) {
+    /// Returns `true` when the frames were accepted into the inbound queue.
+    fn deliver(&self, machine: MachineId, frames: Vec<Vec<u8>>) -> bool {
+        if self.stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        let added_bytes: usize = frames.iter().map(Vec::len).sum();
         {
             let mut inbound = lock(&self.inbound);
-            if self.desk.admits_machine(machine, alpn::REPLICA).is_err() {
-                return;
+            if self.stopping.load(Ordering::Acquire)
+                || self.desk.admits_machine(machine, alpn::REPLICA).is_err()
+            {
+                return false;
             }
-            inbound.extend(frames.into_iter().map(|frame| (machine, frame)));
+            inbound.bytes = inbound.bytes.saturating_add(added_bytes);
+            inbound
+                .frames
+                .extend(frames.into_iter().map(|frame| (machine, frame)));
         }
         self.wake_host();
+        true
+    }
+    /// Pauses stream readers when unread inbound bytes exceed [`INBOUND_BACKPRESSURE_BYTES`] so QUIC flow control
+    /// slows the peer instead of exhausting RAM. Returns `false` if `conn` closed while waiting.
+    async fn wait_inbound_room(&self, conn: &Connection) -> bool {
+        loop {
+            let notified = self.inbound_drained.notified();
+            tokio::pin!(notified);
+            // Register in the waitlist before inspecting `inbound` so a concurrent `take()` cannot lose our wakeup.
+            notified.as_mut().enable();
+            {
+                let inbound = lock(&self.inbound);
+                if inbound.bytes < INBOUND_BACKPRESSURE_BYTES || inbound.frames.is_empty() {
+                    return true;
+                }
+            }
+            tokio::select! {
+                _ = conn.closed() => return false,
+                _ = notified => {}
+            }
+        }
     }
     /// Cuts a machine that fell out of the roster: its connection closed with the revocation's word (every stream
     /// with it, a bulk write blocked on it too), what it handed and was not taken yet dropped.
     fn revoke(&self, machine: MachineId) {
         let link = lock(&self.links).remove(&machine);
-        lock(&self.inbound).retain(|(from, _)| *from != machine);
+        lock(&self.new_links).remove(&machine);
+        lock(&self.redial).remove(&machine);
+        {
+            let mut inbound = lock(&self.inbound);
+            inbound.frames.retain(|(from, _)| *from != machine);
+            inbound.bytes = inbound.frames.iter().map(|(_, f)| f.len()).sum();
+        }
+        self.inbound_drained.notify_waiters();
         lock(&self.presented).remove(&machine);
         if let Some(link) = link {
             link.conn.close(
@@ -323,16 +562,46 @@ impl Shared {
             );
         }
     }
-    /// Dials the machine in the background, once at a time.
+    fn note_dial_failed(&self, to: MachineId) {
+        let now = tokio::time::Instant::now();
+        let mut redial = lock(&self.redial);
+        let next_wait = match redial.get(&to) {
+            Some((_, prev)) => (*prev * 2).min(REDIAL_LONGEST),
+            None => REDIAL_FIRST,
+        };
+        let at = now + jittered(next_wait, to);
+        redial.insert(to, (at, next_wait));
+    }
+    /// Dials the machine in the background, once at a time (if its redial backoff has elapsed).
+    fn start_dial_if_due(self: &Arc<Self>, handle: &Handle, to: MachineId) {
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let _inside = handle.enter();
+        let now = tokio::time::Instant::now();
+        if lock(&self.redial).get(&to).is_some_and(|(at, _)| now < *at) {
+            return;
+        }
+        self.start_dial(to);
+    }
+    /// Dials the machine in the background, once at a time. Fails closed unless the roster admits `to`.
     fn start_dial(self: &Arc<Self>, to: MachineId) {
-        if self.stopping.load(Ordering::Relaxed) || !lock(&self.dialing).insert(to) {
+        if self.stopping.load(Ordering::Acquire)
+            || self.desk.admits_machine(to, alpn::REPLICA).is_err()
+            || !lock(&self.dialing).insert(to)
+        {
             return;
         }
         let shared = self.clone();
         tokio::spawn(async move {
+            let _guard = DialGuard {
+                shared: shared.clone(),
+                to,
+            };
             shared.dial(to).await;
-            lock(&shared.dialing).remove(&to);
-            shared.wake_host();
+            if !shared.stopping.load(Ordering::Acquire) && !shared.is_connected(to) {
+                shared.note_dial_failed(to);
+            }
         });
     }
     /// Presents this machine's binding to the peer at `addr` on [`alpn::BIND`]; the peer closes the connection with
@@ -345,7 +614,7 @@ impl Shared {
             .map_err(|_| words::DIAL_FAILED.to_string())?;
         let mut send = conn.open_uni().await.map_err(|e| close_word(&e))?;
         let bytes = postcard::to_allocvec(&self.binding).expect("a binding encodes");
-        send.write_all(&bytes)
+        send.write_chunk(bytes.into())
             .await
             .map_err(|_| words::DIAL_FAILED.to_string())?;
         let _ = send.finish();
@@ -361,6 +630,12 @@ impl Shared {
     /// Dials a machine: presents the binding once, then opens the replica protocol and waits for the peer's first
     /// stream, the sign that its `on_accepting` admitted this machine (a refused dial ends in the peer's word).
     async fn dial(self: &Arc<Self>, to: MachineId) {
+        if self.stopping.load(Ordering::Acquire)
+            || self.is_connected(to)
+            || self.desk.admits_machine(to, alpn::REPLICA).is_err()
+        {
+            return;
+        }
         let Some(ticket) = lock(&self.tickets).get(&to).cloned() else {
             self.note(
                 Side::Dialed,
@@ -389,6 +664,9 @@ impl Shared {
                     lock(&self.presented).insert(to);
                 }
                 Ok(Err(word)) => {
+                    if self.desk.admits_machine(to, alpn::REPLICA).is_err() {
+                        return;
+                    }
                     return self.note(
                         Side::Dialed,
                         endpoint,
@@ -398,6 +676,9 @@ impl Shared {
                     );
                 }
                 Err(_) => {
+                    if self.desk.admits_machine(to, alpn::REPLICA).is_err() {
+                        return;
+                    }
                     return self.note(
                         Side::Dialed,
                         endpoint,
@@ -407,6 +688,12 @@ impl Shared {
                     );
                 }
             }
+        }
+        if self.stopping.load(Ordering::Acquire)
+            || self.is_connected(to)
+            || self.desk.admits_machine(to, alpn::REPLICA).is_err()
+        {
+            return;
         }
         let conn =
             match tokio::time::timeout_at(deadline, self.endpoint.connect(addr, alpn::REPLICA))
@@ -435,7 +722,9 @@ impl Shared {
             Ok(first) => self.install(to, conn, Side::Dialed, Some(first)),
             Err(word) => {
                 conn.close(VarInt::from_u32(CLOSE_STOPPING), b"");
-                lock(&self.presented).remove(&to);
+                if word != words::DUPLICATE_CONNECTION {
+                    lock(&self.presented).remove(&to);
+                }
                 self.note(
                     Side::Dialed,
                     endpoint,
@@ -451,23 +740,23 @@ impl Shared {
 /// The first wait before a machine with a ticket is dialed again after a dial that did not connect, and the longest.
 const REDIAL_FIRST: Duration = Duration::from_millis(250);
 const REDIAL_LONGEST: Duration = Duration::from_secs(30);
+/// Upper sleep cap in `keep_connected` so newly admitted ticketed peers are noticed promptly.
+const KEEP_CONNECTED_POLL: Duration = Duration::from_millis(100);
 
 /// Keeps every admitted machine with a ticket connected, whether or not the host has frames for it now: a joining
 /// copy holds nothing to send before the vault's log arrives, and the machine that has the log may hold no ticket of
-/// it. One dial at a time a machine; after a dial that did not connect, the wait doubles up to [`REDIAL_LONGEST`].
+/// it. One dial at a time a machine; after a dial finishes without connecting, the wait doubles with ±20% jitter up
+/// to [`REDIAL_LONGEST`]. Exits promptly when [`Mesh::close`] signals shutdown.
 async fn keep_connected(shared: Arc<Shared>) {
-    let mut next: BTreeMap<MachineId, (tokio::time::Instant, Duration)> = BTreeMap::new();
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut stop = shared.stop.subscribe();
+    while !*stop.borrow_and_update() {
         let now = tokio::time::Instant::now();
         let ticketed: Vec<MachineId> = lock(&shared.tickets).keys().copied().collect();
-        next.retain(|machine, _| ticketed.contains(machine));
+        lock(&shared.redial).retain(|machine, _| ticketed.contains(machine));
+        let mut next_due = now + KEEP_CONNECTED_POLL;
         for machine in ticketed {
-            let connected = lock(&shared.links)
-                .get(&machine)
-                .is_some_and(|l| l.conn.close_reason().is_none());
-            if connected {
-                next.remove(&machine);
+            if shared.is_connected(machine) {
+                lock(&shared.redial).remove(&machine);
                 continue;
             }
             if shared.desk.admits_machine(machine, alpn::REPLICA).is_err()
@@ -475,39 +764,90 @@ async fn keep_connected(shared: Arc<Shared>) {
             {
                 continue;
             }
-            let (at, wait) = next.entry(machine).or_insert((now, REDIAL_FIRST));
-            if now < *at {
+            let due = lock(&shared.redial).get(&machine).map(|(at, _)| *at);
+            if let Some(at) = due
+                && now < at
+            {
+                if at < next_due {
+                    next_due = at;
+                }
                 continue;
             }
-            *at = now + *wait;
-            *wait = (*wait * 2).min(REDIAL_LONGEST);
             shared.start_dial(machine);
+        }
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = shared.dial_wake.notified() => {}
+            _ = tokio::time::sleep_until(next_due) => {}
         }
     }
 }
 
-async fn write_interactive(conn: Connection, mut blocks: mpsc::UnboundedReceiver<Vec<u8>>) {
+async fn write_interactive(
+    shared: Arc<Shared>,
+    conn: Connection,
+    mut batches: mpsc::Receiver<Vec<Vec<u8>>>,
+) {
     let Ok(mut send) = conn.open_uni().await else {
         return;
     };
+    let _ = send.set_priority(INTERACTIVE_PRIORITY);
     if send.write_all(&[wire::LANE_INTERACTIVE]).await.is_err() {
         return;
     }
-    while let Some(block) = blocks.recv().await {
-        if send.write_all(&block).await.is_err() {
-            return;
+    let mut encoder = wire::BlockEncoder::new();
+    let block_budget = wire::BLOCK_BUDGET.min(shared.config.largest_frame.max(1));
+    loop {
+        let batch = tokio::select! {
+            _ = conn.closed() => return,
+            batch = batches.recv() => match batch {
+                Some(batch) => batch,
+                None => break,
+            },
+        };
+        let parts = wire::split_batch(&batch, block_budget);
+        for (index, part) in parts.iter().enumerate() {
+            let (encoded, plain_len, stored_len) = encoder.encode(part, index + 1 < parts.len());
+            add(&shared.counters.interactive_plain_bytes_out, plain_len);
+            add(&shared.counters.interactive_stored_bytes_out, stored_len);
+            let write = match encoded {
+                wire::EncodedBlock::Plain(buf) => send.write_chunk(buf.into()).await,
+                wire::EncodedBlock::Compressed(header, stored) => {
+                    let mut chunks = [header.to_vec().into(), stored.into()];
+                    send.write_all_chunks(&mut chunks).await
+                }
+            };
+            if write.is_err() {
+                return;
+            }
         }
     }
     let _ = send.finish();
 }
 
-async fn write_bulk(shared: Arc<Shared>, conn: Connection, frame: Vec<u8>) {
+async fn write_bulk(
+    shared: Arc<Shared>,
+    conn: Connection,
+    bulk_slots: Arc<Semaphore>,
+    _queued: BulkQueuedGuard,
+    frame: Vec<u8>,
+) {
+    let _permit = tokio::select! {
+        _ = conn.closed() => return,
+        permit = bulk_slots.acquire_owned() => match permit {
+            Ok(permit) => permit,
+            Err(_) => return,
+        },
+    };
     let Ok(mut send) = conn.open_uni().await else {
         return;
     };
-    let mut head = vec![wire::LANE_BULK];
-    head.extend_from_slice(&(frame.len() as u64).to_be_bytes());
-    if send.write_all(&head).await.is_err() || send.write_all(&frame).await.is_err() {
+    let _ = send.set_priority(BULK_PRIORITY);
+    let mut head = [0u8; 9];
+    head[0] = wire::LANE_BULK;
+    head[1..9].copy_from_slice(&(frame.len() as u64).to_be_bytes());
+    let mut chunks = [head.to_vec().into(), frame.into()];
+    if send.write_all_chunks(&mut chunks).await.is_err() {
         return;
     }
     if send.finish().is_ok() {
@@ -521,11 +861,27 @@ async fn read_streams(
     machine: MachineId,
     first: Option<RecvStream>,
 ) {
+    let interactive_seen = Arc::new(AtomicBool::new(false));
+    let bulk_in_slots = Arc::new(Semaphore::new(shared.max_bulk_streams));
     if let Some(first) = first {
-        tokio::spawn(read_stream(shared.clone(), conn.clone(), machine, first));
+        tokio::spawn(read_stream(
+            shared.clone(),
+            conn.clone(),
+            machine,
+            first,
+            interactive_seen.clone(),
+            bulk_in_slots.clone(),
+        ));
     }
     while let Ok(recv) = conn.accept_uni().await {
-        tokio::spawn(read_stream(shared.clone(), conn.clone(), machine, recv));
+        tokio::spawn(read_stream(
+            shared.clone(),
+            conn.clone(),
+            machine,
+            recv,
+            interactive_seen.clone(),
+            bulk_in_slots.clone(),
+        ));
     }
 }
 
@@ -536,78 +892,140 @@ fn framing_broken(conn: &Connection) {
     );
 }
 
+/// Reads exactly `len` bytes into `buf`, growing lazily in [`READ_GROW_STEP`] increments so an untrusted length
+/// header cannot trigger an upfront multi-megabyte allocation before bytes actually arrive over QUIC.
+async fn read_exact_bounded(recv: &mut RecvStream, len: usize, buf: &mut Vec<u8>) -> bool {
+    buf.clear();
+    let mut filled = 0usize;
+    while filled < len {
+        let step = (len - filled).min(READ_GROW_STEP);
+        if buf.len() < filled + step {
+            buf.resize(filled + step, 0);
+        }
+        match recv.read(&mut buf[filled..filled + step]).await {
+            Ok(Some(0)) => return false,
+            Ok(Some(n)) => filled += n,
+            _ => return false,
+        }
+    }
+    buf.truncate(len);
+    true
+}
+
 async fn read_stream(
     shared: Arc<Shared>,
     conn: Connection,
     machine: MachineId,
     mut recv: RecvStream,
+    interactive_seen: Arc<AtomicBool>,
+    bulk_in_slots: Arc<Semaphore>,
 ) {
-    let largest = shared.config.largest_frame;
+    let largest_frame = shared.config.largest_frame;
+    // A single frame of size `largest_frame` adds a 4-byte length prefix inside its interactive block.
+    let largest_block = largest_frame.saturating_add(4);
     let mut lane = [0u8; 1];
     if recv.read_exact(&mut lane).await.is_err() {
         return;
     }
     match lane[0] {
         wire::LANE_INTERACTIVE => {
+            if interactive_seen.swap(true, Ordering::AcqRel) {
+                return framing_broken(&conn);
+            }
+            let mut decoder = wire::BlockDecoder::new();
+            let mut stored_buf = Vec::new();
             let (mut batch, mut batch_bytes) = (Vec::new(), 0usize);
             loop {
+                if batch.is_empty() && !shared.wait_inbound_room(&conn).await {
+                    return;
+                }
                 let mut header = [0u8; wire::BLOCK_HEADER];
                 if recv.read_exact(&mut header).await.is_err() {
                     return;
                 }
-                let Some((codec, more, stored, plain)) = wire::read_header(&header, largest) else {
+                let Some((codec, more, stored, plain)) = wire::read_header(&header, largest_block)
+                else {
                     return framing_broken(&conn);
                 };
-                batch_bytes += plain;
+                batch_bytes = batch_bytes.saturating_add(plain);
                 if batch_bytes > shared.config.largest_batch {
                     return framing_broken(&conn);
                 }
-                let mut bytes = vec![0u8; stored];
-                if recv.read_exact(&mut bytes).await.is_err() {
+                if !read_exact_bounded(&mut recv, stored, &mut stored_buf).await {
                     return;
                 }
-                let Some(frames) = wire::decode_block(codec, bytes, plain) else {
+                let Some(frames) = decoder.decode(codec, &stored_buf, plain, largest_frame) else {
                     return framing_broken(&conn);
                 };
+                if stored_buf.capacity() > wire::SCRATCH_RETAIN_MAX {
+                    stored_buf.clear();
+                    stored_buf.shrink_to(wire::SCRATCH_RETAIN_MAX);
+                }
+                if batch.len().saturating_add(frames.len()) > wire::MAX_FRAMES_PER_BATCH {
+                    return framing_broken(&conn);
+                }
                 batch.extend(frames);
                 if !more {
-                    add(&shared.counters.interactive_frames_in, batch.len());
-                    shared.deliver(machine, std::mem::take(&mut batch));
+                    let count = batch.len();
+                    if shared.deliver(machine, std::mem::take(&mut batch)) {
+                        add(&shared.counters.interactive_frames_in, count);
+                    }
                     batch_bytes = 0;
                 }
             }
         }
         wire::LANE_BULK => {
+            let _permit = tokio::select! {
+                _ = conn.closed() => return,
+                permit = bulk_in_slots.acquire_owned() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                },
+            };
+            if !shared.wait_inbound_room(&conn).await {
+                return;
+            }
             let mut length = [0u8; 8];
             if recv.read_exact(&mut length).await.is_err() {
                 return;
             }
             let length = u64::from_be_bytes(length);
-            if length > largest as u64 {
+            if length > largest_frame as u64 {
                 return framing_broken(&conn);
             }
             let length = length as usize;
-            let mut frame = Vec::with_capacity(length.min(16 << 20));
-            let mut chunk = vec![0u8; 64 << 10];
+            let mut frame = Vec::new();
+            let mut filled = 0usize;
             let mut hold = shared.bulk_hold.subscribe();
-            while frame.len() < length {
-                let want = chunk.len().min(length - frame.len());
-                match recv.read(&mut chunk[..want]).await {
+            while filled < length {
+                let step = (length - filled).min(READ_GROW_STEP);
+                if frame.len() < filled + step {
+                    frame.resize(filled + step, 0);
+                }
+                match recv.read(&mut frame[filled..filled + step]).await {
+                    Ok(Some(0)) => return,
                     Ok(Some(n)) => {
-                        frame.extend_from_slice(&chunk[..n]);
+                        filled += n;
                         add(&shared.counters.bulk_bytes_in, n);
                     }
                     // A frame cut short is never handed on: no partial object is taken in.
                     _ => return,
                 }
                 while *hold.borrow_and_update() {
-                    if hold.changed().await.is_err() {
-                        break;
+                    tokio::select! {
+                        _ = conn.closed() => return,
+                        changed = hold.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
-            add(&shared.counters.bulk_frames_in, 1);
-            shared.deliver(machine, vec![frame]);
+            frame.truncate(length);
+            if shared.deliver(machine, vec![frame]) {
+                add(&shared.counters.bulk_frames_in, 1);
+            }
         }
         _ => framing_broken(&conn),
     }
@@ -616,14 +1034,19 @@ async fn read_stream(
 /// Keeps a receipt of every change of the selected path, from the connection's own events (a snapshot after a lag).
 async fn watch_paths(shared: Arc<Shared>, conn: Connection, machine: MachineId, side: Side) {
     let mut events = conn.path_events();
-    let selected_now = |conn: &Connection| {
-        conn.paths()
-            .iter()
-            .find(|p| p.is_selected())
-            .map(|p| p.id())
-    };
-    let mut selected = selected_now(&conn);
-    while let Some(event) = events.next().await {
+    let mut selected = conn
+        .paths()
+        .iter()
+        .find(|p| p.is_selected())
+        .map(|p| p.id());
+    loop {
+        let event = tokio::select! {
+            _ = conn.closed() => break,
+            ev = events.next() => match ev {
+                Some(ev) => ev,
+                None => break,
+            },
+        };
         let now = match event {
             PathEvent::Selected {
                 id, remote_addr, ..
@@ -639,12 +1062,13 @@ async fn watch_paths(shared: Arc<Shared>, conn: Connection, machine: MachineId, 
                 }
             }
             PathEvent::Lagged { .. } => {
-                let now_selected = selected_now(&conn);
+                let paths = conn.paths();
+                let now_selected = paths.iter().find(|p| p.is_selected()).map(|p| p.id());
                 if now_selected == selected {
                     continue;
                 }
                 selected = now_selected;
-                match kind_of(&conn.paths()) {
+                match kind_of(&paths) {
                     Some(now) => now,
                     None => continue,
                 }
@@ -681,6 +1105,8 @@ async fn watch_close(
     if was_live {
         // A peer that comes back may have forgotten this machine's binding: it is presented again before a redial.
         lock(&shared.presented).remove(&machine);
+        lock(&shared.redial).remove(&machine);
+        shared.dial_wake.notify_one();
         shared.note(
             side,
             short(&conn.remote_id()),
@@ -710,18 +1136,19 @@ impl EndpointHooks for RosterHook {
         remote: &'a EndpointAddr,
         alpn: &'a [u8],
     ) -> BeforeConnectOutcome {
-        if self.desk.machine_of(&remote.id).is_some() {
-            BeforeConnectOutcome::Accept
-        } else {
-            note(
-                &self.receipts,
-                Side::Dialed,
-                short(&remote.id),
-                None,
-                alpn,
-                Outcome::Refused(words::ENDPOINT_UNKNOWN.into()),
-            );
-            BeforeConnectOutcome::Reject
+        match self.desk.allows_dial(&remote.id, alpn) {
+            Ok(_) => BeforeConnectOutcome::Accept,
+            Err((machine, word)) => {
+                note(
+                    &self.receipts,
+                    Side::Dialed,
+                    short(&remote.id),
+                    machine,
+                    alpn,
+                    Outcome::Refused(word),
+                );
+                BeforeConnectOutcome::Reject
+            }
         }
     }
 }
@@ -739,6 +1166,15 @@ impl fmt::Debug for ReplicaProtocol {
 impl ProtocolHandler for ReplicaProtocol {
     async fn on_accepting(&self, accepting: Accepting) -> Result<Connection, AcceptError> {
         let conn = accepting.await?;
+        if self.0.stopping.load(Ordering::Acquire) {
+            conn.close(
+                VarInt::from_u32(CLOSE_STOPPING),
+                words::MESH_STOPPED.as_bytes(),
+            );
+            return Err(AcceptError::from_err(std::io::Error::other(
+                words::MESH_STOPPED,
+            )));
+        }
         match self.0.desk.admits(&conn.remote_id(), alpn::REPLICA) {
             Ok(_) => Ok(conn),
             Err(word) => {
@@ -757,7 +1193,8 @@ impl ProtocolHandler for ReplicaProtocol {
     }
 }
 
-/// The binding's presentation: one stream of a bounded size, judged by the roster within the judge's wait.
+/// The binding's presentation: one stream of a bounded size, bounded concurrency, and one shared deadline across
+/// stream reading and roster judgement.
 #[derive(Clone)]
 struct BindProtocol(Arc<Shared>);
 
@@ -770,37 +1207,59 @@ impl fmt::Debug for BindProtocol {
 impl ProtocolHandler for BindProtocol {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let shared = &self.0;
-        let wait = shared.config.judge_wait;
-        let read = tokio::time::timeout(wait, async {
+        if shared.stopping.load(Ordering::Acquire) {
+            conn.close(
+                VarInt::from_u32(CLOSE_STOPPING),
+                words::MESH_STOPPED.as_bytes(),
+            );
+            return Ok(());
+        }
+        let Ok(_permit) = shared.bind_slots.clone().try_acquire_owned() else {
+            shared.refuse(Side::Accepted, &conn, words::AWAITING_JUDGEMENT);
+            return Ok(());
+        };
+        let deadline = tokio::time::Instant::now() + shared.config.judge_wait;
+        let read = tokio::time::timeout_at(deadline, async {
             let mut recv = conn.accept_uni().await.ok()?;
             recv.read_to_end(LARGEST_BINDING).await.ok()
         })
         .await;
-        let binding = read
-            .ok()
-            .flatten()
-            .and_then(|bytes| postcard::from_bytes::<EndpointBinding>(&bytes).ok());
+        let binding = read.ok().flatten().and_then(|bytes| {
+            let (binding, rest) = postcard::take_from_bytes::<EndpointBinding>(&bytes).ok()?;
+            rest.is_empty().then_some(binding)
+        });
         let Some(binding) = binding.filter(|b| b.endpoint == *conn.remote_id().as_bytes()) else {
             shared.refuse(Side::Accepted, &conn, words::BINDING_REFUSED);
             return Ok(());
         };
-        let machine = match shared.desk.offer(&binding) {
+        let machine = match shared.desk.offer(&binding, false) {
             Ok((machine, _)) => machine,
-            Err(_) => {
+            Err(OfferFault::DeskFull) => {
+                shared.refuse(Side::Accepted, &conn, words::AWAITING_JUDGEMENT);
+                return Ok(());
+            }
+            Err(OfferFault::Binding(_)) => {
                 shared.refuse(Side::Accepted, &conn, words::BINDING_REFUSED);
                 return Ok(());
             }
         };
         shared.wake_host();
-        match shared.desk.judged(machine, wait).await {
+        match shared.desk.judged_until(machine, deadline).await {
             Standing::Judged(Judgement::Admitted(_)) => {
                 conn.close(VarInt::from_u32(CLOSE_ACCEPTED), b"path.binding_admitted");
             }
             Standing::Judged(Judgement::Refused(word)) => {
-                shared.refuse(Side::Accepted, &conn, &word)
+                shared.refuse_machine(Side::Accepted, &conn, Some(machine), &word)
             }
-            Standing::Revoked(_) => shared.refuse(Side::Accepted, &conn, words::MACHINE_REVOKED),
-            Standing::Waiting => shared.refuse(Side::Accepted, &conn, words::AWAITING_JUDGEMENT),
+            Standing::Revoked(_) => {
+                shared.refuse_machine(Side::Accepted, &conn, Some(machine), words::MACHINE_REVOKED)
+            }
+            Standing::Waiting => shared.refuse_machine(
+                Side::Accepted,
+                &conn,
+                Some(machine),
+                words::AWAITING_JUDGEMENT,
+            ),
         }
         Ok(())
     }
@@ -850,9 +1309,19 @@ impl Mesh {
         let desk = Arc::new(RosterDesk::new());
         let receipts = Arc::new(Mutex::new(ReceiptBook::new(config.receipts_kept)));
         let lookup = MemoryLookup::new();
+        // Bound concurrent bulk streams so that even if every bulk stream stalls and fills its full stream window,
+        // the connection receive window still keeps room for the interactive stream.
+        let max_bulk_streams = (config.connection_window / config.stream_window)
+            .saturating_sub(1)
+            .clamp(1, MAX_CONCURRENT_BULK_STREAMS);
+        let max_uni_streams = 1 + max_bulk_streams;
         let transport = QuicTransportConfig::builder()
             .stream_receive_window(VarInt::from_u32(config.stream_window))
             .receive_window(VarInt::from_u32(config.connection_window))
+            .send_window(u64::from(config.connection_window))
+            .max_concurrent_uni_streams(VarInt::from_u32(max_uni_streams))
+            .max_concurrent_bidi_streams(VarInt::from_u32(0))
+            .datagram_receive_buffer_size(None)
             .keep_alive_interval(Duration::from_secs(5))
             .build();
         let mut builder = Endpoint::builder(presets::Minimal)
@@ -882,8 +1351,7 @@ impl Mesh {
             builder = builder
                 .ca_tls_config(iroh_relay_tls::CaTlsConfig::embedded().with_extra_roots(roots));
         }
-        let endpoint = runtime
-            .block_on(builder.bind())
+        let endpoint = block_on_safe(&handle, builder.bind())
             .map_err(|e| MeshFault(format!("the endpoint did not bind: {e}")))?;
         let shared = Arc::new(Shared {
             me: identity.machine(),
@@ -895,14 +1363,20 @@ impl Mesh {
             tickets: Mutex::new(BTreeMap::new()),
             links: Mutex::new(BTreeMap::new()),
             dialing: Mutex::new(BTreeSet::new()),
+            redial: Mutex::new(BTreeMap::new()),
+            dial_wake: Notify::new(),
             presented: Mutex::new(BTreeSet::new()),
-            inbound: Mutex::new(VecDeque::new()),
+            inbound: Mutex::new(InboundQueue::default()),
+            inbound_drained: Notify::new(),
             counters: Counters::default(),
             wake: Mutex::new(None),
             bulk_hold: watch::channel(false).0,
+            bind_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_BINDS)),
+            max_bulk_streams: max_bulk_streams as usize,
             next_link: AtomicU64::new(1),
-            new_links: Mutex::new(Vec::new()),
-            stopping: std::sync::atomic::AtomicBool::new(false),
+            new_links: Mutex::new(BTreeSet::new()),
+            stopping: AtomicBool::new(false),
+            stop: watch::channel(false).0,
             config,
         });
         runtime.spawn(keep_connected(shared.clone()));
@@ -945,10 +1419,10 @@ impl Mesh {
     }
 
     /// This machine's ticket: its binding, the direct addresses the endpoint knows (waiting a little for the first
-    /// ones) and the relays it is reached through.
+    /// ones) and the relays it is reached through. Safe to call from inside another runtime.
     pub fn ticket(&self) -> PeerTicket {
         let endpoint = self.shared.endpoint.clone();
-        let addr = self.handle.block_on(async move {
+        let addr = block_on_safe(&self.handle, async move {
             let mut watch = endpoint.watch_addr();
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             loop {
@@ -968,18 +1442,24 @@ impl Mesh {
     }
 
     fn ticket_of(&self, addr: EndpointAddr) -> PeerTicket {
-        let mut direct: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
+        let mut direct: Vec<SocketAddr> = addr
+            .ip_addrs()
+            .copied()
+            .filter(|a| !a.ip().is_unspecified() && a.port() != 0)
+            .collect();
         for bound in self.bound() {
-            if !bound.ip().is_unspecified() && !direct.contains(&bound) {
+            if !bound.ip().is_unspecified() && bound.port() != 0 && !direct.contains(&bound) {
                 direct.push(bound);
             }
         }
+        direct.truncate(MAX_DIRECT_ADDRS);
         let mut relays: Vec<String> = addr.relay_urls().map(|u| u.to_string()).collect();
         if relays.is_empty()
             && let RelayChoice::Private(urls) = &self.shared.config.relay
         {
             relays = urls.clone();
         }
+        relays.truncate(MAX_RELAYS);
         PeerTicket {
             binding: self.shared.binding.clone(),
             direct,
@@ -988,7 +1468,7 @@ impl Mesh {
     }
 
     /// Takes a peer's ticket: the machine becomes dialable and is offered to the roster's judgement. Its address
-    /// enters the endpoint's one address lookup.
+    /// enters the endpoint's one address lookup and any previous redial backoff is cleared.
     pub fn add_peer(&self, ticket: PeerTicket) -> Result<MachineId, MeshFault> {
         let addr = ticket.endpoint_addr()?;
         if ticket.machine() == self.shared.me {
@@ -997,10 +1477,15 @@ impl Mesh {
         let (machine, _) = self
             .shared
             .desk
-            .offer(&ticket.binding)
-            .map_err(|f| MeshFault(f.to_string()))?;
+            .offer(&ticket.binding, true)
+            .map_err(|f| match f {
+                OfferFault::Binding(fault) => MeshFault(fault.to_string()),
+                OfferFault::DeskFull => MeshFault("roster desk is full".into()),
+            })?;
         self.shared.lookup.set_endpoint_info(addr);
         lock(&self.shared.tickets).insert(machine, ticket);
+        lock(&self.shared.redial).remove(&machine);
+        self.shared.dial_wake.notify_one();
         self.shared.wake_host();
         Ok(machine)
     }
@@ -1019,25 +1504,34 @@ impl Mesh {
         &self,
         judge: &mut dyn FnMut(MachineId, &PublicKey) -> Judgement,
     ) -> Vec<MachineId> {
+        let had_waiting = self.shared.desk.any_waiting();
         let lost = self.shared.desk.follow(judge);
         for machine in &lost {
             self.shared.revoke(*machine);
         }
+        if had_waiting {
+            self.shared.dial_wake.notify_one();
+        }
         lost
     }
     /// The machines a link to came up since the last call: the host meets them (a machine that dialed this one after
-    /// a restart is in no list of the host's) and hands them what they are owed.
+    /// a restart is in no list of the host's) and hands them what they are owed. Revoked machines are never returned.
     pub fn take_new_links(&self) -> Vec<MachineId> {
-        std::mem::take(&mut *lock(&self.shared.new_links))
+        let pending = std::mem::take(&mut *lock(&self.shared.new_links));
+        pending
+            .into_iter()
+            .filter(|m| self.shared.desk.admits_machine(*m, alpn::REPLICA).is_ok())
+            .collect()
     }
     /// Whether some machine waits for the host's judgement (the host should follow soon).
     pub fn awaits_judgement(&self) -> bool {
         self.shared.desk.any_waiting()
     }
 
-    /// Hands frames to a machine. Refused with Replica's `PEER_UNREACHABLE` when the machine is not admitted or
-    /// has no live connection (a dial starts then): nothing is sent. Interactive frames go as one block on the
-    /// connection's interactive stream; each bulk frame on a stream of its own.
+    /// Hands frames to a machine without blocking on compression or network I/O. Refused with Replica's
+    /// `PEER_UNREACHABLE` when the machine is not admitted, has no live connection (a dial starts then), exceeds
+    /// frame/batch bounds, or its outbound queue is full: nothing is sent. Interactive frames are compressed and
+    /// written on the connection's interactive stream; each bulk frame on a low-priority stream of its own.
     pub fn send(&self, to: MachineId, frames: Vec<(Lane, Vec<u8>)>) -> Result<(), Refusal> {
         let unreachable = |why: String| Refusal::new(core_replica::words::PEER_UNREACHABLE, why);
         if let Err(word) = self.shared.desk.admits_machine(to, alpn::REPLICA) {
@@ -1062,9 +1556,16 @@ impl Mesh {
         let link = lock(&self.shared.links)
             .get(&to)
             .filter(|l| l.conn.close_reason().is_none() && !l.interactive.is_closed())
-            .map(|l| (l.conn.clone(), l.interactive.clone()));
-        let Some((conn, interactive)) = link else {
-            self.dial(to);
+            .map(|l| {
+                (
+                    l.conn.clone(),
+                    l.interactive.clone(),
+                    l.bulk_slots.clone(),
+                    l.bulk_queued.clone(),
+                )
+            });
+        let Some((conn, interactive, bulk_slots, bulk_queued)) = link else {
+            self.shared.start_dial_if_due(&self.handle, to);
             return Err(unreachable(format!(
                 "the machine {to} has no live connection; it is being dialed"
             )));
@@ -1077,59 +1578,90 @@ impl Mesh {
                 Lane::Bulk => bulk.push(frame),
             }
         }
-        let batch_bytes: usize = batch.iter().map(|f| f.len() + 4).sum();
-        if batch_bytes > self.shared.config.largest_batch
+        let batch_bytes = batch
+            .iter()
+            .try_fold(0usize, |acc, f| acc.checked_add(f.len().checked_add(4)?));
+        let over_bounds = batch_bytes.is_none_or(|b| b > self.shared.config.largest_batch)
+            || batch.len() > wire::MAX_FRAMES_PER_BATCH
             || batch
                 .iter()
                 .chain(&bulk)
-                .any(|f| f.len() > self.shared.config.largest_frame)
-        {
+                .any(|f| f.len() > self.shared.config.largest_frame);
+        if over_bounds {
+            let shown = batch_bytes.unwrap_or(usize::MAX);
             return Err(unreachable(format!(
-                "a send of {batch_bytes} bytes to the machine {to} is over the mesh's bounds of a batch or a frame"
+                "a send of {shown} bytes to the machine {to} is over the mesh's bounds of a batch or a frame"
             )));
         }
+        let Some(pending_bulk) = PendingBulk::reserve(&bulk_queued, bulk.len()) else {
+            return Err(unreachable(format!(
+                "the bulk send queue to the machine {to} is full"
+            )));
+        };
         if !batch.is_empty() {
             let count = batch.len();
-            // One send is one batch: its blocks go to the stream's writer as one entry, and the peer hands the batch on
-            // whole when its last block is read.
-            let parts = wire::split_batch(&batch, wire::BLOCK_BUDGET);
-            let mut blocks = Vec::new();
-            let (mut plain, mut stored) = (0, 0);
-            for (index, part) in parts.iter().enumerate() {
-                let (block, block_plain) = wire::encode_block(part, index + 1 < parts.len());
-                plain += block_plain;
-                stored += block.len() - wire::BLOCK_HEADER;
-                blocks.extend_from_slice(&block);
-            }
-            if interactive.send(blocks).is_err() {
-                return Err(unreachable(format!(
-                    "the connection to the machine {to} closed"
-                )));
+            // One send is one batch: encoded and compressed off the host thread on the link's interactive writer.
+            if let Err(err) = interactive.try_send(batch) {
+                let why = match err {
+                    mpsc::error::TrySendError::Full(_) => {
+                        format!("the interactive queue to the machine {to} is full")
+                    }
+                    mpsc::error::TrySendError::Closed(_) => {
+                        format!("the connection to the machine {to} closed")
+                    }
+                };
+                return Err(unreachable(why));
             }
             add(&self.shared.counters.interactive_frames_out, count);
-            add(&self.shared.counters.interactive_plain_bytes_out, plain);
-            add(&self.shared.counters.interactive_stored_bytes_out, stored);
         }
-        for frame in bulk {
-            self.handle
-                .spawn(write_bulk(self.shared.clone(), conn.clone(), frame));
+        for (frame, guard) in bulk.into_iter().zip(pending_bulk.into_guards()) {
+            self.handle.spawn(write_bulk(
+                self.shared.clone(),
+                conn.clone(),
+                bulk_slots.clone(),
+                guard,
+                frame,
+            ));
         }
         Ok(())
     }
-    /// Dials the machine in the background, once at a time.
+    /// Dials the machine in the background, once at a time (immediately, clearing any backoff).
+    /// Fails closed without dialing unless the roster admits `to` for the replica protocol.
     pub fn dial(&self, to: MachineId) {
+        if let Err(word) = self.shared.desk.admits_machine(to, alpn::REPLICA) {
+            if word != words::NO_ROUTE {
+                let endpoint = self
+                    .shared
+                    .desk
+                    .endpoint_of(to)
+                    .map_or_else(|| "-".to_string(), |e| short(&e));
+                self.shared.note(
+                    Side::Dialed,
+                    endpoint,
+                    Some(to),
+                    alpn::REPLICA,
+                    Outcome::Refused(word),
+                );
+            }
+            return;
+        }
+        lock(&self.shared.redial).remove(&to);
         let _inside = self.handle.enter();
         self.shared.start_dial(to);
     }
     /// Every frame that arrived from an admitted machine, in the order each stream gave it.
     pub fn take(&self) -> Vec<(MachineId, Vec<u8>)> {
-        lock(&self.shared.inbound).drain(..).collect()
+        let taken: Vec<(MachineId, Vec<u8>)> = {
+            let mut inbound = lock(&self.shared.inbound);
+            inbound.bytes = 0;
+            inbound.frames.drain(..).collect()
+        };
+        self.shared.inbound_drained.notify_waiters();
+        taken
     }
 
     pub fn is_connected(&self, machine: MachineId) -> bool {
-        lock(&self.shared.links)
-            .get(&machine)
-            .is_some_and(|l| l.conn.close_reason().is_none())
+        self.shared.is_connected(machine)
     }
     /// The path the machine's live connection sends on now.
     pub fn path_to(&self, machine: MachineId) -> Option<PathKind> {
@@ -1179,14 +1711,21 @@ impl Mesh {
     /// Stops dialing, closes every connection (each keeps its close receipt) and the endpoint. Safe to call from
     /// inside another runtime: the shutdown then runs on a thread of its own.
     pub fn close(&mut self) {
-        self.shared.stopping.store(true, Ordering::Relaxed);
+        self.shared.stopping.store(true, Ordering::Release);
+        self.shared.stop.send_replace(true);
+        self.shared.dial_wake.notify_waiters();
+        self.shared.inbound_drained.notify_waiters();
         let links = std::mem::take(&mut *lock(&self.shared.links));
         for (machine, link) in links {
-            link.conn.close(
-                VarInt::from_u32(CLOSE_STOPPING),
-                words::MESH_STOPPED.as_bytes(),
-            );
-            let outcome = Outcome::Closed(words::MESH_STOPPED.into());
+            let outcome = if let Some(reason) = link.conn.close_reason() {
+                Outcome::Closed(close_word(&reason))
+            } else {
+                link.conn.close(
+                    VarInt::from_u32(CLOSE_STOPPING),
+                    words::MESH_STOPPED.as_bytes(),
+                );
+                Outcome::Closed(words::MESH_STOPPED.into())
+            };
             self.shared.note(
                 link.side,
                 short(&link.conn.remote_id()),
@@ -1223,4 +1762,34 @@ impl Drop for Mesh {
 
 mod iroh_relay_tls {
     pub use iroh::tls::CaTlsConfig;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_close_reasons_are_sanitized_before_entering_receipts() {
+        assert_eq!(
+            sanitize_close_reason(words::MACHINE_REVOKED.as_bytes()),
+            words::MACHINE_REVOKED
+        );
+        assert_eq!(
+            sanitize_close_reason(b"machine.unknown_machine"),
+            "machine.unknown_machine"
+        );
+        assert_eq!(sanitize_close_reason(b""), words::CONNECTION_ENDED);
+        assert_eq!(
+            sanitize_close_reason(b"bad\nreason"),
+            words::CONNECTION_ENDED
+        );
+        assert_eq!(
+            sanitize_close_reason(b"\x1b[31mspoof"),
+            words::CONNECTION_ENDED
+        );
+        assert_eq!(
+            sanitize_close_reason(&vec![b'a'; MAX_CLOSE_WORD + 1]),
+            words::CONNECTION_ENDED
+        );
+    }
 }

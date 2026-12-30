@@ -90,6 +90,16 @@ pub(crate) struct ReceiptBook {
     rows: VecDeque<PathReceipt>,
 }
 
+const MAX_PROTOCOL_LEN: usize = 64;
+
+fn sanitize_protocol(protocol: &[u8]) -> String {
+    let slice = &protocol[..protocol.len().min(MAX_PROTOCOL_LEN)];
+    slice
+        .iter()
+        .map(|&b| if b.is_ascii_graphic() { b as char } else { '?' })
+        .collect()
+}
+
 impl ReceiptBook {
     pub(crate) fn new(kept: usize) -> ReceiptBook {
         ReceiptBook {
@@ -106,12 +116,12 @@ impl ReceiptBook {
         protocol: &[u8],
         outcome: Outcome,
     ) -> u64 {
-        let protocol = String::from_utf8_lossy(protocol).into_owned();
+        let protocol = sanitize_protocol(protocol);
         let at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let seq = self.next;
-        self.next += 1;
+        self.next = self.next.saturating_add(1);
         if let Some(newest) = self.rows.front_mut()
             && matches!(outcome, Outcome::Refused(_))
             && newest.side == side
@@ -144,16 +154,16 @@ impl ReceiptBook {
     }
     /// Puts an earlier book's receipts (newest first) behind this one's, and numbers this book's on above them.
     pub(crate) fn carry(&mut self, earlier: Vec<PathReceipt>) {
-        let base = earlier.first().map_or(0, |r| r.seq);
+        let base = earlier.iter().map(|r| r.seq).max().unwrap_or(0);
         for row in self.rows.iter_mut() {
-            row.seq += base;
+            row.seq = row.seq.saturating_add(base);
         }
-        self.next += base;
+        self.next = self.next.saturating_add(base);
         self.rows.extend(earlier);
         self.rows.truncate(self.kept);
     }
     /// The number of the newest receipt (0 before the first): a reader that kept it knows whether anything changed.
     pub(crate) fn newest_seq(&self) -> u64 {
-        self.next - 1
+        self.next.saturating_sub(1)
     }
 }
