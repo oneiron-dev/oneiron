@@ -50,7 +50,12 @@ pub const PYTHON: &str = "/usr/bin/python3";
 /// half a surrogate pair in it is spelled out.
 const DRIVER: &str = r#"import sys, json, io, builtins, os, traceback
 frame_in, frame_out = sys.stdin.buffer, sys.stdout.buffer
-state = {}
+_G = globals()
+_ModuleType = type(sys)
+_mod_dict = _ModuleType.__dict__['__dict__'].__get__
+stdlib_prefix = (os.path.dirname(os.path.abspath(traceback.__file__)) + os.sep) if isinstance(getattr(traceback, '__file__', None), str) else ''
+stdlib_names = getattr(sys, 'stdlib_module_names', None)
+state = {'formatting': False, 'fmt_budget': 0}
 def ask():
     data = bytearray()
     while True:
@@ -59,7 +64,7 @@ def ask():
         if not header[4]:
             break
     msg = json.loads(data[16:])
-    state.update(tag=data[:16], fuel=msg.get('fuel', 0), fuel_used=0)
+    state.update(tag=data[:16], fuel=msg.get('fuel', 0), fuel_used=0, formatting=False, fmt_budget=0)
     return msg
 def answer(msg):
     msg['fuel_used'] = state['fuel_used']
@@ -71,12 +76,38 @@ def answer(msg):
         frame_out.write(len(part).to_bytes(4, 'little') + bytes([more]) + part)
     frame_out.flush()
 def trace(frame, event, arg):
-    if frame.f_globals is globals() or frame.f_globals is traceback.__dict__:
-        return None  # The driver's own calls and traceback wrappers are not guest work.
+    fg = frame.f_globals
+    if fg is _G:
+        return None  # The driver's own calls are not guest work.
+    if state['formatting'] and state['fmt_budget'] > 0:
+        fn = frame.f_code.co_filename
+        if type(fn) is str and ((stdlib_prefix and fn.startswith(stdlib_prefix)) or fn.startswith('<frozen ')):
+            mod_name = dict.get(fg, '__name__') if type(fg) is dict else None
+            if type(mod_name) is str:
+                mods = sys.modules
+                mod = dict.get(mods, mod_name) if type(mods) is dict else None
+                if issubclass(type(mod), _ModuleType) and _mod_dict(mod) is fg:
+                    if stdlib_names is None or mod_name.split('.')[0] in stdlib_names or fn.startswith('<frozen '):
+                        state['fmt_budget'] -= 1
+                        return trace
     if state['fuel_used'] >= state['fuel']:
         sys.settrace(None)
-        answer({'out_of_fuel': True})
-        os._exit(0)
+        try:
+            try:
+                sys.setrecursionlimit(sys.getrecursionlimit() + 64)
+            except BaseException:
+                pass
+            out = state['tag'] + ('{"out_of_fuel":true,"fuel_used":%d}' % state['fuel_used']).encode()
+            size = first['frame_bytes']
+            for start in range(0, len(out), size):
+                part = out[start:start + size]
+                more = start + size < len(out)
+                frame_out.write(len(part).to_bytes(4, 'little') + bytes([more]) + part)
+            frame_out.flush()
+        except BaseException:
+            pass
+        finally:
+            os._exit(0)
     state['fuel_used'] += 1
     return trace
 class Held(Exception):
@@ -110,11 +141,6 @@ def names(code):
         if hasattr(c, 'co_names'):
             found |= names(c)
     return found
-_w = ValueError()
-traceback.format_exception_only(ValueError, _w)
-_w.add_note('')
-traceback.format_exception_only(ValueError, _w)
-del _w
 first = ask()
 printed = io.StringIO()
 try:
@@ -128,26 +154,52 @@ try:
         exec(code, scope)
     finally:
         sys.stdout = real
+    done_hex = io.StringIO.getvalue(printed).encode().hex()
     sys.settrace(None)
-    answer({'done': printed.getvalue().encode().hex()})
+    try:
+        answer({'done': done_hex})
+    finally:
+        os._exit(0)
 except Held:
     sys.settrace(None)
-    answer({'held': True})
+    try:
+        answer({'held': True})
+    finally:
+        os._exit(0)
 except BaseException as e:
     sys.stdout = sys.__stdout__
+    said = 'Exception'
+    state['formatting'] = True
+    state['fmt_budget'] = 50000
     try:
-        said = traceback.format_exception_only(type(e), e)
-        said = (said[-1] if isinstance(e, SyntaxError) else ''.join(said)).strip()
+        try:
+            parts = traceback.format_exception_only(type(e), e)
+            said = (parts[-1] if isinstance(e, SyntaxError) else ''.join(parts)).strip()
+        except BaseException:
+            try:
+                said = type(e).__name__
+            except BaseException:
+                said = 'Exception'
+        if issubclass(type(said), str):
+            said = str.encode(said, 'utf-8', 'backslashreplace').decode('utf-8')
+        else:
+            said = 'Exception'
     except BaseException:
-        said = type(e).__name__
+        said = 'Exception'
     finally:
+        state['formatting'] = False
         sys.settrace(None)
-    said, at = said.encode('utf-8', 'backslashreplace').decode(), 0
-    while len(said) - at > 5000:
-        answer({'trapped': said[at:at + 5000], 'more': True})
-        at += 5000
-        ask()
-    answer({'trapped': said[at:]})
+    if type(said) is not str:
+        said = 'Exception'
+    at = 0
+    try:
+        while len(said) - at > 5000:
+            answer({'trapped': said[at:at + 5000], 'more': True})
+            at += 5000
+            ask()
+        answer({'trapped': said[at:]})
+    finally:
+        os._exit(0)
 "#;
 
 /// The fence code mode's starts are run behind: python3 behind the Landlock fence with a run's folder.
@@ -202,28 +254,8 @@ impl FencedPython {
         std::fs::create_dir_all(&folder)?;
         std::fs::canonicalize(folder)
     }
-}
 
-fn budget() -> ChildBudget {
-    ChildBudget {
-        step: GUEST_STEP,
-        answer_bytes: 1 << 20,
-        frame_bytes: 1 << 16,
-        memory_bytes: 4 << 30,
-        processes: 16,
-        descriptors: 64,
-        setting: GUEST_BUDGET,
-    }
-}
-
-impl InProgramFence for FencedPython {
-    // No guest code runs here. The first step supplies its fuel just like a resume.
-    fn load(
-        &self,
-        code: &[u8],
-        input: &[u8],
-        _fuel: &mut u64,
-    ) -> Result<Box<dyn InProgramGuest>, Name> {
+    fn load_guest(&self, code: &[u8], input: &[u8]) -> Result<FencedGuest, Name> {
         let code = std::str::from_utf8(code).map_err(|_| GUEST_TRAPPED)?;
         let run = self.folder().map_err(|_| FENCE_NOT_PROVED)?;
         // Proved with this run's folder in place on Linux; Seatbelt (or visible unproven badge) on macOS.
@@ -256,7 +288,35 @@ impl InProgramFence for FencedPython {
             "input": hex(input),
             "frame_bytes": spec.budget.frame_bytes,
         }));
-        Ok(Box::new(FencedGuest { lease, first, said: None }))
+        Ok(FencedGuest {
+            lease,
+            first,
+            said: None,
+        })
+    }
+}
+
+fn budget() -> ChildBudget {
+    ChildBudget {
+        step: GUEST_STEP,
+        answer_bytes: 1 << 20,
+        frame_bytes: 1 << 16,
+        memory_bytes: 4 << 30,
+        processes: 16,
+        descriptors: 64,
+        setting: GUEST_BUDGET,
+    }
+}
+
+impl InProgramFence for FencedPython {
+    // No guest code runs here. The first step supplies its fuel just like a resume.
+    fn load(
+        &self,
+        code: &[u8],
+        input: &[u8],
+        _fuel: &mut u64,
+    ) -> Result<Box<dyn InProgramGuest>, Name> {
+        Ok(Box::new(self.load_guest(code, input)?))
     }
 }
 
@@ -457,5 +517,170 @@ mod tests {
         );
         let said = String::from_utf8(guest.trap_text().expect("trap text").into_bytes()).unwrap();
         assert!(said.contains("ValueError: boom"), "{said}");
+    }
+
+    #[test]
+    fn fenced_python_fuel_at_recursion_limit_cannot_escape() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        let attempts: [&[u8]; 2] = [
+            concat!(
+                "import sys\n",
+                "def dive(n):\n",
+                "    if n > 0:\n        return dive(n - 1)\n",
+                "    try:\n        while True:\n            pass\n",
+                "    except BaseException:\n        while True:\n            pass\n",
+                "dive(sys.getrecursionlimit() - 6)\n",
+            )
+            .as_bytes(),
+            concat!(
+                "import sys\n",
+                "def dive(n):\n",
+                "    if n > 0:\n        return dive(n - 1)\n",
+                "    try:\n        while True:\n            pass\n",
+                "    except BaseException:\n        print('escaped')\n",
+                "dive(sys.getrecursionlimit() - 6)\n",
+            )
+            .as_bytes(),
+        ];
+        for code in attempts {
+            let mut fuel = 4_000;
+            let mut guest = python.load(code, b"", &mut fuel).unwrap();
+            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+            assert_eq!(step, GuestStep::OutOfFuel);
+            assert_eq!(fuel, 0);
+        }
+
+        let teardown = concat!(
+            "class E:\n    def __del__(self):\n        while True:\n            pass\n",
+            "e = E()\nprint('ok', end='')\n",
+        )
+        .as_bytes();
+        let mut fuel = 50;
+        let mut guest = python.load_guest(teardown, b"").unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        assert_eq!(
+            step,
+            GuestStep::Done {
+                output: b"ok".to_vec()
+            }
+        );
+        let status = with_run_deadline(5_000, || guest.lease.reap())
+            .expect("normal exit terminates before __del__ teardown");
+        assert!(status.success(), "{status}");
+    }
+
+    #[test]
+    fn fenced_python_meters_metaclass_name_encode_fallback() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+
+        let code_a = concat!(
+            "class S(str):\n",
+            "    def encode(self, *a, **kw):\n        while True:\n            pass\n",
+            "    def __len__(self):\n        while True:\n            pass\n",
+            "    def __getitem__(self, k):\n        while True:\n            pass\n",
+            "class M(type):\n",
+            "    @property\n    def __module__(cls):\n        raise RuntimeError('m')\n",
+            "    @property\n    def __name__(cls):\n        return S('Evil')\n",
+            "class E(Exception, metaclass=M):\n    pass\n",
+            "raise E()\n",
+        )
+        .as_bytes();
+        let mut fuel = 50;
+        let mut guest = python.load(code_a, b"", &mut fuel).unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        match step {
+            GuestStep::OutOfFuel => assert_eq!(fuel, 0),
+            GuestStep::Trapped { word } => assert_eq!(word, GUEST_TRAPPED),
+            other => panic!("unexpected step for metaclass str-subclass fallback: {other:?}"),
+        }
+
+        let code_b = concat!(
+            "class M(type):\n",
+            "    @property\n    def __module__(cls):\n        raise RuntimeError('m')\n",
+            "    @property\n    def __name__(cls):\n        while True:\n            pass\n",
+            "class E(Exception, metaclass=M):\n    pass\n",
+            "raise E()\n",
+        )
+        .as_bytes();
+        let mut fuel = 50;
+        let mut guest = python.load(code_b, b"", &mut fuel).unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        assert_eq!(step, GuestStep::OutOfFuel);
+        assert_eq!(fuel, 0);
+    }
+
+    #[test]
+    fn fenced_python_benign_exceptions_trap_without_false_out_of_fuel() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        let cases: [(&[u8], u64, &str); 4] = [
+            (b"x = \"a\"\nx.uppr()", 50, "AttributeError"),
+            (
+                b"try:\n    1/0\nexcept:\n    raise ValueError(\"wrap\")",
+                50,
+                "ValueError: wrap",
+            ),
+            (b"eval(\"x = \")", 50, "SyntaxError"),
+            (b"raise ValueError(\"boom\")", 10, "ValueError: boom"),
+        ];
+        for (code, budget_fuel, expected) in cases {
+            let mut fuel = budget_fuel;
+            let mut guest = python.load(code, b"", &mut fuel).unwrap();
+            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+            assert_eq!(
+                step,
+                GuestStep::Trapped {
+                    word: GUEST_TRAPPED
+                },
+                "expected Trapped for {expected}"
+            );
+            let said =
+                String::from_utf8(guest.trap_text().expect("trap text").into_bytes()).unwrap();
+            assert!(said.contains(expected), "{said}");
+        }
+    }
+
+    #[test]
+    fn fenced_python_meters_traceback_dict_execution() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        let attempts: [&[u8]; 2] = [
+            concat!(
+                "import traceback\n",
+                "exec(compile('while True: pass', traceback.__file__, 'exec'), traceback.__dict__)\n",
+            )
+            .as_bytes(),
+            concat!(
+                "import traceback\n",
+                "class E(Exception):\n",
+                "    def __str__(self):\n",
+                "        exec(compile('while True: pass', traceback.__file__, 'exec'), traceback.__dict__)\n",
+                "raise E()\n",
+            )
+            .as_bytes(),
+        ];
+        for code in attempts {
+            let mut fuel = 50;
+            let mut guest = python.load(code, b"", &mut fuel).unwrap();
+            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+            assert_eq!(step, GuestStep::OutOfFuel);
+            assert_eq!(fuel, 0);
+        }
+    }
+
+    #[test]
+    fn fenced_python_driver_is_python_39_compatible() {
+        assert!(!DRIVER.contains(".add_note("));
+        assert!(!DRIVER.contains("sys.stdlib_module_names"));
     }
 }
