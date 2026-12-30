@@ -5,6 +5,7 @@
 //! a projection and an arriving act").
 
 use core_pack::Tables;
+use core_schedule::KnownZones;
 use core_base::register::{Refusal, RegisterBuilder};
 use core_decls::schedule::JobDecl;
 use core_rows::scope::Moment;
@@ -20,12 +21,25 @@ type Changed<'a> = (&'a RowKey, Option<&'a [u8]>);
 /// changes no `setting.value` row whose key has a hook, or writes a value equal to the one there.
 /// A value that is not a cadence refuses the whole change (Schedule's rule).
 // TRIAL[gate-g5-9]: the brief's `hook_rows(view, tables, &batch) -> Batch` also needs the moment and can be refused (a value that is not a cadence); the commit joins it itself.
-pub(crate) fn hook_rows(view: &dyn View, tables: &Tables, batch: &Batch, now: Moment) -> Result<Batch, Refusal> {
-    owed(view, tables, batch, &[], now)
+pub(crate) fn hook_rows(
+    view: &dyn View,
+    tables: &Tables,
+    batch: &Batch,
+    now: Moment,
+    zones: &KnownZones,
+) -> Result<Batch, Refusal> {
+    owed(view, tables, batch, &[], now, zones)
 }
 
 /// [`hook_rows`] over a batch and the ops that arrived stamped, as the commit applies them.
-pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[Op], now: Moment) -> Result<Batch, Refusal> {
+pub(super) fn owed(
+    view: &dyn View,
+    tables: &Tables,
+    batch: &Batch,
+    arrived: &[Op],
+    now: Moment,
+    zones: &KnownZones,
+) -> Result<Batch, Refusal> {
     let mut changes: Vec<Changed<'_>> = Vec::new();
     for want in &batch.wants {
         match want {
@@ -65,7 +79,7 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
         }
         let Some(value) = new_value(view, decl, key, body) else { continue };
         // TRIAL[gate-g5-6]: Run has no named kind of wait, so any other name in `waits_cleared` matches nothing; a wait on the key's own row wakes at tick from this change's feed entry.
-        out = out.and(arm_named_jobs(view, tables, decl, &value, now)?);
+        out = out.and(arm_named_jobs(view, tables, decl, &value, now, zones)?);
     }
     Ok(out)
 }
@@ -134,7 +148,14 @@ fn new_value(view: &dyn View, decl: &KeyDecl, key: &RowKey, body: Option<&[u8]>)
 }
 
 /// Arms again the jobs the hook names, and only those.
-fn arm_named_jobs(view: &dyn View, tables: &Tables, decl: &KeyDecl, value: &Value, now: Moment) -> Result<Batch, Refusal> {
+fn arm_named_jobs(
+    view: &dyn View,
+    tables: &Tables,
+    decl: &KeyDecl,
+    value: &Value,
+    now: Moment,
+    zones: &KnownZones,
+) -> Result<Batch, Refusal> {
     let mut named = RegisterBuilder::<JobDecl>::new("job");
     for job in &decl.on_change.jobs_armed_again {
         if let Some(found) = tables.jobs.declared(job) {
@@ -142,5 +163,7 @@ fn arm_named_jobs(view: &dyn View, tables: &Tables, decl: &KeyDecl, value: &Valu
             let _ = named.declare(&found.owner, found.name.clone(), found.what.clone());
         }
     }
-    core_schedule::arm_again_from_changed_key(view, &named.close(), &decl.name, value, now)
+    core_schedule::arm_again_from_changed_key_with_zones(
+        view, &named.close(), &decl.name, value, now, zones,
+    )
 }

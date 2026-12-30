@@ -318,16 +318,16 @@ fn hand_over_home(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &Co
 
 // TRIAL[verbs-b-25]: Replica's export, import, image and hand-over read a `WholeView` (every row, of every kind, unnarrowed) and sign or seal with keys; the fixed `CoreVerbFn` is handed a narrowed `&dyn View` and no keystore. Built as functions of their own for the Gate; the body form needs a variant for the core's whole-vault verbs.
 
-/// The export, run by the Gate with the raw snapshot, the owner's secrets it opened (none for
-/// `replica.export`), and this machine's key. One batch: Replica's record that an archive was taken.
+/// The Gate supplies the facts on the same snapshot as the rows, including the uses of
+/// attached files. Keep the counts beside the archive for the Gate's own notices.
 pub fn export_outside_body(
     whole: &dyn WholeView,
     out: &TakeOut<'_>,
+    personal: &core_replica::copies::PersonalRows<'_>,
     keystore: &Keystore,
     signer: &KeyHandle,
-) -> Result<(VaultArchive, CoreAnswer), Refusal> {
-    let (archive, batch) = core_replica::copies::take_out(whole, out, keystore, signer)?;
-    Ok((archive, CoreAnswer { output: Vec::new(), batch, acts: Vec::new() }))
+) -> Result<core_replica::copies::TakenOut, Refusal> {
+    core_replica::copies::take_out_judged(whole, out, Some(personal), keystore, signer)
 }
 
 /// Bringing an archive in. Its seven steps (step 2, 3.2 item 4) are joined in their fixed order
@@ -335,7 +335,7 @@ pub fn export_outside_body(
 /// secrets (`BroughtIn::secrets`) go through Secret's `put`, which needs the keystore, and the
 /// attached files (`BroughtIn::attached`) are staged as the Store's large bytes. Both are given
 /// back beside the answer for the Gate to put in the same commit.
-// TRIAL[join-import-zones]: this form knows no zone, so an archive with a due row at a wall time is refused (`schedule.zone_not_known`); it goes when the Gate's two callers (`call/hands.rs`, `open/bring_in.rs`) hand the host's zones to `import_with_zones`.
+/// Callers with civil zone rules use [`import_with_zones`].
 pub fn import_outside_body(whole: &dyn WholeView, input: &[u8], cx: &BringIn<'_>) -> Result<(CoreAnswer, BroughtIn), Refusal> {
     import_with_zones(whole, input, cx, &core_schedule::NO_ZONE)
 }

@@ -192,6 +192,17 @@ fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Nam
 /// not shown gets the word and the answer of a job they may not arm, so whether it stands is not told. The tick asks
 /// the same of the armer again at every firing.
 fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    arm_with_zones(cx, view, input, facts, &core_schedule::NO_ZONE)
+}
+
+/// `schedule.arm` with the host's rules for wall times, on the act's own narrowed view.
+pub fn arm_with_zones(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+    zones: &core_schedule::KnownZones,
+) -> Result<CoreAnswer, Refusal> {
     let a: ArmJob = args(&arm_decl(), cx, input)?;
     // Each firing judges the armer as the person the row names; an agent or a machine would be refused at every one.
     if cx.actor.kind != core_decls::grant::HolderKind::Person {
@@ -219,7 +230,9 @@ fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) ->
     }
     let armed_by = Some(core_schedule::ArmedBy { who: cx.actor.id, grant, by_arming_power: true });
     let arming = core_schedule::Arming { now: cx.at, place: cx.place, this_copy: facts.copy.storage, armed_by };
-    let batch = core_schedule::arm(view, &job, a.subject, a.trigger, &in_force, &arming)?;
+    let batch = core_schedule::arm_with_zones(
+        view, &job, a.subject, a.trigger, &in_force, &arming, zones,
+    )?;
     Ok(answer(&JobRef { job: a.job, subject: a.subject }, batch))
 }
 

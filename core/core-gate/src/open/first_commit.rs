@@ -125,7 +125,14 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force: core_schedule::InForce = gate.tables.keys.iter().map(|d| (d.name.clone(), d.default.clone())).collect();
     let arming = core_schedule::Arming { now: times.recording, place, this_copy: storage, armed_by: None };
-    batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, true)?);
+    batch = batch.and(core_schedule::arm_jobs_in_force_with_zones(
+        &view,
+        &jobs,
+        &in_force,
+        &arming,
+        true,
+        &gate.known_zones,
+    )?);
 
     // Memory: the row that says the rows beside its erase marks are all there (a new vault holds no mark), so
     // that no put of this vault scans every mark (`core_memory::erase_marks_by_key`).

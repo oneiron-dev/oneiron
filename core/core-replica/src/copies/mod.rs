@@ -234,6 +234,11 @@ pub fn kinds() -> Vec<KindDecl> {
         copy_state,
         // A record that a copy was given away stands whatever comes back (ME-6 needs every copy).
         live(KindDecl::new(rows::KIND_ARCHIVE_TAKEN, rows::TABLE_ARCHIVE_TAKEN, Shape::Record)),
+        live(KindDecl::new(
+            rows::KIND_EXPORT_NOTICE,
+            rows::TABLE_EXPORT_NOTICE,
+            Shape::Table,
+        )),
         live(KindDecl::new(rows::KIND_BROUGHT_BACK, rows::TABLE_BROUGHT_BACK, Shape::Record)),
         // Inert copies: they travel so the owner may approve or drop them from any machine.
         live(KindDecl::new(rows::KIND_RETAINED_ROW, rows::TABLE_RETAINED, Shape::Table)),

@@ -21,6 +21,9 @@ pub const KIND_COPY_STATE: Name = Name::new("replica.copy_state");
 /// was taken").
 pub const TABLE_ARCHIVE_TAKEN: Name = Name::new("replica.archive_taken");
 pub const KIND_ARCHIVE_TAKEN: Name = Name::new("replica.archive_taken");
+/// One notice per member and archive, also the co-Owners' log of what a Setting carried.
+pub const TABLE_EXPORT_NOTICE: Name = Name::new("replica.export_notice");
+pub const KIND_EXPORT_NOTICE: Name = Name::new("replica.export_notice");
 /// One row per copy brought back (a restore of an image, an archive brought in).
 pub const TABLE_BROUGHT_BACK: Name = Name::new("replica.brought_back");
 pub const KIND_BROUGHT_BACK: Name = Name::new("replica.brought_back");
@@ -125,6 +128,30 @@ pub struct ArchiveTaken {
 
 pub(crate) fn archive_taken_draft(body: &ArchiveTaken) -> Draft {
     crate::draft_in_form(RowKey::by_id(TABLE_ARCHIVE_TAKEN, body.manifest), KIND_ARCHIVE_TAKEN, copies_place(), body)
+}
+
+/// The counts for one member, without any row content. The manifest names the archive
+/// in `ArchiveTaken`; the prefix of the key lets the member find their notices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportNotice {
+    pub manifest: Id,
+    pub by: Id,
+    pub at: Moment,
+    pub carried_by_setting: Vec<super::MembersRowsCarried>,
+}
+
+impl ExportNotice {
+    pub fn draft(&self, person: Id) -> Draft {
+        let mut key = person.to_stored().to_vec();
+        key.extend_from_slice(&self.manifest.to_stored());
+        crate::draft_in_form(
+            RowKey::new(TABLE_EXPORT_NOTICE, key),
+            KIND_EXPORT_NOTICE,
+            copies_place(),
+            self,
+        )
+        .with_readers(Some(core_rows::readers::Readers::named([person])))
+    }
 }
 
 /// What became of the rows a copy brought back holds retained.

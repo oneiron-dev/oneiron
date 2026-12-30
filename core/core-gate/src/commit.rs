@@ -34,7 +34,7 @@
 //! - [`receipt_only`]`(plan, word)`: the plan of the second, small commit after a stale refusal (GA-6).
 //! - [`check_batch`]`(owner, verb, batch, tables)`: the checks of a body's batch, run before the plan.
 //! - [`find_call`], [`same_request`], [`request_digest`], [`KeptCall`]: the key of a call (GA-3).
-//! - [`hook_rows`]`(view, tables, batch, now)`: what a changed key's hook owes. The commit joins it
+//! - [`hook_rows`]`(view, tables, batch, now, zones)`: what a changed key's hook owes. The commit joins it
 //!   itself for every change it applies; a maker calls it only to see it, never joins it again.
 //! - [`read_receipt`], [`receipt_key`], [`every_receipt`]: a receipt as the view gives it, the head joined with
 //!   the lines the view gives ([`ReceiptLine`]); a receipt of an arrival is a row of the local kind
@@ -702,6 +702,7 @@ fn land_with_outcomes(
         &batch,
         &plan.arrived,
         times.recording,
+        &gate.known_zones,
     )?;
     batch = batch.and(owed);
     // Need MQ-N2: an erase in this commit, or one that arrives with it, ends a pack's open work about the erased rows
@@ -3658,6 +3659,7 @@ impl Gate {
                 &combined_batch,
                 &[],
                 times.recording,
+                &self.known_zones,
             ) {
                 Ok(owed) => owed,
                 Err(refusal) => {

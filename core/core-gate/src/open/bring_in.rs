@@ -70,7 +70,17 @@ impl Gate {
         let archive = VaultArchive::from_files(files);
         let kinds: Vec<KindDecl> = self.tables.kinds.iter().map(|d| d.what.clone()).collect();
         let owner_keys: BTreeSet<PublicKey> = [key].into_iter().collect();
-        let first = core_replica::copies::bring_in(&view, &archive, &BringIn { kinds: &kinds, owner_keys: &owner_keys, now: times.authority, by: key.id() })?;
+        let first = core_replica::copies::bring_in_with_zones(
+            &view,
+            &archive,
+            &BringIn {
+                kinds: &kinds,
+                owner_keys: &owner_keys,
+                now: times.authority,
+                by: key.id(),
+            },
+            &self.known_zones,
+        )?;
         if !first.report.own {
             return Err(Refusal::new(words::NOT_THE_OWNERS_ARCHIVE, "the archive's manifest is not signed by the key that proved the call"));
         }
@@ -99,7 +109,17 @@ impl Gate {
             .ok_or_else(|| Refusal::new(words::NOT_THE_OWNERS_ARCHIVE, "the key that proved the call proves no Owner at owner grade in the archive's log"))?;
         drop(laid);
         // Again, by the Owner the log names (the rows' stamps name who brought them in).
-        let brought = core_replica::copies::bring_in(&view, &archive, &BringIn { kinds: &kinds, owner_keys: &owner_keys, now: times.authority, by: owner.0 })?;
+        let brought = core_replica::copies::bring_in_with_zones(
+            &view,
+            &archive,
+            &BringIn {
+                kinds: &kinds,
+                owner_keys: &owner_keys,
+                now: times.authority,
+                by: owner.0,
+            },
+            &self.known_zones,
+        )?;
         if !brought.secrets.is_empty() {
             return Err(Refusal::new(words::ARCHIVE_CARRIES_VALUES, "an archive that carries secrets in the open cannot be brought in (TRIAL[gate-j1-9])"));
         }

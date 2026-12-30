@@ -67,6 +67,8 @@ pub(crate) enum Hands {
     CallerProof,
     /// The carrier person's own signing key, specific to `setting.seat_slot`.
     CarrierKey,
+    /// The rules for civil time supplied on this machine.
+    KnownZones,
 }
 
 /// The Gate's step for one route.
@@ -97,6 +99,7 @@ pub(crate) enum Step {
     OpenAsks,
     OwnHeldActs,
     SeatSlot,
+    Arm,
 }
 
 /// One verb's route.
@@ -236,7 +239,7 @@ pub(crate) const ROUTES: &[HandRoute] = &[
         Hands::WholeView,
         Step::Import,
         false,
-        "replica::import_outside_body",
+        "replica::import_with_zones",
         "the archive's rows in the act's one commit; its secrets and files not built",
     ),
     route(
@@ -321,12 +324,26 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     ),
 ];
 
+static ARM: HandRoute = route(
+    "schedule.arm",
+    Hands::KnownZones,
+    Step::Arm,
+    false,
+    "schedule::arm_with_zones",
+    "nothing: the due row is in the act's commit",
+);
+
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
 pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> {
     // Alongside the resource routes, filing and hand-over settlement need direct caller proof.
     ROUTES
         .iter()
-        .chain([&handover::ROUTE, &settle_handover::ROUTE, &seat::ROUTE])
+        .chain([
+            &handover::ROUTE,
+            &settle_handover::ROUTE,
+            &seat::ROUTE,
+            &ARM,
+        ])
         .find(|r| &r.verb == verb && (rooted || !r.rooted_only))
 }
 
@@ -570,6 +587,84 @@ fn attached_at(
         .collect()
 }
 
+/// Personal rows name their person in their place, not in the stamp of whoever last
+/// wrote them. A person put out is still known; that does not make their rows shared.
+fn person_of_place(
+    read: &ReadState,
+    place: &core_rows::scope::Place,
+) -> Option<core_base::fingerprint::Id> {
+    use core_rows::scope::Axis;
+    let people = &read.folded.people;
+    [
+        place.facet,
+        place.relationship,
+        place.project,
+        Axis::One(place.world),
+    ]
+    .into_iter()
+    .find_map(|axis| {
+        let Axis::One(id) = axis else { return None };
+        people.kind(&core_people::PersonId(id)).map(|_| id)
+    })
+}
+
+/// Only an Owner's export may use the vault's opt-ins. A missing key or a value
+/// other than an explicit true leaves the member's rows out.
+fn export_settings(read: &ReadState, actor: &ProvedActor, kinds: &[KindDecl]) -> BTreeSet<Name> {
+    let mut keys = BTreeSet::new();
+    if matches!(actor, ProvedActor::Person(p) if p.owner_grade && read.folded.owners().contains(&p.person))
+    {
+        keys.extend(
+            kinds
+                .iter()
+                .filter_map(|kind| kind.personal_export_setting.clone()),
+        );
+        keys.retain(|key| {
+            core_setting::value_in_force(
+                &read.snapshot,
+                &read.tables.keys,
+                key,
+                &core_setting::ReadAt::vault(),
+            )
+            .is_ok_and(|v| v.value == core_decls::setting::Value::Bool(true))
+        });
+    }
+    keys
+}
+
+/// The Gate binds one count-only notice per member to the same commit as the
+/// archive record. Its readers are that member and the Owners, never other members.
+fn export_notices(
+    taken: &core_replica::copies::TakenOut,
+    out: &core_replica::copies::TakeOut<'_>,
+) -> Batch {
+    let mut batch = Batch::new();
+    if taken.members_to_tell.is_empty() {
+        return batch;
+    }
+    let manifest = taken
+        .archive
+        .id()
+        .expect("an archive taken out holds its manifest");
+    let mut by_member = std::collections::BTreeMap::new();
+    for entry in &taken.carried_by_setting {
+        by_member
+            .entry(entry.person)
+            .or_insert_with(Vec::new)
+            .push(entry.clone());
+    }
+    for (person, carried_by_setting) in by_member {
+        let notice = core_replica::copies::rows::ExportNotice {
+            manifest,
+            by: out.by,
+            at: out.at,
+            carried_by_setting,
+        };
+        batch = batch.put(notice.draft(person));
+    }
+    batch
+}
+
 /// The Owner's archive of the whole vault (`replica.export`): every row, and every file a row uses. With
 /// `with_values` (`replica.export_with_secrets`) his kept values go with it in Secret's sealed form: the reveal of
 /// each is counted on its record in this act's commit (`custody::prepare_export`), and the ticket is spent after the
@@ -630,15 +725,7 @@ fn export_step(
         .filter(|r| !with_values || r.state != core_secret::ValueState::Kept)
         .map(|r| r.id.0)
         .collect();
-    // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home in force by the one rule (`open::arms_as_home`: the pick, else the machine that made the vault while it is in), else "not proved".
-    let full = read.folded.machine.effective_home() == Some(core_machine::MachineId(read.machine)); // the act's own values, the same rule as `open::arms_as_home`
-    let fullness = if full {
-        core_replica::copies::Fullness::ProvedFull
-    } else {
-        core_replica::copies::Fullness::NotProved(
-            "this machine is not the home and keeps no proof that it holds every row".into(),
-        )
-    };
+    let fullness = crate::core_body::part_b::replica::fullness_here(read);
     // Every file a row of this moment uses, read from the Store by its hash (replica-28): carried once each.
     let attached = attached_at(gate, read)?;
     let out = core_replica::copies::TakeOut {
@@ -651,10 +738,19 @@ fn export_step(
         at: times.authority,
         by: judged.actor.holder().id,
     };
-    let (archive, answer) =
-        replica::export_outside_body(&read.snapshot, &out, &gate.keystore, &key)?;
+    let settings_on = export_settings(read, &judged.actor, &kinds);
+    let personal = core_replica::copies::PersonalRows {
+        person_of: &|place| person_of_place(read, place),
+        settings_on: &settings_on,
+        large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
+    };
+    let taken =
+        replica::export_outside_body(&read.snapshot, &out, &personal, &gate.keystore, &key)?;
+    let notices = export_notices(&taken, &out);
+    let archive = taken.archive;
+    let mut body = plain(Vec::new(), taken.record, view);
+    body.bound = notices;
     if !with_values {
-        let mut body = plain(Vec::new(), answer.batch, view);
         body.after = After::ForHost(
             postcard::to_allocvec(&archive.into_files()).expect("an archive's files encode"),
         );
@@ -666,7 +762,7 @@ fn export_step(
         .expect("an archive taken out holds its manifest");
     let (counted, pending) =
         secret::export_values_outside_body(&read.snapshot, judged.actor.holder().id, cx.act, id)?;
-    let mut body = plain(Vec::new(), answer.batch.and(counted), view);
+    body.batch = body.batch.and(counted);
     body.after = After::ArchiveWithValues {
         files: archive.into_files(),
         pending,
@@ -897,6 +993,16 @@ pub(super) fn run(
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
     let out = (|| match route.step {
+        Step::Arm => {
+            let answer = crate::core_body::part_a::schedule::arm_with_zones(
+                &cx,
+                &view,
+                input,
+                &facts,
+                &gate.known_zones,
+            )?;
+            Ok(plain(answer.output, answer.batch, &view))
+        }
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
             if a.by_link || a.asks_account {
@@ -1183,7 +1289,8 @@ pub(super) fn run(
                 now: times.authority,
                 by: judged.actor.holder().id,
             };
-            let (answer, brought) = replica::import_outside_body(&read.snapshot, input, &cx_in)?;
+            let (answer, brought) =
+                replica::import_with_zones(&read.snapshot, input, &cx_in, &gate.known_zones)?;
             // TRIAL[gate-j1-9]: an archive's secrets come back through Secret's put, which needs the bindings and placement `CarriedSecret` does not carry; its files need `Op::UseBlob` rows a batch cannot say (store-10). Both refused; the rows alone land.
             if !brought.secrets.is_empty() || !brought.attached.is_empty() {
                 return Err(not_built(

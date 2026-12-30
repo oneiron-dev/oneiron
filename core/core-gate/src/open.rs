@@ -592,6 +592,14 @@ pub fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: Rec
 // The entries
 // ---------------------------------------------------------------------------------------------
 
+impl std::ops::Deref for Gate {
+    type Target = crate::host::ScheduleRules;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ports.schedule
+    }
+}
+
 impl Gate {
     /// Opens the vault in this store; on an empty store, makes it (the first commit, then the
     /// rooting commit of `start`). The values `OpenArgs` lacks are at their defaults
@@ -1332,7 +1340,14 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         this_copy: gate.copy.storage,
         armed_by: None,
     };
-    let armed = core_schedule::arm_jobs_in_force(&over, &jobs, &in_force, &arming, home)?;
+    let armed = core_schedule::arm_jobs_in_force_with_zones(
+        &over,
+        &jobs,
+        &in_force,
+        &arming,
+        home,
+        &gate.known_zones,
+    )?;
     batch = batch.and(over.take_in(armed));
     // Memory's rows beside its erase marks, and the row that says they are all there: written once (a vault of
     // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
@@ -1401,7 +1416,14 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
         this_copy: gate.copy.storage,
         armed_by: None,
     };
-    let batch = core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?;
+    let batch = core_schedule::arm_jobs_in_force_with_zones(
+        &view,
+        &jobs,
+        &in_force,
+        &arming,
+        home,
+        &gate.known_zones,
+    )?;
     if batch.is_empty() {
         return Ok(None);
     }
@@ -1527,17 +1549,7 @@ fn in_force_at_vault(
     keys: &core_setting::KeyTable,
     jobs: &core_base::register::Register<core_decls::schedule::JobDecl>,
 ) -> Result<core_schedule::InForce, Refusal> {
-    let mut named = Vec::new();
-    for job in jobs.iter() {
-        if let core_decls::schedule::When::Setting(k) = &job.what.when {
-            named.push(k.clone());
-        }
-        if let core_decls::schedule::Late::Lapse(core_decls::schedule::LapseAfter::Setting(k)) =
-            &job.what.late
-        {
-            named.push(k.clone());
-        }
-    }
+    let named = jobs.iter().flat_map(|job| job.what.keys());
     let mut out = core_schedule::InForce::new();
     for key in named {
         if keys.get(&key).is_some() {

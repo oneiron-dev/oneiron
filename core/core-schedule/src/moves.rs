@@ -52,7 +52,7 @@ pub fn arm_with_zones(
     }
 }
 
-// TRIAL[join-civil]: the moves under their signatures before the zone rules; each hands in `NO_ZONE` until its callers hand the Gate's zone rules to the `_with_zones` move (LEAD b15-3-1).
+/// Arms without civil zone rules. A wall time requires [`arm_with_zones`].
 pub fn arm(view: &dyn View, job: &JobDecl, subject: Option<Id>, given: Option<Trigger>, in_force: &InForce, arming: &Arming) -> Result<Batch, Refusal> {
     arm_with_zones(view, job, subject, given, in_force, arming, &NO_ZONE)
 }
@@ -98,17 +98,35 @@ pub fn switched_on(job: &JobDecl, in_force: &InForce) -> bool {
     job.switch.as_ref().is_none_or(|key| in_force.get(key) == Some(&Value::Bool(true)))
 }
 
+/// Follow switches on a machine with no civil zone rules.
+pub fn follow_switches(
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    in_force: &InForce,
+    arming: &Arming,
+    home_machine: bool,
+) -> (Batch, Vec<Refusal>) {
+    follow_switches_with_zones(view, jobs, in_force, arming, home_machine, &NO_ZONE)
+}
+
 /// Need COACH-JOB-SWITCH, once a tick: every due row of a job whose switch is off in force is disarmed, and a job
 /// the core arms by itself whose switch is on and that has no row here is armed (as [`arm_jobs_in_force`] would at
 /// `open`). Jobs without a switch are not looked at. Nothing fires and no body is called to learn a switch. Each job
 /// stands alone: a job whose arming is refused (its refusal is in the list) keeps no other job from being disarmed.
-pub fn follow_switches(view: &dyn View, jobs: &Register<JobDecl>, in_force: &InForce, arming: &Arming, home_machine: bool) -> (Batch, Vec<Refusal>) {
+pub fn follow_switches_with_zones(
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    in_force: &InForce,
+    arming: &Arming,
+    home_machine: bool,
+    zones: &KnownZones,
+) -> (Batch, Vec<Refusal>) {
     let mut batch = Batch::new();
     let mut refused = Vec::new();
     for job in jobs.iter().map(|d| &d.what).filter(|job| job.switch.is_some()) {
         let followed = if switched_on(job, in_force) {
             match find(view, &DueKey::new(job.name.clone(), None)) {
-                Ok(None) if armed_when_in_force(job, home_machine, in_force) => arm_with_zones(view, job, None, None, in_force, arming, &NO_ZONE),
+                Ok(None) if armed_when_in_force(job, home_machine, in_force) => arm_with_zones(view, job, None, None, in_force, arming, zones),
                 Ok(_) => Ok(Batch::new()),
                 Err(r) => Err(r),
             }

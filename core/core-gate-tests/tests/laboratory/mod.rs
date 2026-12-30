@@ -1185,16 +1185,28 @@ impl Lab {
     /// The Owner's archive of this vault, brought into the empty copy of a new machine.
     pub fn restored(&mut self) -> Gate {
         let files = self.read(OWNER, EXPORT, &());
+        self.bring_into_empty(files, Ports::default()).unwrap()
+    }
+
+    /// Bring an export into a new machine with its own host ports.
+    pub fn bring_into_empty(
+        &mut self,
+        files: std::collections::BTreeMap<String, Vec<u8>>,
+        ports: Ports,
+    ) -> Result<Gate, Refusal> {
         let (call, t) = (CallId::of(&[b"bring the archive in"]), self.next());
-        let mut copy = joining(t);
+        let mut copy = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t)
+            .ports(ports)
+            .start(Start::Joining)
+            .open()?;
         let (keys, key) = (&self.gate.keystore, self.gate.signing_key.unwrap());
         let message = copy.challenge_for(call, t).message();
         let proof = Presented::Key {
             key: keys.public(&key).unwrap(),
             signature: keys.sign(&key, PURPOSE_CALLER_PROOF, &message).unwrap(),
         };
-        copy.bring_in_archive(files, call, &proof, t).unwrap();
-        copy
+        copy.bring_in_archive(files, call, &proof, t)?;
+        Ok(copy)
     }
 }
 

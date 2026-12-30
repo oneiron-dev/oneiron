@@ -170,7 +170,14 @@ pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, R
     let view = gate.store.snapshot();
     let jobs = jobs_here(gate, pass.core_jobs);
     let in_force = in_force_at_vault(gate, &view, jobs.iter().map(|j| &j.what))?;
-    core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &vault_arming(gate, pass), home_in_force(gate, &view))
+    core_schedule::arm_jobs_in_force_with_zones(
+        &view,
+        &jobs,
+        &in_force,
+        &vault_arming(gate, pass),
+        home_in_force(gate, &view),
+        &gate.known_zones,
+    )
 }
 
 /// The values in force at the vault of the keys `jobs` name (cadence, lapse window, switch, what a call reads); a key
@@ -205,7 +212,14 @@ fn follow_switches(gate: &mut Gate, pass: &mut Pass<'_>, jobs: &Register<JobDecl
         Ok(in_force) => in_force,
         Err(r) => return pass.refuse(r),
     };
-    let (batch, refused) = core_schedule::follow_switches(&view, jobs, &in_force, &vault_arming(gate, pass), home_in_force(gate, &view));
+    let (batch, refused) = core_schedule::follow_switches_with_zones(
+        &view,
+        jobs,
+        &in_force,
+        &vault_arming(gate, pass),
+        home_in_force(gate, &view),
+        &gate.known_zones,
+    );
     drop(view);
     refused.into_iter().for_each(|r| pass.refuse(r));
     if batch.wants.is_empty() {
@@ -496,7 +510,22 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let power_gone = item.about.is_some() && matches!(&fired, Fired::NotRun(cause) if *cause == core_grant::words::MISSING_POWER);
     let view = gate.store.snapshot();
     let here = run_here(gate, pass.now());
-    let close = |how| core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None).and_then(|(_, batch)| core_run::close_read(&view, at.try_id, &asked, batch));
+    let close = |how| {
+        let batch = if gate.known_zones.0.is_empty() {
+            core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None)?.1
+        } else {
+            // Run's combined move knows no zones. Ask Run on its own end batch before
+            // committing either half: even a rearming under the start marker can be civil.
+            let mut over = crate::open::overlay::Overlay::new(&view);
+            let end = over.take_in(core_run::end(&view, &here, at, &holder, how)?);
+            let answer = core_run::answer_for_schedule(&over, work)?;
+            match schedule_answer(&view, &item.key, here.now, answer, &gate.known_zones)? {
+                Some(schedule) => end.and(schedule),
+                None => end,
+            }
+        };
+        core_run::close_read(&view, at.try_id, &asked, batch)
+    };
     // Commit D: the try's end and the Schedule's answer in one (Run's `close_and_answer`); a
     // held act's try is parked and answered later (`answer_started`).
     let closing = match fired {
@@ -599,7 +628,12 @@ pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId
 /// SC-3: the occurrence came later than its job allows; it is dropped with one line in the report
 /// and never runs.
 fn lapse(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem) {
-    match core_schedule::lapse(&gate.store.snapshot(), &item.key, pass.now()) {
+    match core_schedule::lapse_with_zones(
+        &gate.store.snapshot(),
+        &item.key,
+        pass.now(),
+        &gate.known_zones,
+    ) {
         Ok(batch) => {
             let c = firing(gate, item, b"lapse").batch(batch);
             match land(gate, c, pass.times) {
@@ -957,6 +991,22 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
     (fired, asked_of(asked))
 }
 
+/// Only finishing advances the trigger; retry, refusal and wait stay Run's moves.
+fn schedule_answer(
+    view: &dyn View,
+    key: &DueKey,
+    now: Moment,
+    answer: core_run::ScheduleAnswer,
+    zones: &core_schedule::KnownZones,
+) -> Result<Option<Batch>, Refusal> {
+    match answer {
+        core_run::ScheduleAnswer::Finish => {
+            core_schedule::finish_with_zones(view, key, now, zones).map(Some)
+        }
+        other => core_run::schedule_answer_batch(view, key, now, other),
+    }
+}
+
 /// Run's answer to the Schedule for every row whose start marker is written (schedule-4: a marker
 /// is a failure only once Run says the try closed without a result; Run's rule settles
 /// schedule-10: "the Schedule says when, the Run says whether"), by both tables
@@ -974,7 +1024,7 @@ pub(super) fn answer_started(gate: &mut Gate, pass: &mut Pass<'_>) {
             }
         };
         let key = started.key;
-        let batch = match core_run::schedule_answer_batch(&view, &key, now, answer) {
+        let batch = match schedule_answer(&view, &key, now, answer, &gate.known_zones) {
             Ok(Some(batch)) => batch,
             Ok(None) => continue,
             Err(r) => {
@@ -1061,7 +1111,16 @@ pub(super) fn arm_once(gate: &Gate, pass: &Pass<'_>, job: &Name, subject: Id, at
         armed_by: None,
     };
     let trigger = core_decls::schedule::Trigger::At(at);
-    core_schedule::arm(&view, decl, Some(subject), Some(trigger), &InForce::new(), &arming).map(Some)
+    core_schedule::arm_with_zones(
+        &view,
+        decl,
+        Some(subject),
+        Some(trigger),
+        &InForce::new(),
+        &arming,
+        &gate.known_zones,
+    )
+    .map(Some)
 }
 
 /// A due row's key as the row it is about: the marker key read back (`RowKey` in postcard).

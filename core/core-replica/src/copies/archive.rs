@@ -243,7 +243,7 @@ pub struct PersonalRows<'a> {
 
 /// Rows of one member that an export carried only because the Setting their kind names is on: a
 /// count, no content.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct MembersRowsCarried {
     pub setting: Name,
     pub kind: Name,
@@ -414,7 +414,7 @@ fn act_line(act: &SignedAct) -> ActLine {
 /// person's Grant at the Gate (DESIGN.md part 5, "Not limits").
 ///
 /// Gives the files and the batch of Replica's record that an archive was taken.
-// TRIAL[cw2-x1-export-1]: the Gate's callers still call this, which hands no fact of whose a place is, so every row of a kind that declares its rows personal is left out and named in the manifest (the exporter's own too) until they move to [`take_out_judged`].
+/// Without personal row facts this omits all personal rows and their files.
 pub fn take_out(
     view: &dyn WholeView,
     out: &TakeOut<'_>,
@@ -1191,7 +1191,7 @@ impl Landing<'_> {
 /// lands only into an empty place, and the copy is then "restored, not joined". An archive from
 /// someone else is retained whole until the owner approves ([`approve_retained`]) or drops it.
 // CHOICE[C45]: one act of the owner through the Gate, in a fixed order, with one record of what came back.
-// TRIAL[join-civil]: the Gate's three callers build `BringIn` and call this; it hands Schedule no zone rules, so an archive holding a wall-time job refuses as a whole with `schedule.zone_not_known` until the callers move to [`bring_in_with_zones`].
+/// Without zone rules, an archive containing a wall-time schedule is refused.
 pub fn bring_in(
     view: &dyn WholeView,
     archive: &VaultArchive,

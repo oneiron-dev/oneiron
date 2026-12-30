@@ -147,8 +147,7 @@ pub fn retry_after(failures: u32, first: u64, cap: u64) -> u64 {
     first.saturating_mul(factor).min(cap)
 }
 
-// TRIAL[join-civil]: the Gate looks no zone up yet, so its present argument is this table with no zone; the moves under their old signatures hand it in (LEAD b15-3-1). A wall time is then refused at arming, and a stored one is refused unchanged by finish, lapse and rebase.
-/// The zone rules the Gate hands in today: none.
+/// For callers with no zone rules: a wall time cannot be armed or advanced.
 pub static NO_ZONE: KnownZones = KnownZones::NONE;
 
 /// The rules of `trigger`'s zone among `zones`: none for a trigger of moments, which needs none. A wall time whose

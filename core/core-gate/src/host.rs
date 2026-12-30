@@ -86,10 +86,17 @@ pub trait LocalPort: Send + Sync {
     fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal>;
 }
 
+/// Host-supplied rules, readable on the open Gate without exposing the host's ports.
+#[derive(Default)]
+pub struct ScheduleRules {
+    pub known_zones: core_schedule::KnownZones,
+}
+
 /// The ports the core works without (DESIGN.md 4.3 item 14; step 2, 5.2 R14), each with a
 /// working empty state.
 #[derive(Default)]
 pub struct Ports {
+    pub schedule: ScheduleRules,
     pub clock: Option<Arc<dyn Clock + Send + Sync>>,
     /// The model that says sure or unsure (empty: unsure, so it asks).
     pub sure_model: Option<Arc<dyn core_checkin::port::DecisionModel + Send + Sync>>,
@@ -138,7 +145,27 @@ pub struct Ports {
     pub peer_fetch: Option<Arc<dyn PeerFetchPort + Send + Sync>>,
 }
 
+impl std::ops::Deref for Ports {
+    type Target = ScheduleRules;
+
+    fn deref(&self) -> &Self::Target {
+        &self.schedule
+    }
+}
+
+impl std::ops::DerefMut for Ports {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.schedule
+    }
+}
+
 impl Ports {
+    /// Supply this machine's civil time rules. By default no zone is known.
+    pub fn with_known_zones(mut self, zones: core_schedule::KnownZones) -> Self {
+        self.known_zones = zones;
+        self
+    }
+
     /// Hands `f` the sandbox of this machine: the host's, or the empty state that refuses every lend.
     pub fn with_sandbox<T>(&mut self, f: impl FnOnce(&mut dyn Sandbox) -> T) -> T {
         match self.sandbox.as_deref_mut() {

@@ -330,7 +330,15 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
     let due = (now.0..=u64::MAX).map(Moment).find(|at| !over(at)).unwrap_or(now);
     let arming = core_schedule::Arming { now: pass.times.recording, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None };
     let in_force = core_schedule::InForce::new();
-    let batch = core_schedule::arm(&view, job, None, Some(Trigger::At(due)), &in_force, &arming)?;
+    let batch = core_schedule::arm_with_zones(
+        &view,
+        job,
+        None,
+        Some(Trigger::At(due)),
+        &in_force,
+        &arming,
+        &gate.known_zones,
+    )?;
     drop(view);
     pass.landed(land(gate, CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" arm"].concat()).batch(batch), pass.times)?);
     Ok(false)

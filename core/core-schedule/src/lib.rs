@@ -39,7 +39,8 @@ pub use due::{AfterAbsence, Away, DueItem, Verdict, after_absence, due, index_fa
 pub use moves::{
     arm, arm_about, arm_about_by_its_own_firing, arm_about_program, arm_about_program_by_its_own_firing, arm_again_from_changed_key, arm_again_from_changed_key_with_zones, arm_jobs_in_force, due_key_about,
     arm_jobs_in_force_with_zones, arm_retry, arm_with_zones, ask_for_run_now, disarm, fail, finish, finish_with_zones,
-    first_due_rows, first_due_rows_with_zones, follow_switches, forget_arming_in_flight, lapse, lapse_with_zones, rebase, rebase_with_zones, refuse, start,
+    first_due_rows, first_due_rows_with_zones, follow_switches, follow_switches_with_zones,
+    forget_arming_in_flight, lapse, lapse_with_zones, rebase, rebase_with_zones, refuse, start,
     stop_at_budget, switched_on,
 };
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
