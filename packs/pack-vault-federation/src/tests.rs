@@ -306,6 +306,7 @@ proptest! {
             vault_id,
             1,
             k1.clone(),
+            1,
             &[link],
             test_succession_verifier,
         )
@@ -319,6 +320,70 @@ proptest! {
             prop_assert_eq!(res, Ok(k1.as_slice()));
         } else {
             prop_assert_eq!(res, Err(SuccessionError::KeyRevoked));
+        }
+    }
+
+    /// Witness-only compromise revocation succeeds if and only if verifier policy is non-zero,
+    /// the wire quorum does not downgrade below policy, the wire quorum matches the signed
+    /// transcript quorum, and enough distinct valid witnesses signed it.
+    #[test]
+    fn key_succession_witness_quorum_enforces_policy_floor_and_transcript_binding(
+        policy_min in 0u16..=5,
+        wire_required in 0u16..=5,
+        signed_quorum in 1u16..=5,
+        valid_count in 0usize..=5,
+    ) {
+        let vault_id = [0x43; 32];
+        let k1 = b"vault-key-epoch-1".to_vec();
+        let k2 = b"vault-key-epoch-2".to_vec();
+        let mut link = KeySuccessionLink {
+            vault_id,
+            from_epoch: 1,
+            to_epoch: 2,
+            from_public_key: k1.clone(),
+            to_public_key: k2.clone(),
+            effective_at_ms: 1_000,
+            grace_until_ms: 5_000,
+            old_key_sig: None,
+            new_key_pop_sig: Vec::new(),
+            revocation: Some(CompromiseRevocation {
+                reason: "compromised".into(),
+                required_quorum: signed_quorum,
+                witness_attestations: Vec::new(),
+            }),
+        };
+        let pop_msg = pop_signing_bytes(&link).unwrap();
+        link.new_key_pop_sig = test_key_sig(&k2, &pop_msg);
+        let atts: Vec<WitnessAttestation> = (0..valid_count)
+            .map(|i| {
+                let wid = [i as u8 + 1; 32];
+                let wmsg = witness_signing_bytes(&link, &wid).unwrap();
+                WitnessAttestation {
+                    witness_id: wid,
+                    signature: test_witness_sig(&wid, &wmsg),
+                }
+            })
+            .collect();
+        let rev = link.revocation.as_mut().unwrap();
+        rev.witness_attestations = atts;
+        rev.required_quorum = wire_required;
+
+        let result = KeySuccessionChain::verify(
+            vault_id,
+            1,
+            k1,
+            policy_min,
+            &[link],
+            test_succession_verifier,
+        );
+        let expected_ok = policy_min > 0
+            && wire_required >= policy_min
+            && wire_required == signed_quorum
+            && valid_count >= usize::from(wire_required.max(policy_min));
+        if expected_ok {
+            prop_assert!(result.is_ok());
+        } else {
+            prop_assert_eq!(result, Err(SuccessionError::InsufficientWitnessQuorum));
         }
     }
 }
@@ -901,7 +966,7 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
     // 1. Contiguous epochs & dual-signature checks.
     let gap = sign_normal(1, 3, &k1, &k2, 1_000, 5_000);
     assert_eq!(
-        KeySuccessionChain::verify(vault_id, 1, k1.clone(), &[gap], test_succession_verifier),
+        KeySuccessionChain::verify(vault_id, 1, k1.clone(), 2, &[gap], test_succession_verifier),
         Err(SuccessionError::NonContiguousEpoch),
     );
     let mut missing_old_sig = sign_normal(1, 2, &k1, &k2, 1_000, 5_000);
@@ -911,6 +976,7 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
             vault_id,
             1,
             k1.clone(),
+            2,
             &[missing_old_sig],
             test_succession_verifier,
         ),
@@ -923,6 +989,7 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
             vault_id,
             1,
             k1.clone(),
+            2,
             &[bad_pop],
             test_succession_verifier
         ),
@@ -934,6 +1001,7 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
             vault_id,
             1,
             k1.clone(),
+            2,
             &[bad_grace],
             test_succession_verifier,
         ),
@@ -946,6 +1014,7 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
         vault_id,
         1,
         k1.clone(),
+        2,
         &[link_1_2],
         test_succession_verifier,
     )
@@ -1165,6 +1234,7 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
         vault_id,
         0,
         b"hop-key-0".to_vec(),
+        2,
         &hop_links,
         test_succession_verifier,
     )
@@ -1189,11 +1259,236 @@ fn key_succession_enforces_zero_grace_compromise_revocation_and_device_cert() {
             vault_id,
             0,
             b"hop-key-0".to_vec(),
+            2,
             &hop_links,
             test_succession_verifier,
         ),
         Err(SuccessionError::MaxHopsExceeded),
     );
+}
+
+#[test]
+fn key_succession_rejects_wire_quorum_downgrade_below_verifier_policy() {
+    let vault_id = [0xBB; 32];
+    let k1 = b"vault-policy-epoch-1".to_vec();
+    let k2 = b"vault-policy-epoch-2".to_vec();
+    let w1 = [0x11; 32];
+    let w2 = [0x22; 32];
+
+    let build_revocation = |witnesses: &[[u8; 32]], required_quorum: u16, sign_old: bool| {
+        let mut link = KeySuccessionLink {
+            vault_id,
+            from_epoch: 1,
+            to_epoch: 2,
+            from_public_key: k1.clone(),
+            to_public_key: k2.clone(),
+            effective_at_ms: 2_000,
+            grace_until_ms: 9_000,
+            old_key_sig: None,
+            new_key_pop_sig: Vec::new(),
+            revocation: Some(CompromiseRevocation {
+                reason: "key compromise".into(),
+                required_quorum,
+                witness_attestations: Vec::new(),
+            }),
+        };
+        let pop_msg = pop_signing_bytes(&link).unwrap();
+        link.new_key_pop_sig = test_key_sig(&k2, &pop_msg);
+        if sign_old {
+            let link_msg = link_signing_bytes(&link).unwrap();
+            link.old_key_sig = Some(test_key_sig(&k1, &link_msg));
+        }
+        let atts: Vec<WitnessAttestation> = witnesses
+            .iter()
+            .map(|wid| {
+                let wmsg = witness_signing_bytes(&link, wid).unwrap();
+                WitnessAttestation {
+                    witness_id: *wid,
+                    signature: test_witness_sig(wid, &wmsg),
+                }
+            })
+            .collect();
+        link.revocation.as_mut().unwrap().witness_attestations = atts;
+        link
+    };
+
+    // Verifier policy requires at least 2 witnesses for witness-only compromise revocation.
+    let mut chain_min2 =
+        KeySuccessionChain::new_genesis(vault_id, 1, k1.clone(), 2).expect("genesis");
+    assert_eq!(chain_min2.min_witness_quorum(), 2);
+
+    // Wire link tries to downgrade required_quorum to 1 with 1 valid witness -> rejected.
+    let downgraded = build_revocation(&[w1], 1, false);
+    assert_eq!(
+        chain_min2.append_link(&downgraded, test_succession_verifier),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+
+    // Wire link declares a higher quorum (3) than verifier policy (2) with only 2 witnesses -> rejected.
+    let unmet_higher = build_revocation(&[w1, w2], 3, false);
+    assert_eq!(
+        chain_min2.append_link(&unmet_higher, test_succession_verifier),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+
+    // Verifier policy min_witness_quorum = 0 fails closed for witness-only compromise takeovers.
+    let mut chain_min0 =
+        KeySuccessionChain::new_genesis(vault_id, 1, k1.clone(), 0).expect("genesis");
+    assert_eq!(chain_min0.min_witness_quorum(), 0);
+    assert_eq!(
+        chain_min0.append_link(&downgraded, test_succession_verifier),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+
+    // Owner-signed compromise self-revocation still enforces declared witness quorum when > 0,
+    // and succeeds cleanly when required_quorum == 0 with no witness attestations.
+    let owner_unmet = build_revocation(&[w1], 2, true);
+    assert_eq!(
+        chain_min0.append_link(&owner_unmet, test_succession_verifier),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+    let owner_self = build_revocation(&[], 0, true);
+    chain_min0
+        .append_link(&owner_self, test_succession_verifier)
+        .expect("owner-signed self-revocation with required_quorum == 0 succeeds");
+    assert_eq!(chain_min0.latest_epoch(), 2);
+    assert_eq!(
+        chain_min0.verify_inbound_delivery_key(1, 2_000),
+        Err(SuccessionError::KeyRevoked),
+    );
+
+    // A 2-witness link with required_quorum == 2 succeeds under min_witness_quorum == 2.
+    let valid_two = build_revocation(&[w1, w2], 2, false);
+    chain_min2
+        .append_link(&valid_two, test_succession_verifier)
+        .expect("2-witness compromise revocation satisfies min_witness_quorum == 2");
+    assert_eq!(chain_min2.latest_epoch(), 2);
+    assert_eq!(
+        chain_min2.verify_inbound_delivery_key(1, 2_000),
+        Err(SuccessionError::KeyRevoked),
+    );
+}
+
+#[test]
+fn key_succession_rejects_in_transit_required_quorum_tampering() {
+    let vault_id = [0xCC; 32];
+    let k1 = b"vault-tamper-epoch-1".to_vec();
+    let k2 = b"vault-tamper-epoch-2".to_vec();
+    let w1 = [0x31; 32];
+    let w2 = [0x32; 32];
+
+    let mut link = KeySuccessionLink {
+        vault_id,
+        from_epoch: 1,
+        to_epoch: 2,
+        from_public_key: k1.clone(),
+        to_public_key: k2.clone(),
+        effective_at_ms: 3_000,
+        grace_until_ms: 10_000,
+        old_key_sig: None,
+        new_key_pop_sig: Vec::new(),
+        revocation: None,
+    };
+
+    // witness_signing_bytes rejects missing revocation, blank reason, and required_quorum == 0.
+    assert_eq!(
+        witness_signing_bytes(&link, &w1),
+        Err(SuccessionError::EmptyRevocationReason),
+    );
+    link.revocation = Some(CompromiseRevocation {
+        reason: "   ".into(),
+        required_quorum: 2,
+        witness_attestations: Vec::new(),
+    });
+    assert_eq!(
+        witness_signing_bytes(&link, &w1),
+        Err(SuccessionError::EmptyRevocationReason),
+    );
+    link.revocation = Some(CompromiseRevocation {
+        reason: "hardware key stolen".into(),
+        required_quorum: 0,
+        witness_attestations: Vec::new(),
+    });
+    assert_eq!(
+        witness_signing_bytes(&link, &w1),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+
+    // Honest witness w1 signs a compromise link constructed with required_quorum == 2.
+    link.revocation = Some(CompromiseRevocation {
+        reason: "hardware key stolen".into(),
+        required_quorum: 2,
+        witness_attestations: Vec::new(),
+    });
+    let pop_msg = pop_signing_bytes(&link).unwrap();
+    link.new_key_pop_sig = test_key_sig(&k2, &pop_msg);
+    let w1_msg = witness_signing_bytes(&link, &w1).unwrap();
+    link.revocation
+        .as_mut()
+        .unwrap()
+        .witness_attestations
+        .push(WitnessAttestation {
+            witness_id: w1,
+            signature: test_witness_sig(&w1, &w1_msg),
+        });
+
+    // Verifier policy min_witness_quorum = 1 proves transcript binding independently of policy floor.
+    let mut chain = KeySuccessionChain::new_genesis(vault_id, 1, k1.clone(), 1).expect("genesis");
+
+    // Attacker rewrites required_quorum from 2 to 1 in transit without re-signing -> rejected.
+    let mut tampered_witness_link = link.clone();
+    tampered_witness_link
+        .revocation
+        .as_mut()
+        .unwrap()
+        .required_quorum = 1;
+    assert_eq!(
+        chain.append_link(&tampered_witness_link, test_succession_verifier),
+        Err(SuccessionError::InsufficientWitnessQuorum),
+    );
+
+    // Owner-signed revocation link commits to required_quorum inside LinkTranscript.
+    let mut owner_link = link;
+    let w2_msg = witness_signing_bytes(&owner_link, &w2).unwrap();
+    owner_link
+        .revocation
+        .as_mut()
+        .unwrap()
+        .witness_attestations
+        .push(WitnessAttestation {
+            witness_id: w2,
+            signature: test_witness_sig(&w2, &w2_msg),
+        });
+    let owner_msg = link_signing_bytes(&owner_link).unwrap();
+    owner_link.old_key_sig = Some(test_key_sig(&k1, &owner_msg));
+
+    // Mutating required_quorum on the owner-signed revocation link invalidates old_key_sig.
+    let mut tampered_owner_to_1 = owner_link.clone();
+    tampered_owner_to_1
+        .revocation
+        .as_mut()
+        .unwrap()
+        .required_quorum = 1;
+    assert_eq!(
+        chain.append_link(&tampered_owner_to_1, test_succession_verifier),
+        Err(SuccessionError::InvalidOldKeySignature),
+    );
+    let mut tampered_owner_to_0 = owner_link.clone();
+    tampered_owner_to_0
+        .revocation
+        .as_mut()
+        .unwrap()
+        .required_quorum = 0;
+    assert_eq!(
+        chain.append_link(&tampered_owner_to_0, test_succession_verifier),
+        Err(SuccessionError::InvalidOldKeySignature),
+    );
+
+    // Untampered owner-signed link succeeds cleanly.
+    chain
+        .append_link(&owner_link, test_succession_verifier)
+        .expect("untampered owner-signed revocation succeeds");
+    assert_eq!(chain.latest_epoch(), 2);
 }
 
 #[test]

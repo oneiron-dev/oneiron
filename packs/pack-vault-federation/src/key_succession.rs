@@ -158,6 +158,7 @@ struct LinkTranscript<'a> {
     effective_at_ms: u64,
     effective_grace_until_ms: u64,
     revocation_reason: Option<&'a str>,
+    revocation_required_quorum: Option<u16>,
 }
 
 #[derive(Serialize)]
@@ -178,6 +179,7 @@ struct WitnessTranscript<'a> {
     to_public_key: &'a [u8],
     effective_at_ms: u64,
     reason: &'a str,
+    required_quorum: u16,
     witness_id: &'a [u8; 32],
 }
 
@@ -204,6 +206,7 @@ pub fn link_signing_bytes(link: &KeySuccessionLink) -> Result<Vec<u8>, Successio
         effective_at_ms: link.effective_at_ms,
         effective_grace_until_ms: link.effective_grace_until_ms(),
         revocation_reason: link.revocation.as_ref().map(|r| r.reason.as_str()),
+        revocation_required_quorum: link.revocation.as_ref().map(|r| r.required_quorum),
     })
     .map_err(|_| SuccessionError::EncodingError)?;
     Ok([SUCCESSION_LINK_DOMAIN, &payload].concat())
@@ -228,18 +231,23 @@ pub fn pop_signing_bytes(link: &KeySuccessionLink) -> Result<Vec<u8>, Succession
 /// Canonical domain-separated bytes signed by one emergency witness endorsing `link`.
 ///
 /// # Errors
-/// Returns [`SuccessionError::EmptyRevocationReason`] if no revocation reason is present, or
+/// Returns [`SuccessionError::EmptyRevocationReason`] if no revocation or an empty reason is
+/// present, [`SuccessionError::InsufficientWitnessQuorum`] if `required_quorum` is zero, or
 /// [`SuccessionError::EncodingError`] if canonical serialization fails.
 pub fn witness_signing_bytes(
     link: &KeySuccessionLink,
     witness_id: &[u8; 32],
 ) -> Result<Vec<u8>, SuccessionError> {
-    let reason = link
+    let rev = link
         .revocation
         .as_ref()
-        .map(|r| r.reason.as_str())
-        .filter(|r| !r.is_empty())
         .ok_or(SuccessionError::EmptyRevocationReason)?;
+    if rev.reason.trim().is_empty() {
+        return Err(SuccessionError::EmptyRevocationReason);
+    }
+    if rev.required_quorum == 0 {
+        return Err(SuccessionError::InsufficientWitnessQuorum);
+    }
     let payload = postcard::to_allocvec(&WitnessTranscript {
         vault_id: &link.vault_id,
         from_epoch: link.from_epoch,
@@ -247,7 +255,8 @@ pub fn witness_signing_bytes(
         from_public_key: &link.from_public_key,
         to_public_key: &link.to_public_key,
         effective_at_ms: link.effective_at_ms,
-        reason,
+        reason: rev.reason.as_str(),
+        required_quorum: rev.required_quorum,
         witness_id,
     })
     .map_err(|_| SuccessionError::EncodingError)?;
@@ -274,6 +283,7 @@ pub fn device_cert_signing_bytes(cert: &DeviceCert) -> Result<Vec<u8>, Successio
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySuccessionChain {
     vault_id: [u8; 32],
+    min_witness_quorum: u16,
     latest_epoch: u64,
     last_effective_at_ms: u64,
     epochs: BTreeMap<u64, EpochKeyRecord>,
@@ -281,7 +291,11 @@ pub struct KeySuccessionChain {
 }
 
 impl KeySuccessionChain {
-    /// Starts a chain at `genesis_epoch` with `genesis_public_key`.
+    /// Starts a chain at `genesis_epoch` with `genesis_public_key` and verifier policy
+    /// `min_witness_quorum`.
+    ///
+    /// A `min_witness_quorum` of `0` fails closed for witness-only compromise revocations
+    /// (`old_key_sig: None`), permitting only old-key-signed rotations and self-revocations.
     ///
     /// # Errors
     /// Returns [`SuccessionError::EmptyPublicKey`] if `genesis_public_key` is empty.
@@ -289,6 +303,7 @@ impl KeySuccessionChain {
         vault_id: [u8; 32],
         genesis_epoch: u64,
         genesis_public_key: Vec<u8>,
+        min_witness_quorum: u16,
     ) -> Result<Self, SuccessionError> {
         if genesis_public_key.is_empty() {
             return Err(SuccessionError::EmptyPublicKey);
@@ -307,6 +322,7 @@ impl KeySuccessionChain {
         );
         Ok(Self {
             vault_id,
+            min_witness_quorum,
             latest_epoch: genesis_epoch,
             last_effective_at_ms: 0,
             epochs,
@@ -314,7 +330,8 @@ impl KeySuccessionChain {
         })
     }
 
-    /// Walks and verifies a bounded succession chain (`<= MAX_SUCCESSION_HOPS`) from genesis.
+    /// Walks and verifies a bounded succession chain (`<= MAX_SUCCESSION_HOPS`) from genesis
+    /// under verifier policy `min_witness_quorum`.
     ///
     /// # Errors
     /// The first continuity, contiguity, hop-bound, signature, or quorum rule broken.
@@ -322,6 +339,7 @@ impl KeySuccessionChain {
         vault_id: [u8; 32],
         genesis_epoch: u64,
         genesis_public_key: Vec<u8>,
+        min_witness_quorum: u16,
         links: &[KeySuccessionLink],
         verify: F,
     ) -> Result<Self, SuccessionError>
@@ -331,7 +349,12 @@ impl KeySuccessionChain {
         if links.len() > MAX_SUCCESSION_HOPS {
             return Err(SuccessionError::MaxHopsExceeded);
         }
-        let mut chain = Self::new_genesis(vault_id, genesis_epoch, genesis_public_key)?;
+        let mut chain = Self::new_genesis(
+            vault_id,
+            genesis_epoch,
+            genesis_public_key,
+            min_witness_quorum,
+        )?;
         for link in links {
             chain.append_link(link, &verify)?;
         }
@@ -423,11 +446,13 @@ impl KeySuccessionChain {
                 }
 
                 let mut seen_witnesses = BTreeSet::new();
-                let mut valid_witnesses: usize = 0;
                 for att in &rev.witness_attestations {
                     if !seen_witnesses.insert(att.witness_id) {
                         return Err(SuccessionError::DuplicateWitness);
                     }
+                }
+                let mut valid_witnesses: usize = 0;
+                for att in &rev.witness_attestations {
                     if att.signature.is_empty() {
                         continue;
                     }
@@ -440,12 +465,16 @@ impl KeySuccessionChain {
                         valid_witnesses += 1;
                     }
                 }
-                let required = usize::from(rev.required_quorum);
-                if required > 0 && valid_witnesses < required {
-                    return Err(SuccessionError::InsufficientWitnessQuorum);
-                }
-                let quorum_authorized = required > 0 && valid_witnesses >= required;
-                if !old_key_verified && !quorum_authorized {
+                let wire_required = usize::from(rev.required_quorum);
+                let policy_min = usize::from(self.min_witness_quorum);
+                if old_key_verified {
+                    if wire_required > 0 && valid_witnesses < wire_required {
+                        return Err(SuccessionError::InsufficientWitnessQuorum);
+                    }
+                } else if policy_min == 0
+                    || wire_required < policy_min
+                    || valid_witnesses < wire_required.max(policy_min)
+                {
                     return Err(SuccessionError::InsufficientWitnessQuorum);
                 }
             }
@@ -477,6 +506,12 @@ impl KeySuccessionChain {
     #[must_use]
     pub const fn vault_id(&self) -> [u8; 32] {
         self.vault_id
+    }
+
+    /// Minimum emergency witness quorum required by verifier policy for witness-only revocations.
+    #[must_use]
+    pub const fn min_witness_quorum(&self) -> u16 {
+        self.min_witness_quorum
     }
 
     /// Number of succession hops walked past genesis.
