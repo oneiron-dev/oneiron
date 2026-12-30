@@ -94,35 +94,51 @@ fn keep_origin(
     cx: &ActContext,
     place: Place,
     fetched: OriginKept,
-) -> Result<Batch, Refusal> {
+) -> Result<(RowKey, Batch), Refusal> {
     let prefix = origin_prefix(&fetched.content_hash, &fetched.hub, &fetched.ref_string);
     let existing_origins = own_rows(view, cx, &kinds::ORIGIN, &prefix);
     let mut previous = None;
     for (key, row) in existing_origins {
         let origin: OriginKept = stored(&row)?;
         if origin.revision == fetched.revision && origin.pin == fetched.pin {
-            return Ok(Batch::new());
+            return Ok((key, Batch::new()));
         }
         previous = Some((key, row, origin));
     }
     if let Some((key, row, mut origin)) = previous {
         origin.pin = fetched.pin;
         origin.revision = fetched.revision;
-        Ok(Batch::new()
+        let batch = Batch::new()
             .expect(key.clone(), Expected::Version(row.version()))
-            .put(draft(key, kinds::ORIGIN, row.place, &origin)?))
+            .put(draft(key.clone(), kinds::ORIGIN, row.place, &origin)?);
+        Ok((key, batch))
     } else {
         let key = key_of_this_act(kinds::ORIGIN, &prefix, cx);
-        Ok(Batch::new().put(draft(key, kinds::ORIGIN, place, &fetched)?))
+        let batch = Batch::new().put(draft(key.clone(), kinds::ORIGIN, place, &fetched)?);
+        Ok((key, batch))
     }
 }
 
-/// What a fetch of one followed ref comes to, before its verb answers.
+/// A look can take these checked files before the fetch is committed. The view can
+/// see an earlier package with this hash, but not a row or blob just staged here.
+pub(super) struct FreshPackage {
+    pub files: Vec<PackageFile>,
+    pub staged: Option<PackageRow>,
+    pub origin: (RowKey, OriginKept),
+}
+
 pub(super) enum Fetching {
-    /// The transport's entry waits for an ask: the act waits on it.
     Waiting(HeldAct),
-    /// What was kept: the answer, the batch, and the ref's row as it stands after the batch, with its place.
-    Kept { kept: PackageDone, batch: Batch, followed: RefRow, place: Place },
+    /// The package batch always stands. A take writes the origin and ref with
+    /// their holder and taken hash instead of the fetch's `seen` writes.
+    Kept {
+        kept: PackageDone,
+        batch: Batch,
+        seen: Batch,
+        followed: RefRow,
+        place: Place,
+        fresh: FreshPackage,
+    },
 }
 
 impl HubsBody {
@@ -131,7 +147,9 @@ impl HubsBody {
     pub(super) fn fetch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefArgs) -> Result<Answer, Refusal> {
         match self.fetch_ref(cx, view, core, &args)? {
             Fetching::Waiting(held) => Ok(Answer::waiting_on(held)),
-            Fetching::Kept { kept, batch, .. } => Ok(done(&kept, batch)?.ending_in(receipt_words::FETCHED)),
+            Fetching::Kept { kept, batch, seen, .. } => {
+                Ok(done(&kept, batch.and(seen))?.ending_in(receipt_words::FETCHED))
+            }
         }
     }
 
@@ -224,7 +242,7 @@ impl HubsBody {
         let package_changed = own_row(view, cx, &package_key)
             .is_none_or(|old| resolved.is_some() && old.stamp != ref_row.stamp);
         let bind_member = resolved.is_some() && package_changed;
-        if package_changed {
+        let staged = if package_changed {
             let bytes = encode(&files);
             let blob = core.stage_blob(&bytes)?;
             let row = PackageRow {
@@ -246,7 +264,10 @@ impl HubsBody {
                     &row,
                 )?)
                 .use_blob(package_key, blob);
-        }
+            Some(row)
+        } else {
+            None
+        };
         let origin = OriginKept {
             content_hash: content_hash.clone(),
             hub: hub.hub,
@@ -255,15 +276,24 @@ impl HubsBody {
             revision: fetched.revision,
             holder: None,
         };
-        let origin_change = keep_origin(view, cx, ref_row.place, origin)?;
-        let origin_written = !origin_change.is_empty();
-        batch = batch.and(origin_change);
+        let (origin_key, mut seen) = keep_origin(view, cx, ref_row.place, origin.clone())?;
+        let origin_written = !seen.is_empty();
+        // A holder write must respect the same origin version as a plain refresh.
+        batch.expects.append(&mut seen.expects);
         let mut followed = followed;
         if bind_member || followed.latest_seen.as_deref() != Some(content_hash.as_str()) {
-            followed.latest_seen = followed.followed().after_seen(&content_hash).map_err(invalid)?.latest_seen;
-            batch = batch.put(draft(ref_key, kinds::REF, ref_row.place, &followed)?);
+            followed.latest_seen = followed.followed().after_seen(&content_hash)
+                .map_err(invalid)?.latest_seen;
+            seen = seen.put(draft(ref_key, kinds::REF, ref_row.place, &followed)?);
         }
-        Ok(Fetching::Kept { kept: PackageDone { content_hash, package_changed, origin_written }, batch, followed, place: ref_row.place })
+        Ok(Fetching::Kept {
+            kept: PackageDone { content_hash, package_changed, origin_written },
+            batch,
+            seen,
+            followed,
+            place: ref_row.place,
+            fresh: FreshPackage { files, staged, origin: (origin_key, origin) },
+        })
     }
 
     /// `hubs.drop`: the package's row of this source goes, and the bytes with their last row. Of the origins only

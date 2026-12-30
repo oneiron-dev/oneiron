@@ -132,10 +132,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::DROP, form::PACKAGE_OF_REF, form::PACKAGE_DONE, Undo::Unstated, &rows),
         scan,
         take,
-        // A look for updates fetches as `hubs.fetch` does and writes at most one proposal; it takes nothing.
-        write(verbs::UPDATE_CHECK, form::REF_ARGS, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
-        // The job's verb: the same look, for every followed ref the act may see.
-        write(verbs::JOB_UPDATE, form::NOTHING, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows).calling(ports::TRANSPORT, ports::TRANSPORT_GET).calling(ports::TRANSPORT, ports::TRANSPORT_FETCH),
+        // Both looks fetch a ref and may hand its update to the taker in the same act.
+        write(verbs::UPDATE_CHECK, form::REF_ARGS, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows)
+            .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
+            .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH)
+            .calling(ports::TAKER, ports::TAKER_TAKE),
+        write(verbs::JOB_UPDATE, form::NOTHING, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows)
+            .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
+            .calling(ports::TRANSPORT, ports::TRANSPORT_FETCH)
+            .calling(ports::TAKER, ports::TAKER_TAKE),
         // The other answer takes a decline back, but a taken update is undone by its taker's own verb, which this
         // pack cannot name: not stated.
         write(verbs::UPDATE_SETTLE, form::UPDATE_SETTLE, form::UPDATE_SETTLED, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE),

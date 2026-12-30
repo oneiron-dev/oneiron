@@ -4,6 +4,7 @@
 //! `Suspicious` or `Unknown`, never `Clean`, and it never mints `Critical` or `Prohibited`.
 
 use crate::signal::{ScanCompleteness, ScanGovernance, ScanRisk, ScanVerdict, SignalReceipt};
+use crate::update_proposal::CapabilitySurface;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::BTreeSet;
 
@@ -30,86 +31,104 @@ const FRONTMATTER_LINES_CEILING: usize = 4096;
 /// Returns an empty surface when no valid frontmatter is present.
 #[must_use]
 pub fn parse_declared_surface(bytes: &[u8]) -> DeclaredSurface {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return DeclaredSurface::default();
+    let needs = declarations(bytes).needs;
+    DeclaredSurface {
+        env: needs.env.len(),
+        bins: needs.bins.len(),
+        mcp: needs.mcp.len(),
+        allowed_tools: needs.allowed_tools.len(),
+    }
+}
+
+/// The scanner counts even the needs it can recover from a broken record.
+/// Only an explicit, fully understood declaration can authorize an update.
+pub(crate) fn capability_surface(bytes: &[u8]) -> Option<CapabilitySurface> {
+    let parsed = declarations(bytes);
+    (parsed.explicit && !parsed.invalid).then_some(parsed.needs)
+}
+
+#[derive(Default)]
+struct Declarations {
+    needs: CapabilitySurface,
+    explicit: bool,
+    invalid: bool,
+}
+
+fn declarations(bytes: &[u8]) -> Declarations {
+    let mut parsed = Declarations::default();
+    let Some(front) = std::str::from_utf8(bytes).ok().and_then(extract_frontmatter) else {
+        return parsed;
     };
-    let Some(front) = extract_frontmatter(text) else {
-        return DeclaredSurface::default();
-    };
-    let (mut env, mut bins, mut mcp, mut allowed_tools) = (
-        BTreeSet::new(),
-        BTreeSet::new(),
-        BTreeSet::new(),
-        BTreeSet::new(),
-    );
-    let (mut metadata_block, mut requires_block) = (false, false);
-    for raw_line in front.lines().take(FRONTMATTER_LINES_CEILING) {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    let mut fields = BTreeSet::new();
+    let (mut metadata, mut requires) = (false, false);
+    for (number, line) in front.lines().enumerate() {
+        if number >= FRONTMATTER_LINES_CEILING {
+            parsed.invalid = true;
+            break;
+        }
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        if requires_block {
-            if let Some(req) = line
-                .strip_prefix("    ")
-                .filter(|s| !s.starts_with(char::is_whitespace))
-            {
-                if let Some((kind, value)) = req.split_once(':') {
-                    let entries = parse_capability_list(value.trim());
-                    add_requirement_strings(kind.trim(), entries, &mut env, &mut bins, &mut mcp);
-                }
-                continue;
-            }
-        }
-        requires_block = false;
-        if line.starts_with(char::is_whitespace) {
-            if metadata_block {
-                if let Some(nested) = line
-                    .strip_prefix("  ")
-                    .filter(|s| !s.starts_with(char::is_whitespace))
-                {
-                    if let Some((key, value)) = nested.split_once(':') {
-                        let key = key.trim();
-                        let value = value.trim();
-                        if key == "requires" && value.is_empty() {
-                            requires_block = true;
-                        } else if value.starts_with('{')
-                            && let Ok(JsonValue::Object(vendor)) =
-                                serde_json::from_str::<JsonValue>(value)
-                        {
-                            let mut map = JsonMap::new();
-                            map.insert(key.to_owned(), JsonValue::Object(vendor));
-                            extract_metadata_requires(&map, &mut env, &mut bins, &mut mcp);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        metadata_block = false;
         let Some((key, value)) = line.split_once(':') else {
+            parsed.invalid = true;
             continue;
         };
         let value = value.trim();
-        match key.trim() {
-            "allowed-tools" => allowed_tools.extend(parse_capability_list(value)),
-            "requires-bins" => bins.extend(parse_capability_list(value)),
-            "requires-env" => env.extend(parse_capability_list(value)),
-            "requires-mcp" => mcp.extend(parse_capability_list(value)),
-            "metadata" if value.is_empty() => metadata_block = true,
-            "metadata" => {
-                if let Ok(JsonValue::Object(map)) = serde_json::from_str::<JsonValue>(value) {
-                    extract_metadata_requires(&map, &mut env, &mut bins, &mut mcp);
+        parsed.invalid |= !fields.insert(key) || key.trim_end() != key;
+        if requires && let Some(kind) = key.strip_prefix("    ")
+            && !kind.starts_with(char::is_whitespace)
+        {
+            let entries = parse_capability_list(value, &mut parsed.invalid);
+            parsed.requirement(kind.trim(), entries);
+            continue;
+        }
+        requires = false;
+        if key.starts_with(char::is_whitespace) {
+            if metadata && let Some(nested) = key.strip_prefix("  ")
+                && !nested.starts_with(char::is_whitespace)
+            {
+                if nested.trim() == "requires" && value.is_empty() {
+                    requires = true;
+                } else if value.starts_with('{') {
+                    parsed.metadata(Some(nested.trim()), value);
+                } else if nested != "version" || value.is_empty() {
+                    parsed.invalid = true;
                 }
+            } else {
+                parsed.invalid = true;
             }
-            _ => {}
+            continue;
+        }
+        metadata = false;
+        match key.trim() {
+            "allowed-tools" | "requires-bins" | "requires-env" | "requires-mcp" => {
+                let list = match key.trim() {
+                    "allowed-tools" => &mut parsed.needs.allowed_tools,
+                    "requires-bins" => &mut parsed.needs.bins,
+                    "requires-env" => &mut parsed.needs.env,
+                    _ => &mut parsed.needs.mcp,
+                };
+                parsed.explicit = true;
+                for entry in parse_capability_list(value, &mut parsed.invalid) {
+                    parsed.invalid |= !valid_need(&entry);
+                    parsed.invalid |= !list.insert(entry);
+                }
+                parsed.invalid |= list.len() > 1024;
+            }
+            "metadata" if value.is_empty() => metadata = true,
+            "metadata" => parsed.metadata(None, value),
+            "name" | "description" | "version" | "license" | "compatibility" | "role"
+            | "homepage" | "model" | "argument-hint" | "user-invocable"
+            | "disable-model-invocation" if !value.is_empty() => {}
+            _ => parsed.invalid = true,
         }
     }
-    DeclaredSurface {
-        env: env.len(),
-        bins: bins.len(),
-        mcp: mcp.len(),
-        allowed_tools: allowed_tools.len(),
-    }
+    parsed
+}
+
+// The skill reader's limits on a need and on each set of needs.
+fn valid_need(entry: &str) -> bool {
+    !entry.trim().is_empty() && entry.len() <= 512 && !entry.chars().any(char::is_control)
 }
 
 fn extract_frontmatter(text: &str) -> Option<&str> {
@@ -126,22 +145,24 @@ fn extract_frontmatter(text: &str) -> Option<&str> {
     Some(&front[..end])
 }
 
-fn parse_capability_list(value: &str) -> Vec<String> {
+fn parse_capability_list(value: &str, invalid: &mut bool) -> Vec<String> {
     if value.starts_with('[') {
-        return serde_json::from_str::<Vec<String>>(value)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| !entry.is_empty())
-            .collect();
+        let Ok(mut entries) = serde_json::from_str::<Vec<String>>(value) else {
+            *invalid = true;
+            return Vec::new();
+        };
+        *invalid |= entries.iter().any(String::is_empty);
+        entries.retain(|entry| !entry.is_empty());
+        return entries;
     }
     let unquoted = if value.starts_with('"') {
         serde_json::from_str::<String>(value).unwrap_or_default()
-    } else if let Some(inner) = value
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-    {
-        inner.replace("''", "'")
+    } else if let Some(inner) = value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        let text = inner.replace("''", "'");
+        *invalid |= text.replace('\'', "''") != inner;
+        text
     } else {
+        *invalid |= value.starts_with(['\'', '{', '!', '&', '*', '|', '>']) || value.contains('#');
         value.to_owned()
     };
     let (mut entries, mut entry, mut depth) = (Vec::new(), String::new(), 0usize);
@@ -157,6 +178,7 @@ fn parse_capability_list(value: &str) -> Vec<String> {
                 entry.push(c);
             }
             ')' => {
+                *invalid |= depth == 0;
                 depth = depth.saturating_sub(1);
                 entry.push(c);
             }
@@ -166,46 +188,52 @@ fn parse_capability_list(value: &str) -> Vec<String> {
     if !entry.is_empty() {
         entries.push(entry);
     }
+    *invalid |= depth != 0 || entries.is_empty();
     entries
 }
 
-fn extract_metadata_requires(
-    metadata: &JsonMap<String, JsonValue>,
-    env: &mut BTreeSet<String>,
-    bins: &mut BTreeSet<String>,
-    mcp: &mut BTreeSet<String>,
-) {
-    let vendors = metadata.values().filter_map(|v| v.as_object()?.get("requires"));
-    for block in metadata.get("requires").into_iter().chain(vendors) {
-        let Some(block) = block.as_object() else {
-            continue;
+impl Declarations {
+    fn metadata(&mut self, nested: Option<&str>, value: &str) {
+        let Ok(JsonValue::Object(mut map)) = serde_json::from_str(value) else {
+            self.invalid = true;
+            return;
         };
-        for (kind, entries) in block {
-            let Some(arr) = entries.as_array() else {
+        if let Some(key) = nested {
+            map = JsonMap::from_iter([(key.to_owned(), JsonValue::Object(map))]);
+        }
+        let vendors = map.values().filter_map(|v| v.as_object()?.get("requires"));
+        for block in map.get("requires").into_iter().chain(vendors) {
+            let Some(block) = block.as_object() else {
+                self.invalid = true;
                 continue;
             };
-            let strings = arr
-                .iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            add_requirement_strings(kind, strings, env, bins, mcp);
+            for (kind, entries) in block {
+                let Some(arr) = entries.as_array() else {
+                    self.invalid = true;
+                    continue;
+                };
+                let strings = arr.iter().filter_map(JsonValue::as_str)
+                    .filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+                self.invalid |= strings.len() != arr.len();
+                self.requirement(kind, strings);
+            }
         }
     }
-}
 
-fn add_requirement_strings(
-    kind: &str,
-    entries: impl IntoIterator<Item = String>,
-    env: &mut BTreeSet<String>,
-    bins: &mut BTreeSet<String>,
-    mcp: &mut BTreeSet<String>,
-) {
-    match kind {
-        "bins" | "anyBins" => bins.extend(entries),
-        "env" => env.extend(entries),
-        "mcp" => mcp.extend(entries),
-        _ => {}
+    fn requirement(&mut self, kind: &str, entries: Vec<String>) {
+        let list = match kind {
+            "bins" | "anyBins" => &mut self.needs.bins,
+            "env" => &mut self.needs.env,
+            "mcp" => &mut self.needs.mcp,
+            _ => {
+                self.invalid = true;
+                return;
+            }
+        };
+        self.explicit = true;
+        self.invalid |= entries.iter().any(|entry| !valid_need(entry));
+        list.extend(entries);
+        self.invalid |= list.len() > 1024;
     }
 }
 

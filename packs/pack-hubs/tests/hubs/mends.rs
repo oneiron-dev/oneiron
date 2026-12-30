@@ -100,3 +100,87 @@ fn a_new_commit_with_the_same_bytes_needs_one_fetch_to_refresh_the_held_origin()
     done(vault.take_from(hub, REF, &hash, home()), &verbs::TAKE);
     assert!(!vault.fetch(hub, REF).origin_written);
 }
+
+#[test]
+fn update_check_auto_takes_non_widening_update_when_take_updates_enabled() {
+    let mut vault = Vault::installed();
+    let (look, v1) = vault.tagged_skill_in_use(true);
+    vault.reopen();
+    let files = tagged_skill("2.0.0", r#"["mail.read"]"#);
+    let v2 = hash_of(&files);
+    vault.shelve(REF, "v2", files.clone());
+    let checked: UpdatesChecked = vault.owner(verbs::UPDATE_CHECK, &look, home());
+    assert_eq!((checked.proposed, checked.refused), (0, 0));
+    let update = shown_update(&mut vault, look.hub).update;
+    assert_eq!(update.state, UpdateState::Taken);
+    assert_eq!(update.in_use, v1);
+    assert_eq!(update.content_hash, v2);
+    assert_eq!(vault.list()[0].refs[0].latest_taken.as_ref(), Some(&v2));
+    let calls = vault.kept.lock().expect("the record");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].content_hash, v2);
+    assert_eq!(calls[1].bytes, files[0].content);
+    assert_eq!(calls[1].scan.unwrap().risk, ScanRisk::Low);
+}
+
+#[test]
+fn update_check_proposes_widening_update_and_respects_take_updates_false() {
+    for take_updates in [true, false] {
+        let mut vault = Vault::installed();
+        let (look, v1) = vault.tagged_skill_in_use(take_updates);
+        // Keep v1 readable even on the opted-out ref, so the opt-out itself is exercised.
+        if !take_updates {
+            vault.fetch(look.hub, REF);
+        }
+        // Even a same-size set can ask for a new verb. With updates off,
+        // exactly the original verbs must still go through settlement.
+        let tools = if take_updates {
+            r#"["mail.read", "mail.send"]"#
+        } else {
+            r#"["mail.read", "mail.list"]"#
+        };
+        let files = tagged_skill("3.0.0", tools);
+        let v3 = hash_of(&files);
+        vault.shelve(REF, "v3", files);
+        let checked: UpdatesChecked = vault.owner(verbs::UPDATE_CHECK, &look, home());
+        assert_eq!(checked.proposed, 1);
+        let update = shown_update(&mut vault, look.hub).update;
+        assert_eq!(update.state, UpdateState::Proposed);
+        assert_eq!(update.content_hash, v3);
+        assert_eq!(vault.list()[0].refs[0].latest_taken.as_ref(), Some(&v1));
+        assert_eq!(vault.kept.lock().expect("the record").len(), 1);
+    }
+}
+
+#[test]
+fn an_unreadable_declaration_or_a_missing_baseline_needs_settlement() {
+    let mut vault = Vault::installed();
+    let (look, v1) = vault.tagged_skill_in_use(true);
+    vault.shelve(REF, "broken", tagged_skill("2.0.0", "[not a list"));
+    let checked: UpdatesChecked = vault.owner(verbs::UPDATE_CHECK, &look, home());
+    assert_eq!(checked.proposed, 1);
+
+    let baseline = package_of(look.hub, REF, &v1);
+    vault.owner::<_, PackageDone>(verbs::DROP, &baseline, home());
+    vault.shelve(REF, "v3", tagged_skill("3.0.0", "[]"));
+    let checked: UpdatesChecked = vault.owner(verbs::UPDATE_CHECK, &look, home());
+    assert_eq!(checked.proposed, 1);
+    assert_eq!(shown_update(&mut vault, look.hub).update.state, UpdateState::Proposed);
+    assert_eq!(vault.kept.lock().expect("the record").len(), 1);
+}
+
+#[test]
+fn the_update_job_counts_a_secret_hit_as_refused_before_the_taker_is_called() {
+    let mut vault = Vault::installed();
+    let (_, v1) = vault.tagged_skill_in_use(true);
+    let mut files = tagged_skill("2.0.0", "[]");
+    files.push(PackageFile {
+        path: "notes/key.txt".into(),
+        content: format!("sk-{}", "a1B2c3D4".repeat(6)).into_bytes(),
+    });
+    vault.shelve(REF, "v2", files);
+    let checked: UpdatesChecked = vault.owner(verbs::JOB_UPDATE, &Nothing {}, home());
+    assert_eq!(checked.refused, 1);
+    assert_eq!(vault.list()[0].refs[0].latest_taken.as_ref(), Some(&v1));
+    assert_eq!(vault.kept.lock().expect("the record").len(), 1);
+}

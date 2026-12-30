@@ -1,15 +1,22 @@
 //! Updates: `hubs.update.check`, the job `hubs.update`, `hubs.update.settle`, `hubs.updates`. Old rules
 //! (`update_proposal`): the policy of the ref decides first; an update for something that came through another
 //! ref changes nothing; an update that needs more than the version in use changes nothing until its ask is
-//! answered. What a package needs is read by its taker, and no operation of `hubs.taker` tells this pack yet: so
-//! every newer hash counts as needing more, it is PROPOSED, and a person's `hubs.update.settle` is the answer.
+//! answered. Only an opted-in ref with two readable surfaces can take without an answer.
 //! The package of a proposal is kept by its hash at the look, so the bytes that are taken are the bytes proposed.
 
-use super::package::Fetching;
+use super::package::{Fetching, files_of, package_shown};
+use super::scan::SKILL_RECORD;
 use super::take::Taking;
-use super::{HubsBody, done, draft, encode, key_of_this_act, origin_prefix, own_row, own_rows, ref_key, stored, under_hash, updates_prefix};
-use crate::forms::{HubArgs, PackageOfRef, RefArgs, RefRow, UpdateRow, UpdateSeen, UpdateSettle, UpdateSettled, UpdateState, UpdatesChecked};
-use crate::update_proposal::{UpdatePlan, plan_update};
+use super::{
+    HubsBody, done, draft, encode, key_of_this_act, origin_prefix, own_row, own_rows, ref_key,
+    stored, under_hash, updates_prefix,
+};
+use crate::forms::{
+    HubArgs, PackageFile, PackageOfRef, RefArgs, RefRow, UpdateRow, UpdateSeen, UpdateSettle,
+    UpdateSettled, UpdateState, UpdatesChecked,
+};
+use crate::static_scan::capability_surface;
+use crate::update_proposal::{CapabilitySurface, UpdatePlan, plan_update};
 use crate::{kinds, purposes, receipt_words, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -38,37 +45,106 @@ enum Looked {
     Looked { batch: Batch, proposed: bool },
 }
 
+fn surface(files: &[PackageFile]) -> Option<CapabilitySurface> {
+    let record = files.iter().find(|file| file.path == SKILL_RECORD)?;
+    capability_surface(&record.content)
+}
+
+/// No baseline (including a drop or a take before caching began) means ask.
+/// Compare only the bytes taken from this source, never another ref's package.
+fn in_use_surface(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    of: &PackageOfRef,
+    followed: &RefRow,
+) -> Option<CapabilitySurface> {
+    let (key, _, package) = package_shown(view, cx, of).ok()?;
+    if package.kind != followed.kind || package.taker != followed.taker
+        || package.hub != of.hub || package.ref_string != of.ref_string
+        || package.resolved.as_ref().is_some_and(|r| r.member.member_path != SKILL_RECORD)
+    {
+        return None;
+    }
+    let files = files_of(view, core, &key, &package).ok()?;
+    let parts = files.iter().map(|f| (f.path.as_str(), f.content.as_slice()));
+    if crate::package_tree::tree_hash(parts).ok()? != of.content_hash {
+        return None;
+    }
+    surface(&files)
+}
+
 impl HubsBody {
-    /// One look: the ref is fetched as `hubs.fetch` fetches it; a hash that is not the one taken from this ref
-    /// is an update, proposed once. A ref nothing was taken from has nothing to update.
-    fn look(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &RefArgs) -> Result<Looked, Refusal> {
-        let (kept, batch, followed, place) = match self.fetch_ref(cx, view, core, args)? {
+    /// A new hash on a ref already in use is taken or proposed once.
+    fn look(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: &RefArgs,
+    ) -> Result<Looked, Refusal> {
+        let fetched = self.fetch_ref(cx, view, core, args)?;
+        let (kept, mut batch, seen, followed, place, fresh) = match fetched {
             Fetching::Waiting(held) => return Ok(Looked::Waiting(held)),
-            Fetching::Kept { kept, batch, followed, place } => (kept, batch, followed, place),
+            Fetching::Kept { kept, batch, seen, followed, place, fresh } => {
+                (kept, batch, seen, followed, place, fresh)
+            }
         };
         let nothing = |batch| Ok(Looked::Looked { batch, proposed: false });
-        let Some(in_use) = followed.latest_taken.filter(|taken| *taken != kept.content_hash) else {
-            return nothing(batch);
+        let Some(in_use) = followed.latest_taken.as_deref().filter(|h| *h != kept.content_hash) else {
+            return nothing(batch.and(seen));
         };
-        // The same hash is proposed once: a proposal that stands, was taken or was declined is not written again.
+        // Do not reopen a standing, taken or declined update of these same bytes.
         let standing = standing_update(view, cx, &args.hub, &followed.ref_string);
         if standing.as_ref().is_some_and(|(_, _, row)| row.content_hash == kept.content_hash) {
-            return nothing(batch);
+            return nothing(batch.and(seen));
         }
-        // Whether the thing in use came through this hub and ref: none when it has no origin row at all.
-        // The exact prefix of this hub and ref is read first; the hash's other origins only when it holds none.
-        let from_this_ref = !own_rows(view, cx, &kinds::ORIGIN, &origin_prefix(&in_use, &args.hub, &followed.ref_string)).is_empty();
-        let origin_matches = if from_this_ref { Some(true) } else { (!own_rows(view, cx, &kinds::ORIGIN, &under_hash(&in_use)).is_empty()).then_some(false) };
-        let needs_more = true;
-        match plan_update(followed.policy, origin_matches, needs_more, false, false) {
-            UpdatePlan::RefusedByPolicy => nothing(batch),
-            UpdatePlan::Take { .. } | UpdatePlan::Propose => {
-                let key = key_of_this_act(kinds::UPDATE, &update_prefix(&args.hub, &followed.ref_string), cx);
-                let row = UpdateRow { hub: args.hub, ref_string: followed.ref_string.clone(), in_use, content_hash: kept.content_hash, state: UpdateState::Proposed };
-                let batch = standing.into_iter().filter(|(earlier, _, _)| *earlier != key).fold(batch.put(draft(key.clone(), kinds::UPDATE, place, &row)?), |batch, (earlier, _, _)| batch.delete(earlier));
-                Ok(Looked::Looked { batch, proposed: true })
+        let prefix = origin_prefix(in_use, &args.hub, &followed.ref_string);
+        let origin_matches = if !own_rows(view, cx, &kinds::ORIGIN, &prefix).is_empty() {
+            Some(true)
+        } else {
+            (!own_rows(view, cx, &kinds::ORIGIN, &under_hash(in_use)).is_empty()).then_some(false)
+        };
+        let package = |hash: &str| PackageOfRef {
+            hub: args.hub,
+            ref_string: followed.ref_string.clone(),
+            content_hash: hash.to_owned(),
+        };
+        let needs_more = !followed.take_updates || !surface(&fresh.files).is_some_and(|new| {
+            in_use_surface(cx, view, core, &package(in_use), &followed)
+                .is_some_and(|prior| new.is_same_or_narrower_than(&prior))
+        });
+        let plan = plan_update(followed.policy, origin_matches, needs_more, false, false);
+        let (state, changes) = match plan {
+            UpdatePlan::RefusedByPolicy => return nothing(batch.and(seen)),
+            UpdatePlan::Propose => (UpdateState::Proposed, seen),
+            UpdatePlan::Take { propose_if_refused } => {
+                let of = package(&kept.content_hash);
+                match self.take_package(cx, view, core, &of, Some(fresh)) {
+                    Ok(Taking::Waiting(held)) => return Ok(Looked::Waiting(held)),
+                    Ok(Taking::Taken { batch: taken_batch, .. }) => {
+                        (UpdateState::Taken, taken_batch)
+                    }
+                    Err(_) if propose_if_refused => (UpdateState::Proposed, seen),
+                    Err(err) => return Err(err),
+                }
             }
+        };
+        batch = batch.and(changes);
+        let prefix = update_prefix(&args.hub, &followed.ref_string);
+        let key = key_of_this_act(kinds::UPDATE, &prefix, cx);
+        let row = UpdateRow {
+            hub: args.hub,
+            ref_string: followed.ref_string,
+            in_use: in_use.to_owned(),
+            content_hash: kept.content_hash,
+            state,
+        };
+        if let Some((earlier, _, _)) = standing.filter(|(earlier, _, _)| *earlier != key) {
+            batch = batch.delete(earlier);
         }
+        batch = batch.put(draft(key, kinds::UPDATE, place, &row)?);
+        Ok(Looked::Looked { batch, proposed: state == UpdateState::Proposed })
     }
 
     /// `hubs.update.check`: one followed ref.
@@ -128,7 +204,12 @@ impl HubsBody {
             let declined = UpdateRow { state: UpdateState::Declined, ..update };
             return done(&UpdateSettled { state: UpdateState::Declined, taken: None }, Batch::new().put(draft(key, kinds::UPDATE, row.place, &declined)?));
         }
-        match self.take_package(cx, view, core, &PackageOfRef { hub: args.hub, ref_string: args.ref_string, content_hash: update.content_hash.clone() })? {
+        let of = PackageOfRef {
+            hub: args.hub,
+            ref_string: args.ref_string,
+            content_hash: update.content_hash.clone(),
+        };
+        match self.take_package(cx, view, core, &of, None)? {
             Taking::Waiting(held) => Ok(Answer::waiting_on(held)),
             Taking::Taken { taken, batch } => {
                 let settled = UpdateRow { state: UpdateState::Taken, ..update };

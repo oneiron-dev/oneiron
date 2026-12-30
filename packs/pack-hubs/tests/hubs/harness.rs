@@ -40,6 +40,14 @@ pub fn skill_files() -> Vec<PackageFile> {
     vec![PackageFile { path: "SKILL.md".into(), content: SKILL_TEXT.as_bytes().to_vec() }, PackageFile { path: "package-lock.json".into(), content: LOCK.as_bytes().to_vec() }]
 }
 
+pub fn tagged_skill(version: &str, tools: &str) -> Vec<PackageFile> {
+    let record = format!(
+        "---\nname: heron-ledger\ndescription: Count herons.\nversion: {version}\n\
+         allowed-tools: {tools}\n---\n{SKILL_TEXT}"
+    );
+    vec![PackageFile { path: "SKILL.md".into(), content: record.into_bytes() }]
+}
+
 /// A package of one file: an agent definition in the taker's own portable form.
 pub fn definition_files(instructions: &str) -> Vec<PackageFile> {
     use pack_agent_definitions::forms::{Bound, Definition};
@@ -152,6 +160,25 @@ impl Vault {
         self.fetch(hub, ref_string);
         done(self.take_from(hub, ref_string, &hash, home()), &verbs::TAKE);
         (hub, hash)
+    }
+
+    /// A tag followed through the recording taker, with v1 already in use.
+    pub fn tagged_skill_in_use(&mut self, take_updates: bool) -> (RefArgs, String) {
+        let hub = self.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+        let set = RefSet {
+            hub,
+            ref_string: REF.into(),
+            pin: HubPin::Tag("stable".into()),
+            policy: HubSyncPolicy::PinnedRef,
+            take_updates,
+            kind: Name::new("skills.skill"),
+            taker: keeper::PACK,
+        };
+        self.owner::<_, HubDone>(verbs::REF_SET, &set, home());
+        self.shelve(REF, "v1", tagged_skill("1.0.0", r#"["mail.read", "mail.list"]"#));
+        let hash = self.fetch(hub, REF).content_hash;
+        done(self.take_from(hub, REF, &hash, home()), &verbs::TAKE);
+        (RefArgs { hub, ref_string: REF.into() }, hash)
     }
 
     /// The definitions that stand in the taker's rows, as the Owner lists them.

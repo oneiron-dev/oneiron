@@ -4,20 +4,26 @@
 //! changed (FIX 5995); "taken" is kept apart from "seen".
 
 use super::hub_rows::hub_shown;
-use super::package::{bounds, check_pin, checked_package, files_of, package_shown};
+use super::package::{FreshPackage, bounds, check_pin, checked_package, files_of, package_shown};
 use super::scan::{
     SKILL_RECORD, input_digest, keep, seconds, standing, static_provider, static_receipt,
 };
-use super::{HubsBody, done, draft, encode, exactly, invalid, origin_prefix, own_row, own_rows, ref_key, stored};
-use crate::forms::{Fetched, HubTrust, OriginHolder, OriginKept, PackageOfRef, RefRow, StaticScan, TakeDone, Taken};
+use super::{
+    HubsBody, done, draft, encode, exactly, invalid, origin_prefix, own_row, own_rows, package_key,
+    ref_key, stored,
+};
+use crate::forms::{
+    Fetched, HubTrust, OriginHolder, OriginKept, PackageOfRef, RefRow, ScanCompleteness,
+    ScanGovernance, ScanRisk, ScanVerdict, StaticScan, TakeDone, Taken,
+};
 use crate::signal::static_scan_is_current;
-use crate::{keys, kinds, ports, receipt_words, words};
+use crate::{PACK, keys, kinds, ports, receipt_words, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, HeldAct, PortAnswer, PortCall};
 
-/// A take consumes the package row. Its held origin can still show that the
+/// A pinned commit take consumes the package row. Its held origin can still show that the
 /// commit pin moved, even before the next fetch restores the package bytes.
 fn held_pin_changed(view: &dyn View, cx: &ActContext, of: &PackageOfRef) -> Result<bool, Refusal> {
     let Some(row) = own_row(view, cx, &ref_key(&of.hub, &of.ref_string)) else {
@@ -49,14 +55,22 @@ pub(super) enum Taking {
 impl HubsBody {
     /// `hubs.take`.
     pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageOfRef) -> Result<Answer, Refusal> {
-        match self.take_package(cx, view, core, &args)? {
+        match self.take_package(cx, view, core, &args, None)? {
             Taking::Waiting(held) => Ok(Answer::waiting_on(held)),
             Taking::Taken { taken, batch } => Ok(done(&TakeDone { content_hash: args.content_hash, taken }, batch)?.ending_in(receipt_words::TAKEN)),
         }
     }
 
-    /// The take itself, for `hubs.take` and for a proposed update that is taken.
-    pub(super) fn take_package(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, of: &PackageOfRef) -> Result<Taking, Refusal> {
+    /// A manual take or settlement reads a committed package. An automatic take
+    /// uses the checked files and origin of the fetch in this very act.
+    pub(super) fn take_package(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        of: &PackageOfRef,
+        mut fresh: Option<FreshPackage>,
+    ) -> Result<Taking, Refusal> {
         let content_hash = of.content_hash.as_str();
         let changed = || {
             Refusal::new(
@@ -64,24 +78,51 @@ impl HubsBody {
                 "the ref or its resolved bytes changed; fetch and review a fresh diff",
             )
         };
-        let (key, row, package) = match package_shown(view, cx, of) {
-            Err(why) if why.word == words::NO_SUCH_PACKAGE && held_pin_changed(view, cx, of)? => {
-                return Err(changed());
-            }
-            result => result?,
+        let automatic = fresh.is_some();
+        let (cached, package) = match fresh.as_mut().and_then(|f| f.staged.take()) {
+            Some(package) => (None, package),
+            None => match package_shown(view, cx, of) {
+                Err(why) if why.word == words::NO_SUCH_PACKAGE
+                    && held_pin_changed(view, cx, of)? => {
+                    return Err(changed());
+                }
+                Err(why) => return Err(why),
+                Ok((key, row, package)) => (Some((key, row)), package),
+            },
         };
-        let ref_key = ref_key(&package.hub, &package.ref_string);
+        let ref_key = ref_key(&of.hub, &of.ref_string);
         let ref_row = own_row(view, cx, &ref_key).ok_or_else(changed)?;
-        let followed: RefRow = stored(&ref_row)?;
-        if followed.latest_seen.as_deref() != Some(content_hash)
-            || followed.taker != package.taker
-            || followed.kind != package.kind
+        let mut followed: RefRow = stored(&ref_row)?;
+        if package.hub != of.hub || package.ref_string != of.ref_string
+            || followed.taker != package.taker || followed.kind != package.kind
         {
             return Err(changed());
         }
-        let files = files_of(view, core, &key, &package)?;
+        // A newly staged package has no committed version to bind a held fill to.
+        // Bind to the very ref version that authorized the fetch in that case.
+        let (key, row) = cached.unwrap_or_else(|| (ref_key.clone(), ref_row.clone()));
+        let (files, origins) = if let Some(fresh) = fresh {
+            let (origin_key, origin) = fresh.origin;
+            if !followed.take_updates || !followed.policy.allows_automatic_update()
+                || origin.pin != followed.pin
+            {
+                return Err(changed());
+            }
+            followed.latest_seen = Some(origin.content_hash.clone());
+            (fresh.files, vec![(origin_key, ref_row.place, origin)])
+        } else {
+            if followed.latest_seen.as_deref() != Some(content_hash) {
+                return Err(changed());
+            }
+            let prefix = origin_prefix(content_hash, &of.hub, &of.ref_string);
+            let origins = own_rows(view, cx, &kinds::ORIGIN, &prefix)
+                .into_iter()
+                .map(|(key, row)| Ok((key, row.place, stored::<OriginKept>(&row)?)))
+                .collect::<Result<Vec<_>, Refusal>>()?;
+            (files_of(view, core, &key, &package)?, origins)
+        };
         let (mut files, actual) = checked_package(files, &bounds(cx))?;
-        if actual != content_hash {
+        if actual != content_hash || followed.latest_seen.as_deref() != Some(content_hash) {
             return Err(changed());
         }
         if let Some(resolved) = &package.resolved {
@@ -92,19 +133,13 @@ impl HubsBody {
                 return Err(changed());
             }
             check_pin(&followed.pin, &actual, &resolved.member.commit)?;
-        } else {
-            let current = own_rows(
-                view,
-                cx,
-                &kinds::ORIGIN,
-                &origin_prefix(content_hash, &package.hub, &package.ref_string),
-            )
-            .into_iter()
-            .filter_map(|(_, r)| stored::<OriginKept>(&r).ok())
-            .any(|origin| check_pin(&followed.pin, &actual, &origin.revision).is_ok());
-            if !current {
-                return Err(changed());
-            }
+        } else if !origins.iter().any(|(_, _, origin)| {
+            origin.content_hash == actual
+                && origin.hub == of.hub
+                && origin.ref_string == of.ref_string
+                && check_pin(&followed.pin, &actual, &origin.revision).is_ok()
+        }) {
+            return Err(changed());
         }
         let mut batch = Batch::new().expect(
             ref_key.clone(),
@@ -116,7 +151,8 @@ impl HubsBody {
         let provider = static_provider(&package.kind);
         let scan_on = !matches!(cx.settings.get(&keys::SCAN_ON_TAKE), Some(Value::Bool(false)));
         let receipts: Vec<_> = signals.iter().map(|row| row.receipt()).collect();
-        if scan_on && !static_scan_is_current(&receipts, provider, Some(&input_digest(&files))) {
+        let digest = (scan_on || automatic).then(|| input_digest(&files));
+        if scan_on && !static_scan_is_current(&receipts, provider, digest.as_deref()) {
             let receipt = static_receipt(core, &package.kind, &files, &bounds(cx), seconds(cx));
             let (with_signal, kept) = keep(
                 view,
@@ -133,7 +169,26 @@ impl HubsBody {
                 signals.push(kept);
             }
         }
-        let scan = signals.iter().find(|row| row.signal.provider == provider).map(|row| StaticScan { verdict: row.signal.verdict, risk: row.signal.risk, governance: row.signal.governance });
+        let current = signals.iter().find(|row| row.signal.provider == provider);
+        // A manual take passes the signal on. Without a person, insist on a
+        // complete, current pass with no hit (the static pass never mints Clean).
+        if automatic && !current.is_some_and(|row| {
+            row.static_input_digest == digest
+                && row.signal.completeness == ScanCompleteness::Complete
+                && matches!(row.signal.verdict, ScanVerdict::Unknown | ScanVerdict::Clean)
+                && row.signal.risk < ScanRisk::High
+                && row.signal.governance == ScanGovernance::Recommended
+        }) {
+            return Err(Refusal::new(
+                words::PACKAGE_INVALID,
+                "automatic update requires a complete static scan without a hit",
+            ));
+        }
+        let scan = current.map(|row| StaticScan {
+            verdict: row.signal.verdict,
+            risk: row.signal.risk,
+            governance: row.signal.governance,
+        });
         let mut advisory_ids: Vec<String> = signals.iter().flat_map(|row| row.signal.advisory_ids.iter().cloned()).collect();
         advisory_ids.sort();
         advisory_ids.dedup();
@@ -163,10 +218,10 @@ impl HubsBody {
         let (hub_name, trust) = hub_shown(view, cx, &package.hub).map_or((package.hub.short(), HubTrust::Untrusted), |(_, hub)| (hub.name, hub.trust));
         let fetched = Fetched { kind: package.kind.clone(), bytes, files, content_hash: content_hash.to_owned(), hub_ref: format!("{hub_name}:{}", package.ref_string), trust, scan, advisory_ids, expected: package.expected.clone() };
 
-        // The fill is bound to the package's row at the version read: a held take whose package is dropped or
-        // changed before its yes ends refused, and nothing is taken.
-        let bound = BoundEnvelope::of_row(key.clone(), row.version(), cx.actor.id);
-        let taken: Option<Taken> = match core.call_port(&PortCall::new(ports::TAKER, ports::TAKER_TAKE).filled_by(package.taker.clone()), &encode(&fetched), Some(&bound)) {
+        let bound = BoundEnvelope::of_row(key, row.version(), cx.actor.id);
+        let call = PortCall::new(ports::TAKER, ports::TAKER_TAKE).filled_by(package.taker.clone());
+        let call = if cx.is_own_act_of(&PACK) { call.at(ref_row.place) } else { call };
+        let taken: Option<Taken> = match core.call_port(&call, &encode(&fetched), Some(&bound)) {
             PortAnswer::Answered(answer) => Some(exactly(&answer).ok_or_else(|| Refusal::new(words::UNREADABLE, "the taker's answer does not read as its form"))?),
             PortAnswer::Held(held) => return Ok(Taking::Waiting(held)),
             // The taker's act is done and its answer is not at hand (this act ran again): done once, and said so.
@@ -175,14 +230,25 @@ impl HubsBody {
             PortAnswer::Journalled(_) => return Err(Refusal::new(words::UNREADABLE, "a taker answers inside the vault")),
         };
 
-        // Taken: the package's row goes (the bytes with their last row), the origin of this source keeps a durable
-        // link to its holder, and the ref says what was taken, apart from what was seen. A ref that is no longer
-        // shown is left alone; the link on the origin row outlives it.
-        batch = batch.delete(key);
-        let holder = OriginHolder { taker: package.taker.clone(), version: taken.as_ref().map(|taken| taken.version) };
-        for (origin_key, origin_row) in own_rows(view, cx, &kinds::ORIGIN, &origin_prefix(content_hash, &package.hub, &package.ref_string)) {
-            let origin = OriginKept { holder: Some(holder.clone()), ..stored(&origin_row)? };
-            batch = batch.put(draft(origin_key, kinds::ORIGIN, origin_row.place, &origin)?);
+        // Opted-in moving refs need the current package as the comparison
+        // baseline. Retire the previous baseline only once the taker succeeds.
+        if followed.take_updates && followed.policy.allows_automatic_update() {
+            if let Some(prior) = followed.latest_taken.as_deref().filter(|h| *h != content_hash) {
+                let old = package_key(prior, &of.hub, &of.ref_string);
+                if own_row(view, cx, &old).is_some() {
+                    batch = batch.delete(old);
+                }
+            }
+        } else {
+            batch = batch.delete(package_key(content_hash, &of.hub, &of.ref_string));
+        }
+        let holder = OriginHolder {
+            taker: package.taker.clone(),
+            version: taken.as_ref().map(|taken| taken.version),
+        };
+        for (origin_key, place, mut origin) in origins {
+            origin.holder = Some(holder.clone());
+            batch = batch.put(draft(origin_key, kinds::ORIGIN, place, &origin)?);
         }
         let after = followed
             .followed()
