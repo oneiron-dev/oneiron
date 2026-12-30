@@ -258,6 +258,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         seen.once("citation of the kind", kind)?;
     }
     check_settlement(decl)?;
+    check_fence_policy(decl)?;
     check_file_kinds(decl, &mut seen)?;
     check_hearing(decl)?;
     // The encryption switch, join line C8: a sealed format's purpose is the pack's own, one the pack declares among
@@ -530,6 +531,66 @@ fn check_settlement(decl: &Declaration) -> Result<(), Refusal> {
         if !decl.keys.iter().any(|key| &key.name == name) {
             return Err(missing(name, "a setting key"));
         }
+    }
+    Ok(())
+}
+
+/// Resolve only against this declaration. The builder registers the fence policy under
+/// `decl.name`; keys must be declared in `decl.keys` and distinct, and taint labels must
+/// sit under the pack's own name and be distinct.
+fn check_fence_policy(decl: &Declaration) -> Result<(), Refusal> {
+    let Some(fp) = &decl.fence_policy else {
+        return Ok(());
+    };
+    let prefixes = own_prefixes(decl);
+    let mut seen_keys = BTreeSet::new();
+    for key in [
+        &fp.foreign_fence,
+        &fp.unproven_fence,
+        &fp.unproven_fence_payment_keys,
+        &fp.network,
+    ] {
+        if !decl.keys.iter().any(|k| &k.name == key) {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!(
+                    "the pack {} does not declare {key} as a setting key for fence_policy",
+                    decl.name
+                ),
+            ));
+        }
+        if !seen_keys.insert(key) {
+            return Err(Refusal::new(
+                words::DECLARED_TWICE,
+                format!(
+                    "the pack {} reuses the setting key {key} in fence_policy",
+                    decl.name
+                ),
+            ));
+        }
+    }
+    for label in [
+        &fp.label_fence_unproven,
+        &fp.label_foreign_code_reaches_the_engine,
+    ] {
+        if !under_own(&prefixes, label) {
+            return Err(Refusal::new(
+                words::NOT_UNDER_OWN_NAME,
+                format!(
+                    "the pack {} declares fence_policy taint label {label}, not under its own name",
+                    decl.name
+                ),
+            ));
+        }
+    }
+    if fp.label_fence_unproven == fp.label_foreign_code_reaches_the_engine {
+        return Err(Refusal::new(
+            words::DECLARED_TWICE,
+            format!(
+                "the pack {} reuses the taint label {} in fence_policy",
+                decl.name, fp.label_fence_unproven
+            ),
+        ));
     }
     Ok(())
 }

@@ -1,11 +1,13 @@
 //! The declaration of the sandbox pack: data the core carries it by.
 
 use crate::forms::names as form;
-use crate::{PACK, PACK_TEXT, keys, values, verbs, words};
+use crate::{PACK, PACK_TEXT, keys, labels, values, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::{BodyForm, Declaration, FileDecl, RolePreset, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, FencePolicyDecl, FileDecl, RolePreset, VerbDecl, Version, Words,
+};
 
 pub const VERSION: Version = Version::new(0, 3, 0);
 
@@ -16,6 +18,14 @@ pub fn declaration() -> Declaration {
     // CHOICE[SBX-1]: no verb starts a guest; the Gate serves the runner port with the host's interpreters (J1).
     d.verbs = vec![VerbDecl::read(verbs::FENCES, form::FENCES_ASKED, form::FENCES_ANSWER)];
     d.keys = declared_keys();
+    d.fence_policy = Some(FencePolicyDecl {
+        foreign_fence: keys::FOREIGN_FENCE,
+        unproven_fence: keys::UNPROVEN_FENCE,
+        unproven_fence_payment_keys: keys::UNPROVEN_FENCE_PAYMENT_KEYS,
+        network: keys::NETWORK,
+        label_fence_unproven: labels::FENCE_UNPROVEN,
+        label_foreign_code_reaches_the_engine: labels::FOREIGN_CODE_REACHES_THE_ENGINE,
+    });
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: Vec::new(),

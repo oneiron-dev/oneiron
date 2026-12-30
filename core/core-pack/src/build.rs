@@ -7,8 +7,8 @@
 //! (step 2, 4.2: "Nobody below the Gate reads the catalogue").
 
 use crate::declaration::{
-    ActPowerDecl, Callers, Declaration, EffectDecl, HookAt, HookDecl, NameTable, NameTables,
-    NameUsed, Pin, PortDecl, SettlementDecl, VerbDecl, VerbPattern,
+    ActPowerDecl, Callers, Declaration, EffectDecl, FencePolicyDecl, HookAt, HookDecl, NameTable,
+    NameTables, NameUsed, Pin, PortDecl, SettlementDecl, VerbDecl, VerbPattern,
 };
 use crate::validate::{is_reserved, own_prefixes, validate};
 use crate::{CORE, CORE_PREFIXES, words};
@@ -97,6 +97,8 @@ pub struct Tables {
     pub room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
     /// Memory settlement bindings by the pack that owns the kinds and policy keys.
     pub settlements: BTreeMap<Name, SettlementDecl>,
+    /// Runner fence policy keys and taint labels by the one pack that declares them.
+    pub fence_policy: Option<(Name, FencePolicyDecl)>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -497,6 +499,7 @@ struct TablesBuilder {
     carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
     settlements: BTreeMap<Name, SettlementDecl>,
+    fence_policy: Option<(Name, FencePolicyDecl)>,
     /// Cross-pack room-binding references from `bound_verbs`: `(owner, verb, binding_kind)`.
     bound_refs: Vec<(Name, Name, Name)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
@@ -581,6 +584,7 @@ impl TablesBuilder {
             carries: BTreeMap::new(),
             room_bindings: BTreeMap::new(),
             settlements: BTreeMap::new(),
+            fence_policy: None,
             bound_refs: Vec::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
@@ -623,6 +627,11 @@ impl TablesBuilder {
                 .filter(|(owner, _)| *owner != without)
                 .map(|(owner, binding)| (owner.clone(), binding.clone()))
                 .collect(),
+            fence_policy: t
+                .fence_policy
+                .as_ref()
+                .filter(|(owner, _)| owner != without)
+                .cloned(),
             bound_refs: Vec::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
@@ -800,6 +809,14 @@ impl TablesBuilder {
                 },
             ));
         }
+        if decl.fence_policy.is_some()
+            && let Some((first_owner, _)) = &self.fence_policy
+        {
+            return Err(Refusal::new(
+                words::DECLARED_TWICE,
+                format!("fence_policy is declared twice: by {first_owner} and by {owner}"),
+            ));
+        }
 
         // Everything fits: take it.
         fn put<T>(map: &mut BTreeMap<Name, (Name, T)>, owner: &Name, items: Vec<(Name, T)>) {
@@ -880,6 +897,9 @@ impl TablesBuilder {
         }
         if let Some(settlement) = &decl.settlement {
             self.settlements.insert(owner.clone(), settlement.clone());
+        }
+        if let Some(fence_policy) = &decl.fence_policy {
+            self.fence_policy = Some((owner.clone(), fence_policy.clone()));
         }
         for (kind, entry) in room_bindings {
             self.room_bindings.insert(kind, entry);
@@ -1098,6 +1118,7 @@ impl TablesBuilder {
             carries: self.carries,
             room_bindings: self.room_bindings,
             settlements: self.settlements,
+            fence_policy: self.fence_policy,
             role_presets,
             waiting,
             core_powers_without_verb,
@@ -1136,6 +1157,13 @@ impl Tables {
     /// True when the declaring pack marks `kind` with `mark` (`Declaration::kind_marks`).
     pub fn has_kind_mark(&self, kind: &Name, mark: core_pack_api::KindMark) -> bool {
         self.kind_marks.get(kind).is_some_and(|marks| marks.contains(&mark))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without(&self, pack: &Name) -> Tables {
+        TablesBuilder::from_tables(self, pack)
+            .close(&[])
+            .expect("tables without one pack close cleanly")
     }
 }
 

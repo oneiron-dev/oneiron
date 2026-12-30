@@ -25,7 +25,7 @@ use core_pack_api::runner::{
     self, GuestOrigin, OwnedFenceLoadContext, RunValues, RunnerDrop, RunnerInstance,
     RunnerManifest, RunnerResume, RunnerStart, RunnerStep,
 };
-use core_pack_api::{PortAnswer, PortCall};
+use core_pack_api::{FencePolicyDecl, PortAnswer, PortCall};
 use core_rows::store::{BlobHash, View};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -41,14 +41,6 @@ pub(crate) const PURPOSE_RUNNER_ASKED: Purpose = Purpose::new("gate.runner_asked
 pub(crate) const PURPOSE_RUNNER_ACT: Purpose = Purpose::new("gate.runner_act");
 /// The purpose of the seed of a guest's random bytes: the act's seed and the START's slot.
 pub(crate) const PURPOSE_RUNNER_SEED: Purpose = Purpose::new("gate.runner_seed");
-
-const KEY_FOREIGN_FENCE: Name = Name::new("sandbox.foreign.fence");
-const KEY_UNPROVEN_FENCE: Name = Name::new("sandbox.unproven_fence");
-const KEY_UNPROVEN_FENCE_PAYMENT_KEYS: Name = Name::new("sandbox.unproven_fence.payment_keys");
-const KEY_NETWORK: Name = Name::new("sandbox.network");
-const LABEL_FENCE_UNPROVEN: Name = Name::new("sandbox.fence_unproven");
-const LABEL_FOREIGN_CODE_REACHES_THE_ENGINE: Name =
-    Name::new("sandbox.foreign_code_reaches_the_engine");
 
 /// The most START slots whose steps the open Gate keeps at once. Past it the oldest slot is forgotten: its guest
 /// ends, and a START on it (its act's re-run) answers `RunnerStep::Trapped` with [`runner::REPLAY_DIVERGED`].
@@ -264,13 +256,18 @@ fn not_waiting(what: &str) -> Refusal {
 
 /// Legacy in-program fences have no budget reporting hook. Zero denotes an unknown
 /// bound here only; the sandbox interpreter always records both actual limits at load.
-fn fallback_manifest(ctx: &OwnedFenceLoadContext) -> RunnerManifest {
+fn fallback_manifest(
+    ctx: &OwnedFenceLoadContext,
+    policy: Option<&FencePolicyDecl>,
+) -> RunnerManifest {
     let mut labels = Vec::new();
-    if !ctx.in_program_proved {
-        labels.push(LABEL_FENCE_UNPROVEN);
-    }
-    if ctx.origin == GuestOrigin::Foreign && ctx.start.fence == runner::FENCE_IN_PROGRAM {
-        labels.push(LABEL_FOREIGN_CODE_REACHES_THE_ENGINE);
+    if let Some(policy) = policy {
+        if !ctx.in_program_proved {
+            labels.push(policy.label_fence_unproven.clone());
+        }
+        if ctx.origin == GuestOrigin::Foreign && ctx.start.fence == runner::FENCE_IN_PROGRAM {
+            labels.push(policy.label_foreign_code_reaches_the_engine.clone());
+        }
     }
     let network = match ctx.origin {
         GuestOrigin::Own => "none",
@@ -314,7 +311,7 @@ impl GateCalls<'_> {
     }
 
     /// Builds the [`OwnedFenceLoadContext`] for a START from the calling act's origin,
-    /// in-force `sandbox.*` Settings (at this act's place and machine), and host readiness.
+    /// in-force fence-policy Settings (at this act's place and machine), and host readiness.
     fn build_fence_load_context(
         &self,
         gate: &Gate,
@@ -330,9 +327,9 @@ impl GateCalls<'_> {
             network: None,
             in_program_proved: runner::in_program_proved(),
         };
-        if gate.tables.keys.get(&KEY_FOREIGN_FENCE).is_none() {
+        let Some((_, policy)) = gate.tables.fence_policy.as_ref() else {
             return ctx;
-        }
+        };
         // The fence and payment keys are machine settings, but a project's network
         // setting can be stricter than the vault's. Never skip an unreadable parent.
         let chain = match self.place.project {
@@ -356,10 +353,10 @@ impl GateCalls<'_> {
                 .ok()
                 .map(|in_force| in_force.value)
         };
-        ctx.foreign_fence = read_key(&KEY_FOREIGN_FENCE);
-        ctx.unproven_fence = read_key(&KEY_UNPROVEN_FENCE);
-        ctx.unproven_fence_payment_keys = read_key(&KEY_UNPROVEN_FENCE_PAYMENT_KEYS);
-        ctx.network = read_key(&KEY_NETWORK);
+        ctx.foreign_fence = read_key(&policy.foreign_fence);
+        ctx.unproven_fence = read_key(&policy.unproven_fence);
+        ctx.unproven_fence_payment_keys = read_key(&policy.unproven_fence_payment_keys);
+        ctx.network = read_key(&policy.network);
         ctx
     }
 
@@ -467,7 +464,12 @@ impl GateCalls<'_> {
                 };
                 let now = gate.store.snapshot();
                 let mut load_ctx = self.build_fence_load_context(gate, &now, &start);
-                let Gate { ports, runner, .. } = &mut *gate;
+                let Gate {
+                    ports,
+                    runner,
+                    tables,
+                    ..
+                } = &mut *gate;
                 let local = ports.runner.as_deref_mut().expect("checked above");
                 if let Some(proved) = local.host_in_program_proved() {
                     load_ctx.in_program_proved = proved;
@@ -482,8 +484,12 @@ impl GateCalls<'_> {
                     Ok(instance) => {
                         let binding = runner.slots.get_mut(&handle).expect("bound above");
                         let values = binding.told(self.run_values(&slot));
-                        let legacy = (start.fence == runner::FENCE_IN_PROGRAM)
-                            .then(|| fallback_manifest(&load_ctx));
+                        let legacy = (start.fence == runner::FENCE_IN_PROGRAM).then(|| {
+                            fallback_manifest(
+                                &load_ctx,
+                                tables.fence_policy.as_ref().map(|(_, p)| p),
+                            )
+                        });
                         let starts = || local.start(act, instance, &start, &code);
                         let (step, recorded) = runner::with_manifest(|| {
                             runner::with_fence_load_context(load_ctx, || {
@@ -619,6 +625,16 @@ mod fence_context_tests {
 
     #[test]
     fn fallback_manifest_records_provenance_network_and_taint_labels() {
+        let policy = FencePolicyDecl {
+            foreign_fence: Name::new("test_fence.foreign.fence"),
+            unproven_fence: Name::new("test_fence.unproven_fence"),
+            unproven_fence_payment_keys: Name::new("test_fence.unproven_fence.payment_keys"),
+            network: Name::new("test_fence.network"),
+            label_fence_unproven: Name::new("test_fence.fence_unproven"),
+            label_foreign_code_reaches_the_engine: Name::new(
+                "test_fence.foreign_code_reaches_the_engine",
+            ),
+        };
         let start = RunnerStart::new(
             ContentHash::of(b"guest"),
             vec![],
@@ -634,7 +650,7 @@ mod fence_context_tests {
             network: Some(Value::Name(Name::new("direct"))),
             in_program_proved: true,
         };
-        let m_own = fallback_manifest(&own_proved);
+        let m_own = fallback_manifest(&own_proved, Some(&policy));
         assert_eq!(m_own.fence, runner::FENCE_IN_PROGRAM);
         assert!(m_own.proved);
         assert_eq!(m_own.guest, start.guest);
@@ -650,12 +666,20 @@ mod fence_context_tests {
             network: Some(Value::Name(Name::new("relay"))),
             in_program_proved: false,
         };
-        let m_foreign = fallback_manifest(&foreign_unproved);
+        let m_foreign = fallback_manifest(&foreign_unproved, Some(&policy));
         assert!(!m_foreign.proved);
         assert_eq!(m_foreign.network, Name::new("relay"));
         assert_eq!(
             m_foreign.labels,
-            vec![LABEL_FENCE_UNPROVEN, LABEL_FOREIGN_CODE_REACHES_THE_ENGINE]
+            vec![
+                policy.label_fence_unproven.clone(),
+                policy.label_foreign_code_reaches_the_engine.clone(),
+            ]
         );
+
+        let m_none = fallback_manifest(&foreign_unproved, None);
+        assert!(!m_none.proved);
+        assert_eq!(m_none.network, Name::new("relay"));
+        assert!(m_none.labels.is_empty());
     }
 }

@@ -1062,6 +1062,18 @@ pub struct SettlementDecl {
     pub archive_quiet_ms: Name,
 }
 
+/// The pack's own Setting keys and taint labels for the Gate's runner fence policy.
+/// Bound at registration, never chosen by a call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FencePolicyDecl {
+    pub foreign_fence: Name,
+    pub unproven_fence: Name,
+    pub unproven_fence_payment_keys: Name,
+    pub network: Name,
+    pub label_fence_unproven: Name,
+    pub label_foreign_code_reaches_the_engine: Name,
+}
+
 /// An exact member address. An absent repository denotes the index's own repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1401,6 +1413,10 @@ pub struct Declaration {
     pub replaces: Vec<ReplaceTarget>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub switches_off: Vec<SwitchOffAsk>,
+    /// Setting keys and taint labels for the Gate's runner fence policy.
+    /// Omitted when `None` so declarations without one keep their exact serialized bytes and pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence_policy: Option<FencePolicyDecl>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -1489,6 +1505,7 @@ impl Declaration {
             retired_keys: Vec::new(),
             replaces: Vec::new(),
             switches_off: Vec::new(),
+            fence_policy: None,
         }
     }
 
@@ -1849,5 +1866,47 @@ mod output_placement_tests {
                 selector: Name::new("sample.source"),
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod fence_policy_tests {
+    use super::*;
+
+    #[test]
+    fn declaration_fence_policy_omits_none_bytes_and_round_trips_some() {
+        let base = Declaration::new(Name::new("sample"), Version::new(0, 1, 0));
+        assert_eq!(base.fence_policy, None);
+        let bytes_none = base.encode();
+        assert!(
+            !bytes_none
+                .windows(b"fence_policy".len())
+                .any(|w| w == b"fence_policy"),
+            "omitted fence_policy must not appear in serialized declaration bytes"
+        );
+        let decoded_none = Declaration::decode(&bytes_none).expect("none declaration decodes");
+        assert_eq!(decoded_none.fence_policy, None);
+        assert_eq!(decoded_none.encode(), bytes_none);
+        assert_eq!(decoded_none.pin(), base.pin());
+
+        let policy = FencePolicyDecl {
+            foreign_fence: Name::new("sample.foreign.fence"),
+            unproven_fence: Name::new("sample.unproven_fence"),
+            unproven_fence_payment_keys: Name::new("sample.unproven_fence.payment_keys"),
+            network: Name::new("sample.network"),
+            label_fence_unproven: Name::new("sample.fence_unproven"),
+            label_foreign_code_reaches_the_engine: Name::new(
+                "sample.foreign_code_reaches_the_engine",
+            ),
+        };
+        let mut with_policy = base.clone();
+        with_policy.fence_policy = Some(policy.clone());
+        let bytes_some = with_policy.encode();
+        assert_ne!(bytes_some, bytes_none);
+        let decoded_some =
+            Declaration::decode(&bytes_some).expect("some fence_policy declaration decodes");
+        assert_eq!(decoded_some.fence_policy.as_ref(), Some(&policy));
+        assert_eq!(decoded_some.encode(), bytes_some);
+        assert_eq!(decoded_some.pin(), with_policy.pin());
     }
 }

@@ -428,6 +428,118 @@ fn settlement_decl_validates_ownership_and_rejects_foreign_or_undeclared() {
 }
 
 #[test]
+fn fence_policy_decl_validates_ownership_and_rejects_foreign_or_duplicate() {
+    let core = core();
+    let key = |name: &Name, value: Value| {
+        KeyDecl::new(name.clone(), value.clone(), value, CompareRule::NotComparable)
+    };
+    let make_pack = |pack: &'static str, policy: FencePolicyDecl| {
+        let mut d = Declaration::new(n(pack), Version::new(1, 0, 0));
+        d.keys = vec![
+            key(&policy.foreign_fence, Value::Name(n("microvm"))),
+            key(&policy.unproven_fence, Value::Name(n("refuse"))),
+            key(&policy.unproven_fence_payment_keys, Value::Bool(false)),
+            key(&policy.network, Value::Name(n("none"))),
+        ];
+        d.fence_policy = Some(policy);
+        d
+    };
+    let policy = FencePolicyDecl {
+        foreign_fence: n("test_fence.foreign.fence"),
+        unproven_fence: n("test_fence.unproven_fence"),
+        unproven_fence_payment_keys: n("test_fence.unproven_fence.payment_keys"),
+        network: n("test_fence.network"),
+        label_fence_unproven: n("test_fence.fence_unproven"),
+        label_foreign_code_reaches_the_engine: n("test_fence.foreign_code_reaches_the_engine"),
+    };
+    let own = make_pack("test_fence", policy.clone());
+    let tables = put_together(&core, std::slice::from_ref(&own)).unwrap();
+    assert_eq!(tables.fence_policy, Some((own.name.clone(), policy.clone())));
+
+    // Undeclared or foreign Setting keys are rejected for every key slot.
+    for bad_key in [n("setting.test_cadence"), n("test_fence.missing")] {
+        for slot in 0..4 {
+            let mut bad = own.clone();
+            let fp = bad.fence_policy.as_mut().unwrap();
+            match slot {
+                0 => fp.foreign_fence = bad_key.clone(),
+                1 => fp.unproven_fence = bad_key.clone(),
+                2 => fp.unproven_fence_payment_keys = bad_key.clone(),
+                _ => fp.network = bad_key.clone(),
+            }
+            refused_with(put_together(&core, &[bad]), words::UNKNOWN_REFERENCE);
+        }
+    }
+
+    // Reusing one declared key across two fence_policy slots is rejected.
+    let mut dup_key = own.clone();
+    dup_key.fence_policy.as_mut().unwrap().network = policy.foreign_fence.clone();
+    refused_with(put_together(&core, &[dup_key]), words::DECLARED_TWICE);
+
+    // Foreign or duplicate taint labels are rejected.
+    let mut foreign_label_a = own.clone();
+    foreign_label_a.fence_policy.as_mut().unwrap().label_fence_unproven =
+        n("other_fence.fence_unproven");
+    refused_with(put_together(&core, &[foreign_label_a]), words::NOT_UNDER_OWN_NAME);
+
+    let mut foreign_label_b = own.clone();
+    foreign_label_b
+        .fence_policy
+        .as_mut()
+        .unwrap()
+        .label_foreign_code_reaches_the_engine = n("other_fence.foreign_code");
+    refused_with(put_together(&core, &[foreign_label_b]), words::NOT_UNDER_OWN_NAME);
+
+    let mut dup_label = own.clone();
+    dup_label
+        .fence_policy
+        .as_mut()
+        .unwrap()
+        .label_foreign_code_reaches_the_engine = policy.label_fence_unproven.clone();
+    refused_with(put_together(&core, &[dup_label]), words::DECLARED_TWICE);
+
+    // A second distinct pack declaring fence_policy is rejected, naming the first owner.
+    let second_policy = FencePolicyDecl {
+        foreign_fence: n("other_fence.foreign.fence"),
+        unproven_fence: n("other_fence.unproven_fence"),
+        unproven_fence_payment_keys: n("other_fence.unproven_fence.payment_keys"),
+        network: n("other_fence.network"),
+        label_fence_unproven: n("other_fence.fence_unproven"),
+        label_foreign_code_reaches_the_engine: n("other_fence.foreign_code_reaches_the_engine"),
+    };
+    let second = make_pack("other_fence", second_policy);
+    let conflict = refused_with(
+        put_together(&core, &[own.clone(), second.clone()]),
+        words::DECLARED_TWICE,
+    );
+    assert!(conflict.why.contains("other_fence") && conflict.why.contains("test_fence"));
+
+    // Removing another pack keeps fence_policy; removing the owning pack via `without` clears it.
+    assert_eq!(
+        tables.without(&n("other_fence")).fence_policy,
+        Some((own.name.clone(), policy.clone()))
+    );
+    assert_eq!(tables.without(&own.name).fence_policy, None);
+
+    // Upgrading the owning pack succeeds because `from_tables` clears its old policy first,
+    // while upgrading a second pack to also declare fence_policy is rejected.
+    let mut own_v2 = own.clone();
+    own_v2.version = Version::new(1, 1, 0);
+    assert!(check_install(&tables, &own_v2).is_ok());
+
+    let mut second_no_policy = second.clone();
+    second_no_policy.fence_policy = None;
+    let tables_both = put_together(&core, &[own.clone(), second_no_policy]).unwrap();
+    let mut second_v2 = second;
+    second_v2.version = Version::new(1, 1, 0);
+    let install_conflict = refused_with(
+        check_install(&tables_both, &second_v2),
+        words::DECLARED_TWICE,
+    );
+    assert!(install_conflict.why.contains("test_fence"));
+}
+
+#[test]
 fn a_build_is_the_same_in_any_order_and_gives_each_notion_its_part() {
     let m = mail(Version::new(1, 0, 0));
     let a = put_together(&core(), &[m.clone(), notes()]).expect("a build");

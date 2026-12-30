@@ -85,10 +85,11 @@ pub use catalogue::{
     upgrade_given, upgrade_judged, widening,
 };
 pub use declaration::{
-    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked,
-    HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind, PayerLine, Phase, Pin,
-    PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, SettlementDecl,
-    ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
+    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl,
+    FencePolicyDecl, FileDecl, GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut,
+    NameTable, NameTables, NameUsed, OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortCall,
+    PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, SettlementDecl, ShownTo,
+    TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
 };
 pub use changes::{ChangeLine, Comparison, compare, pack_list};
 pub use files::{PackFile, file_in_force, serve, serve_pinned};
