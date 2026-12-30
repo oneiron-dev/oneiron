@@ -26,6 +26,7 @@ mod mcp_oauth;
 #[cfg(target_os = "linux")]
 mod native;
 pub mod pages_host;
+pub mod read_pool;
 mod resident_command;
 mod seat_choice;
 mod session_out;
@@ -53,6 +54,7 @@ pub fn run_with(
     host_node::door::install_stock_packs(stock_packs);
     // Recall's table of tokens is made beside the door once it serves, and not by the first ask after a start.
     host_node::door::install_warm_up(pack_recall_ranking::passage::make_the_token_table);
+    read_pool::install();
     #[cfg(target_os = "linux")]
     host_node::native_serving::install(native::ports::quote);
     let args: Vec<String> = std::env::args().skip(1).collect();

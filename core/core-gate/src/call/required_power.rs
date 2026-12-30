@@ -35,7 +35,6 @@ use core_gate_read::opening::{OpeningSource, REQUEST_OPENING, normalize_reach};
 use core_grant::judge::{is_owner_grant, setting_key_power};
 use core_grant::{
     ActPowerContext, ActPowerDescriptor, ActPowerJudgement, ActPowerQuery, ActPowerRoute, Allowed,
-    HolderPerson,
 };
 use core_pack::CORE;
 use core_pack_api::{
@@ -68,6 +67,7 @@ impl From<Refusal> for JudgePowerOutcome {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum JudgePowerOutcome {
     Power(Power),
     Shortfall(PowerShortfall),
@@ -624,15 +624,26 @@ fn named_readers_setting_power(
 /// (used by direct-Owner-only checks such as `people.rename`, `checkin.answer`, `grant.who_may`,
 /// `tools.question.*`, `fed.accept`, `fed.end`).
 fn direct_owner_basis(read: &ReadState, f: &Flight, holders: &[Holder]) -> GrantBasis {
-    if !matches!(f.origin, Origin::Host) {
+    direct_owner_basis_for(read, &f.origin, &f.actor, f.for_whom, holders)
+}
+
+/// Direct structural Owner basis evaluated purely over a [`ReadState`] without a [`Flight`].
+pub(super) fn direct_owner_basis_for(
+    read: &ReadState,
+    origin: &Origin,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    holders: &[Holder],
+) -> GrantBasis {
+    if !matches!(origin, Origin::Host) {
         return GrantBasis::None;
     }
-    let ProvedActor::Person(proved) = &f.actor else {
+    let ProvedActor::Person(proved) = actor else {
         return GrantBasis::None;
     };
     let holder = Holder::person(proved.person);
     if !judge::live_owner_grade(read, proved)
-        || f.for_whom.is_some_and(|w| w != holder)
+        || for_whom.is_some_and(|w| w != holder)
         || holders != [holder]
         || !person_stands(read, proved)
     {
@@ -652,8 +663,8 @@ fn direct_owner_basis(read: &ReadState, f: &Flight, holders: &[Holder]) -> Grant
 fn resumed_waiting_outer_basis(
     read: &ReadState,
     f: &Flight,
-    verb: &VerbDecl,
-    input: &InputRead,
+    _verb: &VerbDecl,
+    _input: &InputRead,
     active_cut: Option<&run_cut::ActiveCut>,
 ) -> Option<(GrantBasis, (RowKey, Id))> {
     let (held, _) = f.resumed.as_ref()?;

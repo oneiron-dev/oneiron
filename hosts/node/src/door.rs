@@ -116,6 +116,7 @@ mod batch;
 mod company_frame;
 mod consent;
 pub mod inherited;
+pub mod read_pool;
 mod vault_ids;
 mod whole_count;
 mod ws_invitee;
@@ -818,6 +819,16 @@ impl Host {
             };
             accepting.push((at, std::thread::spawn(accepts)));
         }
+        let mut read_pool = read_pool::ReadPool::start(
+            read_pool::active_config(),
+            self.gate.read_view(),
+            self.forms.clone(),
+            self.linked.clone(),
+            send.clone(),
+            waiting.clone(),
+            Arc::clone(&peer_wake_pending),
+            tracing(),
+        );
         drop(send);
         self.profile_from_start = self.steps.as_ref().is_some_and(|steps| steps.is_on());
         say_phases("host.start", self.steps.as_deref());
@@ -873,6 +884,8 @@ impl Host {
             self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
             self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_sync);
             self.notify_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
+            read_pool.sync_view(&self.gate);
+            read_pool.log_metrics_if_changed();
             self.sync_step_profile(&mut profile_sync);
             let current_mldsa87 = self.gate.mldsa87_provider_status();
             if current_mldsa87 != &last_mldsa87_status {
@@ -907,7 +920,7 @@ impl Host {
             }
             // No line came between the turn and this look: what the lines before asked for is started and seen.
             if let Some((one, stop)) = if_idle.take() {
-                let stopping = self.idle() && one.is_awaited();
+                let stopping = self.idle() && read_pool.is_idle() && one.is_awaited();
                 one.answer_if_idle(stop, stopping, &pending);
                 if stopping {
                     break;
@@ -925,14 +938,14 @@ impl Host {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            while let Some(one) = next {
+            'lines: while let Some(one) = next {
                 if matches!(one.what, What::PeerWake) {
                     peer_wake_pending.store(false, Ordering::SeqCst);
                 }
                 if subs.has_dirty() {
                     self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
                 }
-                let is_ws_internal = matches!(
+                let mut is_ws_internal = matches!(
                     one.what,
                     What::WsAuth(_)
                         | What::SubClose(_)
@@ -944,30 +957,49 @@ impl Host {
                         | What::PeerFetch { .. }
                 );
                 let came_in_the_turn = one.came <= turned;
-                if let Some((one, stop)) = self.take_up(
-                    one,
-                    trace,
-                    &pending,
-                    Some((&mut ws_manager, &mut ws_sync)),
-                    mcp_http.as_mut().map(|m| (m, &mut mcp_http_sync)),
-                    Some((&mut subs, &mut subs_seq, &commit_seq)),
-                ) {
-                    if stop.if_idle {
-                        if_idle = Some((one, stop));
-                    } else {
-                        stops.push((one, stop));
+                let mut inline = if matches!(one.what, What::Line { .. }) {
+                    read_pool.try_offload_line(self, one, &pending).err()
+                } else {
+                    Some(one)
+                };
+                // A fallback has already been tried against a snapshot. Run it exactly once
+                // on the writer. All paths, including a sustained burst of accepted reads,
+                // pass through the same between-line timers.
+                loop {
+                    if let Some(one) = inline
+                        && let Some((one, stop)) = self.take_up(
+                            one,
+                            trace,
+                            &pending,
+                            Some((&mut ws_manager, &mut ws_sync)),
+                            mcp_http.as_mut().map(|m| (m, &mut mcp_http_sync)),
+                            Some((&mut subs, &mut subs_seq, &commit_seq)),
+                        )
+                    {
+                        if stop.if_idle {
+                            if_idle = Some((one, stop));
+                        } else {
+                            stops.push((one, stop));
+                        }
+                        break 'lines;
                     }
-                    break;
+                    if !is_ws_internal {
+                        line_at = Some(Instant::now());
+                    }
+                    waiting.store(false, Ordering::SeqCst);
+                    let _ = self.gate.drain_waiting_if_due();
+                    let _ = self.gate.flush_group_commit_if_due(self.clock.now());
+                    self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
+                    read_pool.sync_view(&self.gate);
+                    let Some(fallback) = read_pool.try_recv_fallback() else {
+                        break;
+                    };
+                    if let Some((call, at)) = fallback.restored_asked {
+                        self.asked.insert(call, at);
+                    }
+                    is_ws_internal = false;
+                    inline = Some(fallback.one);
                 }
-                if !is_ws_internal {
-                    line_at = Some(Instant::now());
-                }
-                waiting.store(false, Ordering::SeqCst);
-                // Between two lines: the commits of the plain reads that wait are written once the oldest reached
-                // its bound (a write that fails stops the Store: every later commit is refused with its word).
-                let _ = self.gate.drain_waiting_if_due();
-                let _ = self.gate.flush_group_commit_if_due(self.clock.now());
-                self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
                 // What came while the turn ran waited for it, and waits for no second one. Beyond that, even a
                 // continuously nonempty queue must give peers their full turn.
                 next = (came_in_the_turn || whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
@@ -986,6 +1018,21 @@ impl Host {
             controller.stop_accepting();
         }
         self.mcp_http_bound = None;
+        read_pool.shutdown_draining(|fallback| {
+            if let Some((call, at)) = fallback.restored_asked {
+                self.asked.insert(call, at);
+            }
+            if let Some(stop) = self.take_up(
+                fallback.one,
+                trace,
+                &pending,
+                Some((&mut ws_manager, &mut ws_sync)),
+                mcp_http.as_mut().map(|m| (m, &mut mcp_http_sync)),
+                Some((&mut subs, &mut subs_seq, &commit_seq)),
+            ) {
+                stops.push(stop);
+            }
+        });
         if supplied {
             talks.stopped.store(true, Ordering::SeqCst);
             let sides: Vec<_> = accepting

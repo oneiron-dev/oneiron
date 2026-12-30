@@ -87,6 +87,7 @@ pub mod core_body {
 }
 
 pub mod call; // G6
+pub use call::read_view::GateReadView;
 pub use call::{GateReadHandle, PinnedRead, PureReadOutcome};
 pub mod open; // G6
 
@@ -740,6 +741,11 @@ impl Gate {
     /// Read-only store snapshot for host-side caller-proved queries.
     pub fn store_snapshot(&self) -> core_store::Snapshot {
         self.store.snapshot()
+    }
+
+    /// Current monotonically increasing publication epoch of the underlying store's snapshot.
+    pub fn store_snapshot_epoch(&self) -> u64 {
+        self.store.snapshot_epoch()
     }
 
     /// Masks any secret value known to this machine's keystore in `text`.

@@ -78,6 +78,28 @@ impl BoundKey {
                 "the bound key does not belong to this vault",
             ));
         }
+        self.resolve_actor(read)
+    }
+
+    /// Check the same vault, machine, and open instance when no Gate is lent to the reader.
+    pub(super) fn resolve_for_read(
+        &self,
+        read: &ReadState,
+        boot: Id,
+    ) -> Result<ProvedActor, Refusal> {
+        if self.vault != read.folded.vault.vault()
+            || self.machine != read.machine
+            || self.boot != boot
+        {
+            return Err(Refusal::new(
+                core_people::words::BAD_PROOF,
+                "the bound key does not belong to this vault",
+            ));
+        }
+        self.resolve_actor(read)
+    }
+
+    fn resolve_actor(&self, read: &ReadState) -> Result<ProvedActor, Refusal> {
         let actor = resolve_key_actor(&read.folded, &self.key)?;
         if actor.holder() != self.bound_holder {
             return Err(Refusal::new(
@@ -208,11 +230,12 @@ impl ReadsAnswered {
     }
 
     /// The plain read `call` was answered at `answered`, with nothing stored.
-    pub(crate) fn keep(&self, call: CallId, answered: Moment) {
+    /// Returns false for a call already in the shard. Recording and testing are atomic.
+    pub(crate) fn keep(&self, call: CallId, answered: Moment) -> bool {
         let mut s = self.shard(&call);
         if let Some(prev) = s.index.get_mut(&call) {
             *prev = (*prev).max(answered);
-            return;
+            return false;
         }
         if s.fifo.len() >= READS_PER_SHARD_MAX
             && let Some(evicted_id) = s.fifo.pop_front()
@@ -222,6 +245,7 @@ impl ReadsAnswered {
         }
         s.index.insert(call, answered);
         s.fifo.push_back(call);
+        true
     }
 
     /// True when a plain read was asked under `call`, or may have been: it was asked at `asked`, no later than a read
@@ -359,7 +383,7 @@ impl Gate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::core_body::part_a::setting as setting_verbs;
     use crate::core_body::part_b::people as people_verbs;
@@ -377,7 +401,7 @@ mod tests {
 
     use serde::Serialize;
 
-    fn at(ms: u64) -> Times {
+    pub(in crate::call) fn at(ms: u64) -> Times {
         Times {
             recording: Moment(ms),
             authority: Moment(ms),
@@ -396,7 +420,7 @@ mod tests {
         .encode()
     }
 
-    fn open_bench() -> Gate {
+    pub(in crate::call) fn open_bench() -> Gate {
         Gate::open(OpenArgs {
             store: StoreAt::InMemory,
             keystore: Keystore::in_memory(),

@@ -33,6 +33,12 @@ pub(crate) fn metered_hold(view: &dyn View, h: &HoldId) -> bool {
     view.get(&key(b'h', h.0)).is_some()
 }
 
+/// True when `call` is linked to a metered reservation or quote hold in `view`.
+pub(crate) fn has_entry(view: &dyn View, call: CallId) -> bool {
+    view.get(&key(b'c', call.0)).is_some()
+        || view.get(&quote_hold_key(&judge::held_of(call))).is_some()
+}
+
 pub(crate) fn at_entry(gate: Option<&Gate>, view: &dyn View, call: CallId) -> Result<(), Refusal> {
     if let Some(effect) = pointer(view, &key(b'c', call.0))?
         && gate.and_then(|g| g.metered) != Some(effect)
@@ -113,6 +119,7 @@ pub(crate) fn before_send(
     before_send_checked(gate, view, row, times).map_err(|(r, _)| r)
 }
 
+#[allow(clippy::result_large_err)]
 pub(crate) fn before_send_checked(
     gate: &Gate,
     view: &dyn View,
@@ -214,6 +221,7 @@ pub(crate) fn before_send_checked(
 /// 1. Live hold, line consistency, and `line.cap` room;
 /// 2. Current `port.meter_quote` matching the reserved quote;
 /// 3. Live `gate.ports.named_issuer` against current `budget.limits`.
+#[allow(clippy::result_large_err)]
 fn verify_awaited_dispatch(
     gate: &Gate,
     row: &IntentRow,

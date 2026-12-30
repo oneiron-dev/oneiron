@@ -18,8 +18,8 @@ use crate::effect::{IntentOutcome, IntentRow};
 use crate::{ActHeader, CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
 use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge};
 pub(crate) use binding::{
-    Release, at_entry, attach, before_send_checked, continuation, given_back, is_egress_guarded,
-    metered_hold, release, transition,
+    Release, at_entry, attach, before_send_checked, continuation, given_back, has_entry,
+    is_egress_guarded, metered_hold, release, transition,
 };
 pub(crate) use checkin::{
     ActiveQuote, QuoteHold, block_quoted_shortfall, check_quote_reply, check_quote_room,

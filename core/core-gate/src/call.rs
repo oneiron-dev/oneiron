@@ -74,6 +74,7 @@ mod plain_read;
 mod read_handle;
 #[cfg(test)]
 mod read_rows_tests;
+pub mod read_view;
 mod recall;
 #[cfg(test)]
 mod receipt_words_tests;
@@ -546,14 +547,24 @@ impl Gate {
 }
 
 fn challenge(folded: &crate::folded::Folded, machine: Id, call: CallId, times: Times) -> Challenge {
+    challenge_for_parts(folded.vault.vault(), machine, call, times.authority)
+}
+
+/// Builds the caller challenge from the vault id, machine id, call id, and authority moment.
+pub(super) fn challenge_for_parts(
+    vault: Option<core_vault::VaultId>,
+    machine: Id,
+    call: CallId,
+    authority: core_rows::scope::Moment,
+) -> Challenge {
     let stored = call.0.to_stored();
     let mut nonce = [0u8; 32];
     nonce.copy_from_slice(&stored[1..]);
     Challenge {
-        vault: folded.vault.vault(),
+        vault,
         machine,
         nonce,
-        at: times.authority,
+        at: authority,
     }
 }
 
@@ -4408,7 +4419,7 @@ fn settle_versions_step(
 
 /// Keys among `served_keys` that currently have at least one version beside visible to `readers`.
 /// Costs ONE probe of an empty table when nothing stands beside in the vault.
-fn versions_beside_for_served(
+pub(super) fn versions_beside_for_served(
     snapshot: &core_store::Snapshot,
     tables: &core_pack::Tables,
     readers: &[crate::view::Reader],
