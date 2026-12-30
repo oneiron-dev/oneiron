@@ -28,8 +28,8 @@ const TEXT_READ: Purpose = Purpose::new("notes.text_read");
 impl Act<'_> {
     /// Whether a list or a search gives the note to this reader: a locked note to its writer alone; a note
     /// that is read only when asked for by name (`explicit_only`) only when its kind is named.
-    fn for_this_reader(&self, note: &Note, kind_named: Option<&str>) -> bool {
-        self.level_admits_reader(self.level_of(note), note, kind_named)
+    fn for_this_reader(&self, note: &Note, kind_named: Option<&str>) -> Result<bool, Refusal> {
+        Ok(self.level_admits_reader(self.try_level_of(note)?, note, kind_named))
     }
 
     fn level_admits_reader(&self, level: Level, note: &Note, kind_named: Option<&str>) -> bool {
@@ -56,9 +56,21 @@ impl Act<'_> {
     /// The same, `by_name` or as a LIST gives it: in a list a writer-only note is its writer's alone, and a note
     /// read only when asked for by name (`explicit_only`) is nobody's.
     pub(super) fn archived_note_as(&self, id: Id, by_name: bool) -> Option<Note> {
+        self.try_archived_note_as(id, by_name).unwrap_or(None)
+    }
+
+    fn try_archived_note_as(&self, id: Id, by_name: bool) -> Result<Option<Note>, Refusal> {
         let key = note_key(id);
-        let row = self.core.memory().read_archived_row(self.view, &key)?;
-        self.note_from(&key, row).filter(|note| self.for_this_reader(note, by_name.then(|| note.kind())))
+        let Some(note) = self
+            .core
+            .memory()
+            .read_archived_row(self.view, &key)
+            .and_then(|row| self.note_from(&key, row))
+        else {
+            return Ok(None);
+        };
+        let shown = self.for_this_reader(&note, by_name.then(|| note.kind()))?;
+        Ok(shown.then_some(note))
     }
 
     /// A new text must not land under an archived note: a write that would put a note at `id` is refused while
@@ -316,17 +328,26 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let by_order = match (&ancestors, args.since) {
         // Job oneiron-engine-perf-build-opus-20261229: a list that reaches above its place walks the order of the whole
         // world, passing over the entries of other places, instead of reading and judging every note of the world.
-        (Some(ancestors), None) if walked => listed_in_order(act, &args, order, bounded as usize, Some(ancestors)),
+        (Some(ancestors), None) if walked => {
+            listed_in_order(act, &args, order, bounded as usize, Some(ancestors))?
+        }
         (Some(_), _) => None,
         (None, Some(since)) if args.tag.is_none() && args.about.is_none() => {
-            listed_since(act, &args, since, Some(bounded as usize))
+            listed_since(act, &args, since, Some(bounded as usize))?
         }
         // A list with a count (B9: never past `notes.list.count_max`) walks the order to its cut: the notes of the
         // caller's two facets merged, read one by one until no later one can be in.
-        (None, None) if walked => listed_in_order(act, &args, order, bounded as usize, None)
-            .or_else(|| listed_by_order(act, &args, order, Some(bounded as usize))),
+        (None, None) if walked => {
+            match listed_in_order(act, &args, order, bounded as usize, None)? {
+                Some(seen) => Some(seen),
+                None => listed_by_order(act, &args, order, Some(bounded as usize))?,
+            }
+        }
         // A list of what is about one thing reads the notes that name it (job oneiron-engine-perf-build-opus-20261229).
-        (None, None) => args.about.and_then(|about| listed_about(act, &args, order, about)),
+        (None, None) => match args.about {
+            Some(about) => listed_about(act, &args, order, about)?,
+            None => None,
+        },
         _ => None,
     };
     let mut seen: Vec<NoteSeen> = match by_order {
@@ -348,7 +369,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
                 .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
                 .into_iter()
                 .filter_map(|seen| act.note_at_or_above(&seen.key, seen.row, &ancestors));
-            noted(act, &args, notes, order)
+            noted(act, &args, notes, order)?
         }
         None => {
             let kinds = if args.exclude_writer_only == Some(true) {
@@ -362,7 +383,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
                 .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
                 .into_iter()
                 .filter_map(|seen| act.note_from(&seen.key, seen.row));
-            noted(act, &args, notes, order)
+            noted(act, &args, notes, order)?
         }
     };
     sort_listed(&mut seen, order);
@@ -374,38 +395,55 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
 
 /// The notes of `notes` this list gives, as seen (the moment of the newest version only where the order needs it
 /// before the cut).
-fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: ListOrder) -> Vec<NoteSeen> {
-    notes.filter_map(|note| noted_one(act, args, note, order)).collect()
+fn noted(
+    act: &Act,
+    args: &ListArgs,
+    notes: impl Iterator<Item = Note>,
+    order: ListOrder,
+) -> Result<Vec<NoteSeen>, Refusal> {
+    notes
+        .filter_map(|note| noted_one(act, args, note, order).transpose())
+        .collect()
 }
 
 /// One note of [`noted`]: given by this list, as seen, or `None`.
-fn noted_one(act: &Act, args: &ListArgs, note: Note, order: ListOrder) -> Option<NoteSeen> {
+fn noted_one(
+    act: &Act,
+    args: &ListArgs,
+    note: Note,
+    order: ListOrder,
+) -> Result<Option<NoteSeen>, Refusal> {
     // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
     if args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
-        return None;
+        return Ok(None);
     }
-    let level = act.level_of(&note);
+    let level = act.try_level_of(&note)?;
     if (args.exclude_writer_only == Some(true) && level == Level::WriterOnly)
         || !act.level_admits_reader(level, &note, args.kind.as_deref())
         || !tags_are_listed(&note.tags(), args.tag.as_deref())
         || args.about.is_some_and(|about| !note.about().contains(&about))
     {
-        return None;
+        return Ok(None);
     }
     let (status, approval) = act.seal_info(note.id);
     if args.approved_only && approval.is_none() {
-        return None;
+        return Ok(None);
     }
     let seen = note.seen(status, approval, level == Level::WriterOnly);
     let seen = if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen };
-    args.since.is_none_or(|since| seen.edited >= since).then_some(seen)
+    Ok(args.since.is_none_or(|since| seen.edited >= since).then_some(seen))
 }
 
 /// The notes inside the call's place whose `about` names `about`, as [`noted`] gives them (before the list's sort and
 /// cut), read from Memory's index of the entities by what they are about (`MemoryCalls::read_entities_about`): filtered
 /// to this pack's note kinds inside the call's place before visibility judgement and served-row recording, and checked
 /// identically to `read_rows`. `None`: the view keeps no such index, and the list reads every note of its place.
-fn listed_about(act: &Act, args: &ListArgs, order: ListOrder, about: Id) -> Option<Vec<NoteSeen>> {
+fn listed_about(
+    act: &Act,
+    args: &ListArgs,
+    order: ListOrder,
+    about: Id,
+) -> Result<Option<Vec<NoteSeen>>, Refusal> {
     let kinds = if args.exclude_writer_only == Some(true) {
         vec![kinds::NOTE]
     } else {
@@ -416,14 +454,13 @@ fn listed_about(act: &Act, args: &ListArgs, order: ListOrder, about: Id) -> Opti
         inside: Some(act.cx.place),
         written: Window::ALWAYS,
     };
-    let rows = act
-        .core
-        .memory()
-        .read_entities_about(act.view, about, &filter, 0)?;
+    let Some(rows) = act.core.memory().read_entities_about(act.view, about, &filter, 0) else {
+        return Ok(None);
+    };
     let notes = rows
         .into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row));
-    Some(noted(act, args, notes, order))
+    Ok(Some(noted(act, args, notes, order)?))
 }
 
 /// One facet's walk of Memory's order for [`listed_in_order`]: its next entries, and where its next page starts.
@@ -440,7 +477,7 @@ const WALK_PAGE: usize = 64;
 /// The facets of Memory's order a list walks: its tag's, else its kind's, else (job
 /// oneiron-engine-perf-build-opus-20261229) the two that hold every note this caller may be listed: every public note
 /// (`notes.note`, the facet of its row kind) and the caller's own notes for their writer alone (`notes.private_note`
-/// filed by writer: such a note is listed to its writer only, [`Act::level_of`]), instead of the facet of every entity
+/// filed by writer: such a note is listed to its writer only, [`Act::try_level_of`]), instead of the facet of every entity
 /// row of the place, which holds the other writers' locked notes, the tasks, the people and the projects too.
 fn walked_facets(act: &Act, args: &ListArgs) -> Vec<String> {
     match (args.tag.as_deref(), args.kind.as_deref()) {
@@ -470,9 +507,15 @@ fn moment_of_position(position: &[u8]) -> Option<Moment> {
 /// else the note's own row): so the sort and cut of these give the same notes as the sort and cut of every note. With
 /// `above` (the projects over the call's place), the walk is of the whole world, an entry at no place
 /// `place_at_or_above` reaches passed over before its row is read. `None`: Memory gives no positions.
-fn listed_in_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize, above: Option<&[Place]>) -> Option<Vec<NoteSeen>> {
+fn listed_in_order(
+    act: &Act,
+    args: &ListArgs,
+    order: ListOrder,
+    count: usize,
+    above: Option<&[Place]>,
+) -> Result<Option<Vec<NoteSeen>>, Refusal> {
     if count == 0 {
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let edited = order == ListOrder::Edited;
     let place = if above.is_some() { Place::whole_world(act.cx.place.world) } else { act.cx.place };
@@ -486,8 +529,15 @@ fn listed_in_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize, a
     let moment_of = |seen: &NoteSeen| if edited { seen.edited } else { seen.written };
     loop {
         for walk in walks.iter_mut().filter(|walk| walk.page.is_empty() && !walk.ended) {
-            let (page, next) =
-                act.core.memory().newest_entries(act.view, &walk.at, walk.after.as_deref(), WALK_PAGE, &place_admits)?;
+            let Some((page, next)) = act.core.memory().newest_entries(
+                act.view,
+                &walk.at,
+                walk.after.as_deref(),
+                WALK_PAGE,
+                &place_admits,
+            ) else {
+                return Ok(None);
+            };
             walk.page.extend(page);
             match next {
                 Some(next) => walk.after = Some(next),
@@ -515,11 +565,11 @@ fn listed_in_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize, a
             None => act.note_from(&row.key, row.row),
         };
         let Some(note) = note.filter(|note| taken.insert(note.id)) else { continue };
-        if let Some(listed) = noted_one(act, args, note, order) {
+        if let Some(listed) = noted_one(act, args, note, order)? {
             seen.push(listed);
         }
     }
-    Some(seen)
+    Ok(Some(seen))
 }
 
 fn sort_listed(seen: &mut [NoteSeen], order: ListOrder) {
@@ -543,7 +593,7 @@ fn listed_by_order(
     args: &ListArgs,
     order: ListOrder,
     count: Option<usize>,
-) -> Option<Vec<NoteSeen>> {
+) -> Result<Option<Vec<NoteSeen>>, Refusal> {
     let facet = match args.tag.as_deref() {
         Some(tag) => format!("\u{2}{tag}"),
         None => args.kind.clone().unwrap_or_default(),
@@ -553,15 +603,18 @@ fn listed_by_order(
     let mut seen: Vec<NoteSeen> = Vec::new();
     let mut after: Option<Vec<u8>> = None;
     while count.is_none_or(|limit| seen.len() < limit) {
-        let (rows, next) = act.core.memory().newest(act.view, &at, after.as_deref(), page)?;
+        let Some((rows, next)) = act.core.memory().newest(act.view, &at, after.as_deref(), page)
+        else {
+            return Ok(None);
+        };
         let notes = rows.into_iter().filter_map(|row| act.note_from(&row.key, row.row));
-        seen.extend(noted(act, args, notes, order));
+        seen.extend(noted(act, args, notes, order)?);
         match next {
             Some(next) => after = Some(next),
             None => break,
         }
     }
-    Some(seen)
+    Ok(Some(seen))
 }
 
 /// Row t29-turn-end-notes-since-start: the notes of the list whose newest version was stamped at or after `since`,
@@ -571,7 +624,12 @@ fn listed_by_order(
 /// A list in the order of the newest version (`order: edited`) stops each row kind's walk at `count` notes of it (B9):
 /// the cut keeps the `count` newest of all kinds, and those are among the `count` newest of each kind. A list in the
 /// order of first versions walks every note since, as the cut by first version needs.
-fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>) -> Option<Vec<NoteSeen>> {
+fn listed_since(
+    act: &Act,
+    args: &ListArgs,
+    since: Moment,
+    count: Option<usize>,
+) -> Result<Option<Vec<NoteSeen>>, Refusal> {
     let enough = count.filter(|_| args.order.unwrap_or_default() == ListOrder::Edited);
     let mut seen: Vec<NoteSeen> = Vec::new();
     for row_kind in ROW_KINDS {
@@ -585,7 +643,10 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>)
             if enough.is_some_and(|enough| seen.len() - before >= enough) {
                 break 'pages;
             }
-            let (rows, next) = act.core.memory().newest(act.view, &at, after.as_deref(), 16)?;
+            let Some((rows, next)) = act.core.memory().newest(act.view, &at, after.as_deref(), 16)
+            else {
+                return Ok(None);
+            };
             for row in rows {
                 let Some(note) = act.note_from(&row.key, row.row) else { continue };
                 // Its moment in the order, whoever reads it: the first older than `since` ends the read.
@@ -593,7 +654,7 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>)
                     break 'pages;
                 }
                 if !seen.iter().any(|kept| kept.note == note.id) {
-                    seen.extend(noted(act, args, std::iter::once(note), ListOrder::Edited));
+                    seen.extend(noted_one(act, args, note, ListOrder::Edited)?);
                 }
             }
             match next {
@@ -602,7 +663,7 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>)
             }
         }
     }
-    Some(seen)
+    Ok(Some(seen))
 }
 
 /// `notes.find`: the core's plain search over the index rows the view gives, narrowed before any score; the body
@@ -616,7 +677,10 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
     let asked = words_of(&args.words);
     let mut held: Vec<NoteFound> = Vec::new();
     for note in held_notes(act).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)) {
-        if asked.is_empty() || !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+        if asked.is_empty()
+            || !act.for_this_reader(&note, args.kind.as_deref())?
+            || args.kind.as_deref().is_some_and(|kind| note.kind() != kind)
+        {
             continue;
         }
         let has = words_of(&format!(
@@ -629,17 +693,20 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         if hits > 0 {
             let (status, approval) = act.seal_info(note.id);
             held.push(NoteFound {
-                note: note.seen(status, approval, act.writer_only(&note)),
+                note: note.seen(status, approval, act.try_writer_only(&note)?),
                 score: hits as f32 / asked.len() as f32,
                 excerpt: String::new(),
             });
         }
     }
-    let mut found = args.count.and_then(|count| found_first(act, &args, count as usize, &held)).unwrap_or_else(|| {
-        let mut all = found_by_search(act, &args, 0);
-        all.extend(held);
-        all
-    });
+    let mut found = match args.count {
+        Some(count) if count > 0 => found_first(act, &args, count as usize, &held)?,
+        _ => {
+            let mut all = found_by_search(act, &args, 0)?;
+            all.extend(held);
+            all
+        }
+    };
     sort_found(&mut found);
     let found: Vec<NoteFound> = cut(found, args.count)
         .into_iter()
@@ -682,33 +749,39 @@ fn sort_found(found: &mut [NoteFound]) {
 }
 
 /// The note this find keeps of one hit of the search, if it keeps it.
-fn found_note(act: &Act, args: &FindArgs, found: core_pack_api::rows::memory::Found) -> Option<NoteFound> {
+fn found_note(
+    act: &Act,
+    args: &FindArgs,
+    found: core_pack_api::rows::memory::Found,
+) -> Result<Option<NoteFound>, Refusal> {
     let score = found.hit.score;
-    let note = act.note_from(&found.hit.row, found.row)?;
+    let Some(note) = act.note_from(&found.hit.row, found.row) else {
+        return Ok(None);
+    };
     if args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
-        return None;
+        return Ok(None);
     }
-    let level = act.level_of(&note);
+    let level = act.try_level_of(&note)?;
     if !act.level_admits_reader(level, &note, args.kind.as_deref()) {
-        return None;
+        return Ok(None);
     }
     let (status, approval) = act.seal_info(note.id);
     let note = note.seen(status, approval, level == Level::WriterOnly);
-    Some(NoteFound {
+    Ok(Some(NoteFound {
         note,
         score,
         excerpt: String::new(),
-    })
+    }))
 }
 
 /// The notes of every hit of the search that this find keeps (`limit` 0: every hit).
-fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> Vec<NoteFound> {
+fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> Result<Vec<NoteFound>, Refusal> {
     let query = Query { words: Some(args.words.clone()), tables: vec![TABLE_ENTITY], limit, ..Query::default() };
     act.core
         .memory()
         .plain_search(act.view, &query)
         .into_iter()
-        .filter_map(|found| found_note(act, args, found))
+        .filter_map(|found| found_note(act, args, found).transpose())
         .collect()
 }
 
@@ -717,31 +790,40 @@ fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> Vec<NoteFound> {
 /// Row hook-start-flat-with-notes: the search gives hits of one score the newest first, the order this find ranks
 /// them in, so the read also stops once `count` notes of the search are kept: a hit after them, of the same score
 /// or lower, ranks after `count` notes and is cut. A find reads the hits that make its cut, not every hit that ties
-/// with the last of them (a word that stands in many notes of one length gave as many ties as notes). `None` for a
-/// count of 0.
-fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> Option<Vec<NoteFound>> {
-    if count == 0 {
-        return None;
-    }
+/// with the last of them (a word that stands in many notes of one length gave as many ties as notes).
+fn found_first(
+    act: &Act,
+    args: &FindArgs,
+    count: usize,
+    held: &[NoteFound],
+) -> Result<Vec<NoteFound>, Refusal> {
     let query = Query { words: Some(args.words.clone()), tables: vec![TABLE_ENTITY], ..Query::default() };
     let mut found: Vec<NoteFound> = held.to_vec();
     // The scores of the notes kept, best first.
     let mut scores: Vec<f32> = held.iter().map(|found| found.score).collect();
     scores.sort_by(|a, b| b.total_cmp(a));
     let mut searched = 0usize;
+    let mut refusal = None;
     act.core.memory().search_each(act.view, &query, &mut |hit| {
         if scores.get(count - 1).is_some_and(|kth| *kth > hit.hit.score) {
             return false;
         }
-        if let Some(note) = found_note(act, args, hit) {
-            let at = scores.partition_point(|s| s.total_cmp(&note.score).is_gt());
-            scores.insert(at, note.score);
-            found.push(note);
-            searched += 1;
+        match found_note(act, args, hit) {
+            Ok(Some(note)) => {
+                let at = scores.partition_point(|s| s.total_cmp(&note.score).is_gt());
+                scores.insert(at, note.score);
+                found.push(note);
+                searched += 1;
+            }
+            Ok(None) => {}
+            Err(r) => {
+                refusal = Some(r);
+                return false;
+            }
         }
         searched < count
     });
-    Some(found)
+    refusal.map_or(Ok(found), Err)
 }
 
 /// The writer-only notes inside the call's place that the view gives: from Memory's order of them by time where it
@@ -774,7 +856,8 @@ fn held_notes(act: &Act) -> Vec<core_pack_api::rows::memory::Seen> {
 pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     match act.note(args.note) {
         Ok(note) => view_of(act, note, None),
-        Err(not_there) if act.archived_note(args.note).is_none() => Err(not_there),
+        Err(r) if r.word != words::NO_SUCH_NOTE => Err(r),
+        Err(r) if act.try_archived_note_as(args.note, true)?.is_none() => Err(r),
         Err(_) => Err(Refusal::new(words::ARCHIVED, format!("the note is archived: read it with {}, the read that is recorded", verbs::ARCHIVED_VIEW))),
     }
 }
@@ -901,7 +984,7 @@ impl Act<'_> {
     /// a recorded read, which this one calls. Where the log is on and the record cannot be left,
     /// the open is refused: no text is given past a log that is on.
     fn record_locked_access(&self, note: &Note, reason: String) -> Result<(), Refusal> {
-        if !self.opens_anothers_lock(note) {
+        if !self.try_opens_anothers_lock(note)? {
             return Ok(());
         }
         // A parallel reader cannot resolve a note's logging policy or leave a record.
@@ -938,16 +1021,21 @@ impl Act<'_> {
 
     /// The moment from which an older version's `notes.review.next` row counts as a read of `note`
     /// by another than its writer: the note's seal, where it is locked and the Dreamer may read it.
-    pub(super) fn review_handed_from(&self, note: &Note) -> Option<Moment> {
-        let reviewed = match self.defaults_of(note).extraction {
-            Extraction::Allowed | Extraction::AfterSeal => self.writer_only(note),
+    fn try_review_handed_from(&self, note: &Note) -> Result<Option<Moment>, Refusal> {
+        let reviewed = match self.try_defaults_of(note)?.extraction {
+            Extraction::Allowed | Extraction::AfterSeal => self.try_writer_only(note)?,
             Extraction::PrivateOnly | Extraction::Disabled => false,
         };
         let seal = self
             .view
             .get(&hangs_on(kinds::SEAL, note.id, "/seal"))
             .filter(|_| reviewed);
-        seal.map(|seal| seal.stamp.when)
+        Ok(seal.map(|seal| seal.stamp.when))
+    }
+
+    /// The clear-reads write leaves legacy records alone if their scope is unknown.
+    pub(super) fn review_handed_from(&self, note: &Note) -> Option<Moment> {
+        self.try_review_handed_from(note).unwrap_or(None)
     }
 
     /// Keys in `notes.read_record` that the writer cleared for `note` when a row could not be
@@ -969,7 +1057,8 @@ pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     let text = act.text_of(note.id)?;
     act.record_locked_access(&note, diary_read_reason(&args.reason))?;
     let (status, approval) = act.seal_info(note.id);
-    let note = act.with_edited_and_version(note.seen(status, approval, act.writer_only(&note)));
+    let writer_only = act.try_writer_only(&note)?;
+    let note = act.with_edited_and_version(note.seen(status, approval, writer_only));
     read(&DiaryRead { note, text })
 }
 
@@ -1012,7 +1101,7 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     }
     // COST: one scan of every recorded read of the vault per call. The Gate keys a logged row by the act, so no
     // prefix names the note: need NOTE-N5 asks for the row keyed under the note it is a read of.
-    let handed_from = act.review_handed_from(&note);
+    let handed_from = act.try_review_handed_from(&note)?;
     let cleared = act.cleared_read_keys(note.id);
     let rows = read_records_for_note(act.view, note.id).into_iter();
     let mut records: Vec<ReadRecord> = rows
@@ -1043,10 +1132,10 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
             break;
         }
         let sealed = act.sealed(note.id);
-        if !sealed && act.opens_anothers_lock(&note) {
+        if !sealed && act.try_opens_anothers_lock(&note)? {
             continue;
         }
-        let extraction = act.defaults_of(&note).extraction;
+        let extraction = act.try_defaults_of(&note)?.extraction;
         if matches!(extraction, Extraction::Never | Extraction::PrivateOnly)
             || (extraction == Extraction::AfterSeal && !sealed)
         {
@@ -1068,7 +1157,10 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
             continue;
         }
         let review_verb = verbs::REVIEW_NEXT.as_str().to_owned();
-        if act.record_locked_access(&note, review_verb).is_err() {
+        if let Err(r) = act.record_locked_access(&note, review_verb) {
+            if r.word == core_pack_api::words::NO_SETTING_AT_ROW {
+                return Err(r);
+            }
             continue;
         }
         let mode = match read.mode {

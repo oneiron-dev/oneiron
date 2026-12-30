@@ -214,15 +214,28 @@ pub fn archive(act: &Act, args: KindNamed) -> Result<Answer, Refusal> {
 
 /// `notes.kind.list`: every kind in force at the call's place that the caller is shown, by name.
 pub fn list(act: &Act) -> Result<Answer, Refusal> {
-    let mut seen: Vec<KindSeen> = SHIPPED_KINDS.iter().map(|(kind, _)| (kind.to_string(), kind.to_string(), true)).collect::<Vec<_>>().into_iter().chain(
-        act.view.scan(&kinds::KIND, b"").into_iter().filter(|(_, row)| row.kind == kinds::KIND).filter_map(|(key, _)| name_of_key(&key))
-            .collect::<std::collections::BTreeSet<_>>().into_iter().filter_map(|kind| {
-                // a kind registered at several homes is listed once, as it stands for the act's place, or not at all
-                let stored = act.kind_row(&kind)?;
-                (!stored.archived && shipped_kind_defaults(&kind).is_none()).then_some((kind, stored.name, false))
-            }),
-    ).filter_map(|(kind, name, shipped)| {
-        let d = act.kind_in_force(&kind, &act.cx.place)?;
+    let shipped = SHIPPED_KINDS
+        .iter()
+        .map(|(kind, _)| (kind.to_string(), kind.to_string(), true));
+    // A kind registered at several homes is listed once, as it stands for the act's place.
+    let custom = act
+        .view
+        .scan(&kinds::KIND, b"")
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::KIND)
+        .filter_map(|(key, _)| name_of_key(&key))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|kind| shipped_kind_defaults(kind).is_none())
+        .filter_map(|kind| {
+            let stored = act.kind_row(&kind)?;
+            (!stored.archived).then_some((kind, stored.name, false))
+        });
+    let mut seen = Vec::new();
+    for (kind, name, shipped) in shipped.chain(custom) {
+        let Some(d) = act.read_kind_in_force(&kind, &act.cx.place)? else {
+            continue;
+        };
         let key = registration_for(act.view, &kind, &act.cx.place)
             .filter(|(_, row)| {
                 shipped
@@ -231,7 +244,7 @@ pub fn list(act: &Act) -> Result<Answer, Refusal> {
                         .is_ok_and(|stored| !stored.archived)
             })
             .map(|(key, _)| key);
-        Some(KindSeen {
+        seen.push(KindSeen {
             kind,
             name,
             shipped,
@@ -241,8 +254,8 @@ pub fn list(act: &Act) -> Result<Answer, Refusal> {
             archive_after_days: d.archive_after_days,
             seal: d.seal,
             key,
-        })
-    }).collect();
+        });
+    }
     seen.sort_by(|a, b| a.kind.cmp(&b.kind));
     read(&seen)
 }
@@ -256,9 +269,12 @@ mod tests {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::decls::grant::Holder;
     use core_pack_api::rows::form;
-    use core_pack_api::rows::memory::{MemoryCalls, Source};
+    use core_pack_api::rows::memory::{
+        EntityBody, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source,
+        WriteContext, entity_draft,
+    };
     use core_pack_api::rows::scope::{Axis, Moment, ScopeValue};
-    use core_pack_api::rows::store::{BlobHash, ByteRange, Row, Stamp, View};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, KindDecl, Row, Stamp, View};
     use core_pack_api::{
         ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce,
     };
@@ -292,6 +308,7 @@ mod tests {
     #[derive(Default)]
     struct RowSettingsCore {
         settings: BTreeMap<(RowKey, Name), Value>,
+        worker: bool,
     }
 
     impl CoreCalls for RowSettingsCore {
@@ -317,44 +334,7 @@ mod tests {
             PortAnswer::Refused(by_rule(&format!("no port {}", call.port)))
         }
         fn memory(&self) -> &dyn MemoryCalls {
-            use core_pack_api::rows::memory::{
-                Filter, Found, NewRecord, Query, RecordId, Seen, WriteContext, Writer,
-            };
-            use core_pack_api::rows::store::KindDecl;
-
-            struct NoWriter;
-            impl MemoryCalls for NoWriter {
-                fn writer(&self) -> Option<Writer> {
-                    None
-                }
-                fn put_record(
-                    &self,
-                    _: &dyn View,
-                    _: &KindDecl,
-                    _: &WriteContext,
-                    _: NewRecord,
-                ) -> Result<(RecordId, Batch), Refusal> {
-                    unreachable!()
-                }
-                fn archive(
-                    &self,
-                    _: &dyn View,
-                    _: &WriteContext,
-                    _: &RowKey,
-                ) -> Result<Batch, Refusal> {
-                    unreachable!()
-                }
-                fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
-                    unreachable!()
-                }
-                fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
-                    unreachable!()
-                }
-                fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
-                    unreachable!()
-                }
-            }
-            &NoWriter
+            self
         }
         fn setting_at_row(
             &self,
@@ -366,6 +346,12 @@ mod tests {
             if kind != &kinds::KIND {
                 return Err(by_rule("unexpected kind"));
             }
+            if self.worker {
+                return Err(Refusal::new(
+                    core_pack_api::words::NO_SETTING_AT_ROW,
+                    "no row Settings on this reader",
+                ));
+            }
             if let Some(value) = self.settings.get(&(row.clone(), key.clone())) {
                 return Ok(value.clone());
             }
@@ -374,6 +360,54 @@ mod tests {
             } else {
                 Ok(Value::Text(AS_THE_KIND_SAYS.into()))
             }
+        }
+    }
+
+    impl MemoryCalls for RowSettingsCore {
+        fn writer(&self) -> Option<core_pack_api::rows::memory::Writer> {
+            None
+        }
+
+        fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+            assert!(self.worker, "kind resolution reads no entity");
+            view.get(key)
+        }
+
+        fn read_rows(
+            &self,
+            view: &dyn View,
+            table: &Name,
+            filter: &Filter,
+            limit: usize,
+        ) -> Vec<Seen> {
+            assert!(self.worker, "kind resolution scans no entities");
+            view.scan(table, b"")
+                .into_iter()
+                .filter(|(_, row)| filter.selects(row))
+                .take(if limit == 0 { usize::MAX } else { limit })
+                .map(|(key, row)| Seen {
+                    key: RowKey::new(table.clone(), key),
+                    row,
+                })
+                .collect()
+        }
+
+        fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+            unreachable!()
+        }
+
+        fn put_record(
+            &self,
+            _: &dyn View,
+            _: &KindDecl,
+            _: &WriteContext,
+            _: NewRecord,
+        ) -> Result<(RecordId, Batch), Refusal> {
+            unreachable!()
+        }
+
+        fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+            unreachable!()
         }
     }
 
@@ -400,6 +434,40 @@ mod tests {
         rows.0
             .insert(key.clone(), Row::new(kinds::KIND, place, stamp, body));
         key
+    }
+
+    #[test]
+    fn pack_notes_read_verbs_propagate_no_setting_at_row_instead_of_swallowing() {
+        use crate::body::{note, reads};
+        use crate::forms::ReviewNextArgs;
+        use core_pack_api::words::NO_SETTING_AT_ROW;
+        use proofs_host::models::{call_of_a_person, stamp};
+
+        let place = Place::whole_world(id(b"world"));
+        let cx = call_of_a_person(place, 10, SettingsInForce::new());
+        let mut rows = Rows::default();
+        let defaults = shipped_kind_defaults("observation").unwrap();
+        put_kind_row(&mut rows, place, "memo", defaults, false);
+        let note_id = id(b"note");
+        let entity = EntityBody::new(kinds::NOTE, "Depth").with(note::field::KIND, "memo");
+        let draft = entity_draft(EntityId(note_id), place, &entity);
+        let (key, row) = draft.stamped(&stamp("note"));
+        rows.0.insert(key, row);
+        let act = Act {
+            body: &NotesBody::new(),
+            cx: &cx,
+            view: &rows,
+            core: &RowSettingsCore {
+                worker: true,
+                ..Default::default()
+            },
+        };
+
+        assert_eq!(list(&act).unwrap_err().word, NO_SETTING_AT_ROW);
+        let refusal = act.note_read_by(note_id, cx.actor.id).err().unwrap();
+        assert_eq!(refusal.word, NO_SETTING_AT_ROW);
+        let refusal = reads::review_next(&act, ReviewNextArgs::default()).unwrap_err();
+        assert_eq!(refusal.word, NO_SETTING_AT_ROW);
     }
 
     /// Legacy on-disk case: a shipped kind row marked `archived: true` in storage still carries its

@@ -224,7 +224,7 @@ impl Act<'_> {
     /// One note by its id, cut for `reader`: a locked note is given when `reader` wrote it, and to nobody else.
     pub fn note_read_by(&self, id: Id, reader: Id) -> Result<Note, Refusal> {
         let note = self.note_whoever_wrote_it(id)?;
-        if note.row.stamp.who != reader && self.writer_only(&note) {
+        if note.row.stamp.who != reader && self.try_writer_only(&note)? {
             return Err(no_such_note());
         }
         Ok(note)
@@ -242,15 +242,16 @@ impl Act<'_> {
 
     /// The defaults in force for one note: its kind's (with the Settings at the kind's row), then its own overrides.
     /// A note of a kind that is no longer in force keeps the defaults of a kind nobody registered.
+    pub fn try_defaults_of(&self, note: &Note) -> Result<KindDefaults, Refusal> {
+        Ok(note_defaults(self.kind_defaults_of(note)?, &note.overrides()))
+    }
+
+    /// Writes and jobs without row Settings keep the conservative defaults.
     pub fn defaults_of(&self, note: &Note) -> KindDefaults {
-        match self.kind_defaults_of(note) {
-            Ok(defaults) => note_defaults(defaults, &note.overrides()),
-            // Without the row Settings, never open someone else's note or offer it for review.
-            Err(_) => KindDefaults {
-                level: Level::WriterOnly,
-                ..crate::note_kinds::unregistered_kind_defaults()
-            },
-        }
+        self.try_defaults_of(note).unwrap_or_else(|_| KindDefaults {
+            level: Level::WriterOnly,
+            ..crate::note_kinds::unregistered_kind_defaults()
+        })
     }
 
     /// What the note's kind gives it before its own overrides: the kind as it stands for the NOTE'S place, wherever
@@ -262,21 +263,25 @@ impl Act<'_> {
 
     /// The level in force of one note. A row born for its writer alone stays so: Memory holds it for that writer, and
     /// no later change of a kind's level (a Setting's, or the one a kind ships with) opens what was written as private.
-    pub fn level_of(&self, note: &Note) -> Level {
+    pub fn try_level_of(&self, note: &Note) -> Result<Level, Refusal> {
         if note.row.kind == kinds::PRIVATE_NOTE {
-            return Level::WriterOnly;
+            return Ok(Level::WriterOnly);
         }
-        self.defaults_of(note).level
+        Ok(self.try_defaults_of(note)?.level)
     }
 
     /// Whether a note is locked: put for its writer alone, its level in force `writer_only`.
+    pub fn try_writer_only(&self, note: &Note) -> Result<bool, Refusal> {
+        Ok(self.try_level_of(note)? == Level::WriterOnly)
+    }
+
     pub fn writer_only(&self, note: &Note) -> bool {
-        self.level_of(note) == Level::WriterOnly
+        self.try_writer_only(note).unwrap_or(true)
     }
 
     /// Whether this act's caller opens a locked note of ANOTHER writer.
-    pub fn opens_anothers_lock(&self, note: &Note) -> bool {
-        note.row.stamp.who != self.cx.actor.id && self.writer_only(note)
+    pub fn try_opens_anothers_lock(&self, note: &Note) -> Result<bool, Refusal> {
+        Ok(note.row.stamp.who != self.cx.actor.id && self.try_writer_only(note)?)
     }
 
     pub fn sealed(&self, note: Id) -> bool {

@@ -40,7 +40,8 @@ impl Gate {
     /// Dispatch a run on one snapshot. Decline it before dispatch if any call needs
     /// the ordinary path (including the repeat of a possibly held write). `span`
     /// measures each worker from inside it; it sees no answer or authority.
-    /// The returned prefix ends at the first turn needing an inner call.
+    /// The returned prefix ends at the first Gate-thread probe needing an inner call
+    /// or row Settings. A worker missing row Settings retries in its own slot.
     pub fn recall_reads<F: FnOnce()>(
         &mut self,
         requests: &[CallReq],
@@ -121,7 +122,13 @@ impl Gate {
                         Ok((f, Ok((_, Task::Gate)))) => go_on(self, f, times, &mut Vec::new()),
                         Ok((f, Ok((j, Task::Ready(r))))) => self.finish_read(f, j, *r),
                         Ok((f, Ok((j, Task::Worker(task))))) => {
-                            self.finish_read(f, j, task.join().unwrap())
+                            let result = task.join().unwrap();
+                            match result {
+                                Err(r) if r.word == core_pack_api::words::NO_SETTING_AT_ROW => {
+                                    go_on(self, f, times, &mut Vec::new())
+                                }
+                                other => self.finish_read(f, j, other),
+                            }
                         }
                     };
                     self.own_key.ran(call, false);
@@ -282,6 +289,19 @@ impl CoreCalls for Reads<'_> {
     fn readers_cover_place(&self, place: &core_rows::scope::Place) -> bool {
         crate::judge::effective_readers_cover_place(&self.3, &self.4, place)
     }
+    fn setting_at_row(
+        &self,
+        _: &Name,
+        _: &Name,
+        _: &RowKey,
+        _: Option<Id>,
+    ) -> Result<core_decls::setting::Value, Refusal> {
+        self.1.set(true);
+        Err(Refusal::new(
+            core_pack_api::words::NO_SETTING_AT_ROW,
+            "a recall read has no row Settings; retry on the Gate thread",
+        ))
+    }
     fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
         self.1.set(true);
         InnerCall::Refused(no_effect())
@@ -304,4 +324,57 @@ impl CoreCalls for Reads<'_> {
     fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
         Some(PortAnswer::Refused(no_effect()))
     }
+}
+
+#[test]
+fn row_settings_end_the_probed_prefix_and_retry_the_list_on_the_gate() {
+    use core_rows::memory::Source;
+    use pack_notes::forms::{CreateArgs, Created, KindArgs, KindNamed, ListArgs, NoteSeen};
+    use pack_notes::note_kinds::{Extraction, Level, Retention};
+    use pack_notes::verbs;
+    use proofs_host::{Build, Vault, decode, done, frame, log_place};
+
+    let declaration = pack_notes::declaration();
+    let build = Build::default().with_pack(declaration.clone(), pack_notes::body());
+    let mut v = Vault::open(build);
+    v.install(&declaration);
+    let place = log_place();
+    let reader = v.let_in("Bea", Some(place));
+    let kind = KindArgs {
+        kind: "memo".into(),
+        name: "Memo".into(),
+        extraction: Extraction::Allowed,
+        level: Level::Vault,
+        retention: Retention::Durable,
+        archive_after_days: None,
+    };
+    let _: KindNamed = v.owner(verbs::KIND_REGISTER, &kind, place);
+    let note = CreateArgs {
+        kind: kind.kind,
+        title: "Depth".into(),
+        text: "two metres".into(),
+        tags: Vec::new(),
+        about: Vec::new(),
+        overrides: Default::default(),
+        source: Source::UserStated,
+        written_from: Vec::new(),
+        origin: None,
+    };
+    let made: Created = v.owner(verbs::CREATE, &note, place);
+    let requests = [b"first", b"later"].map(|label| {
+        let call = CallId::of(&[label]);
+        CallReq {
+            call,
+            verb: verbs::LIST,
+            input: frame(postcard::to_allocvec(&ListArgs::default()).unwrap()),
+            presented: v.proof_of(call, &reader.key),
+            for_whom: None,
+            place,
+        }
+    });
+    let mut answers = v.host().recall_reads(&requests, &|_, _| || {}).unwrap();
+    assert_eq!(answers.len(), 1, "the next probe must wait for the retry");
+    let listed: Vec<NoteSeen> = decode(&done(answers.pop().unwrap(), &verbs::LIST).0);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].note, made.note);
 }
