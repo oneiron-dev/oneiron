@@ -83,6 +83,7 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
             keys::RUNGS.as_str(),
             keys::HEAD.as_str(),
             keys::FIT_EVERY.as_str(),
+            keys::FIT_USE.as_str(),
             keys::SIDE_ASK_UP_PERMILLE.as_str()
         ]
     );
@@ -95,6 +96,117 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     assert_eq!(run.access, reversible);
     assert!(run.money.is_none(), "no verb of this pack declares money");
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
+}
+
+#[test]
+fn judge_rungs_reports_large_rung_seated_for_generate_only_offer() {
+    use crate::forms::RungsSeated;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::Place;
+    use pack_model_routing as hub;
+    use hub::forms::{CallKind, Locality, Model, Offer, PaidBy, Provider, RowsChanged};
+    use proofs_host::{Build, Vault};
+
+    let build = Build::default()
+        .with_pack(hub::declaration(), hub::body())
+        .with_pack(declaration(), crate::body());
+    let mut vault = Vault::open(build);
+    vault.install(&hub::declaration());
+    vault.install(&declaration());
+    let place = Place::whole_world(Id::of(T, &[b"home"]));
+    let provider = Provider {
+        name: "house".into(),
+        filler: Name::new("offline"),
+        locality: Locality::ThirdParty,
+        host: Some("house.invalid".into()),
+        base_path: "/v1".into(),
+        login: None,
+        codecs: [(CallKind::Generate, "chat".into()), (CallKind::Score, "score".into())].into(),
+        requests_a_minute: 0,
+        cache: Default::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let _: RowsChanged = vault.owner(hub::verbs::PROVIDER_PUT, &provider, place);
+    for (name, kind) in [("writer", CallKind::Generate), ("scorer", CallKind::Score)] {
+        let model = Model {
+            id: format!("house/{name}"),
+            kinds: vec![kind],
+            takes_images: false,
+            takes_audio: false,
+            context_tokens: 4096,
+            max_output_tokens: 512,
+            prices: Default::default(),
+            descriptions: [name.into(), String::new(), String::new(), String::new()],
+            scores: vec![],
+            retires_at: None,
+            abilities: vec![],
+        };
+        let _: RowsChanged = vault.owner(hub::verbs::MODEL_PUT, &model, place);
+        let offer = Offer {
+            name: name.into(),
+            model: model.id,
+            provider: provider.name.clone(),
+            wire_model: name.into(),
+            kinds: vec![kind],
+            paid: PaidBy::Free,
+        };
+        let _: RowsChanged = vault.owner(hub::verbs::OFFER_PUT, &offer, place);
+    }
+
+    for (offer, generates) in [("writer", true), ("scorer", false)] {
+        let roles = [Rung::Large, Rung::DecisionWire, Rung::LabelRead].map(|rung| {
+            (rung.name().into(), Value::List(vec![Value::Text(offer.into())]))
+        });
+        vault.put_setting(hub::keys::ROLES, Value::Map(roles.into()));
+        let shown: RungsSeated = vault.owner(verbs::RUNGS, &(), place);
+        for (rung, expected) in [
+            (Rung::Large, generates),
+            (Rung::DecisionWire, !generates),
+            (Rung::LabelRead, !generates),
+        ] {
+            let seat = shown.rungs.iter().find(|s| s.rung == rung).expect("listed rung");
+            assert_eq!(seat.seated, expected, "{rung:?} bound to {offer}");
+        }
+    }
+}
+
+#[test]
+fn judge_fit_use_setting_is_declared_and_toggles_fit_application() {
+    use core_gate::core_body::part_a::setting::READ;
+    use core_pack_api::decls::setting::{CompareRule, PlaceKind, Value, ValueInForce};
+    use core_pack_api::rows::scope::Place;
+    use proofs_host::models::call_of_a_person;
+    use proofs_host::{Build, Vault};
+
+    let judge = crate::body();
+    let d = judge.declaration();
+    let key = d.keys.iter().find(|k| k.name == keys::FIT_USE).expect("declared fit switch");
+    assert_eq!(key.default, Value::Bool(false));
+    assert_eq!(key.strictest, Value::Bool(false));
+    assert_eq!(key.rule, CompareRule::FalseIsStricter);
+    assert_eq!(key.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Machine]);
+    let mut vault = Vault::open(Build::default().with_pack(d.clone(), judge.clone()));
+    vault.install(d);
+    let place = Place::whole_world(Id::of(T, &[b"home"]));
+
+    let raw = 900;
+    let yes = labelled(1, true, raw);
+    let no = labelled(2, false, raw);
+    let row = fit::fit_group(fit::key_of(&yes), &[(&yes, true), (&no, true)], Moment(5)).unwrap();
+    let fitted = fit::apply_permille(&row.knots, raw);
+    assert_ne!(fitted, raw);
+    for (set, expected) in [(None, raw), (Some(true), fitted), (Some(false), raw)] {
+        if let Some(enabled) = set {
+            vault.put_setting(keys::FIT_USE, Value::Bool(enabled));
+        }
+        let current: ValueInForce = vault.owner(READ, &keys::FIT_USE, place);
+        assert_eq!(current.value, Value::Bool(set.unwrap_or(false)));
+        let cx = call_of_a_person(place, vault.now(), [(current.key, current.value)].into());
+        assert_eq!(judge.chance_in_use(&cx, Some(&row), raw), expected, "set: {set:?}");
+    }
 }
 
 /// Old `R/tests.rs` `provenance_and_invalid_provider_output_fail_before_queue_or_receipt` and the copied validators.

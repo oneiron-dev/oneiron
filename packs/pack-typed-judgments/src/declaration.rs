@@ -95,9 +95,9 @@ pub fn declaration() -> Declaration {
 }
 
 /// The Setting keys that something reads today, every one NORMAL (ruling (a)): the list of rungs and the heads
-/// (`judge.rungs`), the job's cadence (the core's Schedule), and the reading at which the walk asks a person
-/// ([`crate::walk::ask_up_permille`]). The other keys of the brief's section 2 wait for the filler's entry (need G1),
-/// with the numbers of [`defaults`].
+/// (`judge.rungs`), the job's cadence (the core's Schedule), whether to use a fit ([`crate::JudgeBody::chance_in_use`]),
+/// and the reading at which the walk asks a person ([`crate::walk::ask_up_permille`]). The other keys of the brief's
+/// section 2 wait for the filler's entry (need G1), with the numbers of [`defaults`].
 fn declared_keys() -> Vec<KeyDecl> {
     let vault = [PlaceKind::Vault];
     let rung_list = Value::List(DEFAULT_RUNGS.iter().map(|r| Value::Text((*r).to_string())).collect());
@@ -110,6 +110,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::FIT_EVERY, daily.clone(), daily, CompareRule::NotComparable)
             .at(&vault)
             .on_change(ChangeHook { jobs_armed_again: vec![JOB_FIT_RUN], waits_cleared: Vec::new() }),
+        KeyDecl::new(keys::FIT_USE, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter)
+            .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Machine]),
         // The lower, the more often a person is asked: a row that cannot be read asks at every reading.
         KeyDecl::new(
             keys::SIDE_ASK_UP_PERMILLE,

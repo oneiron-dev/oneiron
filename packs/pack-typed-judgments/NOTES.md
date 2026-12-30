@@ -79,11 +79,12 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
   `ports_filled`.
 - The Settings the walk reads (`judge.band.*`, `judge.side.more_thought_permille`, `judge.options.max`,
   `judge.tournament.chunk_min`, `judge.question.text_max_bytes`, `judge.state.max_bytes`, `judge.score_level.max_bytes`,
-  `judge.note.*`, `judge.fit.use`) are NOT declared: a key that nothing reads is not declared (the guide, part 3). Their names
+  `judge.note.*`) are NOT declared: a key that nothing reads is not declared (the guide, part 3). Their names
   (`keys`) and today's numbers (`defaults`; a question's text and a note's task have none: no limit) stand in the
   crate, and the pure functions take them as values; the entry
   that reads them from `cx.settings` declares them (G1). Declared today: `judge.rungs`, `judge.head` (the body reads
-  them), `judge.fit.every` (the core's Schedule reads it) and `judge.side.ask_up_permille`: the walk of a start's
+  them), `judge.fit.every` (the core's Schedule reads it), `judge.fit.use` (`JudgeBody::chance_in_use` applies a fit
+  only when the switch is true) and `judge.side.ask_up_permille`: the walk of a start's
   judgment weighs by it (`walk::ask_up_permille`; the home host hands it the value in force,
   `hosts/home/src/start_judgment.rs`). A value it cannot read is 0, the strictest: a person is asked at every reading.
 - The clock: G176. `walk::Clock` keeps the old rule (the last quarter of the time is the answer's).

@@ -98,19 +98,21 @@ impl JudgeBody {
         let rungs = self
             .rungs_listed(cx)
             .into_iter()
-            .map(|rung| match rung {
-                Rung::Rule => RungSeated { rung, role: None, seated: true },
-                Rung::Head => RungSeated { rung, role: None, seated: heads },
-                _ => {
-                    let role = rung.name().to_string();
-                    let asked = OffersAsked { bind: Bind::Role(role.clone()), kind: CallKind::Score };
-                    let frame = ActInput { args: encode(&asked), ..ActInput::default() };
-                    let seated = match core.call_verb(&model_forms::names::OFFERS, &encode(&frame)) {
-                        InnerCall::Done(bytes) => model_forms::able_offers(&bytes).is_some_and(|able| !able.is_empty()),
-                        _ => false,
-                    };
-                    RungSeated { rung, role: Some(role), seated }
-                }
+            .map(|rung| {
+                let kind = match rung {
+                    Rung::Rule => return RungSeated { rung, role: None, seated: true },
+                    Rung::Head => return RungSeated { rung, role: None, seated: heads },
+                    Rung::Large => CallKind::Generate,
+                    Rung::DecisionWire | Rung::Precision | Rung::LabelRead => CallKind::Score,
+                };
+                let role = rung.name().to_string();
+                let asked = OffersAsked { bind: Bind::Role(role.clone()), kind };
+                let frame = ActInput { args: encode(&asked), ..ActInput::default() };
+                let seated = match core.call_verb(&model_forms::names::OFFERS, &encode(&frame)) {
+                    InnerCall::Done(bytes) => model_forms::able_offers(&bytes).is_some_and(|able| !able.is_empty()),
+                    _ => false,
+                };
+                RungSeated { rung, role: Some(role), seated }
             })
             .collect();
         read_only(encode(&RungsSeated { rungs }))
@@ -143,6 +145,12 @@ impl JudgeBody {
             .filter(|f| f.key.question == asked.question && asked.version.is_none_or(|v| v == f.key.version))
             .collect();
         Ok(read_only(encode(&FitsShown { fits })))
+    }
+
+    /// Apply the answer's fit under the call's `judge.fit.use`. Making and reading fits do not depend on the switch.
+    pub fn chance_in_use(&self, cx: &ActContext, fit: Option<&FitRow>, raw_permille: u16) -> u16 {
+        let fit_use = self.value(cx, &keys::FIT_USE) == Value::Bool(true);
+        fit::chance_in_use(fit_use, fit, raw_permille)
     }
 
     /// The fit of `labels`, the answer of the read of the labelled answers: each labelled answer with the place its
