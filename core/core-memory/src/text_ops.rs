@@ -1449,6 +1449,9 @@ impl View for ScannedOnce<'_> {
     fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
         self.view.kind_of(kind)
     }
+    fn document_admitted(&self, entity: EntityId) -> bool {
+        self.view.document_admitted(entity)
+    }
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         self.view.kept(what)
     }
@@ -1511,6 +1514,9 @@ impl View for Written<'_> {
     }
     fn seq(&self) -> u64 {
         self.view.seq()
+    }
+    fn document_admitted(&self, entity: EntityId) -> bool {
+        self.view.document_admitted(entity)
     }
 }
 

@@ -183,15 +183,12 @@ impl NarrowedReader {
 
     /// Context scope value for core verbs (`BodyOf::Core`) that execute paired with a
     /// [`super::NarrowedView`] enforcing per-Grant exclusions on every read: emits the unnarrowed
-    /// reach of each narrowed Grant that does NOT exclude `act_place` itself so core Memory reads
-    /// at parent/sibling places can return unnarrowed rows while [`super::NarrowedView`] strictly
-    /// blocks every narrowed sub-place and its descendants.
+    /// reach of each narrowed Grant so core Memory reads at parent/sibling places remain readable
+    /// even when invoked at a sub-place admitted by another Grant, while [`super::NarrowedView`]
+    /// strictly enforces every Grant's exclusions per row.
     pub(crate) fn value_for_core_context(&self, act_place: &Place) -> ScopeValue {
         let mut sights = self.base.sights.clone();
         for g in &self.grants {
-            if g.excludes_place_in(None, act_place) {
-                continue;
-            }
             match g.reach {
                 Reach::Vault => sights.push(Sight {
                     place: Place::whole_world(act_place.world),
@@ -316,6 +313,30 @@ impl NarrowedReader {
             .all(|&(p, w, l)| self.admits_place_at_in(view, &p, w, l))
     }
 
+    /// True only when positive unexcluded reaches admit every check yet Grant sub-place exclusions
+    /// reject at least one check.
+    pub(crate) fn narrowing_blocks_checks_in(
+        &self,
+        base: &dyn View,
+        checks: &[(Place, Moment, u8)],
+    ) -> bool {
+        checks
+            .iter()
+            .all(|&(p, w, l)| self.admits_place_unexcluded_at(&p, w, l))
+            && !self.admits_checks(Some(base), checks)
+    }
+
+    pub(crate) fn narrowing_blocks_place_at_in(
+        &self,
+        base: &dyn View,
+        place: &Place,
+        written: Moment,
+        level: u8,
+    ) -> bool {
+        self.admits_place_unexcluded_at(place, written, level)
+            && !self.admits_place_at_in(Some(base), place, written, level)
+    }
+
     /// Resolves `self` into a [`ScopeValue`] for an exact conjunction of `(place, written, level)`
     /// checks (e.g., a row plus all its lineage sources, or an entity plus all its document edits
     /// and their sources). If ANY check fails under both `self.base` and every narrowed Grant,
@@ -376,17 +397,6 @@ impl NarrowedReader {
         }
     }
 
-    pub(crate) fn overlaps_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
-        self.base
-            .sights
-            .iter()
-            .any(|s| s.place.stricter(place).is_some())
-            || self
-                .grants
-                .iter()
-                .any(|g| g.overlap_with_place(view, place).is_some())
-    }
-
     pub(crate) fn scope_for_overlap_candidates(&self, place: &Place) -> ScopeValue {
         let mut sights = self.base.sights.clone();
         for g in &self.grants {
@@ -444,6 +454,22 @@ impl NarrowedReader {
         if !Self::collect_lineage_checks(base, key, &mut checks) {
             return None;
         }
+        if let Some((entity, _)) = core_rows::memory::claim_of_key(key) {
+            let ekey = core_memory::entity_key(entity);
+            if let Some(erow) = base.get(&ekey) {
+                let elevel = core_memory::shapes::level_of(base, &ekey, &erow)?;
+                let effective_elevel =
+                    if elevel == level::SEALED && erow.stamp.who == self.base.reader {
+                        level::PUBLIC
+                    } else {
+                        elevel
+                    };
+                checks.push((erow.place, erow.stamp.when, effective_elevel));
+                if !Self::collect_lineage_checks(base, &ekey, &mut checks) {
+                    return None;
+                }
+            }
+        }
         Some(checks)
     }
 
@@ -462,6 +488,16 @@ impl NarrowedReader {
     pub(crate) fn admits_content_row_in(&self, base: &dyn View, key: &RowKey, row: &Row) -> bool {
         self.content_row_checks(base, key, row)
             .is_some_and(|checks| self.admits_checks(Some(base), &checks))
+    }
+
+    pub(crate) fn narrowing_blocks_content_row_in(
+        &self,
+        base: &dyn View,
+        key: &RowKey,
+        row: &Row,
+    ) -> bool {
+        self.content_row_checks(base, key, row)
+            .is_some_and(|checks| self.narrowing_blocks_checks_in(base, &checks))
     }
 
     fn document_checks(
@@ -527,6 +563,11 @@ impl NarrowedReader {
         Self::index_entry_checks(of).is_some_and(|checks| self.admits_checks(Some(base), &checks))
     }
 
+    pub(crate) fn narrowing_blocks_index_entry_in(&self, base: &dyn View, of: &IndexedRow) -> bool {
+        Self::index_entry_checks(of)
+            .is_some_and(|checks| self.narrowing_blocks_checks_in(base, &checks))
+    }
+
     fn plain_row_checks(
         &self,
         base: &dyn View,
@@ -556,7 +597,7 @@ impl NarrowedReader {
                 _ => return None,
             }
         };
-        if own_band >= level::SEALED {
+        if own_band == level::SEALED {
             return None;
         }
         let mut checks = vec![(row.place, row.stamp.when, own_band)];
@@ -592,6 +633,17 @@ impl NarrowedReader {
             .is_some_and(|checks| self.admits_checks(Some(base), &checks))
     }
 
+    pub(crate) fn narrowing_blocks_plain_row_in(
+        &self,
+        base: &dyn View,
+        rule: ReaderRule,
+        key: &RowKey,
+        row: &Row,
+    ) -> bool {
+        self.plain_row_checks(base, rule, key, row)
+            .is_some_and(|checks| self.narrowing_blocks_checks_in(base, &checks))
+    }
+
     /// Scope value for checking only a row's own `(place, written, band)` (without requiring its
     /// lineage sources to be admitted), used by `MemoryCalls::sources_seen`.
     pub(crate) fn value_for_own_row_in(
@@ -613,7 +665,28 @@ impl NarrowedReader {
         }) else {
             return ScopeValue::nothing(self.base.reader, self.base.at);
         };
-        self.scope_for_checks(Some(base), &[(row.place, row.stamp.when, band)])
+        let effective_band = if band == level::SEALED && row.stamp.who == self.base.reader {
+            level::PUBLIC
+        } else {
+            band
+        };
+        let mut checks = vec![(row.place, row.stamp.when, effective_band)];
+        if let Some((entity, _)) = core_rows::memory::claim_of_key(key) {
+            let ekey = core_memory::entity_key(entity);
+            if let Some(erow) = base.get(&ekey) {
+                let Some(elevel) = core_memory::shapes::level_of(base, &ekey, &erow) else {
+                    return ScopeValue::nothing(self.base.reader, self.base.at);
+                };
+                let effective_elevel =
+                    if elevel == level::SEALED && erow.stamp.who == self.base.reader {
+                        level::PUBLIC
+                    } else {
+                        elevel
+                    };
+                checks.push((erow.place, erow.stamp.when, effective_elevel));
+            }
+        }
+        self.scope_for_checks(Some(base), &checks)
     }
 
     pub(crate) fn value_for_row_in(&self, base: &dyn View, key: &RowKey, row: &Row) -> ScopeValue {
@@ -629,7 +702,10 @@ impl NarrowedReader {
             return self.value_for_content_row_in(base, key, row);
         }
         if !key.table.is_under(&core_rows::memory::MEMORY) {
-            let rule = base.kind_of(&row.kind).unwrap_or(ReaderRule::Undeclared);
+            let mut rule = base.kind_of(&row.kind).unwrap_or(ReaderRule::Undeclared);
+            if rule.is_undeclared() && core_memory::holders_of(base, key).is_some() {
+                rule = ReaderRule::Holders;
+            }
             return self.value_for_plain_row_in(base, rule, key, row);
         }
         self.scope_for_checks(Some(base), &[(row.place, row.stamp.when, level::PUBLIC)])
@@ -741,11 +817,61 @@ impl Reader {
         }
     }
 
-    pub(crate) fn overlaps_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
+    /// Exact space-time scope value of this reader restricted to `overlap` (carrying each base
+    /// sight's real window and floor, plus Grant sights only where an unexcluded Grant overlaps
+    /// `overlap`), for exact multi-reader intersection in `effective_readers_cover_place_under_sight`.
+    pub(crate) fn scope_admitting_place_overlap(
+        &self,
+        view: Option<&dyn View>,
+        overlap: &Place,
+    ) -> ScopeValue {
         match self {
-            Reader::Everything { .. } | Reader::EveryWorld { .. } => true,
-            Reader::Value(v) => v.sights.iter().any(|s| s.place.stricter(place).is_some()),
-            Reader::Narrowed(n) => n.overlaps_place_in(view, place),
+            Reader::Everything { reader, at } | Reader::EveryWorld { reader, at } => {
+                let sights = [Sight {
+                    place: *overlap,
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                }];
+                reader_scope(*reader, *at, Proved::Sights(&sights))
+            }
+            Reader::Value(v) => {
+                let sights: Vec<Sight> = v
+                    .sights
+                    .iter()
+                    .filter_map(|s| {
+                        s.place.stricter(overlap).map(|narrow| Sight {
+                            place: narrow,
+                            window: s.window,
+                            floor: s.floor,
+                        })
+                    })
+                    .collect();
+                reader_scope(v.reader, v.at, Proved::Sights(&sights))
+            }
+            Reader::Narrowed(n) => {
+                let mut sights: Vec<Sight> = n
+                    .base
+                    .sights
+                    .iter()
+                    .filter_map(|s| {
+                        s.place.stricter(overlap).map(|narrow| Sight {
+                            place: narrow,
+                            window: s.window,
+                            floor: s.floor,
+                        })
+                    })
+                    .collect();
+                for g in &n.grants {
+                    if let Some(sub) = g.overlap_with_place(view, overlap) {
+                        sights.push(Sight {
+                            place: sub,
+                            window: Window::ALWAYS,
+                            floor: level::RESTRICTED,
+                        });
+                    }
+                }
+                reader_scope(n.base.reader, n.base.at, Proved::Sights(&sights))
+            }
         }
     }
 

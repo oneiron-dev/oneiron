@@ -133,6 +133,9 @@ impl View for Overlay<'_> {
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
         self.base.kind_of(kind)
     }
+    fn document_admitted(&self, entity: core_rows::memory::EntityId) -> bool {
+        self.base.document_admitted(entity)
+    }
     /// Of the one index kept here ([`Overlay::keeping`]): what the base files under the key and what was filed as it was
     /// laid, each row as it stands in this view.
     fn indexed(&self, index: &RowIndex, under: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {

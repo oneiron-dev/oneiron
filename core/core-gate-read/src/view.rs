@@ -173,7 +173,7 @@ pub fn erase_word_seen(
     erase_word_seen_in(None, readers, pack, kind, place)
 }
 
-fn erase_word_seen_in(
+pub(super) fn erase_word_seen_in(
     view: Option<&dyn View>,
     readers: &[Reader],
     pack: &Name,
@@ -238,7 +238,17 @@ impl ViewerDisclosure {
         checks: &[(Place, Moment, u8)],
     ) -> core_scope::disclosure::Clamp {
         use core_scope::disclosure::{Clamp, DisclosureProfile, PresentReader, ReaderClass};
-        let meet_all = self.profile == DisclosureProfile::MeetAllReaders;
+        let owner_tier_b =
+            self.profile == DisclosureProfile::OwnerPresentTierB && self.has_proved_owner();
+        let tier_a_checks: Vec<(Place, Moment, u8)> = if owner_tier_b {
+            checks
+                .iter()
+                .copied()
+                .filter(|&(_, _, level)| level >= level::RESTRICTED)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let holder_scopes: Vec<ScopeValue> = self
             .holders
             .iter()
@@ -251,15 +261,26 @@ impl ViewerDisclosure {
         let mut present =
             Vec::with_capacity(self.proved_audience.len() + self.narrowing_audience.len());
         for r in &self.proved_audience {
+            let is_owner = matches!(r, Reader::Everything { .. });
+            let target_checks = if owner_tier_b && !is_owner {
+                &tier_a_checks
+            } else {
+                checks
+            };
             present.push(PresentReader {
-                scope: r.scope_for_shown_checks(view, worlds, checks, meet_all),
+                scope: r.scope_for_shown_checks(view, worlds, target_checks, true),
                 class: ReaderClass::Present,
-                is_owner: matches!(r, Reader::Everything { .. }),
+                is_owner,
             });
         }
         for r in &self.narrowing_audience {
+            let target_checks = if owner_tier_b {
+                &tier_a_checks
+            } else {
+                checks
+            };
             present.push(PresentReader {
-                scope: r.scope_for_shown_checks(view, worlds, checks, meet_all),
+                scope: r.scope_for_shown_checks(view, worlds, target_checks, true),
                 class: ReaderClass::Present,
                 is_owner: false,
             });
@@ -1575,23 +1596,24 @@ impl NarrowedView {
                 _ => true,
             });
         }
-        if *t == core_rows::memory::TABLE_ENTITY {
-            let entity = Id::from_stored(&key.key).map(EntityId);
+        if core_memory::shapes::is_content_table(t) {
             return self.readers.iter().all(|reader| match reader {
                 Reader::Narrowed(n) => {
-                    n.admits_content_row_in(&*base, key, row)
-                        && entity.is_some_and(|e| !n.narrowing_blocks_document_in(&*base, e))
+                    if self.core_rows_seen_by_every_reader {
+                        n.admits_content_row_in(&*base, key, row)
+                    } else {
+                        !n.narrowing_blocks_content_row_in(&*base, key, row)
+                    }
                 }
                 _ => true,
             });
         }
-        if core_memory::shapes::is_content_table(t) {
-            return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => n.admits_content_row_in(&*base, key, row),
-                _ => true,
-            });
-        }
         if t.is_under(&INDEX_PREFIX) {
+            if *t == core_memory::index::TABLE_COUNT
+                || *t == core_memory::index::TABLE_VECTOR_NODE
+            {
+                return true;
+            }
             let Some(of) = core_memory::index::entry_of(key, row) else {
                 return false;
             };
@@ -1606,14 +1628,34 @@ impl NarrowedView {
                 return false;
             }
             return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => n.admits_index_entry_in(&*base, &of),
+                Reader::Narrowed(n) => {
+                    if self.core_rows_seen_by_every_reader {
+                        n.admits_index_entry_in(&*base, &of)
+                    } else {
+                        !n.narrowing_blocks_index_entry_in(&*base, &of)
+                    }
+                }
                 _ => true,
             });
         }
         if *t == core_replica::TABLE_THIN_INDEX {
             return self.readers.iter().all(|reader| match reader {
                 Reader::Narrowed(n) => {
-                    n.admits_place_at_in(Some(&*base), &row.place, row.stamp.when, level::PUBLIC)
+                    if self.core_rows_seen_by_every_reader {
+                        n.admits_place_at_in(
+                            Some(&*base),
+                            &row.place,
+                            row.stamp.when,
+                            level::PUBLIC,
+                        )
+                    } else {
+                        !n.narrowing_blocks_place_at_in(
+                            &*base,
+                            &row.place,
+                            row.stamp.when,
+                            level::PUBLIC,
+                        )
+                    }
                 }
                 _ => true,
             });
@@ -1622,17 +1664,35 @@ impl NarrowedView {
             let level = viewer_row_level(&*base, key, row);
             return self.readers.iter().all(|reader| match reader {
                 Reader::Narrowed(n) => {
-                    n.admits_place_at_in(Some(&*base), &row.place, row.stamp.when, level)
+                    if self.core_rows_seen_by_every_reader {
+                        n.admits_place_at_in(Some(&*base), &row.place, row.stamp.when, level)
+                    } else {
+                        !n.narrowing_blocks_place_at_in(&*base, &row.place, row.stamp.when, level)
+                    }
                 }
                 _ => true,
             });
         }
         if !t.is_under(&MEMORY)
             && let Some(kind) = self.tables.kinds.get(&row.kind)
-            && !kind.readers.is_undeclared()
+            && (!kind.readers.is_undeclared()
+                || self.tables.kinds.owner_of(&row.kind) != Some(&core_pack::CORE))
         {
+            let rule = if kind.readers.is_undeclared()
+                && core_memory::holders_of(&*base, key).is_some()
+            {
+                ReaderRule::Holders
+            } else {
+                kind.readers
+            };
             return self.readers.iter().all(|reader| match reader {
-                Reader::Narrowed(n) => n.admits_plain_row_in(&*base, kind.readers, key, row),
+                Reader::Narrowed(n) => {
+                    if self.core_rows_seen_by_every_reader {
+                        n.admits_plain_row_in(&*base, rule, key, row)
+                    } else {
+                        !n.narrowing_blocks_plain_row_in(&*base, rule, key, row)
+                    }
+                }
                 _ => true,
             });
         }
@@ -1740,10 +1800,9 @@ impl NarrowedView {
             return HeldFor::Caller;
         }
         let alone = (0..self.readers.len()).all(|at| self.is_pack(at));
-        // Row hole-list-index: an entry of Memory's order by time is judged by the row it names.
-        let named = if key.table == core_memory::index::TABLE_ORDER
-            || key.table == core_memory::index::TABLE_ORDER_ROW
-        {
+        // Per-row index entries (including `TABLE_ROW`, `TABLE_ORDER`, `TABLE_ORDER_ROW`, etc.)
+        // are judged by the target row they name; shared `TABLE_COUNT`/`TABLE_VECTOR_NODE` return `None`.
+        let named = if key.table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(&key.table) {
             core_memory::index::entry_of(key, row).map(|of| of.row)
         } else {
             None
@@ -2162,12 +2221,13 @@ impl NarrowedView {
     /// rule out, each reader valued over the world of the place the mark keeps). No reader: the one word.
     pub(crate) fn erase_word_seen(&self, pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
         // The place alone does not say which row it was: under an input-only run the one word stands.
+        let base = self.base.borrow();
         self.inputs.is_empty()
             && self
                 .run_sight
                 .as_deref()
-                .is_none_or(|s| s.sight.admits_erase_word(pack, kind, place))
-            && erase_word_seen_in(Some(&*self.base.borrow()), &self.readers, pack, kind, place)
+                .is_none_or(|s| s.sight.admits_erase_word(&base, pack, kind, place))
+            && erase_word_seen_in(Some(&*base), &self.readers, pack, kind, place)
     }
 
     /// True when EVERY reader of the act is shown a reading written at `place`, at `at`, in the band `band`: what
@@ -3160,6 +3220,17 @@ impl View for NarrowedView {
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
         self.tables.kinds.get(kind).map(|kind| kind.readers)
+    }
+
+    fn document_admitted(&self, entity: EntityId) -> bool {
+        if !self.readers.iter().any(Reader::has_narrowed_grants) {
+            return true;
+        }
+        let base = self.base.borrow();
+        self.readers.iter().all(|r| match r {
+            Reader::Narrowed(n) => !n.narrowing_blocks_document_in(&*base, entity),
+            _ => true,
+        })
     }
 
     fn counted(
@@ -6498,4 +6569,1161 @@ mod tests {
             "subsequent [false, true] pack view hits only its own sum"
         );
     }
+    #[test]
+    fn sub_place_narrowing_hold_fixes_claim_target_entity_excluded_and_unnarrowed_sibling() {
+        use core_rows::memory::{MemoryCalls, NewClaim, NewEntity, Stake, TABLE_CLAIM};
+        use core_rows::scope::Axis;
+
+        const CLAIM_KIND: Name = Name::new("notes.claim");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        note.indexed = Indexed {
+            words: true,
+            vector: false,
+            graph: false,
+        };
+        let page = KindDecl::new(
+            PAGE,
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity {
+                document: Some(core_rows::store::DocumentForm::Text),
+            },
+        );
+        let claim_kind = KindDecl::new(CLAIM_KIND, TABLE_CLAIM, Shape::Claim);
+        notes.kinds = vec![note, page.clone(), claim_kind.clone()];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("claim test build"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let proj_c = Place {
+            project: Axis::One(id("proj-c")),
+            ..w_a
+        };
+
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let src_a = put(
+            &mut v,
+            owner(),
+            proj_a,
+            level::PUBLIC,
+            "alpha source",
+            "src-a",
+        )
+        .expect("src_a");
+
+        // Entity E at narrowed Project B; claim C at parent World A WITHOUT E in written_from.
+        let (e_b, b_eb) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &page,
+            &cx,
+            NewEntity {
+                origin: b"entity-b".to_vec(),
+                place: proj_b,
+                label: "secret entity b".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: None,
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("entity at proj_b");
+        v.write
+            .apply(Change::from_batch(b_eb, &stamp(20)))
+            .expect("e_b lands");
+
+        let (cid_b, b_cb) = core_memory::state_claim(
+            &v.store.snapshot(),
+            &claim_kind,
+            &cx,
+            NewClaim {
+                subject: e_b,
+                predicate: Name::new("notes.status"),
+                value: "active".into(),
+                holds: Window::ALWAYS,
+                place: w_a,
+                source: Source::UserStated,
+                stake: Stake::Ordinary,
+                level: level::PUBLIC,
+                written_from: vec![src_a],
+                origin: b"claim-on-b".to_vec(),
+            },
+        )
+        .expect("claim on e_b at w_a");
+        v.write
+            .apply(Change::from_batch(b_cb, &stamp(30)))
+            .expect("c_b lands");
+        let c_b_key = core_memory::claim_key(e_b, cid_b);
+
+        // Entity E2 at unnarrowed Project A; claim C2 at unnarrowed sibling Project C.
+        let (e_a, b_ea) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &page,
+            &cx,
+            NewEntity {
+                origin: b"entity-a".to_vec(),
+                place: proj_a,
+                label: "open entity a".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: None,
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("entity at proj_a");
+        v.write
+            .apply(Change::from_batch(b_ea, &stamp(40)))
+            .expect("e_a lands");
+
+        let (cid_a, b_ca) = core_memory::state_claim(
+            &v.store.snapshot(),
+            &claim_kind,
+            &cx,
+            NewClaim {
+                subject: e_a,
+                predicate: Name::new("notes.status"),
+                value: "open".into(),
+                holds: Window::ALWAYS,
+                place: proj_c,
+                source: Source::UserStated,
+                stake: Stake::Ordinary,
+                level: level::PUBLIC,
+                written_from: Vec::new(),
+                origin: b"claim-on-a".to_vec(),
+            },
+        )
+        .expect("claim on e_a at proj_c");
+        v.write
+            .apply(Change::from_batch(b_ca, &stamp(50)))
+            .expect("c_a lands");
+        let c_a_key = core_memory::claim_key(e_a, cid_a);
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let Reader::Narrowed(ref nr) = reader else {
+            panic!("expected Reader::Narrowed");
+        };
+        let snap = v.store.snapshot();
+        let c_b_row = snap.get(&c_b_key).expect("c_b row");
+        let c_a_row = snap.get(&c_a_key).expect("c_a row");
+
+        // Excluded target entity: withheld across content_row_checks, value_for_own_row_in,
+        // callers_value, NarrowedView (Pack & Core), and sources_seen.
+        assert!(!nr.admits_content_row_in(&snap, &c_b_key, &c_b_row));
+        assert!(
+            nr.value_for_content_row_in(&snap, &c_b_key, &c_b_row)
+                .sights
+                .is_empty()
+        );
+        assert!(
+            nr.value_for_own_row_in(&snap, &c_b_key, &c_b_row)
+                .sights
+                .is_empty()
+        );
+
+        let pack_view = view(&v, reader.clone());
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader.clone(), Vec::new());
+        assert!(pack_view.get(&c_b_key).is_none());
+        assert!(core_view.get(&c_b_key).is_none());
+        assert!(
+            core_view
+                .callers_value(&c_b_key)
+                .expect("callers_value for c_b")
+                .sights
+                .is_empty()
+        );
+        assert_eq!(
+            pack_view.memory().sources_seen(&snap, &c_b_key),
+            None,
+            "sources_seen must not leak counts for a claim targeting a narrowed entity"
+        );
+
+        // Unnarrowed sibling entity + claim: admitted by value_for_content_row_in and NarrowedView.
+        assert!(nr.admits_content_row_in(&snap, &c_a_key, &c_a_row));
+        let c_a_scope = nr.value_for_content_row_in(&snap, &c_a_key, &c_a_row);
+        assert!(core_memory::read_row_by_one_reader(&snap, &c_a_scope, &c_a_key).is_some());
+        assert!(pack_view.get(&c_a_key).is_some());
+        assert!(core_view.get(&c_a_key).is_some());
+    }
+
+    #[test]
+    fn sub_place_narrowing_hold_fixes_core_entity_visible_doc_withheld_shared_index_and_write_view()
+    {
+        use core_rows::document::DocumentId;
+        use core_rows::memory::NewEntity;
+        use core_rows::scope::Axis;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let w_a = world("a");
+        let w_b = world("b");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let stamp = |when: u64| Stamp {
+            who: id("owner"),
+            when: Moment(when),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        // 2a: Entity at unnarrowed Project A with edit sourced from narrowed Project B.
+        let (e_doc, b_e) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &kind,
+            &cx,
+            NewEntity {
+                origin: b"doc-entity-visible".to_vec(),
+                place: proj_a,
+                label: "visible entity withheld doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PUBLIC,
+                document: Some("public intro".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("doc entity");
+        v.write
+            .apply(Change::from_batch(b_e, &stamp(10)))
+            .expect("entity lands");
+        let src_b = put(
+            &mut v,
+            owner(),
+            proj_b,
+            level::PUBLIC,
+            "secret bravo",
+            "src-b",
+        )
+        .expect("src_b");
+        let b_edit = core_memory::edit_document(
+            &v.store.snapshot(),
+            &kind,
+            &cx,
+            e_doc,
+            core_memory::DocumentChange {
+                offset: 12,
+                remove: 0,
+                insert: " + bravo".into(),
+                source: Source::UserStated,
+                written_from: vec![src_b.clone()],
+            },
+        )
+        .expect("edit with narrowed source");
+        v.write
+            .apply(Change::from_batch(b_edit, &stamp(20)))
+            .expect("edit lands");
+
+        // 2b: Shared index rows (`TABLE_COUNT` and `TABLE_VECTOR_NODE`).
+        let count_key = RowKey::new(ix::TABLE_COUNT, b"count-row".to_vec());
+        let count_body = ix::WordCount {
+            table: core_rows::memory::TABLE_ENTITY,
+            place: w_a,
+            level: level::PUBLIC,
+            sources: Vec::new(),
+            documents: 1,
+            length: 5,
+        };
+        let vnode_key = RowKey::new(ix::TABLE_VECTOR_NODE, b"vnode-row".to_vec());
+        let vnode_body = ix::NodeEntry {
+            neighbours: Vec::new(),
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::of(
+                        count_key.clone(),
+                        ix::TABLE_COUNT,
+                        w_a,
+                        &count_body,
+                    ))
+                    .put(Draft::of(
+                        vnode_key.clone(),
+                        ix::TABLE_VECTOR_NODE,
+                        w_a,
+                        &vnode_body,
+                    )),
+                &stamp(30),
+            ))
+            .expect("shared index rows land");
+
+        // 2c: Non-narrowing rows (`level::SEALED` by another actor at proj_a, and other-world w_b).
+        let k_sealed = put(
+            &mut v,
+            owner(),
+            proj_a,
+            level::SEALED,
+            "owner sealed",
+            "k-sealed",
+        )
+        .expect("sealed row");
+        let k_other_world = put(
+            &mut v,
+            owner(),
+            w_b,
+            level::PUBLIC,
+            "other world row",
+            "k-world-b",
+        )
+        .expect("other world row");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_scope = reader.value_for_core_context(&w_a);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader.clone(), Vec::new());
+        let bound_view = NarrowedView::new(&read(&v), BodyOf::Core, reader, Vec::new())
+            .core_rows_seen_by_every_reader();
+
+        // 2a assertions: entity stays visible while document is withheld whole (never Some("")).
+        let ekey = core_memory::entity_key(e_doc);
+        assert!(
+            core_view.get(&ekey).is_some(),
+            "unnarrowed entity row stays visible"
+        );
+        assert!(core_memory::read_row(&core_view, &core_scope, &ekey).is_some());
+        assert!(!core_view.document_admitted(e_doc));
+        assert!(!crate::overlay::Overlay::new(&core_view).document_admitted(e_doc));
+        assert_eq!(
+            core_memory::read_document(&core_view, &core_scope, e_doc),
+            None
+        );
+        assert_eq!(
+            core_memory::read_document_at(&core_view, &core_scope, DocumentId::head(e_doc), None),
+            None
+        );
+        assert!(
+            core_view
+                .scan(&core_memory::shapes::TABLE_DOCUMENT, &e_doc.0.to_stored())
+                .is_empty(),
+            "TABLE_DOCUMENT rows stay hidden on raw scans"
+        );
+
+        // 2b assertions: shared index tables remain readable in BodyOf::Core.
+        assert!(
+            core_view.get(&count_key).is_some(),
+            "TABLE_COUNT readable in core_view"
+        );
+        assert!(
+            core_view.get(&vnode_key).is_some(),
+            "TABLE_VECTOR_NODE readable in core_view"
+        );
+        assert!(
+            bound_view.get(&count_key).is_some(),
+            "TABLE_COUNT readable in bound core_view"
+        );
+        assert!(
+            bound_view.get(&vnode_key).is_some(),
+            "TABLE_VECTOR_NODE readable in bound core_view"
+        );
+
+        // 2c assertions: default core_view (`core_rows_seen_by_every_reader == false`) keeps
+        // non-narrowing rows intact while hiding narrowing-excluded Project B; bound_view hides all 3.
+        assert!(
+            core_view.get(&k_sealed).is_some(),
+            "sealed row stays visible to core write view"
+        );
+        assert!(
+            core_view.get(&k_other_world).is_some(),
+            "other-world row stays visible to core write view"
+        );
+        assert!(
+            core_view.get(&src_b).is_none(),
+            "narrowed Project B row is hidden"
+        );
+        assert!(bound_view.get(&k_sealed).is_none());
+        assert!(bound_view.get(&k_other_world).is_none());
+        assert!(bound_view.get(&src_b).is_none());
+    }
+
+    #[test]
+    fn sub_place_narrowing_hold_fixes_core_context_dual_grants_and_undeclared_plain_table() {
+        use core_rows::scope::Axis;
+        use core_scope::ScopeValueRules;
+        use core_scope::{KIND_ROOM_ROSTER, TABLE_ROOM};
+
+        const PLAIN_UNDECL: Name = Name::new("notes.plain_undecl");
+        const PLAIN_TABLE: Name = Name::new("notes.plain");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        core.kinds
+            .push(KindDecl::new(KIND_ROOM_ROSTER, TABLE_ROOM, Shape::Table));
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        let plain_undecl = KindDecl::new(PLAIN_UNDECL, PLAIN_TABLE, Shape::Table);
+        notes.kinds = vec![note, plain_undecl];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("plain test build"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(20),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        let rec_w = put(&mut v, owner(), w_a, level::PUBLIC, "parent rec", "rw").expect("rw");
+        let rec_a = put(&mut v, owner(), proj_a, level::PUBLIC, "sibling rec", "ra").expect("ra");
+
+        // Dual grants: Grant A (`w_a \ proj_b`) + independent unnarrowed Grant B (`proj_b` in base).
+        let base_b = reader_scope(
+            id("bob"),
+            Moment(100),
+            Proved::Sights(&[Sight {
+                place: proj_b,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        );
+        let grant_a = NarrowedGrantSight::new(core_decls::grant::Reach::At(w_a), vec![proj_b])
+            .expect("grant_a");
+        let dual_reader = NarrowedReader::into_reader(base_b, vec![grant_a]);
+
+        // Invoking a core verb at `act_place = proj_b` retains `w_a` reach in ActContext.scope.
+        let ctx_at_b = dual_reader.value_for_core_context(&proj_b);
+        assert!(ScopeValueRules::admits(
+            &ctx_at_b,
+            &w_a,
+            Moment(20),
+            level::PUBLIC
+        ));
+        assert!(ScopeValueRules::admits(
+            &ctx_at_b,
+            &proj_a,
+            Moment(20),
+            level::PUBLIC
+        ));
+        assert!(ScopeValueRules::admits(
+            &ctx_at_b,
+            &proj_b,
+            Moment(20),
+            level::PUBLIC
+        ));
+        let dual_core_view = NarrowedView::new(&read(&v), BodyOf::Core, dual_reader, Vec::new());
+        assert!(core_memory::read_row(&dual_core_view, &ctx_at_b, &rec_w).is_some());
+        assert!(core_memory::read_row(&dual_core_view, &ctx_at_b, &rec_a).is_some());
+
+        // Undeclared non-core pack plain table row at narrowed Project B is blocked in BodyOf::Core,
+        // while unnarrowed Project A pack plain row and core system notion row stay visible.
+        let plain_a = RowKey::new(PLAIN_TABLE, b"pa".to_vec());
+        let plain_b = RowKey::new(PLAIN_TABLE, b"pb".to_vec());
+        let room_b = RowKey::by_id(TABLE_ROOM, id("sys-room-b"));
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::new(
+                        plain_a.clone(),
+                        PLAIN_UNDECL,
+                        proj_a,
+                        b"ok-a".to_vec(),
+                    ))
+                    .put(Draft::new(
+                        plain_b.clone(),
+                        PLAIN_UNDECL,
+                        proj_b,
+                        b"sec-b".to_vec(),
+                    ))
+                    .put(Draft::new(
+                        room_b.clone(),
+                        KIND_ROOM_ROSTER,
+                        proj_b,
+                        b"sys".to_vec(),
+                    )),
+                &stamp,
+            ))
+            .expect("plain rows land");
+
+        let single_reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, single_reader, Vec::new());
+        assert!(
+            core_view.get(&plain_a).is_some(),
+            "unnarrowed pack plain row visible"
+        );
+        assert!(
+            core_view.get(&plain_b).is_none(),
+            "narrowed undeclared non-core pack plain row must be blocked"
+        );
+        assert!(
+            core_view.get(&room_b).is_some(),
+            "undeclared core system notion row remains untouched"
+        );
+    }
+
+    #[test]
+    fn sub_place_narrowing_hold_fixes_own_row_sealed_lowering() {
+        use core_rows::scope::Axis;
+        use core_scope::ScopeValueRules;
+
+        let mut v = vault();
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let kind = v.tables.kinds.get(&NOTE).expect("note kind").clone();
+
+        let put_sealed = |v: &mut Vault, writer_name: &str, place: Place, tag: &str| {
+            let cx = WriteContext {
+                writer: Writer {
+                    id: id(writer_name),
+                    class: WriterClass::Human,
+                },
+                at: Moment(15),
+            };
+            let (rid, batch) = core_memory::put_record(
+                &v.store.snapshot(),
+                &kind,
+                &cx,
+                NewRecord {
+                    place,
+                    text: format!("sealed body {tag}"),
+                    fields: BTreeMap::new(),
+                    source: Source::UserStated,
+                    level: level::SEALED,
+                    written_from: Vec::new(),
+                    origin: tag.as_bytes().to_vec(),
+                    occurred: None,
+                },
+            )
+            .expect("put sealed record");
+            let stamp = Stamp {
+                who: id(writer_name),
+                when: Moment(15),
+                basis: id(tag),
+                machine: id("this machine"),
+            };
+            v.write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("sealed lands");
+            RowKey::by_id(core_rows::memory::TABLE_RECORD, rid.0)
+        };
+
+        let k_bob_a = put_sealed(&mut v, "bob", proj_a, "bob-sealed-a");
+        let k_other_a = put_sealed(&mut v, "owner", proj_a, "owner-sealed-a");
+        let k_bob_b = put_sealed(&mut v, "bob", proj_b, "bob-sealed-b");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let snap = v.store.snapshot();
+
+        let own_a = reader.value_for_own_row_in(&snap, &k_bob_a, &snap.get(&k_bob_a).unwrap());
+        assert!(
+            !own_a.sights.is_empty(),
+            "own sealed row at unnarrowed proj_a keeps sight"
+        );
+        assert!(ScopeValueRules::admits(
+            &own_a,
+            &proj_a,
+            Moment(15),
+            level::PUBLIC
+        ));
+
+        let other_a =
+            reader.value_for_own_row_in(&snap, &k_other_a, &snap.get(&k_other_a).unwrap());
+        assert!(
+            other_a.sights.is_empty(),
+            "another writer's sealed row returns ScopeValue::nothing"
+        );
+
+        let own_b = reader.value_for_own_row_in(&snap, &k_bob_b, &snap.get(&k_bob_b).unwrap());
+        assert!(
+            own_b.sights.is_empty(),
+            "own sealed row at narrowed proj_b still returns ScopeValue::nothing"
+        );
+    }
+
+    #[test]
+    fn sub_place_narrowing_hold_fixes_held_undeclared_plain_lineage_and_reparented_erase_word() {
+        use core_project::{InForce, ProjectId, ProjectState, Seats, Slice};
+        use core_rows::memory::{Holder, Holders};
+        use core_rows::scope::Axis;
+
+        const PLAIN_UNDECL: Name = Name::new("notes.plain_undecl");
+        const PLAIN_TABLE: Name = Name::new("notes.plain");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        core.kinds.extend(core_project::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        let plain_undecl = KindDecl::new(PLAIN_UNDECL, PLAIN_TABLE, Shape::Table);
+        notes.kinds = vec![note, plain_undecl];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("item 7 test build"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b_id = ProjectId(id("proj-b"));
+        let proj_b = Place {
+            project: Axis::One(proj_b_id.0),
+            ..w_a
+        };
+        let child_id = ProjectId(id("proj-child"));
+        let child_place = Place {
+            project: Axis::One(child_id.0),
+            ..w_a
+        };
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(30),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+
+        // 7a: Held undeclared plain row at World A with lineage source at narrowed Project B.
+        let src_a = put(&mut v, owner(), proj_a, level::PUBLIC, "alpha src", "s7a").expect("s7a");
+        let src_b = put(&mut v, owner(), proj_b, level::PUBLIC, "bravo src", "s7b").expect("s7b");
+        let held_b_key = RowKey::new(PLAIN_TABLE, b"held-from-b".to_vec());
+        let held_a_key = RowKey::new(PLAIN_TABLE, b"held-from-a".to_vec());
+        let holders = Holders {
+            named: vec![Holder::Person(id("bob"))],
+        };
+        let lin_from = |src: &RowKey, place: Place| core_memory::Lineage {
+            written_from: BTreeSet::from([src.clone()]),
+            sources: BTreeMap::from([(
+                src.clone(),
+                SourceMark::Seen {
+                    place,
+                    written: Moment(30),
+                    level: level::PUBLIC,
+                },
+            )]),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::new(
+                        held_b_key.clone(),
+                        PLAIN_UNDECL,
+                        w_a,
+                        b"hb".to_vec(),
+                    ))
+                    .put(Draft::of(
+                        core_memory::holders_key(&held_b_key),
+                        core_rows::memory::KIND_HOLDERS,
+                        w_a,
+                        &holders,
+                    ))
+                    .put(core_memory::lineage_draft(
+                        &held_b_key,
+                        w_a,
+                        &lin_from(&src_b, proj_b),
+                    ))
+                    .put(Draft::new(
+                        held_a_key.clone(),
+                        PLAIN_UNDECL,
+                        w_a,
+                        b"ha".to_vec(),
+                    ))
+                    .put(Draft::of(
+                        core_memory::holders_key(&held_a_key),
+                        core_rows::memory::KIND_HOLDERS,
+                        w_a,
+                        &holders,
+                    ))
+                    .put(core_memory::lineage_draft(
+                        &held_a_key,
+                        w_a,
+                        &lin_from(&src_a, proj_a),
+                    )),
+                &stamp,
+            ))
+            .expect("held plain rows land");
+
+        let reader = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let snap = v.store.snapshot();
+        assert!(
+            reader
+                .value_for_row_in(&snap, &held_b_key, &snap.get(&held_b_key).unwrap())
+                .sights
+                .is_empty(),
+            "held undeclared plain row sourced from narrowed Project B collapses to nothing"
+        );
+        let core_view = NarrowedView::new(&read(&v), BodyOf::Core, reader.clone(), Vec::new());
+        assert!(
+            core_view
+                .callers_value(&held_b_key)
+                .expect("callers_value for held_b")
+                .sights
+                .is_empty()
+        );
+        assert!(
+            !reader
+                .value_for_row_in(&snap, &held_a_key, &snap.get(&held_a_key).unwrap())
+                .sights
+                .is_empty(),
+            "held undeclared plain row sourced from unnarrowed Project A keeps sight"
+        );
+        assert!(
+            !core_view
+                .callers_value(&held_a_key)
+                .expect("callers_value for held_a")
+                .sights
+                .is_empty()
+        );
+
+        // 7b: RunSight::admits_erase_word uses live snapshot for post-launch project reparenting.
+        let empty_digest = core_project::revision::folded_digest(&BTreeSet::new());
+        let make_in_force = |project: ProjectId, place: Place, parents: Vec<ProjectId>| InForce {
+            project,
+            state: ProjectState::Started,
+            head: None,
+            seats: Seats {
+                lead: None,
+                board: Vec::new(),
+                members: Vec::new(),
+                parents,
+            },
+            goal: None,
+            home_room: id("room"),
+            place,
+            slice: Slice::whole(),
+            fork: None,
+            folded: empty_digest,
+            quarantined: Vec::new(),
+            held_aside: Vec::new(),
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::of(
+                        core_project::read::in_force_key(proj_b_id),
+                        core_project::KIND_IN_FORCE,
+                        proj_b,
+                        &make_in_force(proj_b_id, proj_b, Vec::new()),
+                    ))
+                    .put(Draft::of(
+                        core_project::read::in_force_key(child_id),
+                        core_project::KIND_IN_FORCE,
+                        child_place,
+                        &make_in_force(child_id, child_place, Vec::new()),
+                    )),
+                &stamp,
+            ))
+            .expect("projects land");
+
+        let sight = run_sight::RunSight {
+            places: None,
+            frozen_readers: vec![run_sight::FrozenReader::from_reader(&reader, Vec::new())],
+            incarnation: id("inc-erase"),
+            case_sources: None,
+        };
+        let snap_before = v.store.snapshot();
+        assert!(
+            !reader
+                .scope_for_place_any_time(Some(&snap_before), &child_place)
+                .sights
+                .is_empty(),
+            "unparented child project has any-time sight before reparenting"
+        );
+        assert!(
+            sight.admits_reading(&snap_before, &child_place, Moment(30), level::PUBLIC),
+            "unparented child project is admitted before reparenting"
+        );
+
+        // Post-launch reparenting: move child_id under excluded proj_b_id.
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::of(
+                    core_project::read::in_force_key(child_id),
+                    core_project::KIND_IN_FORCE,
+                    child_place,
+                    &make_in_force(child_id, child_place, vec![proj_b_id]),
+                )),
+                &stamp,
+            ))
+            .expect("reparent lands");
+
+        let snap_after = v.store.snapshot();
+        assert!(
+            reader
+                .scope_for_place_any_time(Some(&snap_after), &child_place)
+                .sights
+                .is_empty(),
+            "scope_for_place_any_time must block child reparented under excluded parent"
+        );
+        assert!(
+            !reader
+                .scope_for_place_any_time(Some(&snap_after), &proj_a)
+                .sights
+                .is_empty(),
+            "unnarrowed sibling keeps any-time sight"
+        );
+        assert!(
+            !sight.admits_reading(&snap_after, &child_place, Moment(30), level::PUBLIC),
+            "RunSight blocks reparented child on live snapshot"
+        );
+        assert!(
+            !sight.admits_erase_word(&snap_after, &NOTES, Some(&NOTE), &child_place),
+            "RunSight::admits_erase_word must block child reparented under excluded parent"
+        );
+        let owner_sight = run_sight::RunSight {
+            places: None,
+            frozen_readers: vec![run_sight::FrozenReader::from_reader(&owner(), Vec::new())],
+            incarnation: id("inc-erase-owner"),
+            case_sources: None,
+        };
+        assert!(
+            owner_sight.admits_erase_word(&snap_after, &NOTES, Some(&NOTE), &child_place),
+            "Owner-only RunSight still sees erase word"
+        );
+        let nv = NarrowedView::new(&read(&v), BodyOf::Pack(NOTES), owner(), Vec::new())
+            .with_run_sight(sight);
+        assert!(!nv.erase_word_seen(&NOTES, Some(&NOTE), &child_place));
+    }
+
+    #[test]
+    fn sub_place_narrowing_hold_fixes_viewer_disclosure_clamp_for_target() {
+        use core_rows::scope::Axis;
+        use core_scope::disclosure::{DisclosureProfile, DisclosureSurface, Tier};
+
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let bob = narrowed_world_reader("bob", w_a, vec![proj_b]);
+        let worlds = BTreeSet::from([w_a.world]);
+
+        let mixed = [
+            (proj_a, Moment(10), level::RESTRICTED),
+            (proj_b, Moment(10), level::PUBLIC),
+        ];
+        let tier_a_excluded = [(proj_b, Moment(10), level::RESTRICTED)];
+        let owner_absent_mixed = [
+            (w_a, Moment(10), level::RESTRICTED),
+            (proj_b, Moment(10), level::PUBLIC),
+        ];
+
+        // Owner present under OwnerPresentTierB: mixed Tier A (unnarrowed) + Tier B (narrowed) passes.
+        let vd_owner = ViewerDisclosure {
+            profile: DisclosureProfile::OwnerPresentTierB,
+            holders: vec![owner()],
+            proved_audience: vec![owner(), bob.clone()],
+            narrowing_audience: Vec::new(),
+            at: Moment(100),
+            scope_of: id("owner"),
+        };
+        let clamp_mixed = vd_owner.clamp_for_target(None, &worlds, &mixed);
+        assert!(
+            clamp_mixed
+                .admits_row(
+                    DisclosureSurface::ViewerRead,
+                    Tier::A,
+                    &proj_a,
+                    Moment(10),
+                    level::RESTRICTED
+                )
+                .admitted
+        );
+        assert!(
+            clamp_mixed
+                .admits_row(
+                    DisclosureSurface::ViewerRead,
+                    Tier::B,
+                    &proj_b,
+                    Moment(10),
+                    level::PUBLIC
+                )
+                .admitted
+        );
+        // Tier A at narrowed Project B is still refused.
+        let clamp_bad_a = vd_owner.clamp_for_target(None, &worlds, &tier_a_excluded);
+        assert!(
+            !clamp_bad_a
+                .admits_row(
+                    DisclosureSurface::ViewerRead,
+                    Tier::A,
+                    &proj_b,
+                    Moment(10),
+                    level::RESTRICTED
+                )
+                .admitted
+        );
+
+        // Owner absent under OwnerPresentTierB: Tier B at narrowed Project B is refused even with Tier A at World A.
+        let vd_no_owner = ViewerDisclosure {
+            profile: DisclosureProfile::OwnerPresentTierB,
+            holders: vec![owner()],
+            proved_audience: vec![bob],
+            narrowing_audience: Vec::new(),
+            at: Moment(100),
+            scope_of: id("owner"),
+        };
+        let clamp_no_owner = vd_no_owner.clamp_for_target(None, &worlds, &owner_absent_mixed);
+        assert!(
+            !clamp_no_owner
+                .admits_row(
+                    DisclosureSurface::ViewerRead,
+                    Tier::B,
+                    &proj_b,
+                    Moment(10),
+                    level::PUBLIC
+                )
+                .admitted
+        );
+    }
+
+    #[test]
+    fn held_for_index_entry_own_job() {
+        use core_rows::readers::Readers;
+
+        const OTHER_PACK: Name = Name::new("other");
+        const OTHER_NOTE: Name = Name::new("other.note");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        note.indexed.words = true;
+        notes.kinds = vec![note];
+        let mut other = Declaration::new(OTHER_PACK, Version::new(1, 0, 0));
+        other.body = BodyForm::Compiled;
+        let mut other_note =
+            KindDecl::new(OTHER_NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        other_note.indexed.words = true;
+        other.kinds = vec![other_note];
+
+        let tables = Arc::new(put_together(&core, &[notes, other]).expect("held_for build"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w_a = world("a");
+        let stamp = Stamp {
+            who: id("alice"),
+            when: Moment(20),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        let held_readers = Some(Readers::named([id("alice")]));
+
+        let k_own = put(
+            &mut v,
+            owner(),
+            w_a,
+            level::PUBLIC,
+            "own held note",
+            "own-1",
+        )
+        .expect("own note");
+        let own_row = v.store.snapshot().get(&k_own).expect("own row");
+        let k_own_idx = RowKey::new(ix::TABLE_ROW, core_memory::index::encode_row_key(&k_own));
+        let own_entries = ix::RowEntries {
+            of: ix::IndexedRow {
+                row: k_own.clone(),
+                place: w_a,
+                written: Moment(20),
+                level: level::PUBLIC,
+                sources: Vec::new(),
+            },
+            terms: Vec::new(),
+            length: Some(3),
+            edges: Vec::new(),
+            text: false,
+            counted: None,
+        };
+
+        let other_kind = v.tables.kinds.get(&OTHER_NOTE).expect("other kind").clone();
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("alice"),
+                class: WriterClass::Human,
+            },
+            at: Moment(20),
+        };
+        let (other_rid, other_batch) = core_memory::put_record(
+            &v.store.snapshot(),
+            &other_kind,
+            &cx,
+            NewRecord {
+                place: w_a,
+                text: "other held note".into(),
+                fields: BTreeMap::new(),
+                source: Source::UserStated,
+                level: level::PUBLIC,
+                written_from: Vec::new(),
+                origin: b"other-1".to_vec(),
+                occurred: None,
+            },
+        )
+        .expect("other note");
+        v.write
+            .apply(Change::from_batch(other_batch, &stamp))
+            .expect("other note lands");
+        let k_other = RowKey::by_id(core_rows::memory::TABLE_RECORD, other_rid.0);
+        let k_other_idx = RowKey::new(ix::TABLE_ROW, core_memory::index::encode_row_key(&k_other));
+        let other_entries = ix::RowEntries {
+            of: ix::IndexedRow {
+                row: k_other.clone(),
+                place: w_a,
+                written: Moment(20),
+                level: level::PUBLIC,
+                sources: Vec::new(),
+            },
+            terms: Vec::new(),
+            length: Some(3),
+            edges: Vec::new(),
+            text: false,
+            counted: None,
+        };
+
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(
+                        Draft::new(k_own.clone(), own_row.kind, own_row.place, own_row.body)
+                            .with_readers(held_readers.clone()),
+                    )
+                    .put(
+                        Draft::of(k_own_idx.clone(), ix::TABLE_ROW, w_a, &own_entries)
+                            .with_readers(held_readers.clone()),
+                    )
+                    .put(
+                        Draft::of(k_other_idx.clone(), ix::TABLE_ROW, w_a, &other_entries)
+                            .with_readers(held_readers),
+                    ),
+                &stamp,
+            ))
+            .expect("held rows and TABLE_ROW entries land");
+
+        let pack_reader = person("notes-pack", &[w_a], level::RESTRICTED);
+        let alice_reader = person("alice", &[w_a], level::RESTRICTED);
+        let snap = v.store.snapshot();
+        let own_idx_row = snap.get(&k_own_idx).expect("own TABLE_ROW");
+        let other_idx_row = snap.get(&k_other_idx).expect("other TABLE_ROW");
+
+        let own_job = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(NOTES),
+            pack_reader.clone(),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        assert_eq!(
+            own_job.held_for(0, &NOTES, &k_own_idx, &own_idx_row),
+            HeldFor::OwnJob
+        );
+        assert!(
+            own_job.field_admits_with_heard(&NOTES, &k_own_idx, &own_idx_row, None),
+            "pack own job field_admits_with_heard must admit memory.index.row via HeldFor::OwnJob"
+        );
+        assert_eq!(
+            own_job.held_for(0, &NOTES, &k_other_idx, &other_idx_row),
+            HeldFor::Itself,
+            "another pack's kind never resolves to HeldFor::OwnJob"
+        );
+        assert!(
+            !own_job.field_admits_with_heard(&NOTES, &k_other_idx, &other_idx_row, None),
+            "another pack's kind memory.index.row must not pass HeldFor::OwnJob readers check"
+        );
+
+        let caller_act = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(NOTES),
+            alice_reader,
+            vec![pack_reader],
+        )
+        .with_packs_on_the_way(&[false, true]);
+        assert_eq!(
+            caller_act.held_for(1, &NOTES, &k_own_idx, &own_idx_row),
+            HeldFor::Caller
+        );
+        assert_eq!(
+            caller_act.held_for(0, &NOTES, &k_own_idx, &own_idx_row),
+            HeldFor::Itself
+        );
+        let bob_reader = person("bob", &[w_a], level::RESTRICTED);
+        let bob_view = NarrowedView::new(&read(&v), BodyOf::Pack(NOTES), bob_reader, Vec::new());
+        assert!(
+            bob_view.get(&k_own_idx).is_none(),
+            "unauthorized reader must never see memory.index.row of another holder's row"
+        );
+    }
+
 }

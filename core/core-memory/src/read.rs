@@ -662,6 +662,9 @@ fn document_admitted_rows(
     given: Option<Row>,
     admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool,
 ) -> Option<(EntityBody, Vec<(Vec<u8>, Row)>)> {
+    if !view.document_admitted(entity) {
+        return None;
+    }
     let body = given?.body::<EntityBody>()?;
     let level = body.level;
     let raw = view.scan(&TABLE_DOCUMENT, &entity.0.to_stored());

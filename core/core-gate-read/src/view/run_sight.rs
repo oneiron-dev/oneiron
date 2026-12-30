@@ -7,7 +7,7 @@
 //! unchanged.
 
 use super::case_sources::{CaseSourcesFilter, EffectiveCaseExclusion};
-use super::{BodyOf, MEMORY, NarrowedReader, Reader, add_source_worlds, erase_word_seen};
+use super::{BodyOf, MEMORY, NarrowedReader, Reader, add_source_worlds, erase_word_seen_in};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_memory::SourceMark;
@@ -326,11 +326,12 @@ impl RunSight {
     /// Negative filter for `NarrowedView::erase_word_seen`.
     pub(crate) fn admits_erase_word(
         &self,
+        base: &Snapshot,
         pack: &Name,
         kind: Option<&Name>,
         place: &Place,
     ) -> bool {
-        if !self.admits_place(&place) {
+        if !self.admits_place(place) {
             return false;
         }
         let readers: Vec<Reader> = self
@@ -338,7 +339,7 @@ impl RunSight {
             .iter()
             .map(FrozenReader::as_reader)
             .collect();
-        readers.is_empty() || erase_word_seen(&readers, pack, kind, place)
+        readers.is_empty() || erase_word_seen_in(Some(base), &readers, pack, kind, place)
     }
 
     /// Intersects a `ScopeValue` (for `View::callers_value`) with the frozen readers evaluated
@@ -479,7 +480,7 @@ impl RunSight {
         for source in &of.sources {
             match source {
                 SourceMark::Seen { place, .. } => {
-                    if !self.admits_place(&place) {
+                    if !self.admits_place(place) {
                         return false;
                     }
                 }
@@ -489,7 +490,7 @@ impl RunSight {
         let lineage = core_memory::lineage_held(base, &of.row);
         let names_kept = core_memory::kept_readers::names_kept(&of.row, &lineage);
         self.frozen_readers.iter().all(|fr| {
-            let scope = fr.as_reader().value_for_index_entry_in(base, &of);
+            let scope = fr.as_reader().value_for_index_entry_in(base, of);
             if !of.admitted(&scope) {
                 return false;
             }
@@ -525,7 +526,7 @@ impl RunSight {
                 else {
                     return false;
                 };
-                if !self.admits_place(&place) {
+                if !self.admits_place(place) {
                     return false;
                 }
                 self.admits_source_mark(base, tables, src, place, *written, *level)

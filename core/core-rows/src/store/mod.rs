@@ -495,6 +495,12 @@ pub trait View {
     fn kind_of(&self, _kind: &Name) -> Option<ReaderRule> {
         None
     }
+    /// True when this view does not withhold `entity`'s whole document (for example, when a
+    /// narrowed reader excludes an edit or lineage source of the document while keeping the entity
+    /// row itself visible).
+    fn document_admitted(&self, _entity: crate::memory::EntityId) -> bool {
+        true
+    }
     /// A sum over this view's rows that was computed before and handed to [`View::keep`] under the same `what`
     /// (the name of the sum and what was asked of it), where the view keeps such sums and can tell that it would
     /// give the same rows now. `None`: sum the rows, then hand the sum to [`View::keep`]; every read between the

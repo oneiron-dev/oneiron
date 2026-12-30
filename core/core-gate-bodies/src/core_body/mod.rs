@@ -137,4 +137,7 @@ impl core_rows::store::View for WithinReach<'_> {
     fn ahead(&self, keys: &[core_rows::store::RowKey]) {
         self.view.ahead(keys)
     }
+    fn document_admitted(&self, entity: core_rows::memory::EntityId) -> bool {
+        self.view.document_admitted(entity)
+    }
 }

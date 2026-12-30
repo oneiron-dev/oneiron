@@ -2522,7 +2522,7 @@ impl Audience {
         at: Moment,
         profile: core_scope::disclosure::DisclosureProfile,
     ) -> core_scope::disclosure::Clamp {
-        use core_scope::disclosure::{Clamp, PresentReader, ReaderClass};
+        use core_scope::disclosure::{Clamp, DisclosureProfile, PresentReader, ReaderClass};
         let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
         let worlds_scope = ScopeValue {
             reader: self.destination.of,
@@ -2540,16 +2540,37 @@ impl Audience {
             .iter()
             .map(|s| (s.place, s.written, s.level))
             .collect();
-        let meet_all = profile == core_scope::disclosure::DisclosureProfile::MeetAllReaders;
-        let present: Vec<PresentReader> = self
-            .active_reader_ids(at)
+        let active_ids = self.active_reader_ids(at);
+        let owner_present = active_ids.iter().any(|reader_id| {
+            self.proved_members.contains(reader_id)
+                && matches!(
+                    self.readers.iter().find(|r| r.id() == *reader_id),
+                    Some(Reader::Everything { .. })
+                )
+        });
+        let owner_tier_b = profile == DisclosureProfile::OwnerPresentTierB && owner_present;
+        let tier_a_checks: Vec<(Place, Moment, u8)> = if owner_tier_b {
+            shown
+                .iter()
+                .filter(|s| s.level >= level::RESTRICTED)
+                .map(|s| (s.place, s.written, s.level))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let present: Vec<PresentReader> = active_ids
             .into_iter()
             .map(|reader_id| {
                 let found = self.readers.iter().find(|r| r.id() == reader_id);
                 let is_owner = self.proved_members.contains(&reader_id)
                     && matches!(found, Some(Reader::Everything { .. }));
+                let checks = if owner_tier_b && !is_owner {
+                    &tier_a_checks
+                } else {
+                    &row_checks
+                };
                 let scope = found
-                    .map(|r| r.scope_for_shown_checks(None, &worlds, &row_checks, meet_all))
+                    .map(|r| r.scope_for_shown_checks(None, &worlds, checks, true))
                     .unwrap_or_else(|| ScopeValue::nothing(reader_id, at));
                 PresentReader {
                     scope,
@@ -4952,12 +4973,18 @@ pub fn effective_readers_cover_place_under_sight(
     }
     let met = core_scope::reader::met_into_one(&project(caller), &others);
     let every_reader_admits = |overlap: &Place| {
-        !has_narrowed
-            || readers
-                .iter()
-                .chain(audience.iter())
-                .chain(frozen_readers.iter())
-                .all(|r| r.overlaps_place_in(None, overlap))
+        if !has_narrowed {
+            return true;
+        }
+        let caller_exact = caller.scope_admitting_place_overlap(None, overlap);
+        let rest_exact: Vec<ScopeValue> = rest
+            .iter()
+            .chain(audience.iter())
+            .chain(frozen_readers.iter())
+            .map(|r| r.scope_admitting_place_overlap(None, overlap))
+            .collect();
+        let exact = core_scope::reader::met_into_one(&caller_exact, &rest_exact);
+        !exact.sights.is_empty()
     };
     match run_sight.and_then(|rs| rs.places.as_ref()) {
         None => met.sights.iter().any(|s| {
@@ -5831,8 +5858,11 @@ fn live_clamp_for_destination(
     worlds: &BTreeSet<Id>,
     shown: &[Shown],
     profile: core_scope::disclosure::DisclosureProfile,
+    tier: core_scope::disclosure::Tier,
 ) -> core_scope::disclosure::Clamp {
-    use core_scope::disclosure::{Clamp, DisclosureProfile, PresentReader, ReaderClass};
+    use core_scope::disclosure::{
+        Clamp, DisclosureProfile, PresentReader, ReaderClass, Tier, effective_tier,
+    };
     let named: Vec<Named> = live_destination
         .members
         .iter()
@@ -5845,24 +5875,35 @@ fn live_clamp_for_destination(
         .iter()
         .map(|s| (s.place, s.written, s.level))
         .collect();
-    let meet_all = profile == DisclosureProfile::MeetAllReaders;
-    let present: Vec<PresentReader> = named
+    let member_owners: Vec<bool> = named
         .iter()
+        .map(|n| match n {
+            Named::Person(who) => is_owner(PersonId(*who), &read.folded.grant, &read.folded.people),
+            Named::Contact(_) => false,
+        })
+        .collect();
+    let owner_present = member_owners.iter().any(|&is_own| is_own);
+    let owner_tier_b = profile == DisclosureProfile::OwnerPresentTierB && owner_present;
+    let tier_a_checks: Vec<(Place, Moment, u8)> = if owner_tier_b {
+        shown
+            .iter()
+            .filter(|s| effective_tier(tier, s.level) == Tier::A)
+            .map(|s| (s.place, s.written, s.level))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let present: Vec<PresentReader> = member_owners
+        .into_iter()
         .zip(readers.iter())
-        .map(|(n, r)| {
-            let member_is_owner = match n {
-                Named::Person(who) => {
-                    is_owner(PersonId(*who), &read.folded.grant, &read.folded.people)
-                }
-                Named::Contact(_) => false,
+        .map(|(member_is_owner, r)| {
+            let checks = if owner_tier_b && !member_is_owner {
+                &tier_a_checks
+            } else {
+                &row_checks
             };
             PresentReader {
-                scope: r.scope_for_shown_checks(
-                    Some(&read.snapshot),
-                    worlds,
-                    &row_checks,
-                    meet_all,
-                ),
+                scope: r.scope_for_shown_checks(Some(&read.snapshot), worlds, checks, true),
                 class: ReaderClass::Present,
                 is_owner: member_is_owner,
             }
@@ -5922,6 +5963,7 @@ pub fn revalidate_projected_audience_with_clamp(
         &worlds,
         shown,
         live_profile,
+        tier,
     );
     let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
         .iter()
@@ -6008,6 +6050,7 @@ pub fn revalidate_projected_audience(
         &worlds,
         shown,
         live_profile,
+        core_scope::disclosure::Tier::B,
     );
     let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
         .iter()
@@ -10285,5 +10328,424 @@ mod tests {
                 Ok((Waits::Go(GoBasis::Read), _))
             ));
         }
+    }
+    #[test]
+    fn sub_place_narrowing_hold_fixes_owner_present_tier_b_mixed_rows_and_owner_absent() {
+        use crate::view::{NarrowedGrantSight, NarrowedReader};
+        use core_scope::disclosure::{DisclosureProfile, Tier};
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_scope::{Actor, ActorKind};
+
+        let w_a = world("a");
+        let proj_a = Place {
+            project: Axis::One(id("proj-a")),
+            ..w_a
+        };
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let room_id = id("tier-b-mixed-room");
+
+        let owner_id = id("owner");
+        let bob_id = id("bob");
+        let owner_reader = Reader::Everything {
+            reader: owner_id,
+            at: Moment(100),
+        };
+        let bob_narrowed = NarrowedReader::into_reader(
+            ScopeValue::nothing(bob_id, Moment(100)),
+            vec![
+                NarrowedGrantSight::new(Reach::At(w_a), vec![proj_b])
+                    .expect("valid narrowed grant"),
+            ],
+        );
+
+        let tier_a_proj_a = Shown {
+            row: id("tier-a-proj-a"),
+            place: proj_a,
+            written: Moment(10),
+            level: level::RESTRICTED,
+        };
+        let tier_b_proj_b = Shown {
+            row: id("tier-b-proj-b"),
+            place: proj_b,
+            written: Moment(10),
+            level: level::PUBLIC,
+        };
+        let tier_a_proj_b = Shown {
+            row: id("tier-a-proj-b"),
+            place: proj_b,
+            written: Moment(10),
+            level: level::RESTRICTED,
+        };
+        let tier_a_world_a = Shown {
+            row: id("tier-a-world-a"),
+            place: w_a,
+            written: Moment(10),
+            level: level::RESTRICTED,
+        };
+
+        // 1. Proved Owner + narrowed Bob under OwnerPresentTierB.
+        let aud_with_owner = Audience {
+            destination: Roster {
+                of: room_id,
+                members: vec![
+                    Member {
+                        who: owner_id,
+                        window: Window::ALWAYS,
+                        role: None,
+                    },
+                    Member {
+                        who: bob_id,
+                        window: Window::ALWAYS,
+                        role: None,
+                    },
+                ],
+            },
+            contacts: Vec::new(),
+            readers: vec![owner_reader, bob_narrowed.clone()],
+            route: None,
+            proved_members: [owner_id, bob_id].into_iter().collect(),
+        };
+        assert!(
+            aud_with_owner
+                .bind_rows_with_profile(
+                    &[tier_a_proj_a, tier_b_proj_b],
+                    Moment(50),
+                    DisclosureProfile::OwnerPresentTierB,
+                )
+                .is_ok(),
+            "OwnerPresentTierB with proved Owner admits Tier A at unnarrowed proj_a + Tier B at narrowed proj_b"
+        );
+        let err_a_excl = aud_with_owner
+            .bind_rows_with_profile(
+                &[tier_a_proj_b, tier_b_proj_b],
+                Moment(50),
+                DisclosureProfile::OwnerPresentTierB,
+            )
+            .expect_err("Tier A at narrowed proj_b must still be refused");
+        assert_eq!(err_a_excl.word, core_scope::words::AUDIENCE_WIDER);
+        let err_meet = aud_with_owner
+            .bind_rows_with_profile(
+                &[tier_a_proj_a, tier_b_proj_b],
+                Moment(50),
+                DisclosureProfile::MeetAllReaders,
+            )
+            .expect_err("MeetAllReaders refuses narrowed Tier B even with Owner present");
+        assert_eq!(err_meet.word, core_scope::words::AUDIENCE_WIDER);
+
+        // 2. Owner ABSENT under OwnerPresentTierB: Tier B at narrowed proj_b MUST be refused
+        //    even alongside a Tier A row at parent World A.
+        let aud_no_owner = Audience {
+            destination: Roster {
+                of: room_id,
+                members: vec![Member {
+                    who: bob_id,
+                    window: Window::ALWAYS,
+                    role: None,
+                }],
+            },
+            contacts: Vec::new(),
+            readers: vec![bob_narrowed],
+            route: None,
+            proved_members: [bob_id].into_iter().collect(),
+        };
+        let err_no_owner = aud_no_owner
+            .bind_rows_with_profile(
+                &[tier_a_world_a, tier_b_proj_b],
+                Moment(50),
+                DisclosureProfile::OwnerPresentTierB,
+            )
+            .expect_err("Owner-absent OwnerPresentTierB must refuse narrowed Tier B");
+        assert_eq!(err_no_owner.word, core_scope::words::AUDIENCE_WIDER);
+
+        // 3. Revalidation (`live_clamp_for_destination`) under real Grant + RoomRoster.
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let ann_p = p.person("ann");
+        let bob_p = p.person("bob");
+        let grant = p.give(Holder::person(bob_p), &[powers::READ], Reach::At(w_a));
+        let narrow = core_grant::fold::Narrow {
+            grant,
+            at: Reach::At(proj_b),
+            removes: [powers::READ].into_iter().collect(),
+            lower_maxima: BTreeMap::new(),
+        };
+        p.fold("ann", act_kinds::NARROW, payload(&narrow))
+            .expect("narrow bob grant at proj_b");
+
+        let mut core = core_pack::declaration_part();
+        core.keys.push(
+            KeyDecl::new(
+                core_scope::KEY_DISCLOSURE_PROFILE,
+                Value::Text("meet_all_readers".into()),
+                Value::Text("meet_all_readers".into()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        core.kinds.extend(core_memory::kinds());
+        core.kinds.push(KindDecl::new(
+            core_scope::KIND_ROOM_ROSTER,
+            core_scope::TABLE_ROOM,
+            Shape::Table,
+        ));
+        let tables = Arc::new(put_together(&core, &[]).expect("tables"));
+        let (store, mut writer) = Store::open_in_memory();
+        writer.set_kinds(&tables.kinds).expect("kinds");
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(50),
+            basis: id("reval-setup"),
+            machine: id("this machine"),
+        };
+        writer
+            .apply(Change::from_batch(
+                core_setting::first_commit(&tables.keys),
+                &stamp,
+            ))
+            .expect("first commit");
+        writer
+            .apply(Change::from_batch(
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    &core_scope::KEY_DISCLOSURE_PROFILE,
+                    core_setting::SettingPlace::Vault,
+                    Value::Text("owner_present_tier_b".into()),
+                )
+                .expect("set owner_present_tier_b"),
+                &stamp,
+            ))
+            .expect("profile lands");
+
+        let room1_id = id("reval-room-owner");
+        let room1_place = Place {
+            relationship: Axis::One(room1_id),
+            ..w_a
+        };
+        let ann_actor = Actor {
+            who: ann_p.0,
+            kind: ActorKind::Human,
+        };
+        let room1 = RoomRoster::make(
+            room1_id,
+            room1_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room1")
+        .roster
+        .add(&ann_actor, bob_p.0, History::Full, None, Moment(12))
+        .expect("add bob")
+        .roster;
+
+        let room2_id = id("reval-room-no-owner");
+        let room2_place = Place {
+            relationship: Axis::One(room2_id),
+            ..w_a
+        };
+        let bob_actor = Actor {
+            who: bob_p.0,
+            kind: ActorKind::Human,
+        };
+        let room2 = RoomRoster::make(
+            room2_id,
+            room2_place,
+            RoomRoles::shipped(),
+            &bob_actor,
+            Moment(10),
+        )
+        .expect("room2")
+        .roster;
+
+        writer
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, room1_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        room1_place,
+                        room1.to_bytes(),
+                    ))
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, room2_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        room2_place,
+                        room2.to_bytes(),
+                    )),
+                &stamp,
+            ))
+            .expect("rooms land");
+
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(Folded {
+                people: p.people.clone().into(),
+                grant: p.grants.clone().into(),
+                ..Folded::empty()
+            }),
+            tables,
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: Times {
+                authority: Moment(55),
+                recording: Moment(55),
+            },
+        };
+        let rt = read.folded.role_value();
+
+        let proj1 = project_audience(
+            &read,
+            &room1_place,
+            &[],
+            DisclosureProfile::OwnerPresentTierB,
+        );
+        let (_, verdict) = revalidate_projected_audience_with_clamp(
+            &read,
+            &proj1,
+            &room1_place,
+            &[],
+            rt,
+            &[],
+            &[tier_a_proj_a, tier_b_proj_b],
+            None,
+            Tier::B,
+        )
+        .expect("revalidation with Owner present admits mixed Tier A unnarrowed + Tier B narrowed");
+        assert!(verdict.presence_notice);
+
+        let err_reval_a = revalidate_projected_audience_with_clamp(
+            &read,
+            &proj1,
+            &room1_place,
+            &[],
+            rt,
+            &[],
+            &[tier_b_proj_b],
+            None,
+            Tier::A,
+        )
+        .expect_err("revalidation with Tier::A must refuse narrowed proj_b");
+        assert_eq!(err_reval_a.word, core_scope::words::AUDIENCE_WIDER);
+
+        let proj2 = project_audience(
+            &read,
+            &room2_place,
+            &[],
+            DisclosureProfile::OwnerPresentTierB,
+        );
+        let err_reval_no_owner = revalidate_projected_audience_with_clamp(
+            &read,
+            &proj2,
+            &room2_place,
+            &[],
+            rt,
+            &[],
+            &[tier_a_world_a, tier_b_proj_b],
+            None,
+            Tier::B,
+        )
+        .expect_err("revalidation without Owner must refuse narrowed Tier B");
+        assert_eq!(err_reval_no_owner.word, core_scope::words::AUDIENCE_WIDER);
+    }
+
+    #[test]
+    fn sub_place_narrowing_hold_fixes_effective_cover_disjoint_windows() {
+        use crate::view::run_sight::RunSight;
+        use crate::view::{NarrowedGrantSight, NarrowedReader};
+
+        let w_a = world("a");
+        let proj_b = Place {
+            project: Axis::One(id("proj-b")),
+            ..w_a
+        };
+        let win = |from: u64, until: u64| Window {
+            from: Some(Moment(from)),
+            until: Some(Moment(until)),
+        };
+        let narrowed_with_base = |name: &str, window: Window| {
+            let base = core_scope::reader::reader_scope(
+                id(name),
+                Moment(100),
+                ProvedReader::Sights(&[Sight {
+                    place: proj_b,
+                    window,
+                    floor: level::RESTRICTED,
+                }]),
+            );
+            let grant = NarrowedGrantSight::new(Reach::At(w_a), vec![proj_b]).expect("grant");
+            NarrowedReader::into_reader(base, vec![grant])
+        };
+
+        // 1. Single narrowed reader (`w_a \ proj_b` + base `proj_b [10..20]`) + plain reader (`proj_b [30..40]`).
+        let r1 = narrowed_with_base("r1", win(10, 20));
+        let r2_plain = Reader::Value(core_scope::reader::reader_scope(
+            id("r2"),
+            Moment(100),
+            ProvedReader::Sights(&[Sight {
+                place: proj_b,
+                window: win(30, 40),
+                floor: level::RESTRICTED,
+            }]),
+        ));
+        assert!(
+            !effective_readers_cover_place_under_sight(
+                &[r1.clone()],
+                &[r2_plain.clone()],
+                None,
+                &proj_b
+            ),
+            "disjoint windows at proj_b must not cover proj_b"
+        );
+        assert!(
+            !effective_readers_cover_place_under_sight(&[r1.clone()], &[r2_plain], None, &w_a),
+            "disjoint windows at proj_b must not bypass cover check at parent w_a"
+        );
+
+        // 2. Two narrowed readers with disjoint windows at proj_b (`[10..20]` vs `[30..40]`).
+        let r2_disjoint = narrowed_with_base("r2n", win(30, 40));
+        let cut_b = RunSight {
+            places: Some(BTreeSet::from([proj_b])),
+            frozen_readers: Vec::new(),
+            incarnation: id("cut-b"),
+            case_sources: None,
+        };
+        assert!(!effective_readers_cover_place_under_sight(
+            &[r1.clone()],
+            &[r2_disjoint.clone()],
+            None,
+            &proj_b,
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[r1],
+            &[r2_disjoint],
+            Some(&cut_b),
+            &w_a,
+        ));
+
+        // 3. Two narrowed readers with overlapping windows at proj_b (`[10..35]` vs `[30..40]`).
+        let r1_overlap = narrowed_with_base("r1o", win(10, 35));
+        let r2_overlap = narrowed_with_base("r2o", win(30, 40));
+        assert!(effective_readers_cover_place_under_sight(
+            &[r1_overlap.clone()],
+            &[r2_overlap.clone()],
+            None,
+            &proj_b,
+        ));
+        assert!(effective_readers_cover_place_under_sight(
+            &[r1_overlap],
+            &[r2_overlap],
+            Some(&cut_b),
+            &w_a,
+        ));
     }
 }
