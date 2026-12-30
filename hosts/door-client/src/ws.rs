@@ -46,6 +46,9 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
 
+/// Maximum number of subscription IDs in a single `sub.close_batch`.
+pub const MAX_SUB_CLOSE_BATCH_IDS: usize = 256;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Frame {
     pub kind: String,
@@ -837,7 +840,7 @@ impl<S: Read + Write> Wire<S> {
     }
 
     /// Opens a batch of live subscriptions (`sub.open_batch`) in ONE WebSocket frame. Initial
-    /// snapshots arrive as `sub::Event::Sub` (delivered over the wire in one coalesced `sub.batch`).
+    /// snapshots arrive as `sub::Event::Sub`, in order across one or more bounded frames.
     pub fn open_sub_batch(
         &mut self,
         key: &OwnKey,
@@ -882,6 +885,14 @@ impl<S: Read + Write> Wire<S> {
 
     /// Closes a batch of active subscriptions (`sub.close_batch`) in ONE WebSocket frame.
     pub fn close_sub_batch(&mut self, id: u64, ids: &[u64]) -> io::Result<()> {
+        if ids.len() > MAX_SUB_CLOSE_BATCH_IDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "sub.close_batch item count out of bounds (maximum {MAX_SUB_CLOSE_BATCH_IDS})"
+                ),
+            ));
+        }
         for &sub_id in ids {
             self.subs.close(sub_id);
         }
@@ -1024,15 +1035,37 @@ impl<S: Read + Write> Wire<S> {
 
     fn receive(&mut self) -> io::Result<Frame> {
         let socket = self.socket.as_mut().ok_or_else(disconnected)?;
+        // A batch may be a single WebSocket message even when its individual answers
+        // have a smaller limit. Keep the normal envelope limit for every other kind.
+        let allow_batch = self.subs.expects_updates()
+            && self
+                .decoded_limit
+                .is_some_and(|n| n < sub::MAX_SUB_BATCH_FRAME);
+        if allow_batch && socket.get_config().max_message_size != Some(sub::MAX_SUB_BATCH_FRAME) {
+            socket.set_config(|config| {
+                config.max_message_size = Some(sub::MAX_SUB_BATCH_FRAME);
+                config.max_frame_size = Some(sub::MAX_SUB_BATCH_FRAME);
+            });
+        }
         loop {
             match socket.read().map_err(wire_error)? {
                 Message::Binary(bytes) => {
                     // The peer may send what our own hello offered, whatever it reads itself.
-                    return codec::decode_with_limit(
-                        &bytes,
-                        &codec::decoders(),
-                        self.decoded_limit,
-                    );
+                    let decoders = codec::decoders();
+                    let decoded = codec::decode_with_limit(&bytes, &decoders, self.decoded_limit);
+                    // For a compressed message the kind isn't visible until after decoding.
+                    if allow_batch
+                        && decoded.is_err()
+                        && let Ok(frame) = codec::decode_with_limit(
+                            &bytes,
+                            &decoders,
+                            Some(sub::MAX_SUB_BATCH_FRAME),
+                        )
+                        && frame.kind == "sub.batch"
+                    {
+                        return Ok(frame);
+                    }
+                    return decoded;
                 }
                 Message::Ping(_) | Message::Pong(_) => {
                     if let Some(beat) = &mut self.beat {
@@ -1396,6 +1429,70 @@ mod tests {
         ))
         .unwrap();
         ws
+    }
+
+    #[test]
+    fn ws_sub_batch_respects_per_item_limit_and_close_sub_batch_never_drops_conn() {
+        let own = OwnKey::in_memory();
+        let key = own.public();
+        let (client, server) = loopback_pair();
+        let peer = thread::spawn(move || {
+            let mut ws = handshake_peer(server, key);
+            let read = |ws: &mut WebSocket<TcpStream>| {
+                let Message::Binary(bytes) = ws.read().unwrap() else {
+                    panic!("expected a binary frame");
+                };
+                Frame::decode(&bytes).unwrap()
+            };
+            assert_eq!(read(&mut ws).kind, "sub.open_batch");
+            // The same two answers arrive first whole and then across two parts. Neither
+            // their total nor the outer envelope is a single subscription's answer.
+            for commit in [1, 2] {
+                let item = |id: u64| {
+                    serde_json::json!({"id":id, "data":{
+                        "jsonrpc":"2.0", "id":1, "commit":commit,
+                        "result":{"text":"x".repeat(600 * 1024)}
+                    }})
+                };
+                let batch = serde_json::json!({"jsonrpc":"2.0", "items":[item(1), item(2)]});
+                let bytes = serde_json::to_vec(&batch).unwrap();
+                let size = if commit == 1 { bytes.len() } else { 700 * 1024 };
+                for (seq, chunk) in bytes.chunks(size).enumerate() {
+                    let frame = Frame {
+                        kind: "sub.batch".into(),
+                        id: commit,
+                        seq: seq as u64,
+                        last: Some((seq + 1) * size >= bytes.len()),
+                        payload: chunk.to_vec(),
+                    };
+                    ws.send(Message::binary(frame.encode().unwrap())).unwrap();
+                }
+            }
+            let close = read(&mut ws);
+            assert_eq!((close.kind.as_str(), close.id), ("sub.close_batch", 3));
+            let ping = read(&mut ws);
+            assert_eq!(ping.kind, "ping");
+            ws.send(Message::binary(ping.encode().unwrap())).unwrap();
+        });
+        let mut wire = Wire::open(client, "ws://localhost/door", &own, 1 << 20).unwrap();
+        let opens =
+            [1, 2].map(|id| batch::SubBatchOpen::new(id, "read", serde_json::json!({}), None));
+        wire.open_sub_batch(&own, 1, &opens).unwrap();
+        let ids: Vec<u64> = (1..=257).collect();
+        for expected in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+            let sub::Event::Sub(update) = wire.next().unwrap() else {
+                panic!("missing subscription update");
+            };
+            assert_eq!((update.id, update.commit), expected);
+            if expected == (1, 1) {
+                let err = wire.close_sub_batch(2, &ids).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+                assert!(err.to_string().contains("sub.close_batch"));
+            }
+        }
+        wire.close_sub_batch(3, &ids[..256]).unwrap();
+        assert_eq!(wire.ping(4, b"alive").unwrap(), b"alive");
+        peer.join().unwrap();
     }
 
     #[test]

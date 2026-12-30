@@ -5,7 +5,7 @@ use crate::clock::{Clock, Wait, read_line};
 use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -89,6 +89,22 @@ pub const BEAT: &str = "beat";
 /// `error`).
 pub fn ask(door: &Path, method: &str, params: &Value) -> io::Result<Value> {
     ask_raw(door, method, &params.to_string())
+}
+
+/// Maximum JSON-RPC requests accepted on a single Unix door batch line.
+pub const MAX_DOOR_BATCH_ITEMS: usize = 64;
+
+/// Maximum raw byte length of a single Unix door batch line (4 MiB).
+pub const MAX_DOOR_BATCH_BYTES: usize = 4 << 20;
+
+/// Machine-readable refusal word for oversized batch requests.
+pub const DOOR_BATCH_LIMIT: &str = "host.door_batch_limit";
+
+fn batch_limit(why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{DOOR_BATCH_LIMIT}: {why}"),
+    )
 }
 
 /// Sends a JSON-RPC 2.0 batch array (`[{...}, {...}]`) on ONE Unix door line and returns the
@@ -866,6 +882,9 @@ struct Shared {
 struct PendingState {
     next_id: Option<u64>,
     pending: HashMap<u64, mpsc::Sender<io::Result<Reply>>>,
+    // The Unix door answers one line before reading the next. Batch IDs are contiguous
+    // and allocated under the writer lock, so first ID order is batch wire order.
+    batches: BTreeMap<u64, u64>,
     failed: Option<StreamError>,
 }
 
@@ -897,6 +916,7 @@ impl Shared {
             state: Mutex::new(PendingState {
                 next_id: Some(1),
                 pending: HashMap::new(),
+                batches: BTreeMap::new(),
                 failed: None,
             }),
         }
@@ -930,14 +950,8 @@ impl Shared {
 
     fn register_batch(
         &self,
-        count: usize,
-    ) -> io::Result<Vec<(u64, mpsc::Receiver<io::Result<Reply>>)>> {
-        if count == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty JSON-RPC batch",
-            ));
-        }
+        items: &[(String, String)],
+    ) -> io::Result<(Vec<u8>, Vec<mpsc::Receiver<io::Result<Reply>>>)> {
         let mut state = lock_unpoisoned(&self.state);
         if let Some(err) = state.failed.as_ref() {
             return Err(err.to_io());
@@ -945,18 +959,53 @@ impl Shared {
         let Some(first_id) = state.next_id else {
             return Err(io::Error::other("request id space exhausted"));
         };
-        let Some(last_id) = first_id.checked_add((count as u64).saturating_sub(1)) else {
+        let Some(last_id) = first_id.checked_add(items.len() as u64 - 1) else {
             return Err(io::Error::other("request id space exhausted"));
         };
+        // Count the actual JSON line, including IDs and escaped methods but not its LF.
+        // Don't consume IDs or install waiters for a line we can't send.
+        let mut frame = vec![b'['];
+        for (id, (method, params)) in (first_id..=last_id).zip(items) {
+            if id != first_id {
+                frame.push(b',');
+            }
+            write!(
+                frame,
+                r#"{{"jsonrpc":"2.0","id":{id},"method":{method},"params":{params}}}"#
+            )?;
+        }
+        frame.push(b']');
+        if frame.len() > MAX_DOOR_BATCH_BYTES {
+            return Err(batch_limit("door batch exceeds maximum byte limit"));
+        }
+        frame.push(b'\n');
         state.next_id = last_id.checked_add(1);
-        let mut out = Vec::with_capacity(count);
-        for offset in 0..count {
-            let id = first_id + offset as u64;
+        state.batches.insert(first_id, last_id);
+        let mut waiters = Vec::with_capacity(items.len());
+        for id in first_id..=last_id {
             let (tx, rx) = mpsc::channel();
             state.pending.insert(id, tx);
-            out.push((id, rx));
+            waiters.push(rx);
         }
-        Ok(out)
+        Ok((frame, waiters))
+    }
+
+    fn reject_batch(&self, error: &Value) -> io::Result<()> {
+        let mut state = lock_unpoisoned(&self.state);
+        let Some((first, last)) = state.batches.pop_first() else {
+            return Err(invalid_reply("unexpected null reply id"));
+        };
+        let message = error["message"].as_str().unwrap_or_default();
+        let why = match error["data"]["word"].as_str() {
+            Some(word) => format!("{word}: {message}"),
+            None => message.to_owned(),
+        };
+        for id in first..=last {
+            if let Some(tx) = state.pending.remove(&id) {
+                let _ = tx.send(Err(invalid_reply(&why)));
+            }
+        }
+        Ok(())
     }
 
     fn deliver(&self, id: u64, reply: Reply) -> io::Result<()> {
@@ -965,6 +1014,9 @@ impl Shared {
             if state.failed.is_some() {
                 return Ok(());
             }
+            // The entire array arrives on one line, in any item order. Seeing its first
+            // request ID retires the batch from null-ID routing before the next line.
+            state.batches.remove(&id);
             state.pending.remove(&id)
         };
         let Some(sender) = sender else {
@@ -983,6 +1035,7 @@ impl Shared {
                 .failed
                 .get_or_insert_with(|| StreamError::from_io(&err));
             let snapshot = stored.clone();
+            state.batches.clear();
             let waiters: Vec<_> = state.pending.drain().map(|(_, tx)| tx).collect();
             (waiters, snapshot)
         };
@@ -1001,6 +1054,10 @@ impl Connection {
                 format!("no host answers at the door {}: {e}", door.display()),
             )
         })?;
+        Self::from_stream(stream)
+    }
+
+    fn from_stream(stream: UnixStream) -> io::Result<Self> {
         let read_stream = stream.try_clone()?;
         let shared = Arc::new(Shared::new());
         let reader_shared = Arc::clone(&shared);
@@ -1047,7 +1104,8 @@ impl Connection {
     }
 
     /// Sends a JSON-RPC 2.0 batch array of `(method, params_json)` requests on this held stream in
-    /// ONE roundtrip and returns every reply envelope in exact request order.
+    /// ONE roundtrip and returns every reply envelope in exact request order. Rejects more
+    /// than 64 items or a JSON line over 4 MiB locally, before registering any request.
     pub fn ask_batch(&self, requests: &[(&str, &str)]) -> io::Result<Vec<Value>> {
         if requests.is_empty() {
             return Err(io::Error::new(
@@ -1055,12 +1113,22 @@ impl Connection {
                 "empty JSON-RPC batch",
             ));
         }
+        if requests.len() > MAX_DOOR_BATCH_ITEMS {
+            return Err(batch_limit("door batch exceeds maximum item count"));
+        }
+        let mut remaining = MAX_DOOR_BATCH_BYTES;
         let mut prepared = Vec::with_capacity(requests.len());
         for (method, params) in requests {
+            if params.len().saturating_add(method.len()) > remaining {
+                return Err(batch_limit("door batch exceeds maximum byte limit"));
+            }
             let clean_params = validate_params_object(params)?;
             let method_json = serde_json::to_string(method).map_err(|e| {
                 io::Error::new(io::ErrorKind::InvalidInput, format!("invalid method: {e}"))
             })?;
+            remaining = remaining
+                .checked_sub(method_json.len() + clean_params.len())
+                .ok_or_else(|| batch_limit("door batch exceeds maximum byte limit"))?;
             prepared.push((method_json, clean_params));
         }
         let waiters = self.send_batch(&prepared)?;
@@ -1080,25 +1148,8 @@ impl Connection {
         items: &[(String, String)],
     ) -> io::Result<Vec<mpsc::Receiver<io::Result<Reply>>>> {
         let mut writer = lock_unpoisoned(&self.writer);
-        let registered = self.shared.register_batch(items.len())?;
-        let mut frame = String::from("[");
-        let mut waiters = Vec::with_capacity(registered.len());
-        for (idx, ((id, rx), (method_json, clean_params))) in
-            registered.into_iter().zip(items.iter()).enumerate()
-        {
-            if idx > 0 {
-                frame.push(',');
-            }
-            frame.push_str(&format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":{method_json},\"params\":{clean_params}}}"
-            ));
-            waiters.push(rx);
-        }
-        frame.push_str("]\n");
-        if let Err(err) = writer
-            .write_all(frame.as_bytes())
-            .and_then(|()| writer.flush())
-        {
+        let (frame, waiters) = self.shared.register_batch(items)?;
+        if let Err(err) = writer.write_all(&frame).and_then(|()| writer.flush()) {
             self.shared.fail(err);
             let _ = writer.shutdown(Shutdown::Both);
         }
@@ -1175,7 +1226,7 @@ struct RpcError {
 }
 
 struct ParsedReply {
-    id: u64,
+    id: Option<u64>,
     value: Value,
 }
 
@@ -1193,7 +1244,7 @@ impl<'de> de::Deserialize<'de> for ParsedReply {
             ) -> Result<Self::Value, A::Error> {
                 let mut map = serde_json::Map::new();
                 let mut jsonrpc: Option<String> = None;
-                let mut id: Option<u64> = None;
+                let mut id = None;
                 let mut has_result = false;
                 let mut has_error = false;
                 while let Some(key) = access.next_key::<String>()? {
@@ -1210,7 +1261,7 @@ impl<'de> de::Deserialize<'de> for ParsedReply {
                             if id.is_some() {
                                 return Err(de::Error::duplicate_field("id"));
                             }
-                            let v = access.next_value::<u64>()?;
+                            let v = access.next_value::<Option<u64>>()?;
                             id = Some(v);
                             map.insert(key, Value::from(v));
                         }
@@ -1247,6 +1298,9 @@ impl<'de> de::Deserialize<'de> for ParsedReply {
                         "the door's answer must hold exactly one of result or error",
                     ));
                 }
+                if id.is_none() && !has_error {
+                    return Err(de::Error::custom("null reply id without an error"));
+                }
                 Ok(ParsedReply {
                     id,
                     value: Value::Object(map),
@@ -1257,7 +1311,7 @@ impl<'de> de::Deserialize<'de> for ParsedReply {
     }
 }
 
-fn parse_reply(line: &[u8]) -> io::Result<(u64, Value)> {
+fn parse_reply(line: &[u8]) -> io::Result<(Option<u64>, Value)> {
     let text = std::str::from_utf8(line)
         .map_err(|e| invalid_reply(format!("the door's answer is no text: {e}")))?;
     if !text.trim_start().starts_with('{') {
@@ -1296,12 +1350,16 @@ fn next_replies(
             return Err(invalid_reply("the door's batch answer is empty"));
         }
         for item in items {
-            shared.deliver(item.id, (item.value, Vec::new()))?;
+            let id = item.id.ok_or_else(|| invalid_reply("null batch item id"))?;
+            shared.deliver(id, (item.value, Vec::new()))?;
         }
         Ok(())
     } else {
         let (id, value) = parse_reply(line)?;
-        shared.deliver(id, (value, std::mem::take(line)))
+        match id {
+            Some(id) => shared.deliver(id, (value, std::mem::take(line))),
+            None => shared.reject_batch(&value["error"]),
+        }
     }
 }
 
@@ -1497,6 +1555,52 @@ mod tests {
         assert!(said.contains("not confirmed"), "{said}");
         assert!(said.contains("read back before you send again"), "{said}");
         assert!(!said.contains("not sent"), "{said}");
+    }
+
+    #[test]
+    fn held_connection_ask_batch_enforces_limit_and_survives_null_id_error() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let conn = Connection::from_stream(stream).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut peer = BufReader::new(peer);
+        let read = |peer: &mut BufReader<UnixStream>| -> Value {
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        let status = ("status", "{}");
+        // The parameters fit by themselves, but the full JSON-RPC array does not.
+        let large = format!(r#"{{"x":"{}"}}"#, "x".repeat((4 << 20) - 16));
+        let server = std::thread::spawn(move || {
+            // Neither refusal should put anything on the stream.
+            let single = read(&mut peer);
+            assert_eq!(single["method"], "linked");
+            let batch = read(&mut peer);
+            assert_eq!(batch.as_array().unwrap().len(), 64);
+            let refusal = json!({"jsonrpc":"2.0", "id":null, "error":{
+                "code":-32600, "message":"refused", "data":{"word":"host.door_batch_limit"}
+            }});
+            writeln!(peer.get_mut(), "{refusal}").unwrap();
+            let ok = |id: &Value| json!({"jsonrpc":"2.0", "id":id, "result":{"ok":true}});
+            writeln!(peer.get_mut(), "{}", ok(&single["id"])).unwrap();
+            let next = read(&mut peer);
+            writeln!(peer.get_mut(), "[{}]", ok(&next[0]["id"])).unwrap();
+        });
+        for err in [
+            conn.ask_batch(&[status; 65]).unwrap_err(),
+            conn.ask_batch(&[("status", &large)]).unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("host.door_batch_limit"));
+        }
+        let single = conn.send_request(r#""linked""#, "{}").unwrap();
+        let err = conn.ask_batch(&[status; 64]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("host.door_batch_limit"));
+        let (reply, _) = single.recv().unwrap().unwrap();
+        assert_eq!(reply["result"]["ok"], true);
+        assert_eq!(conn.ask_batch(&[status]).unwrap()[0]["result"]["ok"], true);
+        server.join().unwrap();
     }
 
     #[test]

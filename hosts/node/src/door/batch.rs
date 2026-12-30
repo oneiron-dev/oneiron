@@ -16,20 +16,12 @@ use crate::Host;
 use core_base::register::Name;
 use core_gate::types::CallReq;
 use core_rows::time::StepHandle;
+use host_door_client::connection::{DOOR_BATCH_LIMIT, MAX_DOOR_BATCH_BYTES, MAX_DOOR_BATCH_ITEMS};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-
-/// Maximum JSON-RPC requests accepted on a single Unix door batch line.
-pub(super) const MAX_DOOR_BATCH_ITEMS: usize = 64;
-
-/// Maximum raw byte length of a single Unix door batch line (4 MiB).
-pub(super) const MAX_DOOR_BATCH_BYTES: usize = 4 << 20;
-
-/// Machine-readable refusal word for oversized batch requests.
-pub(super) const DOOR_BATCH_LIMIT: &str = "host.door_batch_limit";
 
 /// One element of a JSON-RPC 2.0 batch array.
 ///

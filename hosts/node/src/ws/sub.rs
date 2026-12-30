@@ -10,6 +10,9 @@ use super::input::DoorFrame;
 use super::route::{Answer, Complete, Socket};
 use super::write::socket_error;
 use super::{Frame, Wire, closed, invalid};
+use host_door_client::connection::DOOR_BATCH_LIMIT;
+use host_door_client::ws::MAX_SUB_CLOSE_BATCH_IDS;
+use host_door_client::ws::batch::{MAX_WS_BATCH_BYTES, MAX_WS_BATCH_ITEMS};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -19,9 +22,6 @@ use std::sync::{Arc, Weak, mpsc};
 use tungstenite::Error;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
-
-/// Maximum subscription IDs accepted in a single `sub.close_batch` envelope.
-const MAX_SUB_CLOSE_BATCH_IDS: usize = 256;
 
 /// Maximum payload bytes accepted in a single `sub.close_batch` envelope.
 const MAX_SUB_CLOSE_BATCH_BYTES: usize = 64 * 1024;
@@ -142,6 +142,19 @@ pub struct Sink {
 }
 
 impl Sink {
+    /// Capability belongs to the connection, not to one subscription or generation.
+    pub(crate) fn enable_sub_batch(&self) {
+        if let Some(back) = self.back.upgrade() {
+            back.sub_batch.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn accepts_sub_batch(&self) -> bool {
+        self.back
+            .upgrade()
+            .is_some_and(|back| back.sub_batch.load(Ordering::Relaxed))
+    }
+
     /// Enqueues one whole `sub.data` answer for `(id, generation)`. Returns `Err(UnexpectedEof)` once the
     /// connection has closed.
     pub fn push_sub(
@@ -162,8 +175,8 @@ impl Sink {
         })
     }
 
-    /// Enqueues a coalesced batch of subscription updates to be written as ONE `sub.batch` frame
-    /// (or a single `sub.data` frame if only one live entry remains after generation filtering).
+    /// Enqueues updates together. The pump bounds each batch after superseded entries
+    /// have been replaced and stale generations filtered out.
     pub fn push_sub_batch(
         &self,
         items: Vec<SubBatchEntry>,
@@ -191,6 +204,10 @@ enum Outbound {
         id: u64,
         answer: Option<Answer>,
     },
+    SubCloseError {
+        id: u64,
+        bytes: Vec<u8>,
+    },
     SubData {
         id: u64,
         generation: u64,
@@ -207,6 +224,7 @@ enum Outbound {
 struct Back {
     out: mpsc::Sender<Outbound>,
     waker: UnixStream,
+    sub_batch: AtomicBool,
     /// Coalesces concurrent wake writes into one kernel write per pump wakeup cycle.
     woken: AtomicBool,
 }
@@ -303,6 +321,7 @@ impl DoorRoute {
                 out: out_tx,
                 waker,
                 woken: AtomicBool::new(false),
+                sub_batch: AtomicBool::new(false),
             }),
         })
     }
@@ -337,6 +356,7 @@ impl DoorRoute {
         };
         let complete: Complete<Answer> = Box::new(move |answer: Answer| reply.end(Some(answer)));
         let sink = self.sink();
+        sink.enable_sub_batch();
         let mut registrar = SubRegistrar {
             active_subs: &mut self.active_subs,
             next_generation: &mut self.next_generation,
@@ -365,6 +385,7 @@ impl DoorRoute {
         handler: &mut impl DoorHandler,
     ) -> io::Result<()> {
         let sink = self.sink();
+        sink.enable_sub_batch();
         let mut registrar = SubRegistrar {
             active_subs: &mut self.active_subs,
             next_generation: &mut self.next_generation,
@@ -393,19 +414,32 @@ impl DoorRoute {
         Ok(())
     }
 
+    fn refuse_close_batch(&self, id: u64, message: &str) -> io::Result<()> {
+        // As for rpc.response, the envelope carries the caller's ID and the inner line
+        // uses ID 1. A close never owns a slot in pending_rpc, even if its ID overlaps.
+        let error = serde_json::json!({"jsonrpc":"2.0", "id":1, "error":{
+            "code":-32600, "message":message, "data":{"word":DOOR_BATCH_LIMIT,
+                "max_items":MAX_SUB_CLOSE_BATCH_IDS, "max_bytes":MAX_SUB_CLOSE_BATCH_BYTES}
+        }});
+        let mut bytes = serde_json::to_vec(&error)?;
+        bytes.push(b'\n');
+        self.back.send(Outbound::SubCloseError { id, bytes })
+    }
+
     fn submit_sub_close_batch(
         &mut self,
         frame: Frame,
         handler: &mut impl DoorHandler,
     ) -> io::Result<()> {
         if frame.payload.len() > MAX_SUB_CLOSE_BATCH_BYTES {
-            return Err(invalid("sub.close_batch exceeds maximum byte limit"));
+            return self.refuse_close_batch(frame.id, "sub.close_batch exceeds maximum byte limit");
         }
         let parsed: SubCloseBatchPayload = serde_json::from_slice(&frame.payload)
             .map_err(|_| invalid("invalid sub.close_batch payload"))?;
         if parsed.ids.len() > MAX_SUB_CLOSE_BATCH_IDS {
-            return Err(invalid("sub.close_batch exceeds maximum id count"));
+            return self.refuse_close_batch(frame.id, "sub.close_batch exceeds maximum id count");
         }
+        self.back.sub_batch.store(true, Ordering::Relaxed);
         let mut closed = Vec::new();
         for id in parsed.ids {
             if let Some(generation) = self.active_subs.remove(&id) {
@@ -529,9 +563,9 @@ impl DoorRoute {
                         self.queue.pop_back();
                     }
                 }
-                rpc @ (Outbound::RpcResponse { .. } | Outbound::RpcBatchResponse { .. }) => {
-                    self.queue.push_back(rpc);
-                }
+                reply @ (Outbound::RpcResponse { .. }
+                | Outbound::RpcBatchResponse { .. }
+                | Outbound::SubCloseError { .. }) => self.queue.push_back(reply),
             }
         }
     }
@@ -629,6 +663,10 @@ impl<S: Socket> Wire<S> {
                             return self.close_policy();
                         }
                     }
+                    Outbound::SubCloseError { id, bytes } => {
+                        self.reply_buffered(id, &bytes)?;
+                        wrote = true;
+                    }
                     Outbound::SubData {
                         id,
                         generation,
@@ -662,22 +700,7 @@ impl<S: Socket> Wire<S> {
                             true
                         });
                         wrote |= !live.is_empty();
-                        match live.len() {
-                            0 => {}
-                            1 => {
-                                let entry = live.pop().expect("single live entry");
-                                self.send_sub_data_buffered(entry.id, &entry.bytes)?;
-                            }
-                            _ => {
-                                let batch_id = route.next_sub_batch_id;
-                                route.next_sub_batch_id = route.next_sub_batch_id.wrapping_add(1);
-                                if route.next_sub_batch_id == 0 {
-                                    route.next_sub_batch_id = 1;
-                                }
-                                let payload = encode_sub_batch_payload(&live);
-                                self.send_sub_batch_buffered(batch_id, &payload)?;
-                            }
-                        }
+                        self.send_live_updates(&mut route, &live)?;
                         if end_connection {
                             self.tx.flush()?;
                             return self.close_policy();
@@ -722,6 +745,29 @@ impl<S: Socket> Wire<S> {
                 DoorInput::Closed => return Ok(()),
             }
         }
+    }
+
+    fn send_live_updates(
+        &mut self,
+        route: &mut DoorRoute,
+        mut live: &[SubBatchEntry],
+    ) -> io::Result<()> {
+        let batch = route.back.sub_batch.load(Ordering::Relaxed);
+        while let Some(first) = live.first() {
+            let count = if batch { batch_prefix(live) } else { 0 };
+            if count < 2 {
+                // A single large answer still travels as ordinary chunked sub.data.
+                self.send_sub_data_buffered(first.id, &first.bytes)?;
+                live = &live[1..];
+            } else {
+                let id = route.next_sub_batch_id;
+                route.next_sub_batch_id = id.wrapping_add(1).max(1);
+                let (items, rest) = live.split_at(count);
+                self.send_sub_batch_buffered(id, &encode_sub_batch_payload(items))?;
+                live = rest;
+            }
+        }
+        Ok(())
     }
 
     fn close_policy(&mut self) -> io::Result<()> {
@@ -773,12 +819,27 @@ impl<S: Socket> Wire<S> {
     }
 }
 
+/// Size after queue coalescing: a replacement may be larger than the original item.
+/// Reserve 32 bytes for the JSON wrapper and 40 per item for punctuation and a u64 ID.
+fn batch_prefix(items: &[SubBatchEntry]) -> usize {
+    let mut remaining = MAX_WS_BATCH_BYTES - 32;
+    let mut count = 0;
+    for item in items.iter().take(MAX_WS_BATCH_ITEMS) {
+        let Some(left) = remaining.checked_sub(item.bytes.len() + 40) else {
+            break;
+        };
+        remaining = left;
+        count += 1;
+    }
+    count
+}
+
 /// Stitches pre-rendered JSON-RPC subscription payloads into ONE `sub.batch` JSON line without
 /// re-parsing or copying through an intermediate `serde_json::Value` tree.
 fn encode_sub_batch_payload(items: &[SubBatchEntry]) -> Vec<u8> {
     let mut cap = 32usize;
     for item in items {
-        cap = cap.saturating_add(item.bytes.len() + 24);
+        cap = cap.saturating_add(item.bytes.len() + 40);
     }
     let mut out = Vec::with_capacity(cap);
     out.extend_from_slice(br#"{"jsonrpc":"2.0","items":["#);

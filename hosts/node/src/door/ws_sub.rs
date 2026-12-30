@@ -20,8 +20,8 @@
 //! - Explicit barriers (`sub.flush`, `sub.open`, `sub.open_batch`, commit-quiet before background
 //!   ticks, key/membership revocation, and host close) flush deterministically so no update is
 //!   ever dropped or stranded.
-//! - When 2+ subscriptions on the same connection flush together, they are delivered in ONE
-//!   coalesced `sub.batch` WebSocket frame instead of N separate writes.
+//! - Connections that have opted into batching get bounded `sub.batch` frames. Other
+//!   connections always receive individual `sub.data` answers.
 
 use super::refused_call_for_declared;
 use crate::Host;
@@ -71,6 +71,8 @@ pub(super) type NotDone = (i64, String, Option<Value>);
 pub(super) struct CoalescePolicy {
     pub(super) debounce: Duration,
     pub(super) max_wait: Duration,
+    // The default debounce is not evidence that the caller understands sub.batch.
+    batch_opt_in: bool,
 }
 
 impl Default for CoalescePolicy {
@@ -78,6 +80,7 @@ impl Default for CoalescePolicy {
         Self {
             debounce: Duration::from_millis(DEFAULT_COALESCE_MS),
             max_wait: Duration::from_millis(DEFAULT_MAX_WAIT_MS),
+            batch_opt_in: false,
         }
     }
 }
@@ -88,6 +91,7 @@ impl CoalescePolicy {
         Self {
             debounce: Duration::ZERO,
             max_wait: Duration::ZERO,
+            batch_opt_in: false,
         }
     }
 
@@ -126,6 +130,7 @@ impl CoalescePolicy {
         Ok(Self {
             debounce: Duration::from_millis(debounce_ms.min(cap_ms)),
             max_wait: Duration::from_millis(cap_ms),
+            batch_opt_in: coalesce_ms.is_some_and(|ms| ms > 0),
         })
     }
 }
@@ -304,6 +309,28 @@ impl SubBook {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn stats(&self) -> CoalesceStats {
         self.stats
+    }
+
+    fn push_updates(
+        &mut self,
+        sink: &ws::Sink,
+        entries: Vec<SubBatchEntry>,
+    ) -> std::io::Result<()> {
+        self.stats.pushes_sent += entries.len() as u64;
+        if entries.len() > 1 && sink.accepts_sub_batch() {
+            self.stats.batch_frames_sent += 1;
+            return sink.push_sub_batch(entries, false);
+        }
+        for entry in entries {
+            sink.push_sub(
+                entry.id,
+                entry.generation,
+                entry.bytes,
+                entry.keep_open,
+                false,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn remove_sub(&mut self, close: SubClose) {
@@ -516,6 +543,9 @@ impl Host {
         subs_seq: &mut u64,
         commit_seq: &AtomicU64,
     ) {
+        if open.policy.batch_opt_in {
+            open.sink.enable_sub_batch();
+        }
         self.flush_conn_subscriptions(open.conn, subs, subs_seq, commit_seq);
         if !open.sink.is_open() {
             subs.remove_conn(open.conn);
@@ -539,8 +569,7 @@ impl Host {
 
     /// Handles one `sub.open_batch` on the door loop: flushes any dirty existing subscriptions for
     /// this connection, evaluates every subscription in order (aborting immediately on key
-    /// revocation), registers all live subscriptions, and pushes ALL initial snapshots in ONE
-    /// coalesced `sub.batch` frame (or `sub.data` if length 1).
+    /// revocation), registers live subscriptions, and queues the initial snapshots in order.
     pub(super) fn answer_sub_open_batch(
         &mut self,
         batch: SubOpenBatch,
@@ -548,6 +577,7 @@ impl Host {
         subs_seq: &mut u64,
         commit_seq: &AtomicU64,
     ) {
+        batch.sink.enable_sub_batch();
         self.flush_conn_subscriptions(batch.conn, subs, subs_seq, commit_seq);
         if !batch.sink.is_open() {
             subs.remove_conn(batch.conn);
@@ -596,22 +626,7 @@ impl Host {
         if disconnected || entries.is_empty() {
             return;
         }
-        let push_result = if entries.len() == 1 {
-            let entry = entries.pop().expect("single entry");
-            subs.stats.pushes_sent += 1;
-            batch.sink.push_sub(
-                entry.id,
-                entry.generation,
-                entry.bytes,
-                entry.keep_open,
-                false,
-            )
-        } else {
-            subs.stats.pushes_sent += entries.len() as u64;
-            subs.stats.batch_frames_sent += 1;
-            batch.sink.push_sub_batch(entries, false)
-        };
-        if push_result.is_err() {
+        if subs.push_updates(&batch.sink, entries).is_err() {
             subs.remove_conn(batch.conn);
         }
     }
@@ -679,8 +694,7 @@ impl Host {
         }
     }
 
-    /// Evaluates every dirty subscription matching `should_flush`, grouping changed pushes per
-    /// connection into ONE coalesced `sub.batch` frame when 2+ subscriptions fire together.
+    /// Evaluates dirty subscriptions matching `should_flush` and queues changes per connection.
     fn flush_matching_dirty(
         &mut self,
         subs: &mut SubBook,
@@ -804,25 +818,9 @@ impl Host {
             if !dead_conns.contains(&conn)
                 && !ready_entries.is_empty()
                 && let Some(sink) = conn_sink
+                && subs.push_updates(&sink, ready_entries).is_err()
             {
-                let pushed = if ready_entries.len() == 1 {
-                    let entry = ready_entries.pop().expect("single ready entry");
-                    subs.stats.pushes_sent += 1;
-                    sink.push_sub(
-                        entry.id,
-                        entry.generation,
-                        entry.bytes,
-                        entry.keep_open,
-                        false,
-                    )
-                } else {
-                    subs.stats.pushes_sent += ready_entries.len() as u64;
-                    subs.stats.batch_frames_sent += 1;
-                    sink.push_sub_batch(ready_entries, false)
-                };
-                if pushed.is_err() {
-                    dead_conns.insert(conn);
-                }
+                dead_conns.insert(conn);
             }
         }
 
@@ -1037,6 +1035,112 @@ mod tests {
     }
 
     #[test]
+    fn plain_sub_open_without_batch_opt_in_sends_sub_data_not_sub_batch() {
+        let mut bench = Bench::open();
+        let (_, _key, bound) = bench.subscriber();
+        let (mut client, sink, server) = spawn_sink_pump();
+        let mut subs = SubBook::default();
+        let mut seq = bench.host.gate.seq();
+        let commit = AtomicU64::new(seq);
+        for (id, ms) in [(1, Some(0)), (2, Some(0)), (3, None)] {
+            let open = SubOpen {
+                conn: ConnId(1),
+                id,
+                generation: id,
+                key: bound.clone(),
+                verb: READ_INVITATIONS,
+                args: Vec::new(),
+                place: core_vault::log::log_place(),
+                policy: CoalescePolicy::from_options(ms, None).unwrap(),
+                sink: sink.clone(),
+            };
+            bench
+                .host
+                .answer_sub_open(open, &mut subs, &mut seq, &commit);
+            client.read().unwrap(); // initial snapshot
+        }
+        bench.invite_agent("LegacyAgent");
+        bench
+            .host
+            .flush_all_subscriptions(&mut subs, &mut seq, &commit);
+        for id in 1..=3 {
+            let Message::Binary(raw) = client.read().unwrap() else {
+                panic!("missing subscription update");
+            };
+            let frame = ClientFrame::decode(&raw).unwrap();
+            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", id));
+            let data: Value = serde_json::from_slice(&frame.payload).unwrap();
+            assert_eq!(data["commit"], bench.host.gate.seq());
+        }
+        client.close(None).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn oversized_sub_close_returns_an_rpc_error_and_keeps_subscriptions_live() {
+        let (mut client, sink, server) = spawn_sink_pump();
+        let close = ClientFrame {
+            kind: "sub.close_batch".into(),
+            id: 42,
+            seq: 0,
+            last: None,
+            payload: serde_json::to_vec(&json!({"ids":(1..=257).collect::<Vec<_>>()})).unwrap(),
+        };
+        client
+            .send(Message::binary(close.encode().unwrap()))
+            .unwrap();
+        let Message::Binary(raw) = client.read().unwrap() else {
+            panic!("expected an RPC error");
+        };
+        let error = ClientFrame::decode(&raw).unwrap();
+        assert_eq!((error.kind.as_str(), error.id), ("rpc.response", 42));
+        let reply: Value = serde_json::from_slice(&error.payload).unwrap();
+        assert_eq!(reply["error"]["code"], -32600);
+        sink.push_sub(1, 1, sub_line(Ok(json!({})), 7).into_bytes(), true, false)
+            .unwrap();
+        let Message::Binary(raw) = client.read().unwrap() else {
+            panic!("subscription lost after refusal");
+        };
+        let frame = ClientFrame::decode(&raw).unwrap();
+        assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", 1));
+        client.close(None).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn large_updates_split_into_ordered_individual_answers_on_a_batch_wire() {
+        let (mut client, sink, server) = spawn_sink_pump();
+        sink.enable_sub_batch();
+        let bytes = sub_line(Ok(json!({"text":"x".repeat(600 * 1024)})), 1).into_bytes();
+        let entries = (1..=2)
+            .map(|id| SubBatchEntry {
+                id,
+                generation: id,
+                bytes: bytes.clone(),
+                keep_open: true,
+            })
+            .collect();
+        sink.push_sub_batch(entries, false).unwrap();
+        for id in 1..=2 {
+            let mut size = 0;
+            loop {
+                let Message::Binary(raw) = client.read().unwrap() else {
+                    panic!("missing update");
+                };
+                let part = ClientFrame::decode(&raw).unwrap();
+                assert_eq!((part.kind.as_str(), part.id), ("sub.data", id));
+                size += part.payload.len();
+                if part.last == Some(true) {
+                    break;
+                }
+            }
+            assert_eq!(size, bytes.len());
+        }
+        client.close(None).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn burst_coalesces_into_one_eval_and_respects_max_wait_and_batch_frame() {
         let mut bench = Bench::open();
         let (mia, mia_key, bound) = bench.subscriber();
@@ -1156,7 +1260,7 @@ mod tests {
             verb: READ_INVITATIONS,
             args: Vec::new(),
             place: core_vault::log::log_place(),
-            policy: CoalescePolicy::default(),
+            policy: CoalescePolicy::from_options(Some(16), None).unwrap(),
             sink: sink.clone(),
         };
         bench

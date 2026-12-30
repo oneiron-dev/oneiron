@@ -12,6 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
+/// Reassembly bound independent of one answer's decoded limit. Also accepts batches from
+/// older hosts that combined more than the current 1 MiB outbound budget.
+const MAX_SUB_BATCH_BYTES: usize = 4 << 20;
+
+/// Leave space for the MessagePack envelope of an unchunked batch.
+pub(super) const MAX_SUB_BATCH_FRAME: usize = MAX_SUB_BATCH_BYTES + 128;
+
 /// Holder-configured silence detection parameters for a WebSocket [`super::Wire`].
 ///
 /// The silence threshold is always supplied by the holder at opening (never hardcoded). While
@@ -195,9 +202,12 @@ impl Inbox {
         Update::parse(id, bytes).map(Some)
     }
 
-    /// Accepts one decoded `sub.batch` envelope (chunked or single-frame), reassembling it under
-    /// `self.limit` and expanding its items into ordered [`Update`] entries while ignoring
-    /// draining IDs and refusing unknown subscription IDs.
+    pub(super) fn expects_updates(&self) -> bool {
+        !self.active.is_empty() || !self.draining.is_empty()
+    }
+
+    /// Reassemble a bounded `sub.batch` and enforce the holder's decoded limit separately
+    /// for each subscription answer, just as for `sub.data`.
     pub fn accept_batch(&mut self, frame: Frame) -> io::Result<Vec<Update>> {
         if frame.kind != "sub.batch" {
             return Ok(Vec::new());
@@ -209,8 +219,8 @@ impl Inbox {
             if self.pending_batch.is_some() {
                 return Err(invalid("overlapping subscription batch"));
             }
-            if self.limit.is_some_and(|limit| frame.payload.len() > limit) {
-                return Err(invalid("subscription batch exceeds the decoded limit"));
+            if frame.payload.len() > MAX_SUB_BATCH_BYTES {
+                return Err(invalid("subscription batch exceeds maximum byte limit"));
             }
             if frame.last == Some(false) {
                 self.pending_batch = Some(PendingBatch {
@@ -229,11 +239,8 @@ impl Inbox {
             if pending.id != frame.id || pending.next != frame.seq {
                 return Err(invalid("out of sequence subscription batch"));
             }
-            if self
-                .limit
-                .is_some_and(|limit| frame.payload.len() > limit - pending.bytes.len())
-            {
-                return Err(invalid("subscription batch exceeds the decoded limit"));
+            if frame.payload.len() > MAX_SUB_BATCH_BYTES - pending.bytes.len() {
+                return Err(invalid("subscription batch exceeds maximum byte limit"));
             }
             pending.bytes.extend(frame.payload);
             if frame.last == Some(false) {
@@ -252,7 +259,7 @@ impl Inbox {
         if !payload.trim_ascii_start().starts_with(b"{") {
             return Err(invalid("expected a subscription batch object"));
         }
-        let wire: SubBatchWire = serde_json::from_slice(payload)
+        let wire: SubBatchWire<'_> = serde_json::from_slice(payload)
             .map_err(|_| invalid("invalid subscription batch payload"))?;
         if wire.jsonrpc != "2.0" {
             return Err(invalid("invalid subscription batch header"));
@@ -260,7 +267,12 @@ impl Inbox {
         let mut updates = Vec::with_capacity(wire.items.len());
         for item in wire.items {
             if self.active.contains_key(&item.id) {
-                let mut line = item.data.get().as_bytes().to_vec();
+                let data = item.data.get().as_bytes();
+                if self.limit.is_some_and(|limit| data.len() + 1 > limit) {
+                    return Err(invalid("subscription answer exceeds the decoded limit"));
+                }
+                let mut line = Vec::with_capacity(data.len() + 1);
+                line.extend_from_slice(data);
                 line.push(b'\n');
                 updates.push(Update::parse(item.id, line)?);
             } else if !self.draining.contains(&item.id) {
@@ -279,15 +291,17 @@ impl Inbox {
 }
 
 #[derive(Deserialize)]
-struct SubBatchWire {
+struct SubBatchWire<'a> {
     jsonrpc: String,
-    items: Vec<SubBatchItemWire>,
+    #[serde(borrow)]
+    items: Vec<SubBatchItemWire<'a>>,
 }
 
 #[derive(Deserialize)]
-struct SubBatchItemWire {
+struct SubBatchItemWire<'a> {
     id: u64,
-    data: Box<RawValue>,
+    #[serde(borrow)]
+    data: &'a RawValue,
 }
 
 #[derive(Deserialize)]
@@ -438,6 +452,25 @@ mod tests {
         let b = Beat::new(Duration::from_millis(300)).unwrap();
         assert_eq!(b.silent_after, Duration::from_millis(300));
         assert!(b.every > Duration::ZERO && b.every < b.silent_after);
+    }
+
+    #[test]
+    fn a_batched_answer_has_the_same_decoded_bound_as_sub_data() {
+        let data = serde_json::json!({"jsonrpc":"2.0", "id":1, "commit":1, "result":{}});
+        let line = format!("{data}\n");
+        let batch = serde_json::json!({"jsonrpc":"2.0", "items":[{"id":1, "data":data}]});
+        for limit in [line.len() - 1, line.len()] {
+            let mut subs = Inbox::with_limit(Some(limit));
+            subs.open(1).unwrap();
+            let answer = subs.accept_batch(Frame {
+                kind: "sub.batch".into(),
+                id: 1,
+                seq: 0,
+                last: Some(true),
+                payload: serde_json::to_vec(&batch).unwrap(),
+            });
+            assert_eq!(answer.is_ok(), line.len() <= limit);
+        }
     }
 
     #[test]
