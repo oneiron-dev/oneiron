@@ -1904,13 +1904,119 @@ fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
 /// the holder's private threads and all threads sharing their places; the links
 /// of projects in force and one roster per project.
 // TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
+fn limit_removes_read(kind: &core_grant::LimitKind) -> bool {
+    match kind {
+        core_grant::LimitKind::Deny => true,
+        core_grant::LimitKind::Restrict { removes } => removes.contains(&powers::READ),
+    }
+}
+
+fn reaches_overlap(read: &ReadState, a: &Reach, b: &Reach) -> bool {
+    match (a, b) {
+        (Reach::At(pa), Reach::At(pb)) => {
+            pa.stricter(pb).is_some()
+                || parent_chain_of(read, pa)
+                    .is_ok_and(|c| core_scope::ancestry::meet_along(pa, pb, &c).is_some())
+                || parent_chain_of(read, pb)
+                    .is_ok_and(|c| core_scope::ancestry::meet_along(pb, pa, &c).is_some())
+        }
+        _ => true,
+    }
+}
+
+fn read_suppressed_below_reach(
+    read: &ReadState,
+    grant: &core_grant::GrantPart,
+    holder: &Holder,
+    reach: &Reach,
+    holder_is_owner: bool,
+    at: Moment,
+) -> bool {
+    if grant.limits(*holder).any(|l| {
+        l.active(at)
+            && (l.owner_basis || !holder_is_owner)
+            && limit_removes_read(&l.limit.kind)
+            && reaches_overlap(read, &l.limit.reach, reach)
+    }) {
+        return true;
+    }
+    if !holder_is_owner {
+        for circle in grant.circles() {
+            if !circle.restrictions.contains(&powers::READ)
+                || !reaches_overlap(read, &circle.reach, reach)
+            {
+                continue;
+            }
+            let eff = grant.effective(*holder, circle.id, at);
+            if eff
+                .bindings
+                .iter()
+                .any(|(_, state)| *state != core_grant::BindingState::Ended)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) -> bool {
+    if holder.kind != HolderKind::Pack {
+        return true;
+    }
+    let pack_name = read
+        .tables
+        .verbs
+        .iter()
+        .map(|d| &d.owner)
+        .chain(
+            read.tables
+                .kinds
+                .iter()
+                .filter_map(|k| read.tables.kinds.owner_of(&k.name)),
+        )
+        .find(|owner| pack_holder(owner) == *holder);
+    let Some(name) = pack_name else {
+        let (rows, _) = core_pack::catalogue::read_catalogue(&read.snapshot);
+        if let Some(cat) = rows.iter().find(|cat| pack_holder(cat.name()) == *holder) {
+            return core_pack::grant_counts(cat, grant_id);
+        }
+        return true;
+    };
+    matches!(
+        core_pack::read_row(&read.snapshot, name),
+        Ok(Some((_, row))) if core_pack::grant_counts(&row, grant_id)
+    )
+}
+
 /// A sight is positive only. Keep the exceptions of a narrowed Grant on the
 /// reader, separate from every other Grant or membership that gives sight.
 pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
     let at = read.times.authority;
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     if let Some(p) = holder.as_person()
-        && is_owner(p, grant, people)
+        && !people.is_in(&p)
+    {
+        return Reader::Value(ScopeValue::nothing(holder.id, at));
+    }
+    if core_grant::judge::suppressed_at(
+        grant,
+        *holder,
+        &powers::READ,
+        &Reach::Vault,
+        &ParentChain::default(),
+        at,
+        None,
+    ) {
+        return Reader::Value(ScopeValue::nothing(holder.id, at));
+    }
+    let holder_is_owner = holder
+        .as_person()
+        .is_some_and(|p| is_owner(p, grant, people));
+    if holder_is_owner
+        && !grant
+            .limits(*holder)
+            .any(|l| l.owner_basis && l.active(at) && limit_removes_read(&l.limit.kind))
     {
         return Reader::Everything {
             reader: holder.id,
@@ -1928,6 +2034,9 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
     let mut narrowed_grants = Vec::new();
     let mut project_links: Option<core_project::graph::Links> = None;
     for g in standing {
+        if !pack_grant_counts_for_scope(read, holder, g.id.0) {
+            continue;
+        }
         let chain = match g.reach {
             Reach::Vault => ParentChain::default(),
             Reach::At(place) => match parent_chain_of(read, &place) {
@@ -1955,13 +2064,24 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         if !judge(&g.reach, &chain) {
             continue;
         }
-        let excluded = if candidates.is_empty() {
-            Vec::new()
+        if (grant_chain_may_pause(read, g)
+            && pause_after(read, &chain)
+                .ok()
+                .is_none_or(|after| grant_chain_not_paused(read, g, &after).is_err()))
+            || read_suppressed_below_reach(read, grant, holder, &g.reach, holder_is_owner, at)
+        {
+            continue;
+        }
+        let (excluded, ancestry_suppressed) = if candidates.is_empty() {
+            (Vec::new(), false)
         } else {
             let links =
                 project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
-            excluded_places(g.reach, &candidates, links, judge)
+            excluded_places(read, g.reach, &candidates, links, judge)
         };
+        if ancestry_suppressed {
+            continue;
+        }
         if !excluded.is_empty() {
             if let Some(ng) = crate::view::NarrowedGrantSight::new(g.reach, excluded) {
                 narrowed_grants.push(ng);
@@ -2006,6 +2126,14 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             }
         }
     }
+    sights.retain(|sight| {
+        let reach = Reach::At(sight.place);
+        let Ok(chain) = parent_chain_of(read, &sight.place) else {
+            return false;
+        };
+        !core_grant::judge::suppressed_at(grant, *holder, &powers::READ, &reach, &chain, at, None)
+            && !read_suppressed_below_reach(read, grant, holder, &reach, holder_is_owner, at)
+    });
     let base = reader_scope(holder.id, at, ProvedReader::Sights(&sights));
     crate::view::NarrowedReader::into_reader(base, narrowed_grants)
 }
@@ -2018,9 +2146,13 @@ fn read_narrowings<'a>(
     standing: &[&'a core_grant::Grant],
 ) -> BTreeSet<Place> {
     let mut places = BTreeSet::new();
-    let mut visited = BTreeSet::new();
+    let mut visited_givers = BTreeSet::new();
+    let mut visited_grants = BTreeSet::new();
     let mut pending = standing.to_vec();
     while let Some(g) = pending.pop() {
+        if !visited_grants.insert(g.id) {
+            continue;
+        }
         for narrowing in &g.narrowings {
             // Vault-wide removal already fails the judgement at the reach.
             if narrowing.removes.contains(&powers::READ)
@@ -2029,8 +2161,13 @@ fn read_narrowings<'a>(
                 places.insert(place);
             }
         }
+        if let Some(parent_id) = g.parent
+            && let Some((parent, _)) = grants.grant(&parent_id)
+        {
+            pending.push(parent);
+        }
         if let core_grant::Giver::Person(giver) = g.giver
-            && visited.insert(giver)
+            && visited_givers.insert(giver)
         {
             pending.extend(grants.standing_of(&Holder::person(giver)));
         }
@@ -2039,11 +2176,12 @@ fn read_narrowings<'a>(
 }
 
 fn excluded_places(
+    read: &ReadState,
     reach: Reach,
     candidates: &BTreeSet<Place>,
     links: &core_project::graph::Links,
     judge: impl Fn(&Reach, &ParentChain) -> bool,
-) -> Vec<Place> {
+) -> (Vec<Place>, bool) {
     let chain_for = |target: Place| match target.project {
         Axis::One(id) if links.contains_key(&ProjectId(id)) => {
             core_project::graph::chain_from_links(ProjectId(id), links).ok()
@@ -2051,6 +2189,7 @@ fn excluded_places(
         _ => Some(ParentChain::alone(target)),
     };
     let mut excluded = Vec::new();
+    let mut ancestry_suppressed = false;
     for &place in candidates {
         let overlap = match reach {
             Reach::Vault => Some(place),
@@ -2067,6 +2206,7 @@ fn excluded_places(
         // a descendant project whose place overlaps `reach` inherits the narrowing along `links`.
         let mut descendants = Vec::new();
         expand_excluded_descendant_projects(links, &place, &mut descendants);
+        let mut handled_via_descendant = false;
         for desc_place in descendants {
             let Some(target) = (match reach {
                 Reach::Vault => Some(desc_place),
@@ -2076,10 +2216,29 @@ fn excluded_places(
             };
             if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
                 excluded.push(target);
+                handled_via_descendant = true;
+            }
+        }
+        // Sub-project narrowing below a parent-project Grant (`meet_along` over the project parent
+        // chain, where `outer.stricter(&place)` is `None` because both name distinct project IDs):
+        // fail closed on `reach` when `judge` denies the overlap along the project parent chain.
+        if !handled_via_descendant && let Reach::At(outer) = reach {
+            let meet_target = parent_chain_of(read, &place)
+                .ok()
+                .and_then(|c| core_scope::ancestry::meet_along(&place, &outer, &c).map(|t| (t, c)))
+                .or_else(|| {
+                    parent_chain_of(read, &outer).ok().and_then(|c| {
+                        core_scope::ancestry::meet_along(&outer, &place, &c).map(|t| (t, c))
+                    })
+                });
+            if let Some((target, chain)) = meet_target
+                && !judge(&Reach::At(target), &chain)
+            {
+                ancestry_suppressed = true;
             }
         }
     }
-    excluded
+    (excluded, ancestry_suppressed)
 }
 
 /// Adds the `Place` of every project whose own place or ancestor project's place sits inside
@@ -2375,18 +2534,11 @@ fn destination_roster_with_people(
     place: &Place,
     people: Option<&core_people::PeoplePart>,
 ) -> Roster {
-    let threads: Vec<PrivateThread> = rows_filed_at(view, &THREADS_BY_PLACE, place)
+    let threads: Vec<PrivateThread> = covering_thread_rows(view, place)
         .into_iter()
         .filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok())
         .collect();
-    if let Some(mut roster) = core_scope::thread::destination_at(&threads, place) {
-        if let Some(people) = people {
-            roster
-                .members
-                .retain(|m| people.standing(&PersonId(m.who)) != Some(core_people::Standing::Out));
-        }
-        return roster;
-    }
+    let mut combined: Option<Roster> = core_scope::thread::destination_at(&threads, place);
     for (_, row) in rows_filed_at(view, &ROOMS_BY_PLACE, place) {
         if let Ok(room) = RoomRoster::from_bytes(&row.body)
             && room.place() == place
@@ -2394,16 +2546,40 @@ fn destination_roster_with_people(
             let implicit = people
                 .map(|p| crate::folded::house_room_agents(room.place(), p))
                 .unwrap_or_default();
-            let mut roster = room.roster_with_implicit(&implicit);
-            if let Some(people) = people {
-                roster.members.retain(|m| {
-                    people.standing(&PersonId(m.who)) != Some(core_people::Standing::Out)
-                });
+            let room_roster = room.roster_with_implicit(&implicit);
+            match combined.as_mut() {
+                None => combined = Some(room_roster),
+                Some(existing) => {
+                    for member in room_roster.members {
+                        if existing.member(&member.who).is_none() {
+                            existing.members.push(member);
+                        }
+                    }
+                }
             }
-            return roster;
         }
     }
-    nobody_at(place)
+    for (project, link) in core_project::read::links(view) {
+        if link.place != *place {
+            continue;
+        }
+        let Some(proj_roster) = core_project::roster(view, project) else {
+            continue;
+        };
+        let target = combined.get_or_insert_with(|| nobody_at(place));
+        for m in proj_roster.members {
+            if target.member(&m.who).is_none() {
+                target.members.push(m);
+            }
+        }
+    }
+    let mut roster = combined.unwrap_or_else(|| nobody_at(place));
+    if let Some(people) = people {
+        roster
+            .members
+            .retain(|m| people.standing(&PersonId(m.who)) != Some(core_people::Standing::Out));
+    }
+    roster
 }
 
 /// An empty roster for a destination that is no room and no private thread.
@@ -4863,10 +5039,20 @@ impl Judged {
             .iter()
             .map(|holder| holder.kind == HolderKind::Pack)
             .collect();
+        let own_pack_alone = match &body {
+            BodyOf::Pack(pack) => {
+                let own = pack_holder(pack);
+                audience.is_empty()
+                    && !self.power.holders.is_empty()
+                    && self.power.holders.iter().all(|holder| *holder == own)
+            }
+            BodyOf::Core => false,
+        };
         let view = NarrowedView::new(read, body.clone(), caller, others)
             .written_by(self.writer(read))
             .judging_writes_by(&judges)
-            .with_packs_on_the_way(&packs);
+            .with_packs_on_the_way(&packs)
+            .with_own_pack_alone(own_pack_alone);
         if matches!(body, BodyOf::Pack(_)) {
             view.kept_rows_from(self.input.place)
         } else {
@@ -5749,6 +5935,28 @@ pub fn audience_epoch(
             membership_bytes.extend_from_slice(&(t.log().len() as u64).to_le_bytes());
         }
     }
+    for (project, link) in core_project::read::links(&read.snapshot) {
+        if destination_place.is_inside(&link.place)
+            && let Some(roster) = core_project::roster(&read.snapshot, project)
+        {
+            membership_bytes.extend_from_slice(&project.0.to_stored());
+            for m in &roster.members {
+                membership_bytes.extend_from_slice(&m.who.to_stored());
+                membership_bytes.push(u8::from(m.window.from.is_some()));
+                if let Some(from) = m.window.from {
+                    membership_bytes.extend_from_slice(&from.0.to_le_bytes());
+                }
+                membership_bytes.push(u8::from(m.window.until.is_some()));
+                if let Some(until) = m.window.until {
+                    membership_bytes.extend_from_slice(&until.0.to_le_bytes());
+                }
+            }
+        }
+    }
+    for (k, row) in read.snapshot.scan(&core_scope::TABLE_CONTACT, b"") {
+        membership_bytes.extend_from_slice(&k);
+        membership_bytes.extend_from_slice(&row.version().to_stored());
+    }
     let mut circle_ids: Vec<_> = read.folded.grant.circles().map(|c| c.id).collect();
     circle_ids.sort_by_key(|c| c.0);
     let mut grant_bytes = Vec::new();
@@ -5777,7 +5985,12 @@ pub fn audience_epoch(
 
     let dest_chain = parent_chain_of(read, destination_place)
         .unwrap_or_else(|_| ParentChain::alone(*destination_place));
-    let mut grant_entries: Vec<(Id, u8, u8, u8, usize)> =
+    if let Ok(rt) = role_table_in_force(read, &dest_chain)
+        && let Ok(rt_bytes) = postcard::to_allocvec(&rt)
+    {
+        grant_bytes.extend_from_slice(&rt_bytes);
+    }
+    let mut grant_entries: Vec<(Id, u8, u8, u8, usize, usize)> =
         read.folded
             .grant
             .all()
@@ -5805,17 +6018,25 @@ pub fn audience_epoch(
                 } else {
                     0u8
                 };
-                (g.id.0, tag, lapsed, paused, g.powers.len())
+                (
+                    g.id.0,
+                    tag,
+                    lapsed,
+                    paused,
+                    g.powers.len(),
+                    g.narrowings.len(),
+                )
             })
             .collect();
     grant_entries.sort();
-    grant_bytes.reserve(grant_entries.len() * 44);
-    for (gid, tag, lapsed, paused, plen) in grant_entries {
+    grant_bytes.reserve(grant_entries.len() * 52);
+    for (gid, tag, lapsed, paused, plen, nlen) in grant_entries {
         grant_bytes.extend_from_slice(&gid.to_stored());
         grant_bytes.push(tag);
         grant_bytes.push(lapsed);
         grant_bytes.push(paused);
         grant_bytes.extend_from_slice(&(plen as u64).to_le_bytes());
+        grant_bytes.extend_from_slice(&(nlen as u64).to_le_bytes());
     }
     let g_hash = Id::of(PURPOSE_EFFECT, &[b"p10.audience_epoch.grant", &grant_bytes]);
     let grant_rev = u64::from_le_bytes(g_hash.to_stored()[1..9].try_into().unwrap_or([0; 8]));
@@ -6140,26 +6361,29 @@ pub fn dispatch_open_point(
     let viewer_is_owner =
         viewer_id.is_some_and(|p| is_owner(PersonId(p), &read.folded.grant, &read.folded.people));
     let chain = parent_chain_of(read, &area).unwrap_or_else(|_| ParentChain::alone(area));
-    let rt = role_table_in_force(read, &chain).unwrap_or_else(|_| core_grant::default_role_table());
     let may_identify_private = if is_stranger {
         false
-    } else if let Some(h) = viewer {
+    } else if viewer_is_owner {
+        true
+    } else if let Some(h) = viewer
+        && let Ok(rt) = role_table_in_force(read, &chain)
+    {
         let access = core_setting::CircleAccess::admitted(|power| {
-            matches!(
-                judge(
-                    &h,
-                    power,
-                    &Reach::At(area),
-                    &read.folded.grant,
-                    &rt,
-                    &read.folded.people,
-                    &chain,
-                    read.times.authority,
-                ),
-                Verdict::Yes(_)
-            )
+            match judge(
+                &h,
+                power,
+                &Reach::At(area),
+                &read.folded.grant,
+                &rt,
+                &read.folded.people,
+                &chain,
+                read.times.authority,
+            ) {
+                Verdict::Yes(allowed) => not_paused(read, &allowed, &chain).is_ok(),
+                Verdict::No(_) => false,
+            }
         });
-        viewer_is_owner || access.may_identify()
+        access.may_identify()
     } else {
         false
     };
@@ -10747,5 +10971,1570 @@ mod tests {
             Some(&cut_b),
             &w_a,
         ));
+    }
+
+    #[test]
+    fn own_job_rejects_foreign_pack_on_way_for_live_and_archived_private_rows() {
+        use core_pack_api::BodyForm;
+        use core_rows::memory::MemoryCalls;
+        use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
+        use core_rows::readers::Readers;
+        use core_rows::store::{DocumentForm, ReaderRule, Want};
+
+        let notes_held = n("notes.private_note");
+        let mut notes_decl = notes();
+        notes_decl.kinds.push(
+            KindDecl::new(
+                notes_held.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            )
+            .read_by(ReaderRule::Holders),
+        );
+        let mut mail_decl = mail();
+        mail_decl.body = BodyForm::Compiled;
+        mail_decl
+            .verbs
+            .push(VerbDecl::read(n("mail.run"), n("mail.in"), n("mail.out")));
+
+        let tables = Arc::new(
+            put_together(
+                &core_declaration(),
+                &[notes_decl.clone(), mail_decl.clone()],
+            )
+            .expect("test build puts together"),
+        );
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds registered");
+
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let bob_id = p.person("bob").0;
+        let cy_id = p.person("cy").0;
+        let notes_pack = pack_holder(&n("notes"));
+        let mail_pack = pack_holder(&n("mail"));
+        let w_a = world("a");
+
+        p.give(
+            notes_pack,
+            &[powers::READ, n("notes.list"), n("notes.show")],
+            Reach::At(w_a),
+        );
+        p.give(
+            mail_pack,
+            &[powers::READ, n("notes.list"), n("notes.show")],
+            Reach::At(w_a),
+        );
+        p.give(p.holder("cy"), &[powers::READ], Reach::At(w_a));
+
+        let stamp = Stamp {
+            who: bob_id,
+            when: Moment(10),
+            basis: id("own-job-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+        for decl in [&notes_decl, &mail_decl] {
+            let (_, batch) =
+                core_pack::install(&store.snapshot(), decl, w_a).expect("install pack");
+            apply(batch, &format!("install-{}", decl.name), 6);
+            apply(
+                core_pack::lift_hold(&store.snapshot(), &decl.name, w_a).expect("lift pack hold"),
+                &format!("lift-{}", decl.name),
+                7,
+            );
+        }
+
+        let kind_decl = tables
+            .kinds
+            .get(&notes_held)
+            .expect("notes.private_note")
+            .clone();
+        let writer_readers = Some(Readers::named([bob_id]));
+        let mut seed_private = |tag: &str, text: &str, archive: bool, when: u64| -> EntityId {
+            let entity = core_memory::entity_id(&notes_held, format!("origin-{tag}").as_bytes());
+            let mut body = EntityBody::new(notes_held.clone(), format!("private-{tag}"));
+            body.level = level::PRIVATE;
+            let cx = WriteContext {
+                writer: Writer {
+                    id: bob_id,
+                    class: WriterClass::Human,
+                },
+                at: Moment(when),
+            };
+            let mut batch = core_memory::put_entity(
+                &store.snapshot(),
+                &kind_decl,
+                &cx,
+                entity,
+                w_a,
+                &body,
+                &[],
+            )
+            .expect("put private note");
+            for want in &mut batch.wants {
+                if let Want::Put(draft) = want {
+                    draft.readers = writer_readers.clone();
+                }
+            }
+            apply(batch, &format!("put-{tag}"), when);
+            let edit_batch = core_memory::edit_document(
+                &store.snapshot(),
+                &kind_decl,
+                &WriteContext {
+                    at: Moment(when + 1),
+                    ..cx
+                },
+                entity,
+                core_memory::DocumentChange {
+                    offset: 0,
+                    remove: 0,
+                    insert: text.into(),
+                    source: Source::UserStated,
+                    written_from: Vec::new(),
+                },
+            )
+            .expect("edit private note doc");
+            apply(edit_batch, &format!("edit-{tag}"), when + 1);
+            if archive {
+                let arch = core_memory::archive(
+                    &store.snapshot(),
+                    &WriteContext {
+                        at: Moment(when + 2),
+                        ..cx
+                    },
+                    &core_memory::entity_key(entity),
+                )
+                .expect("archive private note");
+                apply(arch, &format!("archive-{tag}"), when + 2);
+            }
+            entity
+        };
+
+        let live_entity = seed_private("live", "live secret body", false, 10);
+        let archived_entity = seed_private("archived", "archived secret body", true, 20);
+        let live_key = core_memory::entity_key(live_entity);
+        let archived_key = core_memory::entity_key(archived_entity);
+        drop(write);
+
+        let snapshot = store.snapshot();
+        let mut folded = Folded::empty();
+        folded.people = p.people.clone().into();
+        folded.grant = p.grants.clone().into();
+        folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+        folded.refresh_role_table(&snapshot, &tables.keys);
+        folded.store_seq = snapshot.seq();
+        let read = ReadState {
+            snapshot,
+            folded: Arc::new(folded),
+            tables,
+            verbs,
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: at(),
+        };
+
+        // 1. Direct NarrowedView + ActMemory: `with_packs_on_the_way(&[true, true])` alone MUST
+        //    fail closed (no OwnJob for live or archived rows/documents), while sole `[true]` keeps OwnJob.
+        let pack_scope = |who: Id| {
+            Reader::Value(ScopeValue {
+                reader: who,
+                at: Moment(100),
+                sights: vec![Sight {
+                    place: w_a,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                }],
+            })
+        };
+        let two_packs_no_id = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            pack_scope(mail_pack.id),
+            vec![pack_scope(notes_pack.id)],
+        )
+        .with_packs_on_the_way(&[true, true]);
+        assert!(
+            two_packs_no_id.get(&live_key).is_none(),
+            "with_packs_on_the_way(&[true, true]) must fail closed on live held row"
+        );
+        assert!(
+            two_packs_no_id
+                .memory()
+                .read_document(&two_packs_no_id, live_entity)
+                .is_none(),
+            "with_packs_on_the_way(&[true, true]) must fail closed on live held document"
+        );
+        assert!(
+            two_packs_no_id
+                .memory()
+                .read_archived_row(&two_packs_no_id, &archived_key)
+                .is_none(),
+            "with_packs_on_the_way(&[true, true]) must fail closed on archived held row"
+        );
+        assert!(
+            two_packs_no_id
+                .memory()
+                .read_archived_document(&two_packs_no_id, archived_entity)
+                .is_none(),
+            "with_packs_on_the_way(&[true, true]) must fail closed on archived held document"
+        );
+
+        let single_pack = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            pack_scope(notes_pack.id),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        assert!(single_pack.get(&live_key).is_some());
+        assert_eq!(
+            single_pack
+                .memory()
+                .read_archived_document(&single_pack, archived_entity)
+                .as_deref(),
+            Some("archived secret body")
+        );
+
+        // 2. Real Judged::view: [foreign_pack, own_pack] MUST reject OwnJob on live & archived rows/docs.
+        let list_req = request(&p, "bob", "notes.list", ActInput::default());
+        let foreign_origin = Origin::Nested {
+            outer: CallId(id("outer-mail-job")),
+            chain: vec![mail_pack, notes_pack],
+            fills: None,
+            in_fill: 0,
+            audience: Vec::new(),
+            bound: Vec::new(),
+            read: Vec::new(),
+            carried: None,
+            ordinal: 0,
+        };
+        let j_foreign = judge_call(
+            &read,
+            &list_req,
+            &foreign_origin,
+            &challenge(),
+            None,
+            None,
+            &[],
+        )
+        .expect("foreign pack calling notes.list judges");
+        assert_eq!(j_foreign.power.holders, vec![mail_pack, notes_pack]);
+        let v_foreign = j_foreign.view(&read);
+        assert!(
+            v_foreign.get(&live_key).is_none(),
+            "[mail, notes] Judged::view must never grant OwnJob on live notes.private_note"
+        );
+        assert!(
+            v_foreign
+                .memory()
+                .read_document(&v_foreign, live_entity)
+                .is_none(),
+            "[mail, notes] Judged::view must never grant OwnJob on live notes.private_note doc"
+        );
+        assert!(
+            v_foreign
+                .memory()
+                .read_archived_row(&v_foreign, &archived_key)
+                .is_none(),
+            "[mail, notes] Judged::view must never grant OwnJob on archived notes.private_note"
+        );
+        assert!(
+            v_foreign
+                .memory()
+                .read_archived_document(&v_foreign, archived_entity)
+                .is_none(),
+            "[mail, notes] Judged::view must never grant OwnJob on archived notes.private_note doc"
+        );
+
+        // 3. Real Judged::view: [own_pack, own_pack] (notes' own job calling an inner verb of notes)
+        //    MUST keep OwnJob for both live and archived own-kind rows/documents.
+        let own_nested_origin = Origin::Nested {
+            outer: CallId(id("outer-notes-job")),
+            chain: vec![notes_pack, notes_pack],
+            fills: None,
+            in_fill: 0,
+            audience: Vec::new(),
+            bound: Vec::new(),
+            read: Vec::new(),
+            carried: None,
+            ordinal: 0,
+        };
+        let j_own = judge_call(
+            &read,
+            &list_req,
+            &own_nested_origin,
+            &challenge(),
+            None,
+            None,
+            &[],
+        )
+        .expect("notes calling its own inner verb judges");
+        let v_own = j_own.view(&read);
+        assert!(
+            v_own.get(&live_key).is_some(),
+            "[notes, notes] Judged::view keeps OwnJob on live notes.private_note"
+        );
+        assert_eq!(
+            v_own.memory().read_document(&v_own, live_entity).as_deref(),
+            Some("live secret body")
+        );
+        assert!(
+            v_own
+                .memory()
+                .read_archived_row(&v_own, &archived_key)
+                .is_some(),
+            "[notes, notes] Judged::view keeps OwnJob on archived notes.private_note"
+        );
+        assert_eq!(
+            v_own
+                .memory()
+                .read_archived_document(&v_own, archived_entity)
+                .as_deref(),
+            Some("archived secret body")
+        );
+
+        // 4. Real Judged::view: own pack's job WITH a non-empty audience MUST NOT get OwnJob.
+        let show_req = request(
+            &p,
+            "bob",
+            "notes.show",
+            ActInput {
+                audience: vec![Named::Person(cy_id)],
+                ..ActInput::default()
+            },
+        );
+        let job_origin = Origin::Job {
+            pack: n("notes"),
+            job: n("notes.sweep"),
+            work: id("sweep-work"),
+        };
+        let j_aud = judge_call(&read, &show_req, &job_origin, &challenge(), None, None, &[])
+            .expect("notes job with audience judges");
+        let v_aud = j_aud.view(&read);
+        assert!(
+            v_aud.get(&live_key).is_none(),
+            "notes job with audience must never grant OwnJob on live notes.private_note"
+        );
+        assert!(
+            v_aud
+                .memory()
+                .read_archived_row(&v_aud, &archived_key)
+                .is_none(),
+            "notes job with audience must never grant OwnJob on archived notes.private_note"
+        );
+        assert!(
+            v_aud
+                .memory()
+                .read_archived_document(&v_aud, archived_entity)
+                .is_none(),
+            "notes job with audience must never grant OwnJob on archived notes.private_note doc"
+        );
+    }
+
+    #[test]
+    fn scope_of_isolates_narrowed_grants_and_enforces_limits_circles_pause_and_pack_hash() {
+        use core_grant::{
+            Change as GrantChange, ChangeSet, Circle, CircleRef, Limit, LimitKind, Membership,
+        };
+        use core_pack_api::BodyForm;
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.kinds.push(KindDecl::new(
+            core_scope::KIND_ROOM_ROSTER,
+            core_scope::TABLE_ROOM,
+            Shape::Table,
+        ));
+        core.keys.extend(core_grant::access::setting_keys());
+        let tables =
+            Arc::new(put_together(&core, &[notes(), mail()]).expect("scope_of test tables build"));
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "bob", "cy", "dave", "d1", "d2"], &["bot"]);
+        let ann_p = p.person("ann");
+        let bob = p.holder("bob");
+        let cy = p.holder("cy");
+        let dave = p.holder("dave");
+        let bot = p.holder("bot");
+        let d1 = p.holder("d1");
+        let d2 = p.holder("d2");
+        let owner_grant = p
+            .grants
+            .standing_of(&p.holder("ann"))
+            .into_iter()
+            .find(|g| g.role == Some(core_grant::roles::OWNER))
+            .expect("ann owner grant")
+            .id;
+
+        let w_a = world("a");
+        let w_b = world("b");
+        let parent_pid = ProjectId(id("proj-parent"));
+        let child_pid = ProjectId(id("proj-child"));
+        let parent_place = Place {
+            project: Axis::One(parent_pid.0),
+            ..w_a
+        };
+        let child_place = Place {
+            project: Axis::One(child_pid.0),
+            ..w_a
+        };
+        let sub_b = Place {
+            project: Axis::One(id("proj-limit")),
+            ..w_a
+        };
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("scope-test-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit");
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(50),
+            )
+            .expect("set pause window"),
+            "set-pause",
+        );
+
+        // Seed parent -> child project ancestry in store.
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let parent_rev = SignedRevision::unsigned(
+            Revision {
+                project: parent_pid,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p],
+                    parents: Vec::new(),
+                },
+                goal: None,
+                home_room: id("home-parent"),
+                place: parent_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &parent_rev, &handed)
+                .expect("parent project"),
+            "proj-parent",
+        );
+        let child_rev = SignedRevision::unsigned(
+            Revision {
+                project: child_pid,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p],
+                    parents: vec![parent_pid],
+                },
+                goal: None,
+                home_room: id("home-child"),
+                place: child_place,
+                slice: Slice::whole(),
+                at: Moment(11),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &child_rev, &handed)
+                .expect("child project"),
+            "proj-child",
+        );
+
+        // 1. Grant isolation + `meet_along` over project parent chain:
+        //    Bob holds READ at `parent_place` narrowed at `child_place`, plus a write-only Grant at
+        //    `parent_place` and an independent unnarrowed READ Grant at `w_b`.
+        let g_bob_parent = p.give(bob, &[powers::READ], Reach::At(parent_place));
+        p.give(bob, &[n("notes.write")], Reach::At(parent_place));
+        p.give(bob, &[powers::READ], Reach::At(w_b));
+        p.fold(
+            "ann",
+            act_kinds::NARROW,
+            payload(&core_grant::fold::Narrow {
+                grant: g_bob_parent,
+                at: Reach::At(child_place),
+                removes: [powers::READ].into_iter().collect(),
+                lower_maxima: BTreeMap::new(),
+            }),
+        )
+        .expect("narrow bob grant at child project");
+
+        // 2. Standing::Out filter: Cy holds Vault READ grant, then is put out.
+        p.give(cy, &[powers::READ], Reach::Vault);
+        p.people.put_out(&p.person("cy"));
+
+        // 3. Restrictive Circle at `sub_b` (inside `w_a`) for Dave (Grants at `w_a` & `w_b`).
+        p.give(dave, &[powers::READ], Reach::At(w_a));
+        p.give(dave, &[powers::READ], Reach::At(w_b));
+        let circle_id = CircleRef(id("restrict-read-circle"));
+        let cs_circle = ChangeSet {
+            change_set_id: id("cs-circle"),
+            authored_under: Some(owner_grant),
+            change: GrantChange::Circle(Circle {
+                id: circle_id,
+                label: "restrict-read".into(),
+                reach: Reach::At(sub_b),
+                membership_envelope: BTreeSet::new(),
+                restrictions: [powers::READ].into_iter().collect(),
+                obligations: BTreeSet::new(),
+            }),
+        };
+        p.fold("ann", cs_circle.kind(), payload(&cs_circle))
+            .expect("define restrictive circle");
+        let cs_bind = ChangeSet {
+            change_set_id: id("cs-bind"),
+            authored_under: Some(owner_grant),
+            change: GrantChange::Bind(Membership {
+                subject: dave,
+                circle: circle_id,
+                pin: None,
+                expires: None,
+                timed_release: false,
+            }),
+        };
+        p.fold("ann", cs_bind.kind(), payload(&cs_bind))
+            .expect("bind dave to restrictive circle");
+
+        // 4. Grant pause for agent `bot` at `w_b`.
+        let g_bot = p.give(bot, &[powers::READ], Reach::At(w_b));
+        apply(
+            Batch::new().put(core_grant::access::last_use_row(g_bot, Moment(10), &w_a)),
+            "bot-last-use",
+        );
+
+        // 5. Pack-hash verification:
+        //    - `notes` installed with `g_notes_stale` still Candidate -> inert.
+        //    - `cand` (not in `tables`, only in catalogue as Candidate) with `g_cand` -> inert.
+        //    - `mail` active with `g_mail_ok` -> active.
+        let notes_pack = pack_holder(&n("notes"));
+        let mail_pack = pack_holder(&n("mail"));
+        let cand_pack = pack_holder(&n("cand"));
+        let g_notes_stale = p.give(notes_pack, &[powers::READ], Reach::At(w_a));
+        let g_mail_ok = p.give(mail_pack, &[powers::READ], Reach::At(w_a));
+        let g_cand = p.give(cand_pack, &[powers::READ], Reach::At(w_a));
+
+        let notes_decl = notes();
+        let (_, notes_batch) = core_pack::install(&store.snapshot(), &notes_decl, w_a)
+            .expect("install notes candidate");
+        apply(
+            core_pack::grant_came_with(
+                notes_batch,
+                &notes_decl.name,
+                notes_decl.content_hash(),
+                g_notes_stale.0,
+            ),
+            "install-notes-cand",
+        );
+        let mail_decl = mail();
+        let (_, mail_batch) =
+            core_pack::install(&store.snapshot(), &mail_decl, w_a).expect("install mail active");
+        apply(
+            core_pack::grant_came_with(
+                mail_batch,
+                &mail_decl.name,
+                mail_decl.content_hash(),
+                g_mail_ok.0,
+            ),
+            "install-mail-active",
+        );
+        let mut cand_decl = Declaration::new(n("cand"), Version::new(1, 0, 0));
+        cand_decl.body = BodyForm::Compiled;
+        let (_, cand_batch) =
+            core_pack::install(&store.snapshot(), &cand_decl, w_a).expect("install cand candidate");
+        apply(
+            core_pack::grant_came_with(
+                cand_batch,
+                &cand_decl.name,
+                cand_decl.content_hash(),
+                g_cand.0,
+            ),
+            "install-cand-only-catalogue",
+        );
+
+        // 6. Delegate chain for `max_hops` enforcement (`ann -> d1 -> d2`).
+        p.give(d1, &[powers::READ, powers::GIVE], Reach::At(w_b));
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: d2,
+                role: None,
+                powers: [powers::READ].into_iter().collect(),
+                reach: Reach::At(w_b),
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("d1 delegates to d2");
+
+        // 7. Sub-place IssuedLimit on Bob at `sub_b` (with unnarrowed Grant at `w_a`) and
+        //    Owner-basis Limit on Owner `ann` at `sub_b`.
+        p.give(bob, &[powers::READ], Reach::At(w_a));
+        let cs_limit_bob = ChangeSet {
+            change_set_id: id("cs-limit-bob"),
+            authored_under: Some(owner_grant),
+            change: GrantChange::Block(Limit {
+                subject: bob,
+                reach: Reach::At(sub_b),
+                kind: LimitKind::Deny,
+                expires: None,
+            }),
+        };
+        p.fold("ann", cs_limit_bob.kind(), payload(&cs_limit_bob))
+            .expect("issue sub-place limit on bob");
+        let cs_limit_ann = ChangeSet {
+            change_set_id: id("cs-limit-ann"),
+            authored_under: Some(owner_grant),
+            change: GrantChange::Block(Limit {
+                subject: p.holder("ann"),
+                reach: Reach::At(sub_b),
+                kind: LimitKind::Restrict {
+                    removes: [powers::READ].into_iter().collect(),
+                },
+                expires: None,
+            }),
+        };
+        p.fold("ann", cs_limit_ann.kind(), payload(&cs_limit_ann))
+            .expect("issue owner-basis sub-place limit on ann");
+
+        let make_read = |grants: &GrantPart, rec: u64| {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.refresh_role_table(&snapshot, &tables.keys);
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: Times {
+                    recording: Moment(rec),
+                    authority: Moment(100),
+                },
+            }
+        };
+
+        let read_paused = make_read(&p.grants, 100);
+        let rt = read_paused.folded.role_value();
+
+        // Bob: narrowed parent_place (via meet_along with child_place) & sub_b limit suppress
+        // w_a/parent_place, while independent Grant at w_b still succeeds.
+        let bob_scope = scope_of(&read_paused, &bob, rt);
+        assert!(
+            !bob_scope.admits_at_in(
+                Some(&read_paused.snapshot),
+                &parent_place,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "meet_along narrowing at child project and sub_b limit must suppress parent_place"
+        );
+        assert!(
+            !bob_scope.admits_at_in(
+                Some(&read_paused.snapshot),
+                &sub_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "sub-place IssuedLimit must suppress sub_b"
+        );
+        assert!(
+            bob_scope.admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "unrelated world b grant remains visible to bob"
+        );
+
+        // Cy (Standing::Out): receives empty scope.
+        let cy_scope = scope_of(&read_paused, &cy, rt);
+        assert!(
+            matches!(&cy_scope, Reader::Value(v) if v.sights.is_empty()),
+            "Standing::Out holder must receive nothing, got {cy_scope:?}"
+        );
+
+        // Owner Ann with owner-basis Limit at sub_b: NOT Reader::Everything and NOT EveryWorld.
+        let ann_scope = scope_of(&read_paused, &p.holder("ann"), rt);
+        assert!(
+            !matches!(
+                ann_scope,
+                Reader::Everything { .. } | Reader::EveryWorld { .. }
+            ),
+            "owner-basis Limit must revoke Owner's Reader::Everything fast-path"
+        );
+        assert!(
+            !ann_scope.admits_at_in(
+                Some(&read_paused.snapshot),
+                &sub_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "owner-basis Limit must suppress sub_b for Owner"
+        );
+
+        // Dave with restrictive Circle at sub_b (inside w_a): w_a suppressed, w_b preserved.
+        let dave_scope = scope_of(&read_paused, &dave, rt);
+        assert!(
+            !dave_scope.admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_a,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "restrictive circle at sub_b must suppress overlapping w_a grant"
+        );
+        assert!(
+            dave_scope.admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "restrictive circle at sub_b must not suppress disjoint w_b grant"
+        );
+
+        // Agent bot: paused at recording=100 (100-10 >= 50), active at recording=50 (50-10 < 50).
+        let bot_paused = scope_of(&read_paused, &bot, rt);
+        assert!(
+            !bot_paused.admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "paused agent Grant must give no sight in scope_of"
+        );
+        let read_fresh = make_read(&p.grants, 50);
+        let bot_fresh = scope_of(&read_fresh, &bot, read_fresh.folded.role_value());
+        assert!(
+            bot_fresh.admits_at_in(Some(&read_fresh.snapshot), &w_b, Moment(10), level::PRIVATE),
+            "unpaused agent Grant keeps its sight in scope_of"
+        );
+
+        // Pack hash verification: candidate notes & candidate-only cand denied; active mail admitted.
+        assert!(
+            !scope_of(&read_paused, &notes_pack, rt).admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_a,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "candidate pack grant in read.tables must not count in scope_of"
+        );
+        assert!(
+            !scope_of(&read_paused, &cand_pack, rt).admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_a,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "candidate pack grant found only via read_catalogue must not count in scope_of"
+        );
+        assert!(
+            scope_of(&read_paused, &mail_pack, rt).admits_at_in(
+                Some(&read_paused.snapshot),
+                &w_a,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "active pack grant with matching hash counts in scope_of"
+        );
+
+        // `max_hops`: 1-hop Delegate fails when max_hops == 0, succeeds when max_hops == 1.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(0),
+            )
+            .expect("set max_hops = 0"),
+            "set-max-hops-0",
+        );
+        let read_hop0 = make_read(&p.grants, 50);
+        assert!(
+            !scope_of(&read_hop0, &d2, read_hop0.folded.role_value()).admits_at_in(
+                Some(&read_hop0.snapshot),
+                &w_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "delegate grant exceeding max_hops must give no sight"
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("set max_hops = 1"),
+            "set-max-hops-1",
+        );
+        let read_hop1 = make_read(&p.grants, 50);
+        assert!(
+            scope_of(&read_hop1, &d2, read_hop1.folded.role_value()).admits_at_in(
+                Some(&read_hop1.snapshot),
+                &w_b,
+                Moment(10),
+                level::PRIVATE
+            ),
+            "delegate grant within max_hops keeps its sight"
+        );
+    }
+
+    #[test]
+    fn destination_roster_and_sink_readers_include_all_rooms_and_project_rosters() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        let tables = Arc::new(put_together(&core, &[]).expect("roster test tables"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "bob", "cy", "dave", "eve", "departed"], &[]);
+        let ann_p = p.person("ann");
+        let bob_p = p.person("bob");
+        let cy_p = p.person("cy");
+        let dave_p = p.person("dave");
+        let eve_p = p.person("eve");
+        let out_p = p.person("departed");
+        p.people.put_out(&out_p);
+
+        let w_a = world("a");
+        let proj_id = ProjectId(id("shared-proj"));
+        let shared_place = Place {
+            project: Axis::One(proj_id.0),
+            ..w_a
+        };
+        let rooms_only_place = Place {
+            relationship: Axis::One(id("two-rooms-place")),
+            ..w_a
+        };
+        let proj_only_id = ProjectId(id("proj-only"));
+        let proj_only_place = Place {
+            project: Axis::One(proj_only_id.0),
+            ..w_a
+        };
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("roster-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+
+        let ann_actor = Actor {
+            who: ann_p.0,
+            kind: ActorKind::Human,
+        };
+
+        // At `shared_place`: PrivateThread (ann + dave), Room 1 (ann + bob), Room 2 (ann + cy + out_p),
+        // AND Project (ann + eve + out_p).
+        let room1_id = id("shared-room-1");
+        let room1 = RoomRoster::make(
+            room1_id,
+            shared_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room1")
+        .roster
+        .add(&ann_actor, bob_p.0, History::Full, None, Moment(11))
+        .expect("add bob")
+        .roster;
+        let room2_id = id("shared-room-2");
+        let room2 = RoomRoster::make(
+            room2_id,
+            shared_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room2")
+        .roster
+        .add(&ann_actor, cy_p.0, History::Full, None, Moment(11))
+        .expect("add cy")
+        .roster
+        .add(&ann_actor, out_p.0, History::Full, None, Moment(12))
+        .expect("add out_p")
+        .roster;
+        let thread_id = id("shared-thread");
+        let thread =
+            PrivateThread::start(thread_id, room1_id, shared_place, &ann_actor, Moment(10))
+                .expect("thread")
+                .roster
+                .add(&ann_actor, dave_p.0, History::Full, Moment(11))
+                .expect("add dave")
+                .roster;
+
+        let room_a_id = id("pair-room-a");
+        let room_a = RoomRoster::make(
+            room_a_id,
+            rooms_only_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room_a")
+        .roster
+        .add(&ann_actor, bob_p.0, History::Full, None, Moment(11))
+        .expect("add bob")
+        .roster;
+        let room_b_id = id("pair-room-b");
+        let room_b = RoomRoster::make(
+            room_b_id,
+            rooms_only_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(10),
+        )
+        .expect("room_b")
+        .roster
+        .add(&ann_actor, cy_p.0, History::Full, None, Moment(11))
+        .expect("add cy")
+        .roster
+        .add(&ann_actor, out_p.0, History::Full, None, Moment(12))
+        .expect("add out_p")
+        .roster;
+
+        apply(
+            Batch::new()
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, room1_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    shared_place,
+                    room1.to_bytes(),
+                ))
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, room2_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    shared_place,
+                    room2.to_bytes(),
+                ))
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_THREAD, thread_id),
+                    core_scope::KIND_THREAD_AUDIENCE,
+                    shared_place,
+                    thread.to_bytes(),
+                ))
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, room_a_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    rooms_only_place,
+                    room_a.to_bytes(),
+                ))
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, room_b_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    rooms_only_place,
+                    room_b.to_bytes(),
+                )),
+            "put-rooms-and-thread",
+        );
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let shared_proj_rev = SignedRevision::unsigned(
+            Revision {
+                project: proj_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p, eve_p, out_p],
+                    parents: Vec::new(),
+                }),
+                goal: None,
+                home_room: id("shared-proj-home"),
+                place: shared_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &shared_proj_rev, &handed)
+                .expect("shared project"),
+            "put-shared-proj",
+        );
+        let proj_only_rev = SignedRevision::unsigned(
+            Revision {
+                project: proj_only_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p, eve_p, out_p],
+                    parents: Vec::new(),
+                }),
+                goal: None,
+                home_room: id("proj-only-home"),
+                place: proj_only_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &proj_only_rev, &handed)
+                .expect("proj-only"),
+            "put-proj-only",
+        );
+
+        let snap = store.snapshot();
+        let combined = destination_roster_with_people(&snap, &shared_place, Some(&p.people));
+        for (label, who) in [
+            ("ann", ann_p.0),
+            ("bob (room 1)", bob_p.0),
+            ("cy (room 2)", cy_p.0),
+            ("dave (thread)", dave_p.0),
+            ("eve (project)", eve_p.0),
+        ] {
+            assert!(
+                combined.member(&who).is_some(),
+                "destination_roster_with_people at shared_place must include {label}"
+            );
+        }
+        assert!(
+            combined.member(&out_p.0).is_none(),
+            "Standing::Out member must be filtered out of destination_roster_with_people"
+        );
+
+        // Two rooms at the same place (no thread): BOTH rooms' members are included, Out filtered.
+        let two_rooms = destination_roster_with_people(&snap, &rooms_only_place, Some(&p.people));
+        assert!(
+            two_rooms.member(&bob_p.0).is_some(),
+            "room A member present"
+        );
+        assert!(two_rooms.member(&cy_p.0).is_some(), "room B member present");
+        assert!(two_rooms.member(&out_p.0).is_none(), "Out member filtered");
+
+        // Project-only place (no room, no thread): project roster members are included, Out filtered.
+        let proj_only = destination_roster_with_people(&snap, &proj_only_place, Some(&p.people));
+        assert!(proj_only.member(&ann_p.0).is_some(), "project lead present");
+        assert!(
+            proj_only.member(&eve_p.0).is_some(),
+            "project member present"
+        );
+        assert!(
+            proj_only.member(&out_p.0).is_none(),
+            "Out project member filtered"
+        );
+    }
+
+    #[test]
+    fn audience_epoch_tracks_narrowings_roles_projects_contacts_and_dispatch_open_point_checks_pause()
+     {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::contact::{ContactScope, Giver as ContactGiver};
+        use core_scope::{
+            AreaMembershipInput, CircleLabelVisibility, OpenPoint, OpenPointRegistry,
+        };
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        core.keys.extend(core_grant::access::setting_keys());
+        let tables = Arc::new(put_together(&core, &[]).expect("epoch test tables"));
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "bob", "eve"], &["bot"]);
+        let ann_p = p.person("ann");
+        let bob_p = p.person("bob");
+        let eve_p = p.person("eve");
+        let bot_h = p.holder("bot");
+
+        let w_a = world("a");
+        let proj_id = ProjectId(id("epoch-proj"));
+        let proj_place = Place {
+            project: Axis::One(proj_id.0),
+            ..w_a
+        };
+        let narrowed_sub = Place {
+            facet: Axis::One(id("epoch-narrow-facet")),
+            ..proj_place
+        };
+
+        let g_bob = p.give(p.holder("bob"), &[powers::READ], Reach::At(w_a));
+        let g_bot = p.give(
+            bot_h,
+            &[powers::READ, core_setting::CIRCLE_VISIBILITY],
+            Reach::At(w_a),
+        );
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("epoch-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(50),
+            )
+            .expect("set pause window"),
+            "set-pause",
+            6,
+        );
+        apply(
+            Batch::new().put(core_grant::access::last_use_row(g_bot, Moment(10), &w_a)),
+            "bot-last-use",
+            7,
+        );
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let birth = SignedRevision::unsigned(
+            Revision {
+                project: proj_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p, bob_p],
+                    parents: Vec::new(),
+                }),
+                goal: None,
+                home_room: id("epoch-proj-home"),
+                place: proj_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        let birth_id = birth.id();
+        apply(
+            core_project::moves::receive(&store.snapshot(), &birth, &handed)
+                .expect("birth project"),
+            "proj-birth",
+            10,
+        );
+
+        let make_read = |grants: &GrantPart, tbl: &Arc<Tables>, rec: u64| {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.refresh_role_table(&snapshot, &tbl.keys);
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tbl.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: Times {
+                    recording: Moment(rec),
+                    authority: Moment(100),
+                },
+            }
+        };
+
+        let read0 = make_read(&p.grants, &tables, 50);
+        let ep0 = audience_epoch(&read0, &proj_place);
+
+        // 1a. Grant narrowing changes `grant_rev`.
+        let mut p_narrow = People::new(&["ann", "bob", "eve"], &["bot"]);
+        p_narrow.grants = p.grants.clone();
+        p_narrow.history = p.history.clone();
+        p_narrow.seq = p.seq;
+        p_narrow
+            .fold(
+                "ann",
+                act_kinds::NARROW,
+                payload(&core_grant::fold::Narrow {
+                    grant: g_bob,
+                    at: Reach::At(narrowed_sub),
+                    removes: [powers::READ].into_iter().collect(),
+                    lower_maxima: BTreeMap::new(),
+                }),
+            )
+            .expect("narrow bob grant");
+        let ep_narrow = audience_epoch(&make_read(&p_narrow.grants, &tables, 50), &proj_place);
+        assert_ne!(
+            ep_narrow.grant_rev, ep0.grant_rev,
+            "grant narrowing must advance audience_epoch.grant_rev"
+        );
+
+        // 1b. Project roster edit changes `membership_rev`.
+        let rev2 = SignedRevision::unsigned(
+            Revision {
+                project: proj_id,
+                kind: RevisionKind::Change,
+                follows: Some(birth_id),
+                seats: core_project::normalized(&Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p, bob_p, eve_p],
+                    parents: Vec::new(),
+                }),
+                goal: None,
+                home_room: id("epoch-proj-home"),
+                place: proj_place,
+                slice: Slice::whole(),
+                at: Moment(20),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &rev2, &handed)
+                .expect("add eve to project"),
+            "proj-add-eve",
+            20,
+        );
+        let ep_proj = audience_epoch(&make_read(&p.grants, &tables, 50), &proj_place);
+        assert_ne!(
+            ep_proj.membership_rev, ep0.membership_rev,
+            "project roster change must advance audience_epoch.membership_rev"
+        );
+
+        // 1c. TABLE_CONTACT put and update both change `membership_rev`.
+        let contact_id = id("contact-hana");
+        let giver = ContactGiver {
+            who: ann_p.0,
+            is_owner: true,
+        };
+        let cs1 = ContactScope::give(
+            contact_id,
+            vec![Sight {
+                place: w_a,
+                window: Window::ALWAYS,
+                floor: level::PRIVATE,
+            }],
+            &giver,
+            Moment(25),
+        )
+        .expect("give contact scope");
+        apply(
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_CONTACT, contact_id),
+                Name::new("scope.contact_scope"),
+                w_a,
+                cs1.to_bytes(),
+            )),
+            "contact-put",
+            25,
+        );
+        let ep_contact1 = audience_epoch(&make_read(&p.grants, &tables, 50), &proj_place);
+        assert_ne!(
+            ep_contact1.membership_rev, ep_proj.membership_rev,
+            "TABLE_CONTACT write must advance audience_epoch.membership_rev"
+        );
+        let cs2 = cs1
+            .narrow(
+                vec![Sight {
+                    place: proj_place,
+                    window: Window::ALWAYS,
+                    floor: level::PUBLIC,
+                }],
+                ann_p.0,
+                Moment(30),
+            )
+            .expect("narrow contact scope");
+        apply(
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_CONTACT, contact_id),
+                Name::new("scope.contact_scope"),
+                w_a,
+                cs2.to_bytes(),
+            )),
+            "contact-update",
+            30,
+        );
+        let ep_contact2 = audience_epoch(&make_read(&p.grants, &tables, 50), &proj_place);
+        assert_ne!(
+            ep_contact2.membership_rev, ep_contact1.membership_rev,
+            "TABLE_CONTACT update must advance audience_epoch.membership_rev"
+        );
+
+        // 1d. Role-table Setting edit changes `grant_rev`.
+        let mut edited_rt = match default_role_table() {
+            Value::Map(m) => m,
+            other => panic!("expected role table map, got {other:?}"),
+        };
+        edited_rt.insert(
+            "custom_role".to_string(),
+            Value::List(vec![Value::Text(powers::READ.as_str().to_string())]),
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &KEY_ROLE_TABLE,
+                core_setting::SettingPlace::Vault,
+                Value::Map(edited_rt),
+            )
+            .expect("edit role table"),
+            "edit-role-table",
+            35,
+        );
+        let ep_role = audience_epoch(&make_read(&p.grants, &tables, 50), &proj_place);
+        assert_ne!(
+            ep_role.grant_rev, ep_contact2.grant_rev,
+            "role-table Setting edit must advance audience_epoch.grant_rev"
+        );
+
+        // 2. `dispatch_open_point`:
+        //    (a) Fresh unpaused agent with valid role table sees private circle label;
+        //    (b) Paused agent is denied private circle label (`not_paused`);
+        //    (c) Missing/unreadable role table fails closed for non-Owner (NO default_role_table
+        //        fallback), while Owner still identifies private labels.
+        let registry = OpenPointRegistry::new();
+        let secret_label = "PRIVATE_CIRCLE_LABEL_SECRET";
+        let raw_memberships = vec![AreaMembershipInput {
+            circle_id: id("private-circle"),
+            area: proj_place,
+            subject: bob_p.0,
+            label: secret_label.to_string(),
+            visibility: CircleLabelVisibility::Private,
+            active: true,
+        }];
+
+        let read_fresh = make_read(&p.grants, &tables, 50);
+        let (ctx_fresh, _) = dispatch_open_point(
+            &read_fresh,
+            &registry,
+            OpenPoint::Checkin,
+            proj_place,
+            Some(bob_p.0),
+            Some(bot_h),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(
+            ctx_fresh
+                .memberships
+                .iter()
+                .any(|m| m.label.as_deref() == Some(secret_label)),
+            "unpaused agent with CIRCLE_VISIBILITY+READ sees private label with valid role table"
+        );
+
+        let read_paused = make_read(&p.grants, &tables, 100);
+        let (ctx_paused, _) = dispatch_open_point(
+            &read_paused,
+            &registry,
+            OpenPoint::Checkin,
+            proj_place,
+            Some(bob_p.0),
+            Some(bot_h),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(
+            ctx_paused.memberships.iter().all(|m| m.label.is_none()),
+            "paused agent Grant must fail closed in dispatch_open_point"
+        );
+
+        // Build tables without `KEY_ROLE_TABLE` so `role_table_in_force` returns `Err`.
+        let mut core_no_rt = core_pack::declaration_part();
+        core_no_rt.kinds.extend(core_memory::kinds());
+        core_no_rt.kinds.extend(core_setting::kinds());
+        core_no_rt.kinds.extend(core_project::kinds());
+        core_no_rt.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core_no_rt
+                .kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        let tables_no_rt = Arc::new(put_together(&core_no_rt, &[]).expect("tables without rt"));
+        let read_no_rt = make_read(&p.grants, &tables_no_rt, 50);
+        assert!(
+            role_table_in_force(&read_no_rt, &ParentChain::alone(proj_place)).is_err(),
+            "sanity: role_table_in_force must fail when KEY_ROLE_TABLE is absent"
+        );
+        let (ctx_no_rt_bot, _) = dispatch_open_point(
+            &read_no_rt,
+            &registry,
+            OpenPoint::Checkin,
+            proj_place,
+            Some(bob_p.0),
+            Some(bot_h),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(
+            ctx_no_rt_bot.memberships.iter().all(|m| m.label.is_none()),
+            "dispatch_open_point must NOT fall back to default_role_table() on error"
+        );
+        let (ctx_no_rt_owner, _) = dispatch_open_point(
+            &read_no_rt,
+            &registry,
+            OpenPoint::Checkin,
+            proj_place,
+            Some(bob_p.0),
+            Some(p.holder("ann")),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(
+            ctx_no_rt_owner
+                .memberships
+                .iter()
+                .any(|m| m.label.as_deref() == Some(secret_label)),
+            "Owner viewer still identifies private labels when not a stranger"
+        );
     }
 }

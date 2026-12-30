@@ -372,6 +372,10 @@ pub struct NarrowedView {
     judges_writes: Vec<bool>,
     /// For each of `readers`, true when it is a PACK's own Grant on the act's way ([`NarrowedView::with_packs_on_the_way`]).
     packs: Vec<bool>,
+    /// Explicit answer to whether every reader in this view is the callee pack's own Grant alone
+    /// (never a foreign pack on the way, and never an audience reader; [`NarrowedView::with_own_pack_alone`]).
+    /// When `None`, [`Self::is_own_pack_alone`] fails closed to `self.readers.len() == 1 && self.is_pack(0)`.
+    own_pack_alone: Option<bool>,
     /// `Some` while a sum is computed that this view will keep ([`View::kept`]): the held rows read for it so far.
     summing: RefCell<Option<Vec<ServedRow>>>,
     /// Row hook-start-flat-with-notes: for each row an index entry of this act named, what its judgement asks of the
@@ -458,6 +462,7 @@ struct KeptScope<'a> {
     kept_from: Option<Place>,
     core_rows_seen_by_every_reader: bool,
     packs: &'a [bool],
+    own_pack_alone: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -501,6 +506,7 @@ impl KeptScope<'_> {
             )
             .as_bytes(),
         );
+        name.push(u8::from(self.own_pack_alone));
         name
     }
 }
@@ -767,6 +773,7 @@ impl NarrowedView {
             kept_from: None,
             judges_writes,
             packs: Vec::new(),
+            own_pack_alone: None,
             summing: RefCell::new(None),
             index_rows_now: RefCell::new(BTreeMap::new()),
             shown_kept: RefCell::new(None),
@@ -886,6 +893,7 @@ impl NarrowedView {
             kept_from: self.kept_from,
             core_rows_seen_by_every_reader: self.core_rows_seen_by_every_reader,
             packs: &self.packs,
+            own_pack_alone: self.is_own_pack_alone(),
         })
     }
 
@@ -910,6 +918,26 @@ impl NarrowedView {
 
     pub(crate) fn is_pack(&self, at: usize) -> bool {
         self.packs.get(at).copied().unwrap_or(false)
+    }
+
+    /// Marks whether every reader in this view is the callee pack's own Grant alone (never a
+    /// foreign pack on the call path, and never an audience reader). Without this call,
+    /// [`Self::is_own_pack_alone`] fails closed to `self.readers.len() == 1 && self.is_pack(0)`.
+    pub fn with_own_pack_alone(mut self, own_pack_alone: bool) -> NarrowedView {
+        self.row_judgements.get_mut().clear();
+        self.own_pack_alone = Some(own_pack_alone);
+        self
+    }
+
+    pub(crate) fn is_own_pack_alone(&self) -> bool {
+        match self.own_pack_alone {
+            Some(explicit) => {
+                explicit
+                    && !self.readers.is_empty()
+                    && (0..self.readers.len()).all(|at| self.is_pack(at))
+            }
+            None => self.readers.len() == 1 && self.is_pack(0),
+        }
     }
 
     pub fn judging_writes_by(mut self, judges: &[bool]) -> NarrowedView {
@@ -1799,7 +1827,7 @@ impl NarrowedView {
         if at > 0 && !self.is_pack(0) {
             return HeldFor::Caller;
         }
-        let alone = (0..self.readers.len()).all(|at| self.is_pack(at));
+        let alone = self.is_own_pack_alone();
         // Per-row index entries (including `TABLE_ROW`, `TABLE_ORDER`, `TABLE_ORDER_ROW`, etc.)
         // are judged by the target row they name; shared `TABLE_COUNT`/`TABLE_VECTOR_NODE` return `None`.
         let named = if key.table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(&key.table) {
@@ -2159,18 +2187,21 @@ impl NarrowedView {
         key: &RowKey,
         row: &Row,
     ) -> bool {
-        if self.readers.len() == 1
+        if self.is_own_pack_alone()
             && self.viewer_tier_b_disclosure(key, row).is_none()
             && matches!(self.held_for(0, pack, key, row), HeldFor::OwnJob)
         {
             let values = self.values_for_plain_row(kind.readers, key, row);
-            return core_memory::plain_row_shown_to_acting_for_its_holder(
-                &*self.base.borrow(),
-                kind,
-                key,
-                row,
-                &values[0],
-            );
+            return !values.is_empty()
+                && values.iter().all(|value| {
+                    core_memory::plain_row_shown_to_acting_for_its_holder(
+                        &*self.base.borrow(),
+                        kind,
+                        key,
+                        row,
+                        value,
+                    )
+                });
         }
         self.plain_row_admits(kind, key, row)
     }
@@ -3265,7 +3296,13 @@ impl View for NarrowedView {
         let Some(scope) = self.kept_scope() else {
             return count();
         };
-        let query = postcard::to_allocvec(&(what, scope.kept_from, &self.packs, scope.readers))
+        let query = postcard::to_allocvec(&(
+            what,
+            scope.kept_from,
+            &self.packs,
+            scope.own_pack_alone,
+            scope.readers,
+        ))
             .expect("reader scopes encode");
         if let Some(hit) = self
             .base

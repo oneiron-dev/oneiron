@@ -350,7 +350,7 @@ impl ActMemory<'_> {
             return None;
         }
         let values = self.0.values_for_row(key, &row);
-        let alone = !values.is_empty() && (0..values.len()).all(|i| self.0.is_pack(i));
+        let alone = !values.is_empty() && self.0.is_own_pack_alone();
         let given = !values.is_empty()
             && values.iter().enumerate().all(|(at, scope)| {
                 let row = match self.archived_held_for(at, alone) {
@@ -991,7 +991,7 @@ impl MemoryCalls for ActMemory<'_> {
         self.archived_of_own_kind(&core_memory::entity_key(entity))?;
         let values = self.0.values_for_document(entity);
         let whole = &self.0.whole();
-        let alone = !values.is_empty() && (0..values.len()).all(|i| self.0.is_pack(i));
+        let alone = !values.is_empty() && self.0.is_own_pack_alone();
         // As `read_document`: every reader of the act reads the same text, or the act is answered none.
         let texts = values
             .iter()
