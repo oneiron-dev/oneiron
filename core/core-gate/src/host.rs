@@ -59,6 +59,11 @@ pub trait LocalRunner: Send {
     /// Hands the host's step-profile handle for the current outer call (`None` when profiling is
     /// off or once the call ends). By default ignored.
     fn observe_steps(&mut self, _steps: Option<core_rows::time::StepHandle>) {}
+    /// Authoritative host readiness proof status for `FENCE_IN_PROGRAM` (`None` when this runner
+    /// carries no host probe, preserving the caller context).
+    fn host_in_program_proved(&self) -> Option<bool> {
+        None
+    }
     /// The first step of a guest of `code` (the bytes `start.guest` names, which the act staged) under `instance`.
     fn start(
         &mut self,

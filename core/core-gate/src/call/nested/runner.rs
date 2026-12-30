@@ -466,9 +466,12 @@ impl GateCalls<'_> {
                     ));
                 };
                 let now = gate.store.snapshot();
-                let load_ctx = self.build_fence_load_context(gate, &now, &start);
+                let mut load_ctx = self.build_fence_load_context(gate, &now, &start);
                 let Gate { ports, runner, .. } = &mut *gate;
                 let local = ports.runner.as_deref_mut().expect("checked above");
+                if let Some(proved) = local.host_in_program_proved() {
+                    load_ctx.in_program_proved = proved;
+                }
                 runner.forget_landed(&now);
                 let handle = *digest(
                     PURPOSE_RUNNER_HANDLE,

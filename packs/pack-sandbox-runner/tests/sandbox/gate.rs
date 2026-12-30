@@ -549,7 +549,8 @@ fn sandbox_fences_reflects_probed_capabilities_and_omits_unproven_label_when_pro
         }
     );
 
-    // Strong host capabilities (KVM + microVM + container) are reported and preferred.
+    // Strong host capabilities (KVM + microVM + container) are reported and preferred,
+    // staying unproved until live microVM/container readiness probes exist.
     let strong_probe = HostFenceProbe::new(
         FencesHere {
             kvm_device: true,
@@ -565,11 +566,11 @@ fn sandbox_fences_reflects_probed_capabilities_and_omits_unproven_label_when_pro
         vec![
             FenceHere {
                 fence: fences::MICROVM,
-                proved: true
+                proved: false
             },
             FenceHere {
                 fence: fences::CONTAINER,
-                proved: true
+                proved: false
             },
             FenceHere {
                 fence: runner::FENCE_IN_PROGRAM,
@@ -581,9 +582,123 @@ fn sandbox_fences_reflects_probed_capabilities_and_omits_unproven_label_when_pro
         strong_foreign.for_origin,
         FenceFor::Runs {
             fence: fences::MICROVM,
-            labels: vec![],
+            labels: vec![labels::FENCE_UNPROVEN],
             network: Name::new("relay"),
+            payment_keys_lent: false,
+        }
+    );
+}
+
+#[test]
+fn microvm_and_container_presence_without_readiness_probe_stays_unproven_fail_closed() {
+    use pack_sandbox_runner::fence_choice::FencesHere;
+    use pack_sandbox_runner::forms::FenceHere;
+    use pack_sandbox_runner::interpreter_pin::probe_in_program_readiness;
+    use pack_sandbox_runner::{HostFenceProbe, InProgram, values};
+
+    let proof = probe_in_program_readiness(&InProgram::default())
+        .expect("healthy InProgram passes readiness probe");
+
+    // Both microVM and container present on disk, with no live strong-fence readiness probe.
+    let both = HostFenceProbe::new(
+        FencesHere {
+            kvm_device: true,
+            microvm_installed: true,
+            container: true,
+        },
+        Some(proof),
+    );
+    let mut vault_both = vault_with_probe(both);
+    let foreign_both = fences(&mut vault_both, Origin::Foreign);
+    assert_eq!(
+        foreign_both.here,
+        vec![
+            FenceHere {
+                fence: fences::MICROVM,
+                proved: false,
+            },
+            FenceHere {
+                fence: fences::CONTAINER,
+                proved: false,
+            },
+            FenceHere {
+                fence: runner::FENCE_IN_PROGRAM,
+                proved: true,
+            },
+        ]
+    );
+    assert_eq!(
+        foreign_both.for_origin,
+        FenceFor::Runs {
+            fence: fences::MICROVM,
+            labels: vec![labels::FENCE_UNPROVEN],
+            network: Name::new("relay"),
+            payment_keys_lent: false,
+        }
+    );
+    proofs_host::done(
+        vault_both.set(None, keys::UNPROVEN_FENCE, name(values::REFUSE)),
+        &setting_verbs::SET,
+    );
+    assert_eq!(
+        fences(&mut vault_both, Origin::Foreign).for_origin,
+        FenceFor::Refused {
+            word: words::UNPROVEN_FENCE_REFUSED,
+            key: keys::UNPROVEN_FENCE,
+        }
+    );
+    assert_eq!(
+        fences(&mut vault_both, Origin::Own).for_origin,
+        FenceFor::Runs {
+            fence: runner::FENCE_IN_PROGRAM,
+            labels: vec![],
+            network: Name::new("none"),
             payment_keys_lent: true,
+        }
+    );
+
+    // Container-only presence also stays unproved and fails closed under `refuse`.
+    let container_only = HostFenceProbe::new(
+        FencesHere {
+            kvm_device: false,
+            microvm_installed: false,
+            container: true,
+        },
+        Some(proof),
+    );
+    let mut vault_container = vault_with_probe(container_only);
+    let foreign_container = fences(&mut vault_container, Origin::Foreign);
+    assert_eq!(
+        foreign_container.here,
+        vec![
+            FenceHere {
+                fence: fences::CONTAINER,
+                proved: false,
+            },
+            FenceHere {
+                fence: runner::FENCE_IN_PROGRAM,
+                proved: true,
+            },
+        ]
+    );
+    assert_eq!(
+        foreign_container.for_origin,
+        FenceFor::Runs {
+            fence: fences::CONTAINER,
+            labels: vec![labels::FENCE_UNPROVEN],
+            network: Name::new("relay"),
+            payment_keys_lent: false,
+        }
+    );
+    proofs_host::done(
+        vault_container.set(None, keys::UNPROVEN_FENCE, name(values::REFUSE)),
+        &setting_verbs::SET,
+    );
+    assert_eq!(
+        fences(&mut vault_container, Origin::Foreign).for_origin,
+        FenceFor::Refused {
+            word: words::UNPROVEN_FENCE_REFUSED,
+            key: keys::UNPROVEN_FENCE,
         }
     );
 }

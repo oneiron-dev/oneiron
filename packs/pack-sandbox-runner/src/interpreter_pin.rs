@@ -53,18 +53,29 @@ pub fn check_readiness_probe(
     Ok(())
 }
 
-/// Unforgeable proof token that [`crate::InProgram`] passed [`probe_in_program_readiness`].
-/// Because its field is private to this module, no caller can report `in_program_proved == true`
-/// without executing and passing the readiness probe.
+/// Unforgeable proof token that an interpreter passed [`probe_fence_readiness`] or
+/// [`probe_in_program_readiness`]. Because its field is private to this module, no caller can
+/// report `in_program_proved == true` without executing and passing the readiness probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadinessProof {
     _private: (),
 }
 
-/// Runs the readiness probe against an [`crate::InProgram`] interpreter:
-/// verifies fail-closed bare `load`, deterministic input/concat/output under bounded fuel,
-/// fuel accounting, exact match via [`check_readiness_probe`], and post-end `sandbox.guest_ended`
-/// trapping.
+/// Runs the canary readiness probe directly against any [`core_pack_api::runner::InProgramFence`]:
+/// verifies fail-closed bare `load`, deterministic input/concat/output under bounded fuel via
+/// `load_with_context`, fuel accounting, exact match via [`check_readiness_probe`], and post-end
+/// `sandbox.guest_ended` trapping.
+///
+/// # Errors
+/// Returns a fixed diagnostic reason when any probe check fails.
+pub fn probe_fence_readiness(
+    interpreter: &dyn core_pack_api::runner::InProgramFence,
+) -> Result<ReadinessProof, &'static str> {
+    run_probe(interpreter)
+}
+
+/// Runs the readiness probe against an [`crate::InProgram`] interpreter, caching only the
+/// immutable [`crate::InProgram::default`] result.
 ///
 /// # Errors
 /// Returns a fixed diagnostic reason when any probe check fails.
@@ -76,16 +87,24 @@ pub fn probe_in_program_readiness(
     static DEFAULT: std::sync::OnceLock<Result<ReadinessProof, &'static str>> =
         std::sync::OnceLock::new();
     if *interpreter == crate::InProgram::default() {
-        *DEFAULT.get_or_init(|| run_probe(interpreter))
+        *DEFAULT.get_or_init(|| probe_fence_readiness(interpreter))
     } else {
-        run_probe(interpreter)
+        probe_fence_readiness(interpreter)
     }
 }
 
-fn run_probe(interpreter: &crate::InProgram) -> Result<ReadinessProof, &'static str> {
+fn run_probe(
+    interpreter: &dyn core_pack_api::runner::InProgramFence,
+) -> Result<ReadinessProof, &'static str> {
     use crate::forms::{GuestProgram, Op};
-    use crate::words;
-    use core_pack_api::runner::{GuestStep, HELP, ImportAnswer, InProgramFence};
+    use crate::{values, words};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::declaration::ContentHash;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::runner::{
+        FENCE_IN_PROGRAM, FenceLoadContext, GuestOrigin, GuestStep, HELP, ImportAnswer,
+        RunnerStart, with_manifest,
+    };
 
     // The native stack machine has no JS, file or clock API. Test its real boundary: the
     // only way out is a named import. Answer it locally; no host operation is performed.
@@ -109,9 +128,19 @@ fn run_probe(interpreter: &crate::InProgram) -> Result<ReadinessProof, &'static 
         Err(word) if word == words::FENCE_NOT_ADMITTED_HERE && fuel == PROBE_FUEL => {}
         _ => return Err("in-program fence bare load did not fail closed"),
     }
-    let mut guest = interpreter
-        .load_guest(&code, &input, &mut fuel)
-        .map_err(|_| "interpreter readiness probe did not finish")?;
+    let start = RunnerStart::new(
+        ContentHash::of(&code),
+        input.clone(),
+        FENCE_IN_PROGRAM,
+        vec![HELP],
+    );
+    let run_labelled = Value::Name(Name::new(values::RUN_LABELLED));
+    let ctx = FenceLoadContext::new(GuestOrigin::Own, &start)
+        .with_unproven_fence(Some(&run_labelled))
+        .with_in_program_proved(false);
+    let (loaded, _manifest) =
+        with_manifest(|| interpreter.load_with_context(&ctx, &code, &input, &mut fuel));
+    let mut guest = loaded.map_err(|_| "interpreter readiness probe did not finish")?;
     if fuel >= PROBE_FUEL {
         return Err("interpreter readiness probe did not spend fuel");
     }

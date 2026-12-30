@@ -97,10 +97,10 @@ impl SandboxBody {
         let mut here = Vec::new();
         let strong = self.probe.fences_here();
         if strong.kvm_device && strong.microvm_installed {
-            here.push(FenceHere { fence: fences::MICROVM, proved: true });
+            here.push(FenceHere { fence: fences::MICROVM, proved: false });
         }
         if strong.container {
-            here.push(FenceHere { fence: fences::CONTAINER, proved: true });
+            here.push(FenceHere { fence: fences::CONTAINER, proved: false });
         }
         here.push(FenceHere {
             fence: runner::FENCE_IN_PROGRAM,
@@ -128,12 +128,11 @@ impl SandboxBody {
             Ok(chosen) => chosen,
             Err(_) => return refused(words::NO_FENCE_HERE, keys::FOREIGN_FENCE),
         };
-        // No fence is never proved: `sandbox.unproven_fence` and payment keys still hold.
+        // Only the in-program fence executes a live readiness probe today; microVM, container, and
+        // `none` stay unproved so `sandbox.unproven_fence` and payment-key gating fail closed.
         let proved = match fence {
-            Fence::MicroVm => strong.kvm_device && strong.microvm_installed,
-            Fence::Container => strong.container,
             Fence::InProgram => self.probe.in_program_proved(),
-            Fence::None => false,
+            Fence::MicroVm | Fence::Container | Fence::None => false,
         };
         run_policy(
             code,

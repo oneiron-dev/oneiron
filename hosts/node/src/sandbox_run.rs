@@ -4043,11 +4043,41 @@ fn binary_is_executable(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
     }
     #[cfg(not(unix))]
     {
+        true
+    }
+}
+
+fn kvm_device_is_usable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if !meta.file_type().is_char_device() {
+            return false;
+        }
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        file.metadata()
+            .is_ok_and(|opened| opened.file_type().is_char_device())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
         true
     }
 }
@@ -4077,7 +4107,7 @@ pub fn probe_host_fences_with(
     binary_dirs: &[PathBuf],
     interpreter: &pack_sandbox_runner::InProgram,
 ) -> pack_sandbox_runner::HostFenceProbe {
-    let kvm_device = std::fs::metadata(kvm_device_path).is_ok();
+    let kvm_device = kvm_device_is_usable(kvm_device_path);
     let microvm_installed = any_executable_in_dirs(&MICROVM_BINARIES, binary_dirs);
     let container = any_executable_in_dirs(&CONTAINER_BINARIES, binary_dirs);
     let fences_here = pack_sandbox_runner::fence_choice::FencesHere {
@@ -4145,12 +4175,17 @@ impl SandboxLocalRunner {
         })
     }
 
-    /// Wraps `interpreter` using [`probe_host_fences`].
+    /// Wraps `interpreter` using host strong-fence capabilities from [`probe_host_fences`] and a
+    /// readiness probe run directly against `interpreter`.
     pub fn with_host_probe(
         interpreter: Arc<dyn core_pack_api::runner::InProgramFence>,
         budget: crate::runner::RunnerBudget,
     ) -> Result<SandboxLocalRunner, Refusal> {
-        Self::new(interpreter, budget, probe_host_fences())
+        let fences_here = probe_host_fences().fences_here();
+        let readiness =
+            pack_sandbox_runner::interpreter_pin::probe_fence_readiness(interpreter.as_ref()).ok();
+        let probe = pack_sandbox_runner::HostFenceProbe::new(fences_here, readiness);
+        Self::new(interpreter, budget, probe)
     }
 }
 
@@ -4169,6 +4204,10 @@ impl core_gate::types::LocalRunner for SandboxLocalRunner {
 
     fn observe_steps(&mut self, steps: Option<core_rows::time::StepHandle>) {
         self.inner.observe_steps(steps);
+    }
+
+    fn host_in_program_proved(&self) -> Option<bool> {
+        Some(self.probe.in_program_proved())
     }
 
     fn start(
@@ -5736,7 +5775,7 @@ mod tests {
             probe_host_fences_with(&missing_kvm, &[dir.clone()], &InProgram::with_memory_bytes(4));
         assert!(!unproved.in_program_proved());
 
-        // Present KVM node + executable microVM and container binaries are detected honestly.
+        // Regular file at KVM path is rejected; openable char device + executable binaries pass.
         let fake_kvm = dir.join("kvm");
         fs::write(&fake_kvm, b"").expect("write fake kvm");
         for bin in ["firecracker", "podman"] {
@@ -5744,7 +5783,10 @@ mod tests {
             fs::write(&p, b"#!/bin/sh\n").expect("write fake bin");
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod +x");
         }
-        let full = probe_host_fences_with(&fake_kvm, &[dir.clone()], &InProgram::default());
+        let rejected = probe_host_fences_with(&fake_kvm, &[dir.clone()], &InProgram::default());
+        assert!(!rejected.fences_here().kvm_device);
+        let full =
+            probe_host_fences_with(Path::new("/dev/null"), &[dir.clone()], &InProgram::default());
         assert!(full.fences_here().kvm_device);
         assert!(full.fences_here().microvm_installed);
         assert!(full.fences_here().container);
@@ -5807,5 +5849,421 @@ mod tests {
         assert!(foreign_manifest.is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_fence_through_gate_runner_call_uses_host_probe_not_caller_tls() {
+        use core_pack_api::decls::checkin::classes;
+        use core_pack_api::rows::scope::Place;
+        use core_pack_api::rows::store::View;
+        use core_pack_api::runner::{
+            self, FENCE_IN_PROGRAM, GuestOrigin, GuestStep, ImportAnswer, InProgramFence,
+            InProgramGuest, RunnerManifest, RunnerStart, RunnerStep,
+        };
+        use core_pack_api::{
+            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+            EffectDecl, HookOutcome, HookPoint, Pin, PortCall, Undo, VerbDecl, Version,
+        };
+        use pack_sandbox_runner::fence_choice::FencesHere;
+        use pack_sandbox_runner::interpreter_pin::probe_in_program_readiness;
+        use pack_sandbox_runner::{HostFenceProbe, InProgram, labels};
+        use proofs_host::{Build, Vault};
+        use serde::{Deserialize, Serialize};
+
+        const PACK: Name = Name::new("legacy_caller");
+        const RUN: Name = Name::new("legacy_caller.run");
+        const EFFECT: Name = Name::new("legacy_caller.rows");
+        const FORM: Name = Name::new("legacy_caller.form.any");
+        const UNREADABLE: Name = Name::new("legacy_caller.unreadable");
+
+        struct LegacyEchoFence;
+        struct LegacyEchoGuest(Vec<u8>);
+
+        impl InProgramGuest for LegacyEchoGuest {
+            fn step(&mut self, _answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+                GuestStep::Done {
+                    output: std::mem::take(&mut self.0),
+                }
+            }
+        }
+
+        // Legacy fence: implements only `load` and never calls `runner::record_manifest`.
+        impl InProgramFence for LegacyEchoFence {
+            fn load(
+                &self,
+                _code: &[u8],
+                input: &[u8],
+                _fuel: &mut u64,
+            ) -> Result<Box<dyn InProgramGuest>, Name> {
+                Ok(Box::new(LegacyEchoGuest(input.to_vec())))
+            }
+        }
+
+        #[derive(Serialize, Deserialize)]
+        struct Req {
+            program: Vec<u8>,
+            input: Vec<u8>,
+            spoof_proved: Option<bool>,
+        }
+
+        #[derive(Serialize, Deserialize)]
+        struct Resp {
+            step: RunnerStep,
+            manifest: Option<RunnerManifest>,
+        }
+
+        fn caller_decl() -> Declaration {
+            let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            d.effects = vec![EffectDecl {
+                name: EFFECT,
+                guarded: false,
+            }];
+            let mut run = VerbDecl::write(
+                RUN,
+                FORM,
+                FORM,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[EFFECT],
+            )
+            .calling(runner::PORT, runner::START)
+            .calling(runner::PORT, runner::RESUME)
+            .calling(runner::PORT, runner::DROP);
+            run.answer_not_kept = true;
+            d.verbs = vec![run];
+            d.words.error_words = vec![UNREADABLE];
+            d
+        }
+
+        struct CallerBody(Declaration);
+
+        impl CompiledBody for CallerBody {
+            fn pin(&self) -> Pin {
+                self.0.pin()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                let unreadable =
+                    || Refusal::new(UNREADABLE, format!("request of {name} unreadable"));
+                let args = postcard::from_bytes::<ActInput>(input)
+                    .map_err(|_| unreadable())?
+                    .args;
+                let req: Req = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+                let guest = ContentHash(core.stage_blob(&req.program)?.0);
+                let start = RunnerStart::new(guest, req.input, FENCE_IN_PROGRAM, vec![]);
+                let bytes = start.encode();
+                let start_call = || {
+                    core.call_port(&PortCall::new(runner::PORT, runner::START), &bytes, None)
+                        .answered()
+                };
+                let (answered, manifest) = runner::with_manifest(|| {
+                    runner::with_guest_origin(GuestOrigin::Own, || match req.spoof_proved {
+                        Some(flag) => runner::with_in_program_proved(flag, start_call),
+                        None => start_call(),
+                    })
+                });
+                let step = RunnerStep::read(&answered?).ok_or_else(unreadable)?;
+                let output =
+                    postcard::to_allocvec(&Resp { step, manifest }).expect("plain response");
+                Ok(Answer {
+                    output,
+                    ..Answer::default()
+                })
+            }
+
+            fn hook(
+                &self,
+                _hook: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                _point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Err(Refusal::new(UNREADABLE, "caller declares no hooks"))
+            }
+        }
+
+        let run_case = |probe: HostFenceProbe, spoof_proved: Option<bool>, input: &[u8]| -> Resp {
+            let decl = caller_decl();
+            let build = Build::default()
+                .with_pack(
+                    pack_sandbox_runner::declaration(),
+                    pack_sandbox_runner::body_with_probe(probe),
+                )
+                .with_pack(decl.clone(), CallerBody(decl.clone()))
+                .opening_with(move |opening| {
+                    let budget = crate::runner::RunnerBudget {
+                        fuel: 100_000,
+                        step: Duration::from_secs(5),
+                        setting: Name::new("test.fuel"),
+                    };
+                    opening.ports.runner = Some(Box::new(
+                        SandboxLocalRunner::new(Arc::new(LegacyEchoFence), budget, probe)
+                            .expect("construct SandboxLocalRunner"),
+                    ));
+                });
+            let mut vault = Vault::open(build);
+            vault.install(&pack_sandbox_runner::declaration());
+            vault.install(&decl);
+            let place = Place::whole_world(Id::of(
+                Purpose::new("host.sandbox_run.legacy_runner_call"),
+                &[b"home"],
+            ));
+            vault.owner(
+                RUN,
+                &Req {
+                    program: b"legacy-guest".to_vec(),
+                    input: input.to_vec(),
+                    spoof_proved,
+                },
+                place,
+            )
+        };
+
+        // (a) Unproved host probe: caller TLS `with_in_program_proved(true)` cannot spoof `proved`.
+        let unproved_resp = run_case(HostFenceProbe::default(), Some(true), b"spoof");
+        assert_eq!(
+            unproved_resp.step,
+            RunnerStep::Done {
+                output: b"spoof".to_vec()
+            }
+        );
+        let unproved_manifest = unproved_resp
+            .manifest
+            .expect("legacy start records fallback manifest");
+        assert_eq!(unproved_manifest.fence, FENCE_IN_PROGRAM);
+        assert!(!unproved_manifest.proved);
+        assert_eq!(unproved_manifest.labels, vec![labels::FENCE_UNPROVEN]);
+        assert_eq!(unproved_manifest.guest, ContentHash::of(b"legacy-guest"));
+
+        // (b) Passing host probe: caller sets no TLS, yet fallback manifest records `proved: true`.
+        let proof = probe_in_program_readiness(&InProgram::default())
+            .expect("healthy InProgram passes readiness probe");
+        let proved_resp = run_case(
+            HostFenceProbe::new(FencesHere::default(), Some(proof)),
+            None,
+            b"proved",
+        );
+        assert_eq!(
+            proved_resp.step,
+            RunnerStep::Done {
+                output: b"proved".to_vec()
+            }
+        );
+        let proved_manifest = proved_resp
+            .manifest
+            .expect("legacy start records fallback manifest");
+        assert_eq!(proved_manifest.fence, FENCE_IN_PROGRAM);
+        assert!(proved_manifest.proved);
+        assert!(proved_manifest.labels.is_empty());
+        assert_eq!(proved_manifest.guest, ContentHash::of(b"legacy-guest"));
+    }
+
+    #[test]
+    fn with_host_probe_probes_supplied_interpreter_and_rejects_unprobed_custom_fence() {
+        use core_gate::types::LocalRunner;
+        use core_pack_api::decls::setting::Value;
+        use core_pack_api::runner::{
+            FENCE_IN_PROGRAM, FenceLoadContext, GuestOrigin, GuestStep, ImportAnswer,
+            InProgramFence, InProgramGuest, OwnedFenceLoadContext, RunnerInstance, RunnerStart,
+            RunnerStep, with_fence_load_context, with_guest_origin, with_manifest,
+        };
+        use pack_sandbox_runner::forms::{GuestProgram, Op};
+        use pack_sandbox_runner::{InProgram, keys, values, words};
+
+        // Ensure cached default host probe is proved=true, so inheriting it would be a bug.
+        assert!(probe_host_fences().in_program_proved());
+
+        struct CustomDoneGuest;
+        impl InProgramGuest for CustomDoneGuest {
+            fn step(&mut self, _answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+                GuestStep::Done {
+                    output: b"custom".to_vec(),
+                }
+            }
+        }
+
+        // Custom fence that refuses bare `load` like InProgram, but cannot pass the canary probe.
+        struct UnprobedCustomFence {
+            seen_proved: Arc<Mutex<Option<bool>>>,
+        }
+
+        impl InProgramFence for UnprobedCustomFence {
+            fn load(
+                &self,
+                _code: &[u8],
+                _input: &[u8],
+                _fuel: &mut u64,
+            ) -> Result<Box<dyn InProgramGuest>, Name> {
+                Err(words::FENCE_NOT_ADMITTED_HERE)
+            }
+
+            fn load_with_context(
+                &self,
+                ctx: &FenceLoadContext<'_>,
+                _code: &[u8],
+                _input: &[u8],
+                _fuel: &mut u64,
+            ) -> Result<Box<dyn InProgramGuest>, Name> {
+                *self.seen_proved.lock().unwrap() = Some(ctx.in_program_proved);
+                Ok(Box::new(CustomDoneGuest))
+            }
+        }
+
+        let budget = crate::runner::RunnerBudget {
+            fuel: 10_000,
+            step: Duration::from_secs(5),
+            setting: Name::new("test.fuel"),
+        };
+
+        let seen_proved = Arc::new(Mutex::new(None));
+        let mut custom_runner = SandboxLocalRunner::with_host_probe(
+            Arc::new(UnprobedCustomFence {
+                seen_proved: seen_proved.clone(),
+            }),
+            budget.clone(),
+        )
+        .expect("construct SandboxLocalRunner for custom fence");
+        assert!(!custom_runner.probe.in_program_proved());
+        assert_eq!(custom_runner.host_in_program_proved(), Some(false));
+
+        // Even if a caller injects `in_program_proved: true`, custom runner enforces `false`.
+        let start = RunnerStart::new(
+            ContentHash::of(b"c"),
+            b"i".to_vec(),
+            FENCE_IN_PROGRAM,
+            vec![],
+        );
+        let spoof_ctx = OwnedFenceLoadContext {
+            origin: GuestOrigin::Own,
+            start: start.clone(),
+            foreign_fence: None,
+            unproven_fence: None,
+            unproven_fence_payment_keys: None,
+            network: None,
+            in_program_proved: true,
+        };
+        let step = with_fence_load_context(spoof_ctx, || {
+            custom_runner.start([1; 32], RunnerInstance::new([2; 32]), &start, b"c")
+        });
+        assert_eq!(
+            step,
+            RunnerStep::Done {
+                output: b"custom".to_vec()
+            }
+        );
+        assert_eq!(*seen_proved.lock().unwrap(), Some(false));
+
+        // A broken InProgram (memory_bytes=4) also fails the direct probe.
+        let tiny_runner = SandboxLocalRunner::with_host_probe(
+            Arc::new(InProgram::with_memory_bytes(4)),
+            budget.clone(),
+        )
+        .expect("construct SandboxLocalRunner for tiny InProgram");
+        assert!(!tiny_runner.probe.in_program_proved());
+        assert_eq!(tiny_runner.host_in_program_proved(), Some(false));
+
+        // The healthy InProgram::default() passes its direct readiness probe.
+        let mut default_runner =
+            SandboxLocalRunner::with_host_probe(Arc::new(InProgram::default()), budget)
+                .expect("construct SandboxLocalRunner for default InProgram");
+        assert!(default_runner.probe.in_program_proved());
+        assert_eq!(default_runner.host_in_program_proved(), Some(true));
+        default_runner.read_bounds(&|key| {
+            if *key == keys::UNPROVEN_FENCE {
+                Some(Value::Name(Name::new(values::REFUSE)))
+            } else {
+                None
+            }
+        });
+        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+        let own_start = RunnerStart::new(
+            ContentHash::of(&code),
+            b"ok".to_vec(),
+            FENCE_IN_PROGRAM,
+            vec![],
+        );
+        let (own_step, own_manifest) = with_manifest(|| {
+            with_guest_origin(GuestOrigin::Own, || {
+                default_runner.start([3; 32], RunnerInstance::new([4; 32]), &own_start, &code)
+            })
+        });
+        assert_eq!(
+            own_step,
+            RunnerStep::Done {
+                output: b"ok".to_vec()
+            }
+        );
+        let manifest = own_manifest.expect("proved default interpreter records manifest");
+        assert!(manifest.proved);
+        assert!(manifest.labels.is_empty());
+    }
+
+    #[test]
+    fn probe_host_fences_requires_openable_kvm_char_device_and_exec_ok() {
+        use pack_sandbox_runner::InProgram;
+        use std::os::unix::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().expect("create probe tempdir");
+        let dir = tmp.path().to_path_buf();
+
+        // A regular file at kvm_device_path (even 0o666) must NOT count as a KVM device.
+        let regular_kvm = dir.join("kvm-regular");
+        fs::write(&regular_kvm, b"").expect("write regular file");
+        fs::set_permissions(&regular_kvm, fs::Permissions::from_mode(0o666))
+            .expect("chmod regular file");
+        let probe_regular =
+            probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
+        assert!(!probe_regular.fences_here().kvm_device);
+
+        // A directory at kvm_device_path must NOT count as a KVM device.
+        let dir_kvm = dir.join("kvm-dir");
+        fs::create_dir(&dir_kvm).expect("mkdir kvm-dir");
+        let probe_dir = probe_host_fences_with(&dir_kvm, &[dir.clone()], &InProgram::default());
+        assert!(!probe_dir.fences_here().kvm_device);
+
+        // An openable character device (/dev/null) is accepted as a usable char device.
+        let probe_char =
+            probe_host_fences_with(Path::new("/dev/null"), &[dir.clone()], &InProgram::default());
+        assert!(probe_char.fences_here().kvm_device);
+
+        // Non-executable files (0o644) and directories do NOT satisfy binary_is_executable.
+        let fc = dir.join("firecracker");
+        let podman = dir.join("podman");
+        fs::write(&fc, b"#!/bin/sh\n").expect("write firecracker");
+        fs::write(&podman, b"#!/bin/sh\n").expect("write podman");
+        fs::set_permissions(&fc, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        fs::set_permissions(&podman, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        fs::create_dir(dir.join("runc")).expect("mkdir runc");
+        let probe_no_exec =
+            probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
+        assert!(!probe_no_exec.fences_here().microvm_installed);
+        assert!(!probe_no_exec.fences_here().container);
+
+        // Mode 0o001 has `mode & 0o111 != 0` but lacks effective EXEC_OK for non-root owners.
+        fs::set_permissions(&fc, fs::Permissions::from_mode(0o001)).expect("chmod 0001");
+        fs::set_permissions(&podman, fs::Permissions::from_mode(0o001)).expect("chmod 0001");
+        if fs::metadata(&fc).expect("stat fc").uid() != 0 {
+            let probe_other_only =
+                probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
+            assert!(!probe_other_only.fences_here().microvm_installed);
+            assert!(!probe_other_only.fences_here().container);
+        }
+
+        // Truly executable binaries (0o755) pass EXEC_OK.
+        fs::set_permissions(&fc, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+        fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+        let probe_exec =
+            probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
+        assert!(!probe_exec.fences_here().kvm_device);
+        assert!(probe_exec.fences_here().microvm_installed);
+        assert!(probe_exec.fences_here().container);
     }
 }
