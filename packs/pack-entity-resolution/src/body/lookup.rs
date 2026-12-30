@@ -8,14 +8,18 @@ use crate::forms::{
     provisional_key,
 };
 use crate::rungs::{self, Decided, Decision, Inherit, Lookup, Stored, same_name};
-use crate::tag_forms::{ContextLink, Freshness, Mention, Observation, ReadArgs, ReadOutput};
+use crate::tag_forms::{
+    ContextLink, Freshness, Mention, Observation, ReadArgs, ReadOutput, SpeakerTarget,
+};
 use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE};
-use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Query, TABLE_ENTITY};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE, TABLE_TURN, TurnBody};
+use core_pack_api::rows::memory::{
+    EdgeBody, EntityBody, EntityId, Filter, Query, TABLE_EDGE, TABLE_ENTITY, WriterClass,
+};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
 use std::cell::RefCell;
@@ -272,7 +276,13 @@ impl ResolveBody {
                 (context.mention, link)
             })
             .collect();
-        let inherit = inherit(observation, &context);
+        let people = std::cell::LazyCell::new(|| {
+            turn_people(view, core, turn, labels).unwrap_or_default()
+        });
+        let inherit = inherit(observation, &context, |target| match target {
+            SpeakerTarget::Speaker => people.author,
+            SpeakerTarget::Addressee => people.addressee,
+        });
         // Only a label of the label map names an entity, and the map says of which KIND (the old rule of the label
         // table): any other mention (a pronoun) has no name of its own and takes its antecedent's link.
         let names: Vec<Option<Named<'_>>> = observation
@@ -286,8 +296,7 @@ impl ResolveBody {
             })
             .collect();
         let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
-        let possessor = author_of(view, core, turn);
-        rungs::decide_mentions_with_stored(
+        rungs::decide_with_ranking(
             &inherit,
             stored,
             &context,
@@ -301,10 +310,18 @@ impl ResolveBody {
                     place,
                     turn,
                     named,
-                    possessor,
+                    if self.role_words.role_word(named.name).is_some() {
+                        people.author
+                    } else {
+                        None
+                    },
                     by_name,
                     mint.as_mut(),
                 )
+            },
+            |hits, pick| {
+                let binding = rungs::binding_of(hits);
+                rank(view, core, turn, binding, Rung::ExactKey, 1.0, pick)
             },
         )
     }
@@ -312,7 +329,8 @@ impl ResolveBody {
     /// The rungs for one name, in the old order (`rungs::decide`).
     #[allow(clippy::too_many_arguments)]
     fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, named: Named<'_>, author: Option<EntityId>, by_name: &ByName, mint: Option<&mut Mint<'_>>) -> (Binding, Rung, f32) {
-        let role_word = self.role_words.role_word(named.name).is_some();
+        let role = self.role_words.role_word(named.name);
+        let role_word = role.is_some();
         // FIX LINKER-ROLE-PROVISIONAL-PER-SPEAKER (old `T/provisional.rs` lines 184 to 221): a role phrase's
         // provisional row is its possessor's alone, and any other name's is nobody's. A role phrase whose turn names
         // no author finds no row and makes none: it never takes another speaker's.
@@ -324,22 +342,26 @@ impl ResolveBody {
         let found = made.or_else(|| provisional_row(view, &id).map(|(_, row)| row)).filter(|row| own && row.kind == named.kind && row.possessor == possessor && same_name(&row.name, named.name));
         let mut keyed = keyed(view, core, turn, named, by_name);
         // The entity a "someone new" answer put for this name is found through its provisional row alone.
-        keyed.extend(found.as_ref().and_then(|row| row.someone).filter(|entity| shows(view, core, entity)));
+        let pick = found.as_ref().and_then(|row| row.someone).filter(|id| shows(view, core, id));
+        keyed.extend(pick);
         // An entity the key finds and the row names is one candidate, in the key's order.
         keyed.sort();
         keyed.dedup();
+        let role_hits = match (keyed.is_empty(), possessor, role) {
+            (true, Some(from), Some(word)) => role_hits(view, core, from, &word, named.kind),
+            _ => BTreeMap::new(),
+        };
         let lookup = Lookup {
             keyed,
             provisional: found.iter().map(|row| row.id).collect(),
             role_word,
-            // NAMES[talk]: the role edges of the author are read when the pack that keeps them publishes them.
-            role_hits: Default::default(),
+            role_hits,
             // Need G11: the sounds-like field is not searchable by a body.
             sounds_like: Vec::new(),
         };
         match (rungs::decide(&lookup), mint) {
             (Decided::Bound(binding @ Binding::Known(_), Rung::ExactKey), _) => (binding, Rung::ExactKey, 1.0),
-            (Decided::Bound(binding, rung), _) => (binding, rung, 0.5),
+            (Decided::Bound(binding, rung), _) => rank(view, core, turn, binding, rung, 0.5, pick),
             (Decided::Mint, Some(mint)) if own => {
                 // The row of the name went with the turn that first said it: the one made anew carries the entity a
                 // person confirmed the name as, and the mention is known through it as it was through the first.
@@ -397,7 +419,11 @@ impl ResolveBody {
         let kind = labels.get(&said.label)?;
         let name = mention_text(&texts, said.message, said.start, said.end)?;
         let role = self.role_words.role_word(name).is_some();
-        let possessor = author_of(view, core, turn).filter(|_| role);
+        let possessor = if role {
+            turn_people(view, core, turn, labels).and_then(|people| people.author)
+        } else {
+            None
+        };
         let mut id = provisional_id(&place, kind, name, possessor.as_ref());
         if role && possessor.is_none() {
             id = crate::forms::authorless_role_id(id, &link.observation);
@@ -433,22 +459,26 @@ fn earlier(turn: &RowKey, context: &ContextLink) -> Option<MentionAt> {
 
 /// Where each mention of an observation takes its link from, in the one order of
 /// `rungs::inherited_from`; `context` holds the link of the mention each context link names.
-fn inherit(observation: &Observation, context: &[(u32, Option<Stored>)]) -> Vec<Option<Inherit>> {
+fn inherit(
+    observation: &Observation,
+    context: &[(u32, Option<Stored>)],
+    speaker: impl Fn(SpeakerTarget) -> Option<EntityId>,
+) -> Vec<Option<Inherit>> {
     let antecedent = |mention: &Mention| mention.antecedent.as_ref().map(|back| back.mention);
     let shown = |link: &Stored| link.shown.clone();
     let context: Vec<(u32, Option<Binding>)> = context
         .iter()
         .map(|(mention, link)| (*mention, link.as_ref().map(shown)))
         .collect();
-    // NAMES[talk]: a speaker link names the turn's author or addressee, which no names file
-    // publishes yet.
-    let speakers: Vec<u32> = observation
-        .speaker_links
-        .iter()
-        .map(|link| link.mention)
-        .collect();
     let antecedents = observation.mentions.iter().map(antecedent).collect();
-    rungs::inherited_from(antecedents, &context, &speakers)
+    let mut slots = rungs::inherited_from(antecedents, &context, &[]);
+    for link in &observation.speaker_links {
+        if let Some(slot) = slots.get_mut(link.mention as usize) {
+            let who = speaker(link.target);
+            *slot = Some(who.map_or(Inherit::Nobody, |id| Inherit::Speaker(id, link.confidence)));
+        }
+    }
+    slots
 }
 
 /// The place of a mention among those of an observation of its turn. `None`: it holds no such one.
@@ -470,7 +500,7 @@ pub(super) fn antecedent_of(
     let links = &observation.context_links;
     let context: Vec<(u32, Option<Stored>)> =
         links.iter().map(|link| (link.mention, None)).collect();
-    match inherit(observation, &context).into_iter().nth(at)?? {
+    match inherit(observation, &context, |_| None).into_iter().nth(at)?? {
         Inherit::InTurn(from) => {
             let Mention {
                 message,
@@ -489,7 +519,7 @@ pub(super) fn antecedent_of(
             turn,
             links.iter().rfind(|link| link.mention as usize == at)?,
         ),
-        Inherit::Nobody => None,
+        Inherit::Nobody | Inherit::Speaker(..) => None,
     }
 }
 
@@ -514,6 +544,9 @@ pub(super) fn message_texts(
     messages
         .iter()
         .map(|key| {
+            if key.table == TABLE_TURN {
+                return Some(view.get(key)?.read_in_form::<TurnBody>().ok()?.text);
+            }
             if key.table == TABLE_MESSAGE {
                 let row = view.get(key)?;
                 return Some(row.read_in_form::<MessageBody>().ok()?.text);
@@ -583,13 +616,133 @@ pub(super) fn provisional_row(view: &dyn View, id: &Id) -> Option<(Place, Provis
     view.scan(&kinds::PROVISIONAL, &id.to_stored()).into_iter().filter(|(_, row)| row.kind == kinds::PROVISIONAL).find_map(|(_, row)| Some((row.place, row.read_in_form::<Provisional>().ok().filter(|form| form.id == *id)?)))
 }
 
-/// NAMES[talk]: the author of a turn, whose "my ..." a role phrase of the turn is. The brief of `talk` says a turn
-/// holds its author; read here as the turn entity's field `author`, the author's stored id in lowercase hex.
-fn author_of(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey) -> Option<EntityId> {
-    let hex = core.memory().read_row(view, turn)?.read::<EntityBody>()?.fields.get("author")?.clone();
-    let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
-    let bytes: Option<Vec<u8>> = (hex.len() == 66).then(|| hex.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()).flatten();
-    Id::from_stored(&bytes?).map(EntityId)
+/// Role relations are outgoing from the possessor. Only the role word itself (the last
+/// segment of a qualified relation) counts. An edge has no approval field: only a full
+/// weight relationship stated by a human suffices by itself, never a model's suggestion.
+fn role_hits(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    from: EntityId,
+    word: &str,
+    kind: &str,
+) -> BTreeMap<EntityId, bool> {
+    let edges = core.memory().read_rows_after(
+        view,
+        &TABLE_EDGE,
+        &Filter::default(),
+        &from.0.to_stored(),
+        None,
+        0,
+    );
+    let mut hits = BTreeMap::new();
+    for edge in edges.iter().filter_map(|seen| seen.row.read::<EdgeBody>()) {
+        if edge.from != from || edge.relation.as_str().rsplit('.').next() != Some(word)
+            || !edge.weight.is_finite() || edge.weight <= 0.0
+        {
+            continue;
+        }
+        let person = core.memory().read_row(view, &super::entity_key(&edge.to));
+        if person.is_some_and(|row| row.kind.as_str() == kind) {
+            let sure = edge.writer.class == WriterClass::Human && edge.weight >= 1.0;
+            *hits.entry(edge.to).or_default() |= sure;
+        }
+    }
+    hits
+}
+
+/// The old vector evidence floor and linker's lead in thousandths (NOTES.md).
+const VECTOR_FLOOR: f32 = 0.3;
+const VECTOR_MARGIN_MILLI: i64 = 50;
+
+/// A saved choice may narrow the candidates. A vector may only reorder them.
+fn rank(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    turn: &RowKey,
+    binding: Binding,
+    rung: Rung,
+    confidence: f32,
+    pick: Option<EntityId>,
+) -> (Binding, Rung, f32) {
+    let (binding, picked) = rungs::hinted(binding, pick);
+    if picked {
+        return (binding, Rung::Hint, 1.0);
+    }
+    if let Binding::Candidates(ids) = &binding
+        && let Some(ranked) = vector_order(view, core, turn, ids)
+    {
+        return (Binding::Candidates(ranked), Rung::Vector, confidence);
+    }
+    (binding, rung, confidence)
+}
+
+/// A private description, even one this reader can see, cannot tilt a public order.
+/// Memory checks the view for both the query and every candidate's stored vector.
+pub(super) fn vector_order(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    turn: &RowKey,
+    ids: &[EntityId],
+) -> Option<Vec<EntityId>> {
+    if ids.len() < 2 {
+        return None;
+    }
+    let memory = core.memory();
+    let (query, space) = memory.stored_vector(view, turn)?;
+    let mut candidates = Vec::with_capacity(ids.len());
+    for entity in ids {
+        let key = super::entity_key(entity);
+        if memory.read_row(view, &key)?.read::<EntityBody>()?.level != level::PUBLIC {
+            return None;
+        }
+        let (vector, own_space) = memory.stored_vector(view, &key)?;
+        if own_space != space || vector.len() != query.len() {
+            return None;
+        }
+        candidates.push((*entity, Some(vector)));
+    }
+    rungs::rank_by_vector(&query, &candidates, VECTOR_FLOOR, VECTOR_MARGIN_MILLI)
+}
+
+#[derive(Default)]
+struct TurnPeople {
+    author: Option<EntityId>,
+    addressee: Option<EntityId>,
+}
+
+/// A turn may name somebody the reader cannot see. Check each person independently, and
+/// require a single addressee *before* narrowing: a group never becomes one person's "you".
+fn turn_people(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    turn: &RowKey,
+    labels: &BTreeMap<String, String>,
+) -> Option<TurnPeople> {
+    let row = core.memory().read_row(view, turn)?;
+    let visible = |id| {
+        let entity = EntityId(id);
+        let row = core.memory().read_row(view, &super::entity_key(&entity))?;
+        let kind = row.kind.as_str();
+        let person = kind == rungs::PEOPLE_PERSON_KIND
+            || kind == "memory.contact"
+            || labels.get(rungs::PERSON_LABEL).is_some_and(|mapped| mapped == kind);
+        person.then_some(entity)
+    };
+    if turn.table == TABLE_TURN {
+        let body = row.read_in_form::<TurnBody>().ok()?;
+        // Talk's TurnKept.addressed_to is omitted when empty. Never infer it from the caller.
+        let addressed = core_pack_api::rows::form::field::<Vec<Id>>(&body.kept, "addressed_to");
+        let addressee = match addressed.as_deref() {
+            Ok([one]) => visible(*one),
+            _ => None,
+        };
+        return Some(TurnPeople { author: visible(body.author), addressee });
+    }
+    // Older turns are entities with the author's stored id in hex.
+    let body = row.read::<EntityBody>()?;
+    let hex = body.fields.get("author")?;
+    let bytes = core_pack_api::base::hex::decode_any_case::<33>(hex)?;
+    Some(TurnPeople { author: visible(Id::from_stored(&bytes)?), addressee: None })
 }
 
 #[test]

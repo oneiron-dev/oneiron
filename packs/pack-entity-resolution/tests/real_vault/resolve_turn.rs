@@ -1,0 +1,253 @@
+//! Turn decisions made by resolve.read and the observation listener.
+
+use super::tag_stand_in as tag;
+use super::*;
+use core_pack_api::Answer;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::conversation::{
+    ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, turn_key,
+};
+use core_pack_api::rows::memory::{
+    EdgeBody, EntityBody, TABLE_EDGE, Writer, WriterClass, edge_key, entity_draft,
+};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::Draft;
+use pack_entity_resolution::tag_forms::{
+    Freshness, ReadOutput as Tags, SpeakerLink, SpeakerTarget, TurnObserved,
+};
+use proofs_host::models::{Rows, encode, id, stamp};
+use proofs_host::{Steered, Steps, decode};
+
+fn steered(steps: &Steps) -> Vault {
+    let build = Build::default()
+        .with_pack(tag::declaration(), Steered::new(tag::body(), steps.clone()))
+        .with_pack(
+            declaration(),
+            Steered::new(pack_entity_resolution::body(), steps.clone()),
+        );
+    let mut vault = Vault::open(build);
+    vault.install(&tag::declaration());
+    vault.install(&declaration());
+    vault
+}
+
+/// Read the keeper's form rather than the stand-in tagger's older turn entities. Steps
+/// supplies exactly the rows visible to the resolver, and the tagger's reading of them.
+fn keeper_read(
+    vault: &mut Vault,
+    steps: &Steps,
+    body: TurnBody,
+    mut observation: Observation,
+    mut shown: Rows,
+) -> Vec<Link> {
+    let turn = turn_key(body.conversation, TurnId(id("turn")));
+    let draft = Draft::in_form(turn.clone(), TABLE_TURN, home(), &body).unwrap();
+    shown.0.extend([draft.stamped(&stamp("turn"))]);
+    observation.messages = vec![turn.clone()];
+    let tags = Tags {
+        turns: vec![TurnObserved {
+            turn: turn.clone(),
+            state: Freshness::Current,
+            observation,
+        }],
+        labels: [("person".into(), tag::PERSON.as_str().into())].into(),
+        ..Tags::default()
+    };
+    let inner = steps.clone();
+    steps.next(verbs::READ, move |call| {
+        inner.next(tag::READ, move |_| {
+            Ok(Answer {
+                output: encode(&tags),
+                ..Answer::default()
+            })
+        });
+        call.answer_over(&shown)
+    });
+    links(vault, &turn)
+}
+
+fn said(author: EntityId, text: &str) -> TurnBody {
+    TurnBody {
+        conversation: ConversationId(id("conversation")),
+        session: SessionId(id("session")),
+        author: author.0,
+        at: Moment(1),
+        follows: None,
+        thread: None,
+        text: text.into(),
+        level: level::PRIVATE,
+        kept: vec![],
+    }
+}
+
+fn visible_people(people: &[EntityId]) -> Rows {
+    let body = EntityBody::new(tag::PERSON, "Sam");
+    let row = |who: &EntityId| entity_draft(*who, home(), &body).stamped(&stamp("person"));
+    Rows(people.iter().map(row).collect())
+}
+
+#[test]
+fn resolve_turn_binds_speaker_links_from_turn_author() {
+    let steps = Steps::default();
+    let mut vault = steered(&steps);
+    let author = EntityId(id("speaker"));
+    let you = EntityId(id("recipient"));
+    let mut body = said(author, "I asked you to call me");
+    let addressed = std::collections::BTreeMap::from([("addressed_to", vec![you.0])]);
+    body.kept = core_pack_api::rows::form::encode(&addressed).unwrap();
+    let mut tags = observation(&[(0, 1), (8, 11), (20, 22)], Moment(1));
+    for (mention, target) in [
+        (0, SpeakerTarget::Speaker),
+        (1, SpeakerTarget::Addressee),
+        (2, SpeakerTarget::Speaker),
+    ] {
+        tags.mentions[mention].label = "pronoun".into();
+        tags.speaker_links.push(SpeakerLink {
+            mention: mention as u32,
+            target,
+            confidence: 0.8,
+        });
+    }
+    let mut read = |people: &[EntityId]| {
+        let rows = visible_people(people);
+        keeper_read(&mut vault, &steps, body.clone(), tags.clone(), rows)
+            .into_iter()
+            .map(|link| (link.mention.start, link.binding, link.rung))
+            .collect::<Vec<_>>()
+    };
+    let speaker = |at, entity| (at, Binding::Known(entity), Rung::Speaker);
+    assert_eq!(
+        read(&[author, you]),
+        [speaker(0, author), speaker(8, you), speaker(20, author)]
+    );
+    assert_eq!(read(&[you]), [speaker(8, you)]);
+    assert!(read(&[]).is_empty());
+}
+
+#[test]
+fn a_role_uses_the_authors_visible_relationship_not_an_unrelated_edge() {
+    let steps = Steps::default();
+    let mut vault = steered(&steps);
+    let author = EntityId(id("speaker"));
+    let manager = EntityId(id("manager"));
+    let friend = EntityId(id("friend"));
+    let mut rows = visible_people(&[author, manager, friend]);
+    for (to, relation) in [
+        (manager, Name::new("manager")),
+        (friend, Name::new("friend")),
+    ] {
+        let key = edge_key(author, to, &relation);
+        let edge = EdgeBody {
+            from: author,
+            to,
+            relation,
+            weight: 1.0,
+            level: level::PUBLIC,
+            writer: Writer {
+                id: author.0,
+                class: WriterClass::Human,
+            },
+        };
+        let draft = Draft::of(key, TABLE_EDGE, home(), &edge);
+        rows.0.extend([draft.stamped(&stamp("edge"))]);
+    }
+    let mut read = |rows| {
+        let body = said(author, "my manager called");
+        let tags = observation(&[(0, 10)], Moment(1));
+        keeper_read(&mut vault, &steps, body, tags, rows).remove(0)
+    };
+    let link = read(rows.clone());
+    assert_eq!(
+        (link.binding, link.rung),
+        (Binding::Known(manager), Rung::Role)
+    );
+    rows.0.remove(&RowKey::by_id(TABLE_ENTITY, manager.0));
+    assert_eq!(read(rows).binding, Binding::Candidates(vec![]));
+}
+
+/// Supply a stored vector with the tag fixture's next entity put. The v1 vector entry is
+/// (indexed row, vector, text fingerprint, space); Memory reads it through stored_vector.
+fn with_vector(steps: &Steps, verb: Name, vector: [f32; 3]) {
+    const VECTORS: Name = Name::new("memory.index.vector.entry");
+    let is_turn = verb == tag::PUT_TURN;
+    steps.next(verb, move |call| {
+        let mut answer = call.answer()?;
+        let (entity, label) = if is_turn {
+            (decode::<(Id, Id)>(&answer.output).0, "a turn")
+        } else {
+            (decode::<Id>(&answer.output), "Sam")
+        };
+        let row = RowKey::by_id(TABLE_ENTITY, entity);
+        let mut key = TABLE_ENTITY.as_str().as_bytes().to_vec();
+        key.push(0);
+        key.extend_from_slice(&row.key);
+        let indexed = (row, home(), call.cx.at, level::PUBLIC, Vec::<Id>::new());
+        let text = Id::of(Purpose::new("memory.index.text"), &[label.as_bytes()]);
+        let entry = (indexed, vector.to_vec(), text, id("space"));
+        let draft = Draft::of(RowKey::new(VECTORS, key), VECTORS, home(), &entry);
+        answer.batch = answer.batch.put(draft);
+        Ok(answer)
+    });
+}
+
+#[test]
+fn resolve_turn_ranks_multi_candidate_matches_via_rank_by_vector() {
+    let steps = Steps::default();
+    let mut vault = steered(&steps);
+    let mut put = |v| {
+        with_vector(&steps, tag::PUT_PERSON, v);
+        person(&mut vault, "Sam", home())
+    };
+    let a = put([1.0, 0.0, 0.0]);
+    let b = put([0.0, 1.0, 0.0]);
+    let (first, last) = if a < b { (a, b) } else { (b, a) };
+    let cases = [
+        ([0.0, 1.0, 0.0], [last, first], Rung::Vector),
+        ([0.99, 1.0, 0.0], [first, last], Rung::ExactKey), // too close
+        ([0.0, 0.2, 1.0], [first, last], Rung::ExactKey),  // below the floor
+    ];
+    for (mut query, expected, rung) in cases {
+        // The better vector always belongs to the second key, whatever ids the vault made.
+        if first == b {
+            query.swap(0, 1);
+        }
+        with_vector(&steps, tag::PUT_TURN, query);
+        let said = turn(&mut vault, "Sam");
+        observe(&mut vault, &said, &[(0, 3)]);
+        let check = |link: Link| {
+            assert_eq!(link.binding, Binding::Candidates(expected.to_vec()));
+            assert_eq!(link.rung, rung, "query {query:?}");
+        };
+        check(links(&mut vault, &said).remove(0));
+        vault.tick_after(1_000);
+        let saved = stored_links(&mut vault)
+            .into_iter()
+            .find(|link| link.mention.turn == said);
+        check(saved.expect("the listener also decided this turn"));
+    }
+}
+
+#[test]
+fn a_saved_confirmation_breaks_a_name_tie_until_taken_back() {
+    let mut vault = vault();
+    let samuel = person(&mut vault, "Samuel", home());
+    let first = turn(&mut vault, "Sam");
+    let mention = observe(&mut vault, &first, &[(0, 3)]).remove(0);
+    vault.tick_after(1_000);
+    let confirm = SettleArgs {
+        mention: mention.clone(),
+        choice: Choice::Entity(samuel),
+    };
+    let _: SettleOutput = vault.owner(verbs::SETTLE, &confirm, home());
+    person(&mut vault, "Sam", home());
+    let second = turn(&mut vault, "Sam called");
+    let later = observe(&mut vault, &second, &[(0, 3)]).remove(0);
+    vault.tick_after(1_000);
+    let link = links(&mut vault, &second).remove(0);
+    assert_eq!(
+        (link.binding, link.rung),
+        (Binding::Known(samuel), Rung::Hint)
+    );
+    let _: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention }, home());
+    assert_ne!(need_of(&mut vault, &later), Need::Settled(samuel));
+}

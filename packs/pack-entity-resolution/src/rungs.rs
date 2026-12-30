@@ -249,12 +249,13 @@ pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, of_its_k
 }
 
 /// Whether a link, by its own fields, could be one the lookup made THROUGH a provisional row that named an entity:
-/// not a person's answer, and made by the key or taken from an antecedent (the only rungs that bind through a row).
+/// not a person's answer, and made by the key, a saved hint or taken from an antecedent.
 /// A link this says no to is not the row's, and its turn need not be read; one it says yes to is read to find out.
 /// The link's moment is NOT asked: a row may have named the entity before the answer that is taken back (an earlier
 /// confirm whose first turn went), and a link made then must go back with it.
 pub fn could_be_through_the_row(link: &Link) -> bool {
-    link.state != LinkState::Settled && matches!(link.rung, Rung::ExactKey | Rung::Context)
+    link.state != LinkState::Settled
+        && matches!(link.rung, Rung::ExactKey | Rung::Hint | Rung::Context)
 }
 
 /// The entities a person may choose for a link: those it names and those the link before its last answer named.
@@ -367,6 +368,8 @@ pub enum Inherit {
     InTurn(usize),
     /// A mention of an earlier turn, and its link as this act is shown it (`None`: not shown, or none).
     Link(Option<Binding>),
+    /// The one visible person named by a speaker link, and that link's confidence.
+    Speaker(EntityId, f32),
     /// The turn's speaker or addressee, when no one person is it.
     Nobody,
 }
@@ -447,7 +450,26 @@ pub fn decide_mentions_with_stored<N: Copy>(
     names: &[Option<N>],
     confidences: &[f32],
     keyed: impl Fn(N) -> Vec<EntityId>,
+    by_name: impl FnMut(N) -> (Binding, Rung, f32),
+) -> Vec<Decision> {
+    decide_with_ranking(
+        inherit, stored, context, names, confidences, keyed, by_name,
+        |hits, _| (binding_of(hits), Rung::ExactKey, 1.0),
+    )
+}
+
+/// A name with an antecedent can still have hits of its own. Rank those here, before
+/// the next mention inherits the result, and only after applying any rejections.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_with_ranking<N: Copy>(
+    inherit: &[Option<Inherit>],
+    stored: &[Option<Stored>],
+    context: &[(u32, Option<Stored>)],
+    names: &[Option<N>],
+    confidences: &[f32],
+    keyed: impl Fn(N) -> Vec<EntityId>,
     mut by_name: impl FnMut(N) -> (Binding, Rung, f32),
+    rank: impl Fn(Vec<EntityId>, Option<EntityId>) -> (Binding, Rung, f32),
 ) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::with_capacity(names.len());
     // The answer each mention's link stands on: its own, or its antecedent's when taken from there.
@@ -457,7 +479,7 @@ pub fn decide_mentions_with_stored<N: Copy>(
         let behind = match from {
             Some(Inherit::InTurn(at)) => answers.get(*at).copied().flatten(),
             Some(Inherit::Link(_)) => earlier_answer(context, index),
-            Some(Inherit::Nobody) | None => None,
+            Some(Inherit::Speaker(..) | Inherit::Nobody) | None => None,
         };
         if let Some(own) = stored.get(index).and_then(Option::as_ref) {
             let confidence = confidences.get(index).copied().unwrap_or(1.0);
@@ -473,7 +495,18 @@ pub fn decide_mentions_with_stored<N: Copy>(
                 .and_then(Option::as_ref)
                 .map(|(binding, _, _)| binding.clone()),
             (None, Some(Inherit::Link(binding))) => binding.clone(),
-            (None, Some(Inherit::Nobody) | None) => None,
+            (None, Some(Inherit::Speaker(entity, confidence))) => {
+                decisions.push(Some((Binding::Known(*entity), Rung::Speaker, *confidence)));
+                answers.push(None);
+                continue;
+            }
+            (None, Some(Inherit::Nobody)) => {
+                // Never fall through to a name lookup for a withheld speaker.
+                decisions.push(None);
+                answers.push(None);
+                continue;
+            }
+            (None, None) => None,
         };
         let confidence = confidences.get(index).copied().unwrap_or(0.0);
         let decision = match (inherited, name) {
@@ -486,7 +519,11 @@ pub fn decide_mentions_with_stored<N: Copy>(
                 if hits.is_empty() || behind.is_some_and(answered) {
                     Some((inherited, Rung::Context, confidence))
                 } else {
-                    Some((binding_of(hits), Rung::ExactKey, 1.0))
+                    let pick = behind.and_then(|answer| match answer.shown {
+                        Binding::Known(id) if answer.link.binding == answer.shown => Some(id),
+                        _ => None,
+                    });
+                    Some(rank(hits, pick))
                 }
             }
         };

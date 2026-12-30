@@ -3,7 +3,7 @@
 //! and the late pass (old `I/recheck.rs`).
 
 use super::lookup::{
-    TagRead, antecedent_of, as_shown, mentions_of, position, provisional_row, tag_read,
+    TagRead, antecedent_of, as_shown, mentions_of, position, provisional_row, tag_read, vector_order,
 };
 use super::{ResolveBody, TURNS_CEILING, confirmed, done, done_as, entity_key, link_of, links_where, shows, writer};
 use crate::forms::{
@@ -63,6 +63,20 @@ impl ResolveBody {
     }
 }
 
+/// Index fills can arrive after the observation. A read may order an undecided key or
+/// role match then, but it never changes a person's answer or writes a link.
+fn ranked(view: &dyn View, core: &dyn CoreCalls, mut link: Link) -> Link {
+    if link.state != LinkState::Settled
+        && matches!(link.rung, Rung::ExactKey | Rung::Role | Rung::SoundsLike)
+        && let Binding::Candidates(ids) = &link.binding
+        && let Some(order) = vector_order(view, core, &link.mention.turn, ids)
+    {
+        link.binding = Binding::Candidates(order);
+        link.rung = Rung::Vector;
+    }
+    link
+}
+
 impl ResolveBody {
     /// `resolve.read`: links decided again for the reader; a read writes nothing.
     pub(super) fn read(&self, cx: &ActContext, view: &dyn View, args: ReadArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -86,7 +100,7 @@ impl ResolveBody {
                         .map(|mention| {
                             link_of(view, mention)
                                 .filter(|(row, _)| row.place.is_inside(&cx.place))
-                                .map(|(_, link)| as_shown(view, core, link))
+                                .map(|(_, link)| as_shown(view, core, ranked(view, core, link)))
                         })
                         .collect();
                     let decided = if stored.iter().all(Option::is_some) {
@@ -128,7 +142,12 @@ impl ResolveBody {
             }
             // An entity the caller is not shown (erased, or not his to read) has no links for him.
             ReadArgs::Entity(entity) if !reads(&entity) => Vec::new(),
-            ReadArgs::Entity(entity) => links_where(view, &cx.place, |link| rungs::entities(&link.binding).contains(&entity)).into_iter().map(|(_, link)| rungs::served(link, reads)).collect(),
+            ReadArgs::Entity(entity) => links_where(view, &cx.place, |link| {
+                rungs::entities(&link.binding).contains(&entity)
+            })
+            .into_iter()
+            .map(|(_, link)| rungs::served(ranked(view, core, link), reads))
+            .collect(),
         };
         done(&ReadOutput { links }, Batch::new())
     }
@@ -463,8 +482,10 @@ impl<'a> TakeBack<'a> {
             return Ok(Break(to_the_row));
         }
         // The link's own fields are asked first: only one that could be the row's needs its turn.
-        let by_its_name = link.rung == Rung::ExactKey;
-        if !rungs::could_be_through_the_row(link) || (by_its_name && self.under_every_label) {
+        let by_its_name = matches!(link.rung, Rung::ExactKey | Rung::Hint);
+        if !rungs::could_be_through_the_row(link)
+            || (link.rung == Rung::ExactKey && self.under_every_label)
+        {
             return Ok(Break(Fate::Stays));
         }
         let Some(read) = self.turns.read(self.core, &link.mention.turn, place)? else {
@@ -484,7 +505,9 @@ impl<'a> TakeBack<'a> {
         let own = by_its_name.then(|| body.row_of(cx, view, core, read, link, place));
         if let Some(own) = own.flatten() {
             let finds = |entity: &Row| rungs::finds(entity, &own.label, &own.kind, &own.name);
-            let stays = own.id != self.row.id || self.entity.as_ref().is_some_and(finds);
+            // A name alone did not decide a tie that a saved confirmation broke.
+            let stays = own.id != self.row.id
+                || (link.rung == Rung::ExactKey && self.entity.as_ref().is_some_and(finds));
             return Ok(Break(if stays { Fate::Stays } else { to_the_row }));
         }
         let Some(antecedent) = antecedent_of(read, &link.mention) else {
