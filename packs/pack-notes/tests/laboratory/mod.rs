@@ -86,12 +86,48 @@ impl Notes {
 
     /// The same with the packs of `others`, installed after it.
     pub fn beside(others: Build) -> Notes {
+        Self::with_body(others, body())
+    }
+
+    fn with_body(
+        others: Build,
+        notes: impl core_pack_api::CompiledBody + Send + Sync + 'static,
+    ) -> Notes {
         let more: Vec<Declaration> = others.compiled.clone();
-        let mut v = Vault::open(others.with_pack(declaration(), body()));
+        let mut v = Vault::open(others.with_pack(declaration(), notes));
         for pack in [declaration()].iter().chain(&more) {
             v.install(pack);
         }
         Notes { v, at: home() }
+    }
+
+    /// Calls forwarded to notes in a Gate-proved run, with a step inside the called body.
+    pub fn with_runs(
+        others: Build,
+    ) -> (
+        Notes,
+        proofs_host::Steps,
+        proofs_host::running_pack::Runs,
+        LetIn,
+    ) {
+        use core_pack_api::decls::grant::{Holder, Reach};
+        use proofs_host::running_pack::{Runs, START};
+        use proofs_host::{Steered, Steps};
+
+        let runs = Runs::of(pack_notes::PACK);
+        let others = others.with_pack(runs.declaration(), runs.clone());
+        let steps = Steps::default();
+        let mut notes = Self::with_body(others, Steered::new(body(), steps.clone()));
+        notes.v.never_ask_for_reversible_work();
+        let agent = notes.v.let_in_agent("Robin", Some(notes.at));
+        notes.v.name_agent(agent.person);
+        notes.v.give(
+            Holder::person(agent.person),
+            None,
+            &[START],
+            Reach::At(notes.at),
+        );
+        (notes, steps, runs, agent)
     }
 
     pub fn member(&mut self, label: &str) -> LetIn {

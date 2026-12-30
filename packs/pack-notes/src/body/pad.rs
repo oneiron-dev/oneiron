@@ -16,7 +16,7 @@ use core_pack_api::rows::memory::{EntityId, Filter, Source, TABLE_ENTITY, Writer
 use core_pack_api::rows::scope::{Place, Window};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::Answer;
-use forms_board::{Cell, CellValue, Count, Part, SectionAnswer, SectionRequest, TypedRow};
+use forms_board::{Cell, CellValue, Count, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter};
 
 fn pad_mark(mark: Option<Mark>) -> Option<PadMark> {
     mark.map(|mark| match mark {
@@ -64,10 +64,13 @@ impl Act<'_> {
 }
 
 /// `notes.pad.open`: the caller's own pad of one run, at the call's place. Opening it again answers the same pad.
-// CHOICE[NOTE-5] the run is the caller's word, from the input: the act's context carries no run or wake, so nothing
-// ties a pad to the caller's OWN wake (need NOTE-N11). Until then a pad is written by its writer alone: the run only
-// names which of the writer's own pads, and lets nobody write in another's.
+/// A direct caller names the run. Inside an agent run the Gate has already proved it.
 pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
+    if let Some(live_run) = act.core.agent_run()
+        && args.run != live_run.id
+    {
+        return Err(by_rule("a pad must belong to the active agent run"));
+    }
     let origin = pad_origin(act.cx.actor.id, &act.cx.place, args.run);
     // The origin names the pad under either kind of row (the pad's level in force may have moved since it was opened).
     for stored_as in &ROW_KINDS {
@@ -156,7 +159,7 @@ fn line_row(key: &RowKey, label: &str, mark: Option<PadMark>, text: &str, pinned
     TypedRow { key: key.clone(), cells, verbs: Vec::new(), pinned }
 }
 
-/// The entry that fills `board.section.fill`: the reader's newest open pad at the call's place, on the state part:
+/// `board.section.fill`: the selected writer's newest visible open pad at the call's place, on the state part:
 /// every pinned line whole (the section's floor, FIX 8146), then the older lines as titles and the newest whole,
 /// oldest first. Each row is the pad's own row; a line's text is a cell. The counts name what is not shown.
 pub fn board_section(act: &Act, request: SectionRequest) -> Result<Answer, Refusal> {
@@ -164,10 +167,16 @@ pub fn board_section(act: &Act, request: SectionRequest) -> Result<Answer, Refus
         return read(&SectionAnswer::default());
     }
     let reader = act.answer_is_for();
+    let writer = match request.layout.who {
+        None | Some(WhoFilter::Mine) => reader,
+        Some(WhoFilter::Actor(id)) => id,
+        Some(WhoFilter::Class(_) | WhoFilter::Group(_)) => return read(&SectionAnswer::default()),
+    };
     let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let pad = act.core.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row))
-        .filter(|note| note.is_pad() && note.row.stamp.who == reader && !act.sealed(note.id))
+        .filter(|note| note.is_pad() && note.row.stamp.who == writer && !act.sealed(note.id))
+        .filter(|note| writer == reader || !act.writer_only(note))
         .max_by(|a, b| a.row.stamp.when.cmp(&b.row.stamp.when).then_with(|| a.id.cmp(&b.id)));
     let Some(pad) = pad else { return read(&SectionAnswer::default()) };
     let text = act.core.memory().read_document(act.view, EntityId(pad.id)).unwrap_or_default();

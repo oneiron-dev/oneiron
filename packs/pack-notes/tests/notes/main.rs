@@ -5,6 +5,7 @@
 mod laboratory;
 
 mod ergonomics;
+mod fillers;
 mod gate;
 mod locks;
 mod notes_read_row_key;
