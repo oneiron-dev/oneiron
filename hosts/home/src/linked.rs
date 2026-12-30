@@ -40,6 +40,7 @@ pub const STOCK_PACKS: &[&str] = &[
     "seatattach",
     "fold",
     "themes",
+    "room",
 ];
 
 /// The packs of M1: talk, notes, recall, consolidation, model routing, the Chat wire,
@@ -175,6 +176,11 @@ pub fn linked() -> Linked {
             pack_themes::declaration(),
             pack_themes::body(),
             pack_themes::forms,
+        )
+        .pack(
+            pack_room_participation::declaration(),
+            pack_room_participation::body(),
+            room::forms,
         );
     let rest = rest_of_the_tree();
     home.compiled.extend(rest.compiled);
@@ -187,11 +193,6 @@ pub fn linked() -> Linked {
             pack_timers::declaration(),
             pack_timers::body(),
             pack_timers::forms,
-        )
-        .pack(
-            pack_room_participation::declaration(),
-            pack_room_participation::body(),
-            room::forms,
         )
         .pack(
             pack_storage_tiers::declaration(),

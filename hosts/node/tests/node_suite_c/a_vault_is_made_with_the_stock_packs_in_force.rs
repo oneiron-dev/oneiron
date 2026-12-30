@@ -6,8 +6,9 @@ use core_base::hex;
 use core_base::register::Name;
 use core_pack_api::decls::schedule::When;
 use core_pack_api::{Declaration, Pin, Version};
+use pack_talk::kept_forms::turn_row_key;
 use proofs_host::Service;
-use proofs_host::program::{Home, said, text, wait_for};
+use proofs_host::program::{Home, read, said, text, wait_for};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +39,7 @@ const STOCK_PACKS: &[&str] = &[
     "seatattach",
     "fold",
     "themes",
+    "room",
 ];
 
 /// Verbs named explicitly by Design's proof list (a).
@@ -476,5 +478,89 @@ fn a_fresh_stock_vault_runs_its_jobs_turns_and_no_request_leaves() {
     assert!(
         intents.is_empty(),
         "fresh stock vault journalled outside intents: {intents:?}"
+    );
+}
+
+#[test]
+fn a_stock_vault_has_room_pack_in_force_and_wakes_addressed_agent() {
+    let (home, _) = Home::of_a_making(&["--stock"]);
+    let (verbs, owners) = listed_verbs(&home);
+    assert!(owners.contains("room"), "stock vault missing room pack");
+    for verb in ["room.who", "room.claim", "room.threads"] {
+        assert!(verbs.contains(verb), "stock vault missing {verb}");
+    }
+    assert!(status_not_in_force(&home).is_empty());
+    assert_eq!(
+        home.owner("setting.read", json!("room.claim_before_speaking"))["value"],
+        json!({"Bool": false})
+    );
+
+    // Let pack-initiated `dispatch.wake` and agent reversible work apply without a Check-in ask.
+    home.never_ask();
+    let ada = home.seat("ada");
+    let bo = home.seat("bo");
+    home.member(&ada);
+    home.member(&bo);
+    let room = home.room(&[&ada, &bo]);
+
+    // `room.who` works cleanly out of the box with no extra `pack.install room` step.
+    let who = home.owner(
+        "room.who",
+        json!({"room": room, "thread": null, "turns": []}),
+    );
+    assert_eq!(who["awaiting"], json!([]));
+
+    // Addressing `ada` in a room turn wakes `ada` via `room.heard` -> `dispatch.wake` and not `bo`.
+    let opening = home.post(
+        &room,
+        "Can you inspect the valve?",
+        json!([{"Person": ada.id}]),
+    );
+    let turn = home.owner("talk.turn.post", opening)["turn"].take();
+    let turn_key = turn_row_key(read(&room), read(&turn));
+    let expected_row = serde_json::to_value(&turn_key).expect("turn RowKey json");
+
+    let ada_who = home.by(
+        &ada,
+        "room.who",
+        json!({"room": room, "thread": null, "turns": [expected_row]}),
+    );
+    assert_eq!(
+        ada_who["awaiting"],
+        json!([{"turn": turn, "holder": null}]),
+        "{ada_who}"
+    );
+
+    let ada_wakes = wait_for("addressed agent wake in dispatch.inbox", || {
+        let wakes = home.owner("dispatch.inbox", json!({"agent": ada.id}))["wakes"]
+            .as_array()
+            .expect("wakes array")
+            .clone();
+        let woken = wakes
+            .iter()
+            .any(|w| w["cause"]["kind"] == "memory.turn" && w["cause"]["row"] == expected_row);
+        if !woken {
+            return None;
+        }
+        let heard_done = all_receipts(&home)
+            .into_iter()
+            .any(|r| r["verb"] == "room.heard" && r["end"] == "Applied");
+        heard_done.then_some(wakes)
+    });
+    assert_eq!(ada_wakes.len(), 1, "{ada_wakes:?}");
+    let bo_wakes = home.owner("dispatch.inbox", json!({"agent": bo.id}))["wakes"].take();
+    assert_eq!(
+        bo_wakes,
+        json!([]),
+        "unaddressed agent bo was woken: {bo_wakes}"
+    );
+
+    // With `room.claim_before_speaking` defaulting to `false`, an ordinary agent's
+    // `talk.turn.post` succeeds without calling `room.claim` or carrying `once_for`.
+    let reply = home.post(&room, "Valve looks clear.", json!([]));
+    let posted = home.by(&ada, "talk.turn.post", reply);
+    assert!(
+        posted["turn"].is_string(),
+        "expected ordinary agent talk.turn.post to succeed: {posted}"
     );
 }
