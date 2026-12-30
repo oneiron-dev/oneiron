@@ -112,6 +112,14 @@ pub static UNITS: &[FormUnits] = &[
         "artifacts.form.versions",
         &[("bytes", BYTES), ("written", UNIX_MS)],
     ),
+    ("asr.form.adapters_listed", &[("adapters.bytes", BYTES)]),
+    ("asr.form.clip_kept", &[("bytes", BYTES)]),
+    (
+        "asr.form.clips_listed",
+        &[("clips.length_ms", MILLISECONDS)],
+    ),
+    ("asr.form.decoded", &[("took_ms", MILLISECONDS)]),
+    ("asr.form.run_seen", &[("train_ms", MILLISECONDS)]),
     (
         "board.form.build_args",
         &[
@@ -1452,6 +1460,68 @@ pub static UNITS: &[FormUnits] = &[
     ("import.form.uploaded", &[("len", BYTES)]),
     ("judge.form.fits_shown", &[("fits.made_at", UNIX_MS)]),
     (
+        "lane.form.arms",
+        &[
+            ("row.rungs.verdict.evidence.bytes", BYTES),
+            ("row.rungs.verdict.result.bytes", BYTES),
+        ],
+    ),
+    (
+        "lane.form.forecast_args",
+        &[("pass_per_mille", THOUSANDTHS)],
+    ),
+    (
+        "lane.form.invalid_args",
+        &[
+            ("verdict.evidence.bytes", BYTES),
+            ("verdict.result.bytes", BYTES),
+        ],
+    ),
+    (
+        "lane.form.lane_seen",
+        &[
+            ("period.row.division.inputs.tally.cost_secs", SECONDS),
+            ("period.row.division.inputs.tally.invalid_secs", SECONDS),
+            ("period.row.division.pinned_secs", SECONDS),
+            ("period.row.division.policy.allowance_secs", SECONDS),
+            ("period.row.division.policy.hold_ttl_secs", SECONDS),
+            ("period.row.division.policy.period_secs", SECONDS),
+            ("period.row.division.policy.pinned_per_mille", THOUSANDTHS),
+            ("period.row.division.policy.review_secs", SECONDS),
+            ("period.row.division.policy.rung_caps_secs", SECONDS),
+            ("period.row.division.tables.pool_secs", SECONDS),
+            ("period.row.division.unpinned_secs", SECONDS),
+        ],
+    ),
+    (
+        "lane.form.period_seen",
+        &[
+            ("row.division.inputs.tally.cost_secs", SECONDS),
+            ("row.division.inputs.tally.invalid_secs", SECONDS),
+            ("row.division.pinned_secs", SECONDS),
+            ("row.division.policy.allowance_secs", SECONDS),
+            ("row.division.policy.hold_ttl_secs", SECONDS),
+            ("row.division.policy.period_secs", SECONDS),
+            ("row.division.policy.pinned_per_mille", THOUSANDTHS),
+            ("row.division.policy.review_secs", SECONDS),
+            ("row.division.policy.rung_caps_secs", SECONDS),
+            ("row.division.tables.pool_secs", SECONDS),
+            ("row.division.unpinned_secs", SECONDS),
+        ],
+    ),
+    (
+        "lane.form.scores",
+        &[("score.bins.from_per_mille", THOUSANDTHS)],
+    ),
+    (
+        "lane.form.share_used",
+        &[("allowance_secs", SECONDS), ("used_ms", MILLISECONDS)],
+    ),
+    (
+        "lane.form.verdict_args",
+        &[("evidence.bytes", BYTES), ("result.bytes", BYTES)],
+    ),
+    (
         "lens.form.ref",
         &[
             ("locator.TextSpan.from", BYTES),
@@ -2095,6 +2165,13 @@ pub static UNITS: &[FormUnits] = &[
     ),
     ("skills.form.section_request", &[("budget_tokens", TOKENS)]),
     ("skills.form.seen_list", &[("written", UNIX_MS)]),
+    (
+        "slate.form.read_answer",
+        &[
+            ("Charter.in_force.rows.Rate.per_seconds", SECONDS),
+            ("Charter.staged.rows.Rate.per_seconds", SECONDS),
+        ],
+    ),
     (
         "storage.form.preview",
         &[

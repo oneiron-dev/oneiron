@@ -224,7 +224,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_entity_resolution::declaration(),
             pack_entity_resolution::body(),
-            no_forms,
+            pack_entity_resolution::forms,
         )
         .pack(
             pack_experiment_loop::declaration(),
@@ -234,13 +234,17 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_grant_slate::declaration(),
             pack_grant_slate::body(),
-            no_forms,
+            pack_grant_slate::forms,
         )
-        .pack(pack_hubs::declaration(), pack_hubs::body(), no_forms)
+        .pack(
+            pack_hubs::declaration(),
+            pack_hubs::body(),
+            pack_hubs::forms,
+        )
         .pack(
             pack_lane_economy::declaration(),
             pack_lane_economy::body(),
-            no_forms,
+            pack_lane_economy::forms,
         )
         .pack(
             pack_local_inference::declaration(),
@@ -255,12 +259,12 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_personal_asr::declaration(),
             pack_personal_asr::body(),
-            no_forms,
+            pack_personal_asr::forms,
         )
         .pack(
             pack_rented_machine_providers::declaration(),
             pack_rented_machine_providers::body(),
-            no_forms,
+            pack_rented_machine_providers::gce::forms,
         )
         .pack(
             pack_rented_machine_providers::runpod::declaration(),
@@ -275,12 +279,12 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_sandbox_runner::declaration(),
             pack_sandbox_runner::body(),
-            no_forms,
+            pack_sandbox_runner::forms,
         )
         .pack(
             pack_seat_endpoint::declaration(),
             pack_seat_endpoint::body(),
-            no_forms,
+            pack_seat_endpoint::forms,
         )
         .pack(
             pack_skills::declaration(),
@@ -300,7 +304,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_vault_federation::declaration(),
             pack_vault_federation::body(),
-            no_forms,
+            pack_vault_federation::forms,
         );
     [
         Wire::Gemini,
@@ -325,6 +329,3 @@ fn rest_of_the_tree() -> Linked {
         )
     })
 }
-
-/// For a pack whose crate walks no form yet: at the door its verbs are read by shape or take `args_raw`.
-fn no_forms(_: &mut host_node::forms::Forms) {}

@@ -34,3 +34,21 @@ fn both_sides_return_walked_schemas_without_store_access() {
         serde_json::from_str(&said(home.run(["form-schema", ANSWER_ARGS.as_str()]))).unwrap();
     assert_eq!(shown["schema"], schema);
 }
+
+#[test]
+fn every_linked_pack_verb_has_walked_forms_and_valid_tool_schema() {
+    let home = host_home::linked::linked();
+    let core = core_gate::tables::core_decl().unwrap();
+    let forms = Forms::of(&core, &home.compiled, &home.forms);
+
+    for verb in home.compiled.iter().flat_map(|pack| &pack.verbs) {
+        for form in [&verb.input, &verb.output] {
+            let schema = forms
+                .schema(form)
+                .unwrap_or_else(|| panic!("{}: no schema for {form}", verb.name));
+            let args = json!({"type": "object", "properties": {"args": schema}});
+            let tool = json!({"name": verb.name, "inputSchema": args});
+            assert_eq!(host_mcp::Server::tool_schema_fault(&tool), None, "{form}");
+        }
+    }
+}
