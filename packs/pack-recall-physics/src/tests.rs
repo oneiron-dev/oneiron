@@ -13,7 +13,7 @@ mod declaration_pin;
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.1.0 d4fcf96585ba32026ff6502776f1cd0a5e8b839c960b2d631de67120168d514a",
+        "0.2.0 c86e5838968e650d629e3ea38744b668a1b7923c9cf169d357e5db0fe83667b2",
     );
 }
 

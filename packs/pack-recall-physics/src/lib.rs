@@ -20,7 +20,7 @@ use forms_recall_ranking::{ArmAsked, ArmFinds, names};
 pub use partitions::{PartitionedPhysicsVault, RowAccessMeta, ScopePartitionKey, ViewerSight};
 
 pub const PACK: Name = Name::new("recall_physics");
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 pub const INPUT_REFUSED: Name = Name::new("recall_physics.input_refused");
 const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
