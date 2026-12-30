@@ -1401,6 +1401,23 @@ impl NarrowedView {
         (out.into_values().collect(), proved)
     }
 
+    /// True when `View::get(key)` would give `key`, without recording it as served.
+    pub fn admits_key_without_recording(&self, key: &RowKey) -> bool {
+        let Some(row) = self.base.borrow().get(key) else {
+            return false;
+        };
+        self.gives(key, &row)
+    }
+
+    /// True when [`Self::get_as_pack_if`] would give `key` under `pack`'s reader rules, without
+    /// recording it as served or setting `held_from_helper`.
+    pub fn admits_key_as_pack_without_recording(&self, pack: &Name, key: &RowKey) -> bool {
+        let Some(row) = self.base.borrow().get(key) else {
+            return false;
+        };
+        self.gives_as(&BodyOf::Pack(pack.clone()), key, &row, None)
+    }
+
     /// A Gate helper may use another pack's reader rules, but still serves into *this* view.
     /// A denied request must leave no trace by which the body could tell it from an absent row.
     pub fn get_as_pack_if(

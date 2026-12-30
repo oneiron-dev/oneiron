@@ -88,7 +88,7 @@ fn may_read_run_evidence_at<G: CallSource>(
         &core_decls::grant::powers::READ_RUN_EVIDENCE,
         core_decls::grant::Reach::At(*place),
         actor,
-        None,
+        calls.for_whom,
         place,
     )
     .is_err()
@@ -129,12 +129,24 @@ struct SightCtx<'a> {
     pack: &'a Name,
 }
 
-fn key_visible_and_bindable(
+#[derive(Clone, Debug)]
+enum RecordOp {
+    Get(RowKey),
+    GetAsPack { pack: Name, key: RowKey },
+}
+
+struct ProbedMeasure {
+    bindable: Vec<RowKey>,
+    records: Vec<RecordOp>,
+}
+
+fn probe_key_visible_and_bindable(
     sight: &SightCtx<'_>,
     key: &RowKey,
     fallback_place: Place,
     required_live: bool,
     depth: u8,
+    records: &mut Vec<RecordOp>,
 ) -> (bool, Option<RowKey>) {
     if depth > 2 {
         return (false, None);
@@ -146,15 +158,36 @@ fn key_visible_and_bindable(
         let Ok(entity) = postcard::from_bytes::<RowKey>(rest) else {
             return (false, None);
         };
-        let (v1, _) =
-            key_visible_and_bindable(sight, &named, fallback_place, required_live, depth + 1);
-        let (v2, _) =
-            key_visible_and_bindable(sight, &entity, fallback_place, required_live, depth + 1);
-        return (v1 && v2, None);
+        let (v1, _) = probe_key_visible_and_bindable(
+            sight,
+            &named,
+            fallback_place,
+            required_live,
+            depth + 1,
+            records,
+        );
+        if !v1 {
+            return (false, None);
+        }
+        let (v2, _) = probe_key_visible_and_bindable(
+            sight,
+            &entity,
+            fallback_place,
+            required_live,
+            depth + 1,
+            records,
+        );
+        return (v2, None);
     }
     if let Some(target) = core_memory::row_of_side_key(key) {
-        let (vis, _) =
-            key_visible_and_bindable(sight, &target, fallback_place, required_live, depth + 1);
+        let (vis, _) = probe_key_visible_and_bindable(
+            sight,
+            &target,
+            fallback_place,
+            required_live,
+            depth + 1,
+            records,
+        );
         return (vis, None);
     }
     let Some(stored) = sight.read.snapshot.get(key) else {
@@ -167,7 +200,8 @@ fn key_visible_and_bindable(
         return (false, None);
     }
     if core_memory::shapes::is_content_table(&key.table) {
-        if sight.act_view.get(key).is_some() {
+        if sight.act_view.admits_key_without_recording(key) {
+            records.push(RecordOp::Get(key.clone()));
             let bindable = (key.table != core_memory::shapes::TABLE_DOCUMENT).then(|| key.clone());
             (true, bindable)
         } else {
@@ -178,7 +212,8 @@ fn key_visible_and_bindable(
     } else {
         match sight.read.tables.kinds.owner_of(&stored.kind) {
             Some(owner) if owner == sight.pack => {
-                if sight.act_view.get(key).is_some() {
+                if sight.act_view.admits_key_without_recording(key) {
+                    records.push(RecordOp::Get(key.clone()));
                     (true, Some(key.clone()))
                 } else {
                     (false, None)
@@ -187,10 +222,19 @@ fn key_visible_and_bindable(
             Some(owner) => {
                 if sight
                     .act_view
-                    .get_as_pack_if(owner, key, |_| true)
-                    .is_some()
+                    .admits_key_as_pack_without_recording(owner, key)
                 {
-                    let bindable = sight.act_view.get(key).is_some().then(|| key.clone());
+                    records.push(RecordOp::GetAsPack {
+                        pack: owner.clone(),
+                        key: key.clone(),
+                    });
+                    let bindable = sight
+                        .act_view
+                        .admits_key_without_recording(key)
+                        .then(|| key.clone());
+                    if bindable.is_some() {
+                        records.push(RecordOp::Get(key.clone()));
+                    }
                     (true, bindable)
                 } else {
                     (false, None)
@@ -201,12 +245,19 @@ fn key_visible_and_bindable(
     }
 }
 
-fn measure_bindable_sources(sight: &SightCtx<'_>, deps: &[SourceWitness]) -> Option<Vec<RowKey>> {
+fn probe_measure_sources(sight: &SightCtx<'_>, deps: &[SourceWitness]) -> Option<ProbedMeasure> {
     let mut bindable = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut records = Vec::new();
     for dep in deps {
-        let (visible, source) =
-            key_visible_and_bindable(sight, &dep.key, dep.place, dep.required_live, 0);
+        let (visible, source) = probe_key_visible_and_bindable(
+            sight,
+            &dep.key,
+            dep.place,
+            dep.required_live,
+            0,
+            &mut records,
+        );
         if !visible {
             return None;
         }
@@ -216,7 +267,20 @@ fn measure_bindable_sources(sight: &SightCtx<'_>, deps: &[SourceWitness]) -> Opt
             bindable.push(src);
         }
     }
-    Some(bindable)
+    Some(ProbedMeasure { bindable, records })
+}
+
+fn record_probed_sources(sight: &SightCtx<'_>, records: &[RecordOp]) {
+    for op in records {
+        match op {
+            RecordOp::Get(key) => {
+                let _ = sight.act_view.get(key);
+            }
+            RecordOp::GetAsPack { pack, key } => {
+                let _ = sight.act_view.get_as_pack_if(pack, key, |_| true);
+            }
+        }
+    }
 }
 
 fn project_run_item(measure: &RunMeasure, bindable_sources: &[RowKey]) -> RunItem {
@@ -383,14 +447,15 @@ pub(super) fn run_evidence<G: CallSource>(
     let mut items = Vec::new();
     let mut next = None;
     for measure in &candidates {
-        let Some(bindable) = measure_bindable_sources(&sight, &measure.dependencies) else {
+        let Some(probed) = probe_measure_sources(&sight, &measure.dependencies) else {
             continue;
         };
         if items.len() == RUN_EVIDENCE_PAGE {
             next = items.last().map(|last: &RunItem| (last.at, last.receipt));
             break;
         }
-        items.push(project_run_item(measure, &bindable));
+        record_probed_sources(&sight, &probed.records);
+        items.push(project_run_item(measure, &probed.bindable));
     }
     Ok(RunPage { items, next })
 }
@@ -435,6 +500,7 @@ pub(super) fn bind_run_source<G: CallSource>(
         pack: &calls.pack,
     };
     let mut resolved: BTreeMap<Id, RowKey> = BTreeMap::new();
+    let mut accepted_records: Vec<RecordOp> = Vec::new();
     for (_, row) in read.snapshot.scan(&crate::kinds::TABLE_RUN_MEASURE, b"") {
         let Some(measure) = row.read::<RunMeasure>() else {
             continue;
@@ -446,7 +512,8 @@ pub(super) fn bind_run_source<G: CallSource>(
         }
         let mut matched_any = false;
         for dep in &measure.dependencies {
-            if wanted.contains(&evidence_ref_id(&dep.key)) {
+            let id = evidence_ref_id(&dep.key);
+            if wanted.contains(&id) && !resolved.contains_key(&id) {
                 matched_any = true;
                 break;
             }
@@ -454,14 +521,19 @@ pub(super) fn bind_run_source<G: CallSource>(
         if !matched_any {
             continue;
         }
-        let Some(bindable) = measure_bindable_sources(&sight, &measure.dependencies) else {
+        let Some(probed) = probe_measure_sources(&sight, &measure.dependencies) else {
             continue;
         };
-        for src in bindable {
+        let mut contributed = false;
+        for src in probed.bindable {
             let id = evidence_ref_id(&src);
-            if wanted.contains(&id) {
-                resolved.entry(id).or_insert(src);
+            if wanted.contains(&id) && !resolved.contains_key(&id) {
+                resolved.insert(id, src);
+                contributed = true;
             }
+        }
+        if contributed {
+            accepted_records.extend(probed.records);
         }
         if resolved.len() == wanted.len() {
             break;
@@ -481,6 +553,7 @@ pub(super) fn bind_run_source<G: CallSource>(
             rows.push(key.clone());
         }
     }
+    record_probed_sources(&sight, &accepted_records);
     calls.header.memory.bind_goes_with(anchor, &rows)
 }
 
@@ -503,3 +576,877 @@ macro_rules! overrides {
     };
 }
 pub(super) use overrides;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::tests::{
+        NOTES_WRITE, ann, args_frame, at, bench_on, bob, done, encode, give, id, refused, req,
+        world,
+    };
+    use crate::call::{Ran, admit, judge_flight, run_body};
+    use crate::commit::run_measure::{DepRole, ProofBinding, measure_key};
+    use crate::judge::{FirstProof, pack_holder};
+    use crate::kinds::KIND_RUN_MEASURE;
+    use crate::tick::CoreCommit;
+    use crate::types::{CallId, Origin, ReceiptEnd, ReceiptId};
+    use crate::view::shown_id;
+    use core_decls::grant::{Holder, Reach, powers};
+    use core_grant::GrantKind;
+    use core_grant::fold::{Give, TakeBack};
+    use core_pack_api::{
+        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+        Pin, Undo, VerbDecl, Version,
+    };
+    use core_people::person::{PersonRow, person_draft};
+    use core_people::{PersonId, PersonKind, Standing};
+    use core_rows::memory::{EntityBody, TABLE_ENTITY, entity_draft, entity_id};
+    use core_rows::readers::Readers;
+    use core_rows::scope::{Moment, level};
+    use core_rows::store::{Draft, KindDecl, ReaderRule, Shape};
+    use core_scope::reader::Sources;
+    use core_store::Store;
+    use serde::{Deserialize, Serialize};
+    use std::sync::Arc;
+
+    fn sample_measure(
+        receipt: ReceiptId,
+        at_moment: Moment,
+        place: Place,
+        dependencies: Vec<SourceWitness>,
+    ) -> RunMeasure {
+        RunMeasure {
+            receipt,
+            at: at_moment,
+            call: CallId(receipt.0),
+            verb: NOTES_WRITE,
+            place,
+            end: ReceiptEnd::Applied,
+            word: None,
+            proof: ProofBinding {
+                actor: Holder::person(ann()),
+                for_whom: Holder::person(ann()),
+                agent: ann().0,
+                machine: id("machine"),
+                proved: None,
+                under: Vec::new(),
+                producer: None,
+                outer: None,
+                signed: false,
+            },
+            try_binding: None,
+            settlement: None,
+            call_measure: None,
+            transitions: Vec::new(),
+            producer_facts: Vec::new(),
+            opening_denial: None,
+            supporting_receipts: Vec::new(),
+            dependencies,
+        }
+    }
+
+    fn witness(key: RowKey, version: Id, place: Place, required_live: bool) -> SourceWitness {
+        SourceWitness {
+            key,
+            version,
+            place,
+            role: DepRole::Served,
+            required_live,
+        }
+    }
+
+    fn decode_args<T: for<'de> Deserialize<'de>>(input: &[u8]) -> T {
+        let frame: ActInput = postcard::from_bytes(input).expect("frame decodes");
+        postcard::from_bytes(&frame.args).expect("args decode")
+    }
+
+    #[test]
+    fn hold_b286501b_run_evidence_checks_for_whom_on_delegated_grant() {
+        let pack = Name::new("observer");
+        let card_kind = Name::new("observer.card");
+        let scan_verb = Name::new("observer.scan");
+        let bind_verb = Name::new("observer.bind");
+        let bind_fx = Name::new("observer.bind_fx");
+
+        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.kinds = vec![KindDecl::new(
+            card_kind.clone(),
+            TABLE_ENTITY,
+            Shape::Entity { document: None },
+        )];
+        decl.effects = vec![EffectDecl {
+            name: bind_fx.clone(),
+            guarded: false,
+        }];
+        decl.verbs = vec![
+            VerbDecl::read(
+                scan_verb.clone(),
+                Name::new("observer.window"),
+                Name::new("observer.page"),
+            ),
+            VerbDecl::write(
+                bind_verb.clone(),
+                Name::new("observer.bind_args"),
+                Name::new("observer.bound"),
+                core_checkin::classes::REVERSIBLE_WORK,
+                Undo::ByVerb {
+                    verb: bind_verb.clone(),
+                },
+                &[bind_fx],
+            ),
+        ];
+        decl.grant_asked
+            .powers
+            .extend([powers::READ_RUN_EVIDENCE, powers::READ, powers::WORK]);
+
+        #[derive(Serialize, Deserialize)]
+        struct BindArgs {
+            anchor: RowKey,
+            refs: Vec<EvidenceRef>,
+        }
+
+        struct ObserverBody {
+            pin: Pin,
+            scan_verb: Name,
+            bind_verb: Name,
+        }
+
+        impl CompiledBody for ObserverBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                name: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                if *name == self.scan_verb {
+                    let ask: RunWindow = decode_args(input);
+                    let page = core.run_evidence(&ask)?;
+                    Ok(Answer {
+                        output: encode(&page),
+                        ..Answer::default()
+                    })
+                } else if *name == self.bind_verb {
+                    let args: BindArgs = decode_args(input);
+                    let batch = core.bind_run_source(&args.anchor, &args.refs)?;
+                    Ok(Answer {
+                        output: b"bound".to_vec(),
+                        batch,
+                        ..Answer::default()
+                    })
+                } else {
+                    Ok(Answer::default())
+                }
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &core_pack_api::HookPoint,
+            ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let body = Arc::new(ObserverBody {
+            pin: decl.pin(),
+            scan_verb: scan_verb.clone(),
+            bind_verb: bind_verb.clone(),
+        });
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        give(
+            &mut gate,
+            "give-observer",
+            pack_holder(&pack),
+            &[
+                powers::READ_RUN_EVIDENCE,
+                powers::READ,
+                powers::WORK,
+                scan_verb.clone(),
+                bind_verb.clone(),
+            ],
+        );
+
+        // Admit a third person, carol, who holds scan/bind/read but NO gate.read_run_evidence.
+        let carol = PersonId::of(&[b"carol"]);
+        let carol_row = PersonRow {
+            person: carol,
+            kind: PersonKind::Human,
+            standing: Standing::In,
+            label: "carol".into(),
+            first: false,
+            face: None,
+        };
+        let add_carol = CoreCommit::new(&gate, Name::new("test.carol"), b"carol")
+            .batch(Batch::new().put(person_draft(&carol_row, world())));
+        crate::tick::land(&mut gate, add_carol, at(15)).expect("carol admitted");
+
+        // Plant a public entity, an anchor card, and two RunMeasures: one at world(), one at other_place.
+        let pub_eid = entity_id(&core_memory::KIND_CONTACT, b"for-whom-pub");
+        let pub_key = RowKey::by_id(TABLE_ENTITY, pub_eid.0);
+        let pub_draft = entity_draft(
+            pub_eid,
+            world(),
+            &EntityBody::new(core_memory::KIND_CONTACT, "Public Contact"),
+        );
+        let anchor_eid = entity_id(&card_kind, b"for-whom-card");
+        let anchor_key = RowKey::by_id(TABLE_ENTITY, anchor_eid.0);
+        let anchor_draft = entity_draft(
+            anchor_eid,
+            world(),
+            &EntityBody::new(card_kind, "Card Anchor"),
+        );
+        let other_place = Place::whole_world(id("other-world"));
+        let r_world = ReceiptId(id("rec-world"));
+        let r_other = ReceiptId(id("rec-other"));
+        let setup_entities = Batch::new().put(pub_draft).put(anchor_draft);
+        let entities_commit =
+            CoreCommit::new(&gate, Name::new("test.entities"), b"for-whom-e").batch(setup_entities);
+        crate::tick::land(&mut gate, entities_commit, at(16)).expect("entities planted");
+        let pub_ver = gate.store.snapshot().get(&pub_key).unwrap().version();
+        let m_world = sample_measure(
+            r_world,
+            Moment(50),
+            world(),
+            vec![witness(pub_key.clone(), pub_ver, world(), true)],
+        );
+        let m_other = sample_measure(r_other, Moment(60), other_place, Vec::new());
+        let setup_measures = Batch::new()
+            .put(Draft::of(
+                measure_key(&r_world),
+                KIND_RUN_MEASURE,
+                world(),
+                &m_world,
+            ))
+            .put(Draft::of(
+                measure_key(&r_other),
+                KIND_RUN_MEASURE,
+                other_place,
+                &m_other,
+            ));
+        let measures_commit =
+            CoreCommit::new(&gate, Name::new("test.measures"), b"for-whom-m").batch(setup_measures);
+        crate::tick::land(&mut gate, measures_commit, at(17)).expect("measures planted");
+
+        // Give bob a delegated Grant scoped to world() including gate.read_run_evidence.
+        let bob_grant_give = Give {
+            holder: Holder::person(bob()),
+            role: None,
+            powers: [
+                scan_verb.clone(),
+                bind_verb.clone(),
+                powers::READ,
+                powers::READ_RUN_EVIDENCE,
+            ]
+            .into_iter()
+            .collect(),
+            reach: Reach::At(world()),
+            kind: GrantKind::Delegate {
+                ends: Moment(100_000),
+            },
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        done(gate.call(
+            req(
+                "give-bob-delegated",
+                Name::new("grant.give"),
+                args_frame(&bob_grant_give),
+                None,
+            ),
+            at(20),
+        ));
+        let bob_grant_id = gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(bob()))
+            .last()
+            .expect("bob grant stands")
+            .id;
+
+        // Give carol scan/bind/read ONLY (no gate.read_run_evidence).
+        give(
+            &mut gate,
+            "give-carol-no-evidence",
+            Holder::person(carol),
+            &[scan_verb.clone(), bind_verb.clone(), powers::READ],
+        );
+
+        let window = RunWindow {
+            from: Moment(40),
+            to: Moment(1_000),
+            after: None,
+        };
+        let pub_ref = EvidenceRef::new(evidence_ref_id(&pub_key));
+
+        // 1. Delegated beneficiary bob succeeds for world() and filters out other_place.
+        let (raw_page, _) = done(gate.call(
+            req(
+                "scan-for-bob",
+                scan_verb.clone(),
+                args_frame(&window),
+                Some(Holder::person(bob())),
+            ),
+            at(100),
+        ));
+        let page: RunPage = postcard::from_bytes(&raw_page).expect("RunPage decodes");
+        assert!(
+            page.items.iter().any(|it| it.receipt == r_world.0),
+            "delegated beneficiary bob must see world() evidence"
+        );
+        assert!(
+            !page.items.iter().any(|it| it.receipt == r_other.0),
+            "place-scoped beneficiary bob must not see other_place evidence"
+        );
+        done(gate.call(
+            req(
+                "bind-for-bob",
+                bind_verb.clone(),
+                args_frame(&BindArgs {
+                    anchor: anchor_key.clone(),
+                    refs: vec![pub_ref],
+                }),
+                Some(Holder::person(bob())),
+            ),
+            at(110),
+        ));
+
+        // 2. Self-only Grant (ann holds gate.read_run_evidence, carol does NOT):
+        //    calling with for_whom: Some(carol) must be refused pack.no_receipt_read.
+        let (err_scan_carol, _) = refused(gate.call(
+            req(
+                "scan-for-carol",
+                scan_verb.clone(),
+                args_frame(&window),
+                Some(Holder::person(carol)),
+            ),
+            at(120),
+        ));
+        assert_eq!(
+            err_scan_carol.word,
+            core_pack_api::words::NO_RECEIPT_READ,
+            "run_evidence must check calls.for_whom and refuse carol without gate.read_run_evidence"
+        );
+        let (err_bind_carol, _) = refused(gate.call(
+            req(
+                "bind-for-carol",
+                bind_verb.clone(),
+                args_frame(&BindArgs {
+                    anchor: anchor_key.clone(),
+                    refs: vec![pub_ref],
+                }),
+                Some(Holder::person(carol)),
+            ),
+            at(130),
+        ));
+        assert_eq!(
+            err_bind_carol.word,
+            core_pack_api::words::NO_RECEIPT_READ,
+            "bind_run_source must check calls.for_whom and refuse carol without gate.read_run_evidence"
+        );
+
+        // 3. Revoking bob's delegated gate.read_run_evidence Grant (leaving only scan/read) makes
+        //    for_whom: Some(bob) fail NO_RECEIPT_READ even though ann still holds it.
+        done(gate.call(
+            req(
+                "revoke-bob-evidence",
+                Name::new("grant.take_back"),
+                args_frame(&TakeBack {
+                    grant: bob_grant_id,
+                }),
+                None,
+            ),
+            at(140),
+        ));
+        give(
+            &mut gate,
+            "give-bob-scan-only",
+            Holder::person(bob()),
+            &[scan_verb.clone(), powers::READ],
+        );
+        let (err_scan_bob_revoked, _) = refused(gate.call(
+            req(
+                "scan-for-bob-after-revoke",
+                scan_verb,
+                args_frame(&window),
+                Some(Holder::person(bob())),
+            ),
+            at(150),
+        ));
+        assert_eq!(
+            err_scan_bob_revoked.word,
+            core_pack_api::words::NO_RECEIPT_READ,
+            "revoked beneficiary must no longer pass may_read_run_evidence_at"
+        );
+    }
+
+    #[test]
+    fn hold_b286501b_run_evidence_and_bind_do_not_pollute_served_on_skipped_or_lookahead() {
+        let pack = Name::new("sight_obs");
+        let card_kind = Name::new("sight_obs.card");
+        let shared_kind = Name::new("sight_obs.shared");
+        let scan_write_verb = Name::new("sight_obs.scan_and_write");
+        let bind_verb = Name::new("sight_obs.bind");
+        let write_fx = Name::new("sight_obs.write_fx");
+        let bind_fx = Name::new("sight_obs.bind_fx");
+
+        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.kinds = vec![
+            KindDecl::new(
+                card_kind.clone(),
+                TABLE_ENTITY,
+                Shape::Entity { document: None },
+            ),
+            KindDecl::new(shared_kind.clone(), shared_kind.clone(), Shape::Table)
+                .read_by(ReaderRule::AnyoneInThePlace),
+        ];
+        decl.effects = vec![
+            EffectDecl {
+                name: write_fx.clone(),
+                guarded: false,
+            },
+            EffectDecl {
+                name: bind_fx.clone(),
+                guarded: false,
+            },
+        ];
+        decl.verbs = vec![
+            VerbDecl::write(
+                scan_write_verb.clone(),
+                Name::new("sight_obs.scan_args"),
+                Name::new("sight_obs.page"),
+                core_checkin::classes::REVERSIBLE_WORK,
+                Undo::ByVerb {
+                    verb: scan_write_verb.clone(),
+                },
+                &[write_fx],
+            ),
+            VerbDecl::write(
+                bind_verb.clone(),
+                Name::new("sight_obs.bind_args"),
+                Name::new("sight_obs.bound"),
+                core_checkin::classes::REVERSIBLE_WORK,
+                Undo::ByVerb {
+                    verb: bind_verb.clone(),
+                },
+                &[bind_fx],
+            ),
+        ];
+        decl.grant_asked
+            .powers
+            .extend([powers::READ_RUN_EVIDENCE, powers::READ, powers::WORK]);
+
+        #[derive(Serialize, Deserialize)]
+        struct ScanWriteArgs {
+            window: RunWindow,
+            standing_shared: RowKey,
+            new_shared: RowKey,
+        }
+
+        #[derive(Serialize, Deserialize)]
+        struct BindArgs {
+            anchor: RowKey,
+            refs: Vec<EvidenceRef>,
+            swallow_not_shown: bool,
+        }
+
+        struct SightObsBody {
+            pin: Pin,
+            shared_kind: Name,
+            scan_write_verb: Name,
+            bind_verb: Name,
+        }
+
+        impl CompiledBody for SightObsBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                name: &Name,
+                cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                if *name == self.scan_write_verb {
+                    let args: ScanWriteArgs = decode_args(input);
+                    assert!(
+                        view.get(&args.standing_shared).is_some(),
+                        "standing shared row readable"
+                    );
+                    let page = core.run_evidence(&args.window)?;
+                    let batch = Batch::new()
+                        .put(Draft::of(
+                            args.standing_shared,
+                            self.shared_kind.clone(),
+                            cx.place,
+                            &"updated-shared".to_string(),
+                        ))
+                        .put(Draft::of(
+                            args.new_shared,
+                            self.shared_kind.clone(),
+                            cx.place,
+                            &"fresh-shared".to_string(),
+                        ));
+                    Ok(Answer {
+                        output: encode(&page),
+                        batch,
+                        ..Answer::default()
+                    })
+                } else if *name == self.bind_verb {
+                    let args: BindArgs = decode_args(input);
+                    match core.bind_run_source(&args.anchor, &args.refs) {
+                        Ok(batch) => Ok(Answer {
+                            output: b"bound".to_vec(),
+                            batch,
+                            ..Answer::default()
+                        }),
+                        Err(r)
+                            if args.swallow_not_shown
+                                && r.word == core_memory::words::NOT_SHOWN =>
+                        {
+                            Ok(Answer {
+                                output: b"not_shown".to_vec(),
+                                ..Answer::default()
+                            })
+                        }
+                        Err(r) => Err(r),
+                    }
+                } else {
+                    Ok(Answer::default())
+                }
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &core_pack_api::HookPoint,
+            ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let body = Arc::new(SightObsBody {
+            pin: decl.pin(),
+            shared_kind: shared_kind.clone(),
+            scan_write_verb: scan_write_verb.clone(),
+            bind_verb: bind_verb.clone(),
+        });
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        give(
+            &mut gate,
+            "give-sight-obs",
+            pack_holder(&pack),
+            &[
+                powers::READ_RUN_EVIDENCE,
+                powers::READ,
+                powers::WORK,
+                scan_write_verb.clone(),
+                bind_verb.clone(),
+            ],
+        );
+
+        // Plant a Private/Owner-held entity, a Public entity, an anchor card, and a shared row.
+        let priv_eid = entity_id(&core_memory::KIND_CONTACT, b"sight-priv");
+        let priv_key = RowKey::by_id(TABLE_ENTITY, priv_eid.0);
+        let mut priv_body = EntityBody::new(core_memory::KIND_CONTACT, "Owner Private");
+        priv_body.level = level::PRIVATE;
+        let priv_draft = entity_draft(priv_eid, world(), &priv_body)
+            .with_readers(Some(Readers::named([ann().0])));
+
+        let pub_eid = entity_id(&core_memory::KIND_CONTACT, b"sight-pub");
+        let pub_key = RowKey::by_id(TABLE_ENTITY, pub_eid.0);
+        let pub_draft = entity_draft(
+            pub_eid,
+            world(),
+            &EntityBody::new(core_memory::KIND_CONTACT, "Public Info"),
+        );
+
+        let anchor_eid = entity_id(&card_kind, b"sight-anchor");
+        let anchor_key = RowKey::by_id(TABLE_ENTITY, anchor_eid.0);
+        let anchor_draft = entity_draft(
+            anchor_eid,
+            world(),
+            &EntityBody::new(card_kind, "Sight Anchor"),
+        );
+
+        let standing_shared = RowKey::new(shared_kind.clone(), b"standing".to_vec());
+        let new_shared = RowKey::new(shared_kind.clone(), b"fresh".to_vec());
+
+        let setup_rows = Batch::new()
+            .put(priv_draft)
+            .put(pub_draft)
+            .put(anchor_draft)
+            .put(Draft::of(
+                standing_shared.clone(),
+                shared_kind,
+                world(),
+                &"init-shared".to_string(),
+            ));
+        let rows_commit =
+            CoreCommit::new(&gate, Name::new("test.sight_rows"), b"sight-rows").batch(setup_rows);
+        crate::tick::land(&mut gate, rows_commit, at(25)).expect("setup rows planted");
+        let snap0 = gate.store.snapshot();
+        let priv_ver = snap0.get(&priv_key).unwrap().version();
+        let pub_ver = snap0.get(&pub_key).unwrap().version();
+        let missing_key = RowKey::by_id(TABLE_ENTITY, id("erased-required-live"));
+
+        // Sort (RUN_EVIDENCE_PAGE + 2) deterministic Ids by stored bytes so the skipped measure
+        // scans FIRST in TABLE_RUN_MEASURE (before the valid public measures) and the lookahead
+        // measure is the (RUN_EVIDENCE_PAGE + 1)-th visible candidate.
+        let mut receipt_ids: Vec<Id> = (0..(RUN_EVIDENCE_PAGE + 2))
+            .map(|i| id(&format!("sight-measure-{i:04}")))
+            .collect();
+        receipt_ids.sort_by_key(|rid| rid.to_stored());
+
+        let r_skipped = ReceiptId(receipt_ids[0]);
+        let r_lookahead = ReceiptId(receipt_ids[RUN_EVIDENCE_PAGE + 1]);
+
+        let mut measures_batch = Batch::new();
+        // Skipped measure: earlier Private dep + pub_key + later erased required_live dep.
+        let m_skipped = sample_measure(
+            r_skipped,
+            Moment(1_000),
+            world(),
+            vec![
+                witness(priv_key.clone(), priv_ver, world(), true),
+                witness(pub_key.clone(), pub_ver, world(), true),
+                witness(missing_key, id("erased-v1"), world(), true),
+            ],
+        );
+        measures_batch = measures_batch.put(Draft::of(
+            measure_key(&r_skipped),
+            KIND_RUN_MEASURE,
+            world(),
+            &m_skipped,
+        ));
+
+        // RUN_EVIDENCE_PAGE public measures.
+        for (idx, rid) in receipt_ids[1..=RUN_EVIDENCE_PAGE].iter().enumerate() {
+            let r = ReceiptId(*rid);
+            let m = sample_measure(
+                r,
+                Moment(2_000 + idx as u64),
+                world(),
+                vec![witness(pub_key.clone(), pub_ver, world(), true)],
+            );
+            measures_batch =
+                measures_batch.put(Draft::of(measure_key(&r), KIND_RUN_MEASURE, world(), &m));
+        }
+
+        // (RUN_EVIDENCE_PAGE + 1)-th visible lookahead measure with a Private dep.
+        let m_lookahead = sample_measure(
+            r_lookahead,
+            Moment(10_000),
+            world(),
+            vec![witness(priv_key.clone(), priv_ver, world(), true)],
+        );
+        measures_batch = measures_batch.put(Draft::of(
+            measure_key(&r_lookahead),
+            KIND_RUN_MEASURE,
+            world(),
+            &m_lookahead,
+        ));
+        let measures_commit = CoreCommit::new(&gate, Name::new("test.sight_measures"), b"sight-m")
+            .batch(measures_batch);
+        crate::tick::land(&mut gate, measures_commit, at(26)).expect("measures planted");
+
+        let window = RunWindow {
+            from: Moment(500),
+            to: Moment(20_000),
+            after: None,
+        };
+        let priv_shown = shown_id(&priv_key);
+        let pub_shown = shown_id(&pub_key);
+
+        // 1. Direct run_body inspection on run_evidence: skipped measure AND (PAGE + 1)-th
+        //    lookahead measure must leave served, shown, sources, and served_floor clean of
+        //    priv_key, while returned public items still record pub_key.
+        let scan_args = ScanWriteArgs {
+            window: window.clone(),
+            standing_shared: standing_shared.clone(),
+            new_shared: new_shared.clone(),
+        };
+        let t1 = at(200);
+        let flight_scan = admit(
+            &gate,
+            req(
+                "probe-scan-body",
+                scan_write_verb.clone(),
+                args_frame(&scan_args),
+                None,
+            ),
+            Origin::Host,
+            FirstProof::default(),
+            t1,
+        )
+        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+        let read1 = gate.read_state(t1);
+        let judged1 = judge_flight(&gate, &read1, &flight_scan, true).expect("judged");
+        let Ran::Answered(out_scan) =
+            run_body(&mut gate, &flight_scan, &judged1, t1).expect("run_body succeeded")
+        else {
+            panic!("expected immediate answer");
+        };
+        let page: RunPage = postcard::from_bytes(&out_scan.output).expect("RunPage decodes");
+        assert_eq!(page.items.len(), RUN_EVIDENCE_PAGE);
+        assert!(
+            page.next.is_some(),
+            "lookahead measure must still populate page.next"
+        );
+        assert!(
+            !page.items.iter().any(|it| it.receipt == r_skipped.0),
+            "skipped measure must not be returned"
+        );
+        assert!(
+            out_scan.served.iter().any(|s| s.key == pub_key),
+            "returned public items must still record their dependencies in served"
+        );
+        assert!(
+            !out_scan.served.iter().any(|s| s.key == priv_key),
+            "skipped and lookahead measures must not pollute act_view.served"
+        );
+        assert!(
+            !out_scan.shown.iter().any(|s| s.row == priv_shown),
+            "skipped and lookahead measures must not pollute act_view.shown"
+        );
+        match &out_scan.sources {
+            Sources::Proved(srcs) => {
+                assert!(srcs.iter().any(|s| s.shown.row == pub_shown));
+                assert!(
+                    !srcs.iter().any(|s| s.shown.row == priv_shown),
+                    "skipped and lookahead measures must not pollute act_view.sources"
+                );
+            }
+            Sources::Unproved => panic!("expected proved sources"),
+        }
+        assert!(
+            out_scan.floor.is_none(),
+            "skipped and lookahead measures must not pollute served_floor: {:?}",
+            out_scan.floor
+        );
+
+        // 2. End-to-end gate.call of scan_and_write: commits cleanly without
+        //    held_floor_narrows_shared_row / held_floor_not_carried and without silent
+        //    Owner-only narrowing on new_shared.
+        done(gate.call(
+            req(
+                "e2e-scan-write",
+                scan_write_verb,
+                args_frame(&scan_args),
+                None,
+            ),
+            at(210),
+        ));
+        let snap_after_scan = gate.store.snapshot();
+        assert_eq!(
+            snap_after_scan.get(&new_shared).and_then(|r| r.readers),
+            None,
+            "new shared row must not be silently narrowed to Owner-only"
+        );
+        assert_eq!(
+            snap_after_scan
+                .get(&standing_shared)
+                .and_then(|r| r.readers),
+            None,
+            "standing shared row must remain shared"
+        );
+
+        // 3. Direct run_body inspection on bind_run_source when skipped Measure 0 (scanning FIRST
+        //    with [priv_key, pub_key, missing_key]) precedes valid Measure 1 ([pub_key]).
+        let pub_ref = EvidenceRef::new(evidence_ref_id(&pub_key));
+        let priv_ref = EvidenceRef::new(evidence_ref_id(&priv_key));
+        let t2 = at(220);
+        let flight_bind = admit(
+            &gate,
+            req(
+                "probe-bind-pub",
+                bind_verb.clone(),
+                args_frame(&BindArgs {
+                    anchor: anchor_key.clone(),
+                    refs: vec![pub_ref],
+                    swallow_not_shown: false,
+                }),
+                None,
+            ),
+            Origin::Host,
+            FirstProof::default(),
+            t2,
+        )
+        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+        let read2 = gate.read_state(t2);
+        let judged2 = judge_flight(&gate, &read2, &flight_bind, true).expect("judged");
+        let Ran::Answered(out_bind) =
+            run_body(&mut gate, &flight_bind, &judged2, t2).expect("bind run_body succeeded")
+        else {
+            panic!("expected immediate answer");
+        };
+        assert!(out_bind.served.iter().any(|s| s.key == pub_key));
+        assert!(
+            !out_bind.served.iter().any(|s| s.key == priv_key),
+            "skipped measure in bind_run_source must not pollute served"
+        );
+        assert!(
+            !out_bind.shown.iter().any(|s| s.row == priv_shown),
+            "skipped measure in bind_run_source must not pollute shown"
+        );
+        match &out_bind.sources {
+            Sources::Proved(srcs) => {
+                assert!(
+                    !srcs.iter().any(|s| s.shown.row == priv_shown),
+                    "skipped measure in bind_run_source must not pollute sources"
+                );
+            }
+            Sources::Unproved => panic!("expected proved sources"),
+        }
+        assert!(
+            out_bind.floor.is_none(),
+            "skipped measure in bind_run_source must not pollute served_floor"
+        );
+
+        // 4. Direct run_body inspection on bind_run_source failing with NOT_SHOWN (even when one
+        //    ref matched a live Private measure): leaves act_view completely untouched.
+        let t3 = at(230);
+        let flight_fail = admit(
+            &gate,
+            req(
+                "probe-bind-fail",
+                bind_verb,
+                args_frame(&BindArgs {
+                    anchor: anchor_key,
+                    refs: vec![priv_ref, EvidenceRef::new(id("nonexistent-ref"))],
+                    swallow_not_shown: true,
+                }),
+                None,
+            ),
+            Origin::Host,
+            FirstProof::default(),
+            t3,
+        )
+        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+        let read3 = gate.read_state(t3);
+        let judged3 = judge_flight(&gate, &read3, &flight_fail, true).expect("judged");
+        let Ran::Answered(out_fail) =
+            run_body(&mut gate, &flight_fail, &judged3, t3).expect("swallowed NOT_SHOWN succeeded")
+        else {
+            panic!("expected immediate answer");
+        };
+        assert_eq!(out_fail.output, b"not_shown");
+        assert!(
+            out_fail.served.is_empty(),
+            "failed bind must record nothing"
+        );
+        assert!(out_fail.shown.is_empty());
+        assert_eq!(out_fail.sources, Sources::Proved(Vec::new()));
+        assert!(out_fail.floor.is_none());
+    }
+}

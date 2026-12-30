@@ -3644,7 +3644,8 @@ fn to_the_end(
             }
         }
         if !f.went_on_before()
-            && (!crate::meter::is_standing_go(&judged.wait, &f.origin, &f.actor, &read)
+            && (!hook_asks.is_empty()
+                || !crate::meter::is_standing_go(&judged.wait, &f.origin, &f.actor, &read)
                 || judged.power.is_proposal_grant())
         {
             if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
@@ -3659,6 +3660,7 @@ fn to_the_end(
                 &line,
                 &room,
                 price_pin,
+                &hook_asks,
                 times,
             );
         }
@@ -7244,12 +7246,14 @@ fn end_awaited_inner(
     let clear_pack_batch_once = pack_batch_once::clear_record(&read.snapshot, &held.id);
     let clear_setting_proposal = setting_proposal::clear_record(&read.snapshot, &held.id);
     let release_quote = crate::meter::release_quote_hold(&read.snapshot, &held.id);
+    let clear_hook_asks = held::clear_hook_asks(&read.snapshot, &held.id);
     let ended = batch
         .and(close)
         .and(release_opening)
         .and(clear_pack_batch_once)
         .and(clear_setting_proposal)
         .and(release_quote)
+        .and(clear_hook_asks)
         .expect(key.clone(), Expected::Version(*version))
         .delete(key);
     (
@@ -7880,6 +7884,9 @@ pub(crate) fn resume_quote_by_standing(
     }
     let (row, version) = read_held(&read.snapshot, &held)?;
     let (qh, _) = crate::meter::read_quote_hold(&read.snapshot, &held).ok()??;
+    if !held::read_hook_asks(&read.snapshot, &row.id).is_empty() {
+        return None;
+    }
     let (ask, _) = core_checkin::read_ask(&read.snapshot, row.ask).ok()?;
     if !ask.state.is_waiting()
         || ask.state == core_checkin::AskState::HeldByObjection

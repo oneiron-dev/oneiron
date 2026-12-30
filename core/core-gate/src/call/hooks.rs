@@ -573,12 +573,25 @@ fn ask_before(
     Ok(rewrote)
 }
 
-#[derive(Default)]
+#[derive(Clone)]
 struct HookViewSnapshot {
     served: Vec<RowKey>,
     served_places: Vec<Place>,
     shown: Vec<Shown>,
+    sources: Sources,
     floor: Option<Readers>,
+}
+
+impl Default for HookViewSnapshot {
+    fn default() -> Self {
+        Self {
+            served: Vec::new(),
+            served_places: Vec::new(),
+            shown: Vec::new(),
+            sources: Sources::Proved(Vec::new()),
+            floor: None,
+        }
+    }
 }
 
 /// The hooks after the verb, before the commit, each end taken at Pack's point
@@ -658,6 +671,7 @@ pub(super) fn after(
                         served: served_rows.iter().map(|s| s.key.clone()).collect(),
                         served_places: served_rows.iter().map(|s| s.place).collect(),
                         shown: view.shown(),
+                        sources: view.sources(),
                         floor: view_floor,
                     },
                 );
@@ -710,7 +724,7 @@ pub(super) fn after(
                     .find(|h| h.decl.name == hook)
                     .map(|h| h.owner.clone())
                 {
-                    let view = hook_views.remove(&hook).unwrap_or_default();
+                    let view = hook_views.get(&hook).cloned().unwrap_or_default();
                     proposals.push(HookProposal {
                         pack,
                         hook,
@@ -718,6 +732,7 @@ pub(super) fn after(
                         served: view.served,
                         served_places: view.served_places,
                         shown: view.shown,
+                        sources: view.sources,
                         floor: view.floor,
                     });
                 }
@@ -744,6 +759,7 @@ pub(crate) struct HookProposal {
     pub served: Vec<RowKey>,
     pub served_places: Vec<Place>,
     pub shown: Vec<Shown>,
+    pub sources: Sources,
     pub floor: Option<Readers>,
 }
 
@@ -876,12 +892,21 @@ fn validate_one_proposal(
         .iter()
         .chain(proposal.served.iter())
         .collect();
+    let all_sources = match (cx.body_sources, &proposal.sources) {
+        (Sources::Proved(body), Sources::Proved(hook)) => {
+            let mut combined = Vec::with_capacity(body.len() + hook.len());
+            combined.extend(body.iter().cloned());
+            combined.extend(hook.iter().cloned());
+            Sources::Proved(combined)
+        }
+        _ => Sources::Unproved,
+    };
     crate::commit::check_kept_rows_over(
         &cx.read.snapshot,
         &kept_act,
         &proposal.batch,
         &all_shown,
-        cx.body_sources,
+        &all_sources,
         &all_served,
     )
     .and_then(|()| {
@@ -962,4 +987,560 @@ pub(crate) struct HookWork {
     pub pack: Name,
     pub hook: Name,
     pub piece: core_pack_api::EnqueueWork,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::measurement::read_measurement;
+    use crate::call::tests::{
+        MEMO, NOTES_WRITE, ann, at, bench_on, done, encode, give, id, req, text_frame, world,
+    };
+    use crate::call::{admit, judge_flight};
+    use crate::core_body::part_a::memory::PutRecordInput;
+    use crate::judge::{FirstProof, pack_holder};
+    use crate::tick::CoreCommit;
+    use core_memory::{Lineage, SourceMark, lineage_draft};
+    use core_pack_api::{
+        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt,
+        HookDecl, HookOutcome, HookPoint, OutcomeKind, Pin, VerbPattern, VerbSelector, Version,
+    };
+    use core_rows::conversation::{
+        ConversationBody, ConversationId, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION,
+        conversation_key,
+    };
+    use core_rows::memory::{Source as MemorySource, TABLE_RECORD};
+    use core_rows::scope::{Moment, level};
+    use core_rows::store::{Draft, Expected, KindDecl, ReaderRule, Shape};
+    use core_scope::reader::Source as ReaderSource;
+    use core_store::Store;
+
+    fn conv_batch(tag: &str, stamped_level: u8, place: Place) -> (RowKey, Batch) {
+        let cid = ConversationId::of(&[tag.as_bytes()]);
+        let key = conversation_key(cid);
+        let body = ConversationBody {
+            person: ann().0,
+            at: Moment(1),
+            level: stamped_level,
+            within: None,
+            kept: Vec::new(),
+        };
+        let draft = Draft::in_form(key.clone(), TABLE_CONVERSATION, place, &body)
+            .expect("conversation draft encodes");
+        let batch = Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(draft);
+        (key, batch)
+    }
+
+    fn hook_text_arg(args: &[u8]) -> String {
+        let frame: ActInput = postcard::from_bytes(args).expect("frame decodes");
+        postcard::from_bytes(&frame.args).expect("text decodes")
+    }
+
+    #[test]
+    fn hold_b286501b_after_hook_sources_enforced_when_body_sources_empty() {
+        let pack = Name::new("keeper");
+        let src_kind = Name::new("keeper.src");
+        let hook_name = Name::new("keeper.after_write");
+        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        decl.kinds = vec![KindDecl::new(
+            src_kind.clone(),
+            src_kind.clone(),
+            Shape::Table,
+        )];
+        decl.grant_asked.powers.insert(NOTES_WRITE);
+        decl.hooks = vec![HookDecl {
+            name: hook_name.clone(),
+            at: HookAt::After(VerbSelector {
+                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
+                keys: Vec::new(),
+            }),
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Propose],
+        }];
+
+        let src_key = RowKey::new(src_kind.clone(), b"unproved".to_vec());
+        let conv_tag = "hook-unproved-kept";
+
+        struct KeeperHookBody {
+            pin: Pin,
+            src_key: RowKey,
+            conv_tag: &'static str,
+        }
+
+        impl CompiledBody for KeeperHookBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &[u8],
+                _: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                Ok(Answer::default())
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                cx: &ActContext,
+                view: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                assert!(
+                    view.get(&self.src_key).is_some(),
+                    "after-hook must be served its own unproved-source row"
+                );
+                let (_, batch) = conv_batch(self.conv_tag, level::PRIVATE, cx.place);
+                Ok(vec![HookOutcome::Propose(batch)])
+            }
+        }
+
+        let body = Arc::new(KeeperHookBody {
+            pin: decl.pin(),
+            src_key: src_key.clone(),
+            conv_tag,
+        });
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        give(&mut gate, "give-keeper", pack_holder(&pack), &[NOTES_WRITE]);
+
+        // Plant a row whose lineage names an Unknown source so view.sources() is Sources::Unproved.
+        let mut lineage = Lineage::default();
+        lineage.sources.insert(
+            RowKey::new(src_kind.clone(), b"missing-origin".to_vec()),
+            SourceMark::Unknown,
+        );
+        let setup = Batch::new()
+            .put(Draft::of(
+                src_key.clone(),
+                src_kind,
+                world(),
+                &"derived".to_string(),
+            ))
+            .put(lineage_draft(&src_key, world(), &lineage));
+        let setup_commit =
+            CoreCommit::new(&gate, Name::new("test.setup"), b"keeper-src").batch(setup);
+        crate::tick::land(&mut gate, setup_commit, at(25)).expect("setup batch applies");
+
+        // 1. Direct hooks::after check: HookProposal captures view.sources() == Sources::Unproved.
+        let call_req = req("hook-src-direct", NOTES_WRITE, text_frame("direct"), None);
+        let flight = admit(&gate, call_req, Origin::Host, FirstProof::default(), at(30))
+            .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+        let read = gate.read_state(at(30));
+        let judged = judge_flight(&gate, &read, &flight, true).expect("judged");
+        let mut notes = Vec::new();
+        let mut floor = None;
+        let (_, _, proposals) = after(
+            &gate,
+            &judged,
+            &flight.input,
+            b"written".to_vec(),
+            false,
+            None,
+            &mut notes,
+            &mut floor,
+        );
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(
+            proposals[0].sources,
+            Sources::Unproved,
+            "after-hook snapshot must capture view.sources() == Sources::Unproved"
+        );
+
+        // 2. Direct validate_one_proposal check with empty body_sources AND empty shown:
+        //    proposal.sources alone must enforce SC26 (Unproved) and restricted bands.
+        let empty_body_batch = Batch::new();
+        let empty_sources = Sources::Proved(Vec::new());
+        let cx = ProposalContext {
+            read: &read,
+            flight: &flight,
+            judged: &judged,
+            body_batch: &empty_body_batch,
+            body_shown: &[],
+            body_sources: &empty_sources,
+            body_served: &[],
+            floor: None,
+            allowed_pattern: None,
+            active_cut: None,
+            times: at(30),
+        };
+        let occupied = BTreeSet::new();
+
+        let (_, priv_batch) = conv_batch("unproved-priv", level::PRIVATE, world());
+        let err_unproved = validate_one_proposal(
+            &cx,
+            HookProposal {
+                pack: pack.clone(),
+                hook: hook_name.clone(),
+                batch: priv_batch,
+                served: Vec::new(),
+                served_places: Vec::new(),
+                shown: Vec::new(),
+                sources: Sources::Unproved,
+                floor: None,
+            },
+            &occupied,
+        )
+        .expect_err("Unproved proposal.sources must refuse non-SEALED kept row");
+        assert!(
+            err_unproved.contains("unproved"),
+            "unexpected refusal reason: {err_unproved}"
+        );
+
+        let (_, sealed_batch) = conv_batch("unproved-sealed", level::SEALED, world());
+        validate_one_proposal(
+            &cx,
+            HookProposal {
+                pack: pack.clone(),
+                hook: hook_name.clone(),
+                batch: sealed_batch,
+                served: Vec::new(),
+                served_places: Vec::new(),
+                shown: Vec::new(),
+                sources: Sources::Unproved,
+                floor: None,
+            },
+            &occupied,
+        )
+        .expect("SEALED kept row is allowed under SC26 even with Unproved sources");
+
+        let (_, priv_below_restricted) = conv_batch("restricted-priv", level::PRIVATE, world());
+        let restricted_sources = Sources::Proved(vec![ReaderSource {
+            shown: Shown {
+                row: id("restricted-src"),
+                place: world(),
+                written: Moment(1),
+                level: level::RESTRICTED,
+            },
+            to: None,
+        }]);
+        let err_restricted = validate_one_proposal(
+            &cx,
+            HookProposal {
+                pack: pack.clone(),
+                hook: hook_name.clone(),
+                batch: priv_below_restricted,
+                served: Vec::new(),
+                served_places: Vec::new(),
+                shown: Vec::new(),
+                sources: restricted_sources,
+                floor: None,
+            },
+            &occupied,
+        )
+        .expect_err("RESTRICTED proposal.sources must refuse PRIVATE kept row");
+        assert!(
+            err_restricted.contains("below band"),
+            "unexpected refusal reason: {err_restricted}"
+        );
+
+        // 3. End-to-end gate.call: outer write lands (body_sources empty), unproved hook proposal
+        //    is dropped and noted.
+        let (_, rec) = done(gate.call(
+            req("hook-src-e2e", NOTES_WRITE, text_frame("e2e-ok"), None),
+            at(40),
+        ));
+        let conv_key = conversation_key(ConversationId::of(&[conv_tag.as_bytes()]));
+        assert!(
+            gate.store.snapshot().get(&conv_key).is_none(),
+            "unproved-source after-hook kept proposal must not commit"
+        );
+        let m = read_measurement(&gate.store.snapshot(), &rec.call)
+            .expect("dropped proposal must be noted");
+        assert!(
+            m.hooks
+                .iter()
+                .any(|n| n.hook == hook_name && n.note.contains("proposal was not taken")),
+            "expected drop note: {m:?}"
+        );
+    }
+
+    #[test]
+    fn hold_b286501b_multi_propose_hook_keeps_view_snapshot_for_all_proposals() {
+        let pack = Name::new("multi");
+        let item_kind = Name::new("multi.item");
+        let hook_name = Name::new("multi.after_write");
+        let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        decl.kinds = vec![
+            KindDecl::new(item_kind.clone(), item_kind.clone(), Shape::Table)
+                .read_by(ReaderRule::AnyoneInThePlace),
+        ];
+        decl.grant_asked
+            .powers
+            .extend([NOTES_WRITE, core_decls::grant::powers::READ]);
+        decl.hooks = vec![HookDecl {
+            name: hook_name.clone(),
+            at: HookAt::After(VerbSelector {
+                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
+                keys: Vec::new(),
+            }),
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Propose],
+        }];
+
+        let item1 = RowKey::new(item_kind.clone(), b"item1".to_vec());
+        let item2 = RowKey::new(item_kind.clone(), b"item2".to_vec());
+        let out1 = RowKey::new(item_kind.clone(), b"out1".to_vec());
+        let out2 = RowKey::new(item_kind.clone(), b"out2".to_vec());
+        let ok_first = RowKey::new(item_kind.clone(), b"ok_first".to_vec());
+        let rec_key = RowKey::by_id(TABLE_RECORD, core_memory::record_id(&MEMO, b"restricted").0);
+        let bad_conv_tag = "multi-second-bad-conv";
+
+        struct MultiProposeBody {
+            pin: Pin,
+            item_kind: Name,
+            item1: RowKey,
+            item2: RowKey,
+            out1: RowKey,
+            out2: RowKey,
+            ok_first: RowKey,
+            rec_key: RowKey,
+            bad_conv_tag: &'static str,
+        }
+
+        impl CompiledBody for MultiProposeBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &[u8],
+                _: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                Ok(Answer::default())
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                cx: &ActContext,
+                view: &dyn View,
+                point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                let mode = hook_text_arg(&point.args);
+                if mode == "both-update" {
+                    assert!(view.get(&self.item1).is_some(), "item1 served");
+                    assert!(view.get(&self.item2).is_some(), "item2 served");
+                    let b1 = Batch::new()
+                        .put(Draft::of(
+                            self.item1.clone(),
+                            self.item_kind.clone(),
+                            cx.place,
+                            &"updated-1".to_string(),
+                        ))
+                        .put(Draft::of(
+                            self.out1.clone(),
+                            self.item_kind.clone(),
+                            cx.place,
+                            &"new-1".to_string(),
+                        ));
+                    let b2 = Batch::new()
+                        .put(Draft::of(
+                            self.item2.clone(),
+                            self.item_kind.clone(),
+                            cx.place,
+                            &"updated-2".to_string(),
+                        ))
+                        .put(Draft::of(
+                            self.out2.clone(),
+                            self.item_kind.clone(),
+                            cx.place,
+                            &"new-2".to_string(),
+                        ));
+                    Ok(vec![HookOutcome::Propose(b1), HookOutcome::Propose(b2)])
+                } else {
+                    assert!(
+                        view.get(&self.rec_key).is_some(),
+                        "restricted record served"
+                    );
+                    let b1 = Batch::new().put(Draft::of(
+                        self.ok_first.clone(),
+                        self.item_kind.clone(),
+                        cx.place,
+                        &"first-ok".to_string(),
+                    ));
+                    let (_, b2) = conv_batch(self.bad_conv_tag, level::PRIVATE, cx.place);
+                    Ok(vec![HookOutcome::Propose(b1), HookOutcome::Propose(b2)])
+                }
+            }
+        }
+
+        let body = Arc::new(MultiProposeBody {
+            pin: decl.pin(),
+            item_kind: item_kind.clone(),
+            item1: item1.clone(),
+            item2: item2.clone(),
+            out1: out1.clone(),
+            out2: out2.clone(),
+            ok_first: ok_first.clone(),
+            rec_key: rec_key.clone(),
+            bad_conv_tag,
+        });
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        give(
+            &mut gate,
+            "give-multi",
+            pack_holder(&pack),
+            &[NOTES_WRITE, core_decls::grant::powers::READ],
+        );
+
+        let owner_readers = Readers::named([ann().0]);
+        let setup = Batch::new()
+            .put(
+                Draft::of(
+                    item1.clone(),
+                    item_kind.clone(),
+                    world(),
+                    &"init-1".to_string(),
+                )
+                .with_readers(Some(owner_readers.clone())),
+            )
+            .put(
+                Draft::of(item2.clone(), item_kind, world(), &"init-2".to_string())
+                    .with_readers(Some(owner_readers.clone())),
+            );
+        let setup_commit =
+            CoreCommit::new(&gate, Name::new("test.setup"), b"multi-items").batch(setup);
+        crate::tick::land(&mut gate, setup_commit, at(25)).expect("setup batch applies");
+        let put_restricted = PutRecordInput {
+            kind: MEMO,
+            text: "restricted secret".into(),
+            fields: BTreeMap::new(),
+            source: MemorySource::UserStated,
+            level: level::RESTRICTED,
+            written_from: Vec::new(),
+            origin: b"restricted".to_vec(),
+            occurred: None,
+        };
+        let put_frame = ActInput {
+            place: Some(world()),
+            args: encode(&put_restricted),
+            ..ActInput::default()
+        }
+        .encode();
+        done(gate.call(
+            req(
+                "put-restricted-record",
+                Name::new("memory.put_record"),
+                put_frame,
+                None,
+            ),
+            at(26),
+        ));
+        assert!(gate.store.snapshot().get(&rec_key).is_some());
+
+        // 1. Direct hooks::after check: BOTH proposals keep full HookViewSnapshot.
+        let flight = admit(
+            &gate,
+            req("multi-direct", NOTES_WRITE, text_frame("both-update"), None),
+            Origin::Host,
+            FirstProof::default(),
+            at(30),
+        )
+        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+        let read = gate.read_state(at(30));
+        let judged = judge_flight(&gate, &read, &flight, true).expect("judged");
+        let mut notes = Vec::new();
+        let mut floor = None;
+        let (_, _, proposals) = after(
+            &gate,
+            &judged,
+            &flight.input,
+            b"written".to_vec(),
+            false,
+            None,
+            &mut notes,
+            &mut floor,
+        );
+        assert_eq!(proposals.len(), 2, "both proposals emitted");
+        assert!(proposals[0].served.contains(&item1));
+        assert!(proposals[0].served.contains(&item2));
+        assert_eq!(
+            proposals[1].served, proposals[0].served,
+            "second proposal must keep served"
+        );
+        assert_eq!(
+            proposals[1].served_places, proposals[0].served_places,
+            "second proposal must keep served_places"
+        );
+        assert_eq!(
+            proposals[1].shown, proposals[0].shown,
+            "second proposal must keep shown"
+        );
+        assert_eq!(
+            proposals[1].sources, proposals[0].sources,
+            "second proposal must keep sources"
+        );
+        assert_eq!(
+            proposals[1].floor,
+            Some(owner_readers.clone()),
+            "second proposal must keep floor"
+        );
+        assert_eq!(proposals[0].floor, Some(owner_readers.clone()));
+
+        // 2. End-to-end gate.call ("both-update"): second proposal updating item2 (which requires
+        //    item2 in proposal.served) and creating out2 (stamped with floor) both commit.
+        done(gate.call(
+            req(
+                "multi-e2e-update",
+                NOTES_WRITE,
+                text_frame("both-update"),
+                None,
+            ),
+            at(40),
+        ));
+        let snap = gate.store.snapshot();
+        assert_eq!(
+            snap.get(&item1).and_then(|r| r.read::<String>()),
+            Some("updated-1".to_string())
+        );
+        assert_eq!(
+            snap.get(&item2).and_then(|r| r.read::<String>()),
+            Some("updated-2".to_string()),
+            "second proposal must not lose served and fail NOT_SHOWN"
+        );
+        assert_eq!(
+            snap.get(&out1).and_then(|r| r.readers),
+            Some(owner_readers.clone())
+        );
+        assert_eq!(
+            snap.get(&out2).and_then(|r| r.readers),
+            Some(owner_readers),
+            "second proposal must carry served_floor"
+        );
+
+        // 3. End-to-end gate.call ("second-kept-violation"): first proposal lands, second proposal
+        //    trying to write a PRIVATE kept row after reading a RESTRICTED record is refused!
+        done(gate.call(
+            req(
+                "multi-e2e-violation",
+                NOTES_WRITE,
+                text_frame("second-kept-violation"),
+                None,
+            ),
+            at(50),
+        ));
+        let snap = gate.store.snapshot();
+        assert_eq!(
+            snap.get(&ok_first).and_then(|r| r.read::<String>()),
+            Some("first-ok".to_string()),
+            "first valid proposal commits"
+        );
+        let bad_conv_key = conversation_key(ConversationId::of(&[bad_conv_tag.as_bytes()]));
+        assert!(
+            snap.get(&bad_conv_key).is_none(),
+            "second proposal must still enforce shown/sources and refuse PRIVATE kept row after reading RESTRICTED"
+        );
+    }
 }

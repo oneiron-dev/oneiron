@@ -39,10 +39,10 @@ mod step_profile;
 
 const P: Purpose = Purpose::new("test.gate.call");
 
-const NOTES: Name = Name::new("notes");
-const NOTE: Name = Name::new("notes.note");
-const MEMO: Name = Name::new("notes.memo");
-const NOTES_WRITE: Name = Name::new("notes.write");
+pub(super) const NOTES: Name = Name::new("notes");
+pub(super) const NOTE: Name = Name::new("notes.note");
+pub(super) const MEMO: Name = Name::new("notes.memo");
+pub(super) const NOTES_WRITE: Name = Name::new("notes.write");
 const NOTES_LIST: Name = Name::new("notes.list");
 const NOTES_TRESPASS: Name = Name::new("notes.trespass");
 const NOTES_RELAY: Name = Name::new("notes.relay");
@@ -50,25 +50,25 @@ const NOTES_QUIET: Name = Name::new("notes.quiet");
 const OTHER: Name = Name::new("other");
 const OTHER_THING: Name = Name::new("other.thing");
 
-fn id(s: &str) -> Id {
+pub(super) fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
 }
-fn world() -> Place {
+pub(super) fn world() -> Place {
     Place::whole_world(id("world"))
 }
-fn at(ms: u64) -> Times {
+pub(super) fn at(ms: u64) -> Times {
     Times {
         recording: Moment(ms),
         authority: Moment(ms),
     }
 }
-fn ann() -> PersonId {
+pub(super) fn ann() -> PersonId {
     PersonId::of(&[b"ann"])
 }
-fn bob() -> PersonId {
+pub(super) fn bob() -> PersonId {
     PersonId::of(&[b"bob"])
 }
-fn encode<T: Serialize>(v: &T) -> Vec<u8> {
+pub(super) fn encode<T: Serialize>(v: &T) -> Vec<u8> {
     postcard::to_allocvec(v).expect("a test value encodes")
 }
 
@@ -350,7 +350,7 @@ fn bench() -> Gate {
 }
 
 /// [`bench`] on the store given, with the pack `more` and its body besides.
-fn bench_on(
+pub(super) fn bench_on(
     (store, mut w): (Store, WriteHandle),
     more: Option<(Declaration, Arc<dyn CompiledBody + Send + Sync>)>,
 ) -> Gate {
@@ -437,7 +437,7 @@ fn bench_on(
     gate
 }
 
-fn req(call: &str, verb: Name, input: Vec<u8>, for_whom: Option<Holder>) -> CallReq {
+pub(super) fn req(call: &str, verb: Name, input: Vec<u8>, for_whom: Option<Holder>) -> CallReq {
     CallReq {
         call: CallId::of(&[call.as_bytes()]),
         verb,
@@ -448,7 +448,7 @@ fn req(call: &str, verb: Name, input: Vec<u8>, for_whom: Option<Holder>) -> Call
     }
 }
 
-fn args_frame<T: Serialize>(args: &T) -> Vec<u8> {
+pub(super) fn args_frame<T: Serialize>(args: &T) -> Vec<u8> {
     ActInput {
         args: encode(args),
         ..ActInput::default()
@@ -456,25 +456,25 @@ fn args_frame<T: Serialize>(args: &T) -> Vec<u8> {
     .encode()
 }
 
-fn text_frame(text: &str) -> Vec<u8> {
+pub(super) fn text_frame(text: &str) -> Vec<u8> {
     args_frame(&text.to_string())
 }
 
-fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+pub(super) fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
     match answer {
         CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("the act was not applied: {other:?}"),
     }
 }
 
-fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
+pub(super) fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
         CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
         other => panic!("the act was not refused: {other:?}"),
     }
 }
 
-fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
+pub(super) fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
     match answer {
         CallAnswer::Held { held, receipt } => (held, receipt),
         other => panic!("the act was not held: {other:?}"),
@@ -489,7 +489,7 @@ fn record_key(origin: &[u8]) -> RowKey {
 }
 
 /// The Owner gives `holder` the powers at the world (Grant's rows: the vault has no root).
-fn give(gate: &mut Gate, call: &str, holder: Holder, powers: &[Name]) -> GrantId {
+pub(super) fn give(gate: &mut Gate, call: &str, holder: Holder, powers: &[Name]) -> GrantId {
     let g = Give {
         holder,
         role: None,
@@ -535,7 +535,7 @@ struct AnswerArgs {
 }
 
 /// The Owner answers the ask of a held act with a go for exactly its effect.
-fn approve(gate: &mut Gate, call: &str, held: &HeldId) {
+pub(super) fn approve(gate: &mut Gate, call: &str, held: &HeldId) {
     let (row, _) = read_held(&gate.store.snapshot(), held).expect("the held act is a row");
     let a = AnswerArgs {
         ask: row.ask,
