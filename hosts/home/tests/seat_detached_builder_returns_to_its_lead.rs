@@ -81,7 +81,7 @@ fn selection_record_names_offer_route_effort_account_maximum() {
     shows!(json!(chosen), {
         "rule_revision": rule, "revision": made["revision"], "person": c.team.lead.id, "effort": "high", "account": id("alpha"), "maximum_ms": 8_000,
         "selected": {"offer": "alpha", "provider": "prov-alpha", "paid": "Plan"}, "route": {"route_name": "model.route.alpha", "host": "alpha.invalid"},
-        "skips": [passed("use", "PaidNotCarried"), passed("outside", "OutsideAgent"), ["noacct", "Account"]],
+        "skips": [["use", "Cost"], passed("outside", "OutsideAgent"), ["noacct", "Account"]],
     });
 
     assert_eq!(c.chosen(&c.team, &words), made);

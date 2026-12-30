@@ -93,8 +93,9 @@ class Embeds(BaseHTTPRequestHandler):
         pass
 
 server = ThreadingHTTPServer((host, port), Embeds)
-with open(file("pid"), "w") as pid:
+with open(file("pid.tmp"), "w") as pid:
     pid.write(str(os.getpid()))
+os.replace(file("pid.tmp"), file("pid"))
 server.serve_forever()
 "#;
 
@@ -442,8 +443,9 @@ fn pre_and_post_binding_rows_fill_on_ticks_and_writes_never_block_when_silent() 
         .args(["-9", &before])
         .status();
     assert!(killed.expect("kill runs").success());
-    wait_for("the server is gone", || {
-        (!lab.answers_at_the_address()).then_some(())
+    wait_for("the killed server is gone or replaced", || {
+        let now = lab.process();
+        (!lab.answers_at_the_address() || (!now.is_empty() && now != before)).then_some(())
     });
     lab.row(TREES);
     assert_eq!(lab.filled().standing, 3);
