@@ -800,13 +800,54 @@ pub fn holders_of(actor: &ProvedActor, for_whom: Option<Holder>) -> Vec<Holder> 
     out
 }
 
+/// Resolves `project`'s parent chain from `links`, preserving project identity on the project axis
+/// for every project on the walk whose `link.place.project` is `Axis::Whole` (such as
+/// `root_project` at `vault_place()` or a world-scoped project) so Setting reads
+/// `SettingPlace::Project(p.0)` for every ancestor in the project DAG.
+fn project_chain_from_links(
+    project: ProjectId,
+    links: &core_project::graph::Links,
+) -> Result<ParentChain, Refusal> {
+    let mut chain = core_project::graph::chain_from_links(project, links)?;
+    if chain
+        .ancestors
+        .iter()
+        .any(|(_, p)| p.project == Axis::Whole)
+    {
+        let reached = core_project::graph::walk_up(
+            &[project],
+            links,
+            core_project::graph::WalkOrder::Nearest,
+            |_, _| Ok(()),
+        )?;
+        for (p, d) in reached {
+            if let Some(link) = links.get(&p)
+                && link.place.project == Axis::Whole
+            {
+                let project_axis = Place {
+                    project: Axis::One(p.0),
+                    ..link.place
+                };
+                if !chain.ancestors.contains(&(d, project_axis)) {
+                    chain.ancestors.push((d, project_axis));
+                }
+            }
+        }
+        chain.ancestors.sort();
+    }
+    Ok(chain)
+}
+
 /// The chain of parents of a place (Scope's value, made from Project's links): a place in a
 /// project gets the project's chain; any other place stands alone.
 pub fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentChain, Refusal> {
     #[cfg(test)]
     reads::one(reads::CHAIN);
     match place.project {
-        Axis::One(project) => core_project::parent_chain(&read.snapshot, ProjectId(project)),
+        Axis::One(project) => {
+            let links = core_project::read::links(&read.snapshot);
+            project_chain_from_links(ProjectId(project), &links)
+        }
         Axis::Whole => Ok(ParentChain::alone(*place)),
     }
 }
@@ -857,6 +898,14 @@ fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
     .unwrap_or(0)
 }
 
+fn grant_part_for_hops(base: &core_grant::GrantPart, hops: usize) -> core_grant::GrantPart {
+    let mut cloned = base.clone();
+    let mut policy = cloned.policy().clone();
+    policy.max_hops = hops;
+    cloned.resolve_policy(policy);
+    cloned
+}
+
 fn grant_with_max_hops<'a>(
     read: &'a ReadState,
     chain: &ParentChain,
@@ -866,12 +915,140 @@ fn grant_with_max_hops<'a>(
     if hops == base.policy().max_hops {
         std::borrow::Cow::Borrowed(base)
     } else {
-        let mut cloned = base.clone();
-        let mut policy = cloned.policy().clone();
-        policy.max_hops = hops;
-        cloned.resolve_policy(policy);
-        std::borrow::Cow::Owned(cloned)
+        std::borrow::Cow::Owned(grant_part_for_hops(base, hops))
     }
+}
+
+fn grant_with_max_hops_cached<'a>(
+    read: &'a ReadState,
+    chain: &ParentChain,
+    cache: &'a mut BTreeMap<usize, core_grant::GrantPart>,
+) -> &'a core_grant::GrantPart {
+    let base: &core_grant::GrantPart = &read.folded.grant;
+    let hops = max_hops_in_force(read, chain);
+    if hops == base.policy().max_hops {
+        base
+    } else {
+        cache
+            .entry(hops)
+            .or_insert_with(|| grant_part_for_hops(base, hops))
+    }
+}
+
+fn judge_one_with_max_hops(
+    read: &ReadState,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    role_table: &Value,
+    chain: &ParentChain,
+) -> Verdict {
+    let effective = grant_with_max_hops(read, chain);
+    judge(
+        holder,
+        power,
+        reach,
+        &effective,
+        role_table,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn judge_all_with_effective_grant(
+    read: &ReadState,
+    holders: &[Holder],
+    power: &Name,
+    reach: &Reach,
+    effective_grant: &core_grant::GrantPart,
+    role_table: &Value,
+    chain: &ParentChain,
+) -> Verdict {
+    judge_all(
+        holders,
+        power,
+        reach,
+        effective_grant,
+        role_table,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+}
+
+fn judge_all_with_max_hops(
+    read: &ReadState,
+    holders: &[Holder],
+    power: &Name,
+    reach: &Reach,
+    role_table: &Value,
+    chain: &ParentChain,
+) -> Verdict {
+    let effective = grant_with_max_hops(read, chain);
+    judge_all_with_effective_grant(read, holders, power, reach, &effective, role_table, chain)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn judge_all_with_table_effective_grant(
+    read: &ReadState,
+    holders: &[Holder],
+    power: &Name,
+    reach: &Reach,
+    effective_grant: &core_grant::GrantPart,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+) -> Verdict {
+    core_grant::judge_all_with(
+        holders,
+        power,
+        reach,
+        effective_grant,
+        table,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn judge_under_with_effective_grant(
+    read: &ReadState,
+    grant_id: core_grant::GrantId,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    effective_grant: &core_grant::GrantPart,
+    table: Result<&core_grant::RoleTable, &Refusal>,
+    chain: &ParentChain,
+) -> Verdict {
+    core_grant::judge::judge_under(
+        grant_id,
+        holder,
+        power,
+        reach,
+        effective_grant,
+        table,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+}
+
+fn judge_act_power_with_effective_grant(
+    read: &ReadState,
+    effective_grant: &core_grant::GrantPart,
+    query: &core_grant::ActPowerQuery<'_>,
+) -> core_grant::ActPowerJudgement {
+    core_grant::judge_act_power(
+        effective_grant,
+        &read.folded.people,
+        read.folded.role_table(),
+        query,
+        true,
+        None,
+    )
 }
 
 /// Every project with a stored value or pin row for `grant.delegation.max_hops` (empty whenever
@@ -1386,17 +1563,9 @@ fn judge_on_the_way(
     role_table: &Value,
     chain: &ParentChain,
 ) -> Result<Allowed, Refusal> {
-    let allowed = judge_all(
-        &way.asked,
-        &way.power,
-        &way.reach,
-        &read.folded.grant,
-        role_table,
-        &read.folded.people,
-        chain,
-        read.times.authority,
-    )
-    .into_result()?;
+    let allowed =
+        judge_all_with_max_hops(read, &way.asked, &way.power, &way.reach, role_table, chain)
+            .into_result()?;
     let allowed = packs_grants_count(
         read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed,
     )?;
@@ -1418,34 +1587,27 @@ fn packs_on_the_way_reach(
     role_table: &Value,
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
-    let (grants, people, now) = (
-        &read.folded.grant,
-        &read.folded.people,
-        read.times.authority,
-    );
+    let mut effective_grant: Option<std::borrow::Cow<'_, core_grant::GrantPart>> = None;
     for pack in holders
         .iter()
         .filter(|h| h.kind == HolderKind::Pack && *h != filler)
     {
-        let own: BTreeSet<&Name> = grants
+        let own: BTreeSet<&Name> = read
+            .folded
+            .grant
             .standing_of(pack)
             .into_iter()
             .flat_map(|g| g.powers.iter())
             .collect();
+        if own.is_empty() {
+            continue;
+        }
+        let grants = effective_grant.get_or_insert_with(|| grant_with_max_hops(read, chain));
         let reaches = own.iter().any(|power| {
-            judge_all(
-                &[*pack],
-                power,
-                reach,
-                grants,
-                role_table,
-                people,
-                chain,
-                now,
-            )
-            .is_yes()
+            judge_all_with_effective_grant(read, &[*pack], power, reach, grants, role_table, chain)
+                .is_yes()
         });
-        if !own.is_empty() && !reaches {
+        if !reaches {
             return refuse(
                 core_grant::words::MISSING_POWER,
                 "a pack on the way of this fill holds no Grant that reaches the place: the port line lets it reach the entry, and its own limits travel with the call",
@@ -1501,18 +1663,8 @@ fn judge_power_asking(
         });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
-    let effective_grant = grant_with_max_hops(read, &chain);
-    let allowed = judge_all(
-        &asked,
-        power,
-        &reach,
-        &effective_grant,
-        &role_table,
-        &read.folded.people,
-        &chain,
-        read.times.authority,
-    )
-    .into_result()?;
+    let allowed =
+        judge_all_with_max_hops(read, &asked, power, &reach, &role_table, &chain).into_result()?;
     let allowed = packs_grants_count(
         read,
         actor,
@@ -1560,13 +1712,14 @@ pub struct PowersAt<'r> {
     holders: Vec<Holder>,
     /// `None`: no verb is given here, for a reason that is the same for every verb (a holder not standing, no chain, no
     /// role table, the pause's value unreadable).
-    stands: Option<Standing>,
+    stands: Option<Standing<'r>>,
 }
 
-struct Standing {
+struct Standing<'r> {
     chain: ParentChain,
     role_table: Value,
     table: Result<core_grant::RoleTable, Refusal>,
+    effective_grant: std::borrow::Cow<'r, core_grant::GrantPart>,
     pause_after: Result<Value, Refusal>,
 }
 
@@ -1583,11 +1736,13 @@ pub fn powers_at<'r>(read: &'r ReadState, actor: &'r ProvedActor, place: &Place)
         let chain = parent_chain_of(read, place).ok()?;
         let role_table = role_table_in_force(read, &chain).ok()?;
         let table = core_grant::RoleTable::read(&role_table);
+        let effective_grant = grant_with_max_hops(read, &chain);
         let pause_after = pause_after(read, &chain);
         Some(Standing {
             chain,
             role_table,
             table,
+            effective_grant,
             pause_after,
         })
     })();
@@ -1615,15 +1770,14 @@ impl PowersAt<'_> {
         let judged = if desc.is_some() && non_owner_grade_person && self.holders.len() == 1 {
             non_owner_ordinary_allowed(read, &self.holders[0], &verb.power, &reach, s)
         } else {
-            core_grant::judge_all_with(
+            judge_all_with_table_effective_grant(
+                read,
                 &self.holders,
                 &verb.power,
                 &reach,
-                &read.folded.grant,
+                &s.effective_grant,
                 s.table.as_ref(),
-                &read.folded.people,
                 &s.chain,
-                read.times.authority,
             )
             .into_result()
         };
@@ -1679,7 +1833,7 @@ impl PowersAt<'_> {
             },
             role_presets: Some(read.verbs.role_presets()),
         };
-        read.folded.act_power_at(&query).is_allowed()
+        judge_act_power_with_effective_grant(read, &s.effective_grant, &query).is_allowed()
     }
 }
 
@@ -1692,7 +1846,7 @@ fn non_owner_ordinary_allowed(
     holder: &Holder,
     power: &Name,
     reach: &Reach,
-    s: &Standing,
+    s: &Standing<'_>,
 ) -> Result<Allowed, Refusal> {
     if let Some(p) = holder.as_person()
         && !read.folded.people.is_in(&p)
@@ -1703,20 +1857,19 @@ fn non_owner_ordinary_allowed(
         ));
     }
     let mut proposal: Option<Allowed> = None;
-    for g in read.folded.grant.standing_of(holder) {
+    for g in s.effective_grant.standing_of(holder) {
         if core_grant::judge::is_owner_grant(g) {
             continue;
         }
-        if let Verdict::Yes(allowed) = core_grant::judge::judge_under(
+        if let Verdict::Yes(allowed) = judge_under_with_effective_grant(
+            read,
             g.id,
             holder,
             power,
             reach,
-            &read.folded.grant,
+            &s.effective_grant,
             s.table.as_ref(),
-            &read.folded.people,
             &s.chain,
-            read.times.authority,
         ) {
             if !g.kind.is_proposal() {
                 return Ok(allowed);
@@ -1789,11 +1942,7 @@ fn packs_grants_count(
     chain: &ParentChain,
     mut allowed: Allowed,
 ) -> Result<Allowed, Refusal> {
-    let (grants, people, now) = (
-        &read.folded.grant,
-        &read.folded.people,
-        read.times.authority,
-    );
+    let mut effective_grant: Option<std::borrow::Cow<'_, core_grant::GrantPart>> = None;
     for holder in holders.iter().filter(|h| h.kind == HolderKind::Pack) {
         let missing = || {
             Refusal::new(
@@ -1815,22 +1964,22 @@ fn packs_grants_count(
         {
             continue;
         }
+        let grants = effective_grant.get_or_insert_with(|| grant_with_max_hops(read, chain));
         let table = core_grant::RoleTable::read(role_table);
         let other = grants
             .standing_of(holder)
             .into_iter()
             .filter(|g| core_pack::grant_counts(&row, g.id.0))
             .find_map(|g| {
-                core_grant::judge::judge_under(
+                judge_under_with_effective_grant(
+                    read,
                     g.id,
                     holder,
                     power,
                     reach,
                     grants,
                     table.as_ref(),
-                    people,
                     chain,
-                    now,
                 )
                 .into_result()
                 .ok()
@@ -2140,28 +2289,16 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         // at the same place must not turn a narrowed read into a whole sight.
         let table = table.get_or_insert_with(|| core_grant::RoleTable::read(role_table));
         let mut judge = |reach: &Reach, parents: &ParentChain| {
-            let hops = max_hops_in_force(read, parents);
-            let effective_grant: &core_grant::GrantPart = if hops == grant.policy().max_hops {
-                grant
-            } else {
-                grants_by_hops.entry(hops).or_insert_with(|| {
-                    let mut g_part = grant.clone();
-                    let mut policy = g_part.policy().clone();
-                    policy.max_hops = hops;
-                    g_part.resolve_policy(policy);
-                    g_part
-                })
-            };
-            core_grant::judge_under(
+            let effective_grant = grant_with_max_hops_cached(read, parents, &mut grants_by_hops);
+            judge_under_with_effective_grant(
+                read,
                 g.id,
                 holder,
                 &powers::READ,
                 reach,
                 effective_grant,
                 table.as_ref(),
-                people,
                 parents,
-                at,
             )
             .is_yes()
         };
@@ -2176,7 +2313,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         {
             continue;
         }
-        let (mut excluded, ancestry_suppressed) = if candidates.is_empty() {
+        let (narrowing_excluded, ancestry_suppressed) = if candidates.is_empty() {
             (Vec::new(), false)
         } else {
             let links =
@@ -2186,19 +2323,36 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         if ancestry_suppressed {
             continue;
         }
-        if !max_hops_projects.is_empty() {
+        let max_hops_excluded = if max_hops_projects.is_empty() {
+            Vec::new()
+        } else {
             let links =
                 project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
-            excluded.extend(excluded_max_hops_places(
-                g.reach,
-                &max_hops_projects,
-                links,
-                &mut judge,
-            ));
-        }
+            excluded_max_hops_places(g.reach, &max_hops_projects, links, &mut judge)
+        };
+        let mut excluded = narrowing_excluded.clone();
+        excluded.extend(max_hops_excluded.iter().copied());
         if !excluded.is_empty() {
             if let Some(ng) = crate::view::NarrowedGrantSight::new(g.reach, excluded) {
                 narrowed_grants.push(ng);
+            }
+            if max_hops_excluded.iter().any(|p| p.project == Axis::Whole) {
+                let links =
+                    project_links.get_or_insert_with(|| core_project::read::links(&read.snapshot));
+                preserve_siblings_shadowed_by_whole_max_hops(
+                    read,
+                    grant,
+                    g,
+                    holder,
+                    holder_is_owner,
+                    at,
+                    links,
+                    &narrowing_excluded,
+                    &max_hops_excluded,
+                    &mut judge,
+                    &mut sights,
+                    &mut narrowed_grants,
+                );
             }
             continue;
         }
@@ -2355,6 +2509,141 @@ fn excluded_places(
     (excluded, ancestry_suppressed)
 }
 
+fn project_candidate_places(pid: ProjectId, link: &core_project::graph::Link) -> [Place; 2] {
+    let project_axis = Place {
+        project: Axis::One(pid.0),
+        ..Place::whole_world(link.place.world)
+    };
+    [link.place, project_axis]
+}
+
+fn dag_descendant_projects(
+    root: ProjectId,
+    children: &BTreeMap<ProjectId, Vec<ProjectId>>,
+) -> Vec<ProjectId> {
+    let mut visited = BTreeSet::from([root]);
+    let mut stack = vec![root];
+    let mut descendants = Vec::new();
+    while let Some(cur) = stack.pop() {
+        if let Some(kids) = children.get(&cur) {
+            for &kid in kids {
+                if visited.insert(kid) {
+                    descendants.push(kid);
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    descendants
+}
+
+/// When an `Axis::Whole`-place project (such as `root_project` or a world-scoped project) is
+/// excluded by `MAX_HOPS`, its `Axis::Whole` exclusion in `NarrowedGrantSight` also shadows
+/// unrelated sibling projects in the same world because `Axis::One(sib).inside(&Axis::Whole)`.
+/// Preserves every unrelated project in `links` that `g` still admits along that project's own
+/// DAG chain and that is not blocked by Grant narrowings or its own/ancestor `MAX_HOPS` denial.
+#[allow(clippy::too_many_arguments)]
+fn preserve_siblings_shadowed_by_whole_max_hops(
+    read: &ReadState,
+    grant: &core_grant::GrantPart,
+    g: &core_grant::Grant,
+    holder: &Holder,
+    holder_is_owner: bool,
+    at: Moment,
+    links: &core_project::graph::Links,
+    narrowing_excluded: &[Place],
+    max_hops_excluded: &[Place],
+    judge: &mut impl FnMut(&Reach, &ParentChain) -> bool,
+    sights: &mut Vec<Sight>,
+    narrowed_grants: &mut Vec<crate::view::NarrowedGrantSight>,
+) {
+    let whole_max_hops: Vec<Place> = max_hops_excluded
+        .iter()
+        .copied()
+        .filter(|p| p.project == Axis::Whole)
+        .collect();
+    let non_whole_max_hops: Vec<Place> = max_hops_excluded
+        .iter()
+        .copied()
+        .filter(|p| p.project != Axis::Whole)
+        .collect();
+    let may_pause = grant_chain_may_pause(read, g);
+    for (&other_pid, other_link) in links {
+        let other_axis = Place {
+            project: Axis::One(other_pid.0),
+            ..Place::whole_world(other_link.place.world)
+        };
+        let Some(reach_target) = (match g.reach {
+            Reach::Vault => Some(other_axis),
+            Reach::At(outer) => outer.stricter(&other_axis),
+        }) else {
+            continue;
+        };
+        let mut shadowed_targets = Vec::new();
+        for &w in &whole_max_hops {
+            if let Some(target) = reach_target.stricter(&w)
+                && !shadowed_targets.contains(&target)
+            {
+                shadowed_targets.push(target);
+            }
+        }
+        if shadowed_targets.is_empty() {
+            continue;
+        }
+        let Ok(other_chain) = project_chain_from_links(other_pid, links) else {
+            continue;
+        };
+        for target in shadowed_targets {
+            if narrowing_excluded.iter().any(|e| target.is_inside(e))
+                || non_whole_max_hops.iter().any(|e| target.is_inside(e))
+            {
+                continue;
+            }
+            let target_reach = Reach::At(target);
+            if !judge(&target_reach, &other_chain) {
+                continue;
+            }
+            let paused = may_pause
+                && pause_after(read, &other_chain)
+                    .ok()
+                    .is_none_or(|after| grant_chain_not_paused(read, g, &after).is_err());
+            if paused
+                || read_suppressed_below_reach(
+                    read,
+                    grant,
+                    holder,
+                    &target_reach,
+                    holder_is_owner,
+                    at,
+                )
+            {
+                continue;
+            }
+            let mut sub_excluded: Vec<Place> = narrowing_excluded
+                .iter()
+                .chain(non_whole_max_hops.iter())
+                .filter_map(|e| target.stricter(e))
+                .filter(|sub| *sub != target)
+                .collect();
+            if !sub_excluded.is_empty() {
+                sub_excluded.sort_unstable();
+                sub_excluded.dedup();
+                if let Some(sub_ng) =
+                    crate::view::NarrowedGrantSight::new(target_reach, sub_excluded)
+                {
+                    narrowed_grants.push(sub_ng);
+                }
+            } else {
+                sights.push(Sight {
+                    place: target,
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                });
+            }
+        }
+    }
+}
+
 /// Sub-places covered by `reach` where a stricter per-project `MAX_HOPS` override denies `judge`.
 fn excluded_max_hops_places(
     reach: Reach,
@@ -2362,43 +2651,48 @@ fn excluded_max_hops_places(
     links: &core_project::graph::Links,
     mut judge: impl FnMut(&Reach, &ParentChain) -> bool,
 ) -> Vec<Place> {
-    let chain_for = |target: Place| match target.project {
-        Axis::One(id) if links.contains_key(&ProjectId(id)) => {
-            core_project::graph::chain_from_links(ProjectId(id), links).ok()
-        }
-        _ => Some(ParentChain::alone(target)),
+    let overlap_of = |cand: Place| match reach {
+        Reach::Vault => Some(cand),
+        Reach::At(outer) => outer.stricter(&cand),
     };
-    let mut excluded = Vec::new();
-    for pid in projects {
-        let Some(link) = links.get(pid) else {
-            continue;
-        };
-        let place = link.place;
-        let overlap = match reach {
-            Reach::Vault => Some(place),
-            Reach::At(outer) => outer.stricter(&place),
-        };
-        if let Some(target) = overlap {
-            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
-                excluded.push(target);
-                expand_excluded_descendant_projects(links, &place, &mut excluded);
-            }
-            continue;
-        }
-        let mut descendants = Vec::new();
-        expand_excluded_descendant_projects(links, &place, &mut descendants);
-        for desc_place in descendants {
-            let Some(target) = (match reach {
-                Reach::Vault => Some(desc_place),
-                Reach::At(outer) => outer.stricter(&desc_place),
-            }) else {
-                continue;
-            };
-            if chain_for(target).is_none_or(|chain| !judge(&Reach::At(target), &chain)) {
-                excluded.push(target);
-            }
+    let mut children: BTreeMap<ProjectId, Vec<ProjectId>> = BTreeMap::new();
+    for (&pid, link) in links {
+        for &parent in &link.parents {
+            children.entry(parent).or_default().push(pid);
         }
     }
+    let mut excluded = Vec::new();
+    let mut check_project = |p: ProjectId, excluded: &mut Vec<Place>| {
+        let Some(link) = links.get(&p) else {
+            return;
+        };
+        let chain = project_chain_from_links(p, links).ok();
+        let [link_place, axis_place] = project_candidate_places(p, link);
+        let candidates: &[Place] = if link_place == axis_place {
+            std::slice::from_ref(&link_place)
+        } else {
+            &[link_place, axis_place]
+        };
+        for &cand in candidates {
+            let Some(target) = overlap_of(cand) else {
+                continue;
+            };
+            if chain.as_ref().is_none_or(|c| !judge(&Reach::At(target), c)) {
+                excluded.push(target);
+            }
+        }
+    };
+    for &pid in projects {
+        if !links.contains_key(&pid) {
+            continue;
+        }
+        check_project(pid, &mut excluded);
+        for desc_pid in dag_descendant_projects(pid, &children) {
+            check_project(desc_pid, &mut excluded);
+        }
+    }
+    excluded.sort_unstable();
+    excluded.dedup();
     excluded
 }
 
@@ -2786,7 +3080,7 @@ fn merge_roster_member(members: &mut Vec<Member>, mut incoming: Member, at: Opti
 /// where it does not.
 // TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
 fn destination_roster(view: &dyn View, place: &Place) -> Roster {
-    destination_roster_with_people_at(view, place, None, None)
+    destination_roster_with_people_at(view, place, None, None, None)
 }
 
 /// Live destination roster (covering private threads, rooms, and projects, including implicit
@@ -2796,6 +3090,7 @@ pub fn destination_roster_for_read(read: &ReadState, place: &Place) -> Roster {
         &read.snapshot,
         place,
         Some(&read.folded.people),
+        Some(&read.folded.grant),
         Some(read.times.authority),
     )
 }
@@ -2805,13 +3100,14 @@ fn destination_roster_with_people(
     place: &Place,
     people: Option<&core_people::PeoplePart>,
 ) -> Roster {
-    destination_roster_with_people_at(view, place, people, None)
+    destination_roster_with_people_at(view, place, people, None, None)
 }
 
 fn destination_roster_with_people_at(
     view: &dyn View,
     place: &Place,
     people: Option<&core_people::PeoplePart>,
+    grants: Option<&core_grant::GrantPart>,
     at: Option<Moment>,
 ) -> Roster {
     let threads: Vec<PrivateThread> = covering_thread_rows(view, place)
@@ -2851,23 +3147,29 @@ fn destination_roster_with_people_at(
     }
     let root_project = core_project::read::root_project(view);
     for (project, link) in core_project::read::links(view) {
-        // The vault's synthetic root project (`core_project::read::root_project`, PJ-6, seated
-        // at `vault_place()` with the Owner from `first_commit`, `TRIAL[gate-g6-4]`) is the
-        // vault's root ownership anchor and is never a proved destination roster — neither at
-        // `vault_place()` itself nor as an enclosing project of sub-places. Every real non-root
-        // project still matches at its linked place and every enclosed sub-place
-        // (`place.is_inside(&link.place)`).
-        if Some(project) == root_project {
+        if !place.is_inside(&link.place) {
             continue;
         }
-        if !place.is_inside(&link.place) {
+        let is_root = Some(project) == root_project;
+        if is_root && (people.is_none() || grants.is_none()) {
+            // Fail closed: never leak an Owner seat from `root_project` when Owner standing
+            // cannot be verified from both `grants` and `people`.
             continue;
         }
         let Some(proj_roster) = core_project::roster(view, project) else {
             continue;
         };
-        let target = combined.get_or_insert_with(|| nobody_at(place));
         for m in proj_roster.members {
+            if is_root
+                && let (Some(g), Some(p)) = (grants, people)
+                && is_owner(PersonId(m.who), g, p)
+            {
+                // Unconditionally exclude Owner-role seats from `root_project` everywhere
+                // (including at `vault_place()` itself) so the root anchor never manufactures
+                // proved Owner presence (`OwnerPresentTierB`).
+                continue;
+            }
+            let target = combined.get_or_insert_with(|| nobody_at(place));
             merge_roster_member(&mut target.members, m, at);
         }
     }
@@ -2921,6 +3223,7 @@ pub fn audience_and_route(
         &read.snapshot,
         &input.place,
         Some(&read.folded.people),
+        Some(&read.folded.grant),
         Some(now),
     );
     let proved_members: BTreeSet<Id> = destination
@@ -3919,15 +4222,13 @@ pub fn wait_facts_reaching(
         role: if person.is_some() {
             role_under(read, &power.allowed, &holder).or_else(|| {
                 if power.power != verb.power {
-                    match judge(
+                    match judge_one_with_max_hops(
+                        read,
                         &holder,
                         &verb.power,
                         &power.reach,
-                        &read.folded.grant,
                         &power.role_table,
-                        people,
                         &power.chain,
-                        read.times.authority,
                     ) {
                         Verdict::Yes(a) => not_paused(read, &a, &power.chain)
                             .ok()
@@ -4574,7 +4875,8 @@ pub fn eval_act_power_candidate(
         },
         role_presets: None,
     };
-    match read.folded.act_power_at(&query) {
+    let effective_grant = grant_with_max_hops(read, chain);
+    match judge_act_power_with_effective_grant(read, &effective_grant, &query) {
         core_grant::ActPowerJudgement::Allowed(allowed) => {
             let holds_power = reads_only || !allowed.proposal_only;
             if !holds_power {
@@ -5739,9 +6041,8 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
             },
             role_presets: Some(read.verbs.role_presets()),
         };
-        let fresh = read
-            .folded
-            .act_power_at(&query)
+        let effective_grant = grant_with_max_hops(read, &chain);
+        let fresh = judge_act_power_with_effective_grant(read, &effective_grant, &query)
             .into_result()
             .map_err(|r| {
                 ended(format!(
@@ -5756,16 +6057,13 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         }
         fresh.under
     } else {
-        let effective_grant = grant_with_max_hops(read, &chain);
-        let verdict = judge_all(
+        let verdict = judge_all_with_max_hops(
+            read,
             &judged.power.asked,
             &judged.power.power,
             &judged.power.reach,
-            &effective_grant,
             &role_table,
-            people,
             &chain,
-            read.times.authority,
         );
         let allowed = match verdict {
             Verdict::Yes(a) => a,
@@ -6064,15 +6362,13 @@ pub fn contributor_subjects_for(
             let contrib_role = if contrib_is_owner {
                 Some(core_grant::roles::OWNER)
             } else {
-                match judge(
+                match judge_one_with_max_hops(
+                    read,
                     &holder,
                     &power.power,
                     &power.reach,
-                    &read.folded.grant,
                     &power.role_table,
-                    &read.folded.people,
                     &power.chain,
-                    read.times.authority,
                 ) {
                     Verdict::Yes(a) => not_paused(read, &a, &power.chain)
                         .ok()
@@ -6212,6 +6508,7 @@ pub fn audience_epoch(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(&read.folded.grant),
         Some(read.times.authority),
     );
     membership_bytes.extend_from_slice(&roster.of.to_stored());
@@ -6257,14 +6554,29 @@ pub fn audience_epoch(
     }
     let root_project = core_project::read::root_project(&read.snapshot);
     for (project, link) in core_project::read::links(&read.snapshot) {
-        if Some(project) == root_project {
-            continue;
-        }
         if destination_place.is_inside(&link.place)
             && let Some(roster) = core_project::roster(&read.snapshot, project)
         {
+            let is_root = Some(project) == root_project;
+            let filtered: Vec<&Member> = if is_root {
+                roster
+                    .members
+                    .iter()
+                    .filter(|m| {
+                        let person = PersonId(m.who);
+                        !is_owner(person, &read.folded.grant, &read.folded.people)
+                            && read.folded.people.standing(&person)
+                                != Some(core_people::Standing::Out)
+                    })
+                    .collect()
+            } else {
+                roster.members.iter().collect()
+            };
+            if is_root && filtered.is_empty() {
+                continue;
+            }
             membership_bytes.extend_from_slice(&project.0.to_stored());
-            for m in &roster.members {
+            for m in filtered {
                 membership_bytes.extend_from_slice(&m.who.to_stored());
                 membership_bytes.push(u8::from(m.window.from.is_some()));
                 if let Some(from) = m.window.from {
@@ -6383,6 +6695,7 @@ pub fn project_audience(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(&read.folded.grant),
         Some(read.times.authority),
     );
     let epoch = audience_epoch(read, destination_place);
@@ -6499,6 +6812,7 @@ pub fn revalidate_projected_audience_with_clamp(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(&read.folded.grant),
         Some(read.times.authority),
     );
     let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
@@ -6587,6 +6901,7 @@ pub fn revalidate_projected_audience(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
+        Some(&read.folded.grant),
         Some(read.times.authority),
     );
     let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
@@ -6644,16 +6959,7 @@ pub fn evaluate_effective_access_without_implicit_privilege(
     let mut granted_powers = BTreeSet::new();
     for power in candidate_powers {
         if matches!(
-            judge(
-                holder,
-                power,
-                &reach,
-                &read.folded.grant,
-                role_table,
-                &read.folded.people,
-                &chain,
-                read.times.authority,
-            ),
+            judge_one_with_max_hops(read, holder, power, &reach, role_table, &chain),
             Verdict::Yes(_)
         ) {
             granted_powers.insert(power.clone());
@@ -6697,16 +7003,7 @@ pub fn dispatch_open_point(
         && let Ok(rt) = role_table_in_force(read, &chain)
     {
         let access = core_setting::CircleAccess::admitted(|power| {
-            match judge(
-                &h,
-                power,
-                &Reach::At(area),
-                &read.folded.grant,
-                &rt,
-                &read.folded.people,
-                &chain,
-                read.times.authority,
-            ) {
+            match judge_one_with_max_hops(read, &h, power, &Reach::At(area), &rt, &chain) {
                 Verdict::Yes(allowed) => not_paused(read, &allowed, &chain).is_ok(),
                 Verdict::No(_) => false,
             }
@@ -14462,29 +14759,42 @@ mod tests {
         );
 
         let read1 = make_read();
-        let vault_roster1 =
+        // Fail-closed helper without `grants` excludes all `root_project` seats.
+        let vault_roster1_no_grants =
             destination_roster_with_people(&read1.snapshot, &vault_place, Some(&p.people));
         assert!(
-            vault_roster1.member(&owner_p.0).is_none()
-                && vault_roster1.member(&root_extra.0).is_none(),
-            "mutated root_project seats must still be excluded at vault_place()"
+            vault_roster1_no_grants.member(&owner_p.0).is_none()
+                && vault_roster1_no_grants.member(&root_extra.0).is_none(),
+            "destination_roster_with_people without grants must fail closed on root_project at vault_place()"
         );
-        let sub_room_roster1 =
-            destination_roster_with_people(&read1.snapshot, &sub_room_in_vault, Some(&p.people));
+        // Live ReadState roster includes non-Owner `root_extra` from `root_project`, never Owner.
+        let vault_roster1 = destination_roster_for_read(&read1, &vault_place);
         assert!(
-            sub_room_roster1.member(&owner_p.0).is_none()
-                && sub_room_roster1.member(&root_extra.0).is_none(),
-            "mutated root_project seats must still be excluded in sub-room inside vault_place()"
+            vault_roster1.member(&owner_p.0).is_none(),
+            "Owner seat on root_project must remain excluded at vault_place()"
         );
-        assert_eq!(
-            audience_epoch(&read1, &vault_place),
-            ep_vault0,
-            "mutating root_project seats must not change audience_epoch at vault_place()"
+        assert!(
+            vault_roster1.member(&root_extra.0).is_some(),
+            "non-Owner seat on root_project must be included at vault_place()"
         );
-        assert_eq!(
-            audience_epoch(&read1, &sub_room_in_vault),
-            ep_sub_room0,
-            "mutating root_project seats must not change audience_epoch at a sub-room inside vault_place()"
+        let sub_room_roster1 = destination_roster_for_read(&read1, &sub_room_in_vault);
+        assert!(
+            sub_room_roster1.member(&owner_p.0).is_none(),
+            "Owner seat on root_project must remain excluded in sub-room inside vault_place()"
+        );
+        assert!(
+            sub_room_roster1.member(&root_extra.0).is_some(),
+            "non-Owner seat on root_project must be included in sub-room inside vault_place()"
+        );
+        let ep_vault1 = audience_epoch(&read1, &vault_place);
+        let ep_sub_room1 = audience_epoch(&read1, &sub_room_in_vault);
+        assert_ne!(
+            ep_vault1.membership_rev, ep_vault0.membership_rev,
+            "adding non-Owner seat on root_project must advance audience_epoch at vault_place()"
+        );
+        assert_ne!(
+            ep_sub_room1.membership_rev, ep_sub_room0.membership_rev,
+            "adding non-Owner seat on root_project must advance audience_epoch at a sub-room inside vault_place()"
         );
 
         // 3. Real non-root projects still supply destination_roster_with_people and advance
@@ -14573,19 +14883,17 @@ mod tests {
             30,
         );
         let read3 = make_read();
-        let vault_roster3 =
-            destination_roster_with_people(&read3.snapshot, &vault_place, Some(&p.people));
+        let vault_roster3 = destination_roster_for_read(&read3, &vault_place);
         assert!(
             vault_roster3.member(&vault_non_root_member.0).is_some(),
             "non-root project linked at vault_place() must supply its members at vault_place()"
         );
         assert!(
             vault_roster3.member(&owner_p.0).is_none()
-                && vault_roster3.member(&root_extra.0).is_none(),
-            "root_project members must remain excluded at vault_place()"
+                && vault_roster3.member(&root_extra.0).is_some(),
+            "root_project Owner must remain excluded while non-Owner stays included at vault_place()"
         );
-        let sub_room_roster3 =
-            destination_roster_with_people(&read3.snapshot, &sub_room_in_vault, Some(&p.people));
+        let sub_room_roster3 = destination_roster_for_read(&read3, &sub_room_in_vault);
         assert!(
             sub_room_roster3.member(&guest_p.0).is_some()
                 && sub_room_roster3.member(&vault_non_root_member.0).is_some(),
@@ -14593,18 +14901,2020 @@ mod tests {
         );
         assert!(
             sub_room_roster3.member(&owner_p.0).is_none()
-                && sub_room_roster3.member(&root_extra.0).is_none(),
-            "root_project members must remain excluded in sub-room inside vault_place()"
+                && sub_room_roster3.member(&root_extra.0).is_some(),
+            "root_project Owner must remain excluded while non-Owner stays included in sub-room inside vault_place()"
         );
         assert_ne!(
             audience_epoch(&read3, &vault_place).membership_rev,
-            ep_vault0.membership_rev,
+            ep_vault1.membership_rev,
             "adding a non-root project at vault_place() must advance audience_epoch at vault_place()"
         );
         assert_ne!(
             audience_epoch(&read3, &sub_room_in_vault).membership_rev,
-            ep_sub_room0.membership_rev,
+            ep_sub_room1.membership_rev,
             "adding an enclosing non-root project at vault_place() must advance audience_epoch at sub-room"
+        );
+    }
+
+    #[test]
+    fn judge_ruling_axis_whole_ancestor_max_hops_excludes_descendants_without_sweeping_siblings() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::ScopeValueRules;
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let tables = Arc::new(put_together(&core, &[notes()]).expect("ruling axis-whole tables"));
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "d1", "d_vault", "d_world", "d_root_world"], &[]);
+        let ann_p = p.person("ann");
+        let d1 = p.holder("d1");
+        let d_vault = p.holder("d_vault");
+        let d_world = p.holder("d_world");
+        let d_root_world = p.holder("d_root_world");
+
+        let w = world("ruling-whole-w");
+        let other_w = world("ruling-other-w");
+        let vault_place = core_vault::log::log_place();
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("ruling-aw-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        // Seed `root_project` at `vault_place()` (project == Axis::Whole).
+        let (root_id, root_batch) = core_project::moves::first_commit(
+            &store.snapshot(),
+            ann_p,
+            PersonKind::Human,
+            vault_place,
+            Moment(10),
+        )
+        .expect("seed root_project");
+        apply(root_batch, "put-root-project", 10);
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let seed_project =
+            |snap: &dyn View, pid: ProjectId, place: Place, parents: Vec<ProjectId>, at_m: u64| {
+                let rev = SignedRevision::unsigned(
+                    Revision {
+                        project: pid,
+                        kind: RevisionKind::Birth,
+                        follows: None,
+                        seats: Seats {
+                            lead: Some(ann_p),
+                            board: vec![ann_p],
+                            members: vec![ann_p],
+                            parents,
+                        },
+                        goal: None,
+                        home_room: id(&format!("home-{}", pid.0)),
+                        place,
+                        slice: Slice::whole(),
+                        at: Moment(at_m),
+                    },
+                    ann_p,
+                );
+                core_project::moves::receive(snap, &rev, &handed).expect("seed project")
+            };
+
+        // World-scoped Axis::Whole ancestor project + DAG child + unrelated sibling in `w`.
+        let world_proj = ProjectId(id("ruling-world-proj"));
+        let world_child = ProjectId(id("ruling-world-child"));
+        let world_sibling = ProjectId(id("ruling-world-sibling"));
+        let world_proj_axis = Place {
+            project: Axis::One(world_proj.0),
+            ..w
+        };
+        let world_child_place = Place {
+            project: Axis::One(world_child.0),
+            ..w
+        };
+        let world_sibling_place = Place {
+            project: Axis::One(world_sibling.0),
+            ..w
+        };
+        apply(
+            seed_project(&store.snapshot(), world_proj, w, Vec::new(), 11),
+            "put-world-proj",
+            11,
+        );
+        apply(
+            seed_project(
+                &store.snapshot(),
+                world_child,
+                world_child_place,
+                vec![world_proj],
+                12,
+            ),
+            "put-world-child",
+            12,
+        );
+        apply(
+            seed_project(
+                &store.snapshot(),
+                world_sibling,
+                world_sibling_place,
+                Vec::new(),
+                13,
+            ),
+            "put-world-sibling",
+            13,
+        );
+
+        // DAG child under `root_project` + unrelated sibling in `vault_place()`'s world.
+        let root_proj_axis = Place {
+            project: Axis::One(root_id.0),
+            ..vault_place
+        };
+        let root_child = ProjectId(id("ruling-root-child"));
+        let root_sibling = ProjectId(id("ruling-root-sibling"));
+        let root_child_place = Place {
+            project: Axis::One(root_child.0),
+            ..vault_place
+        };
+        let root_sibling_place = Place {
+            project: Axis::One(root_sibling.0),
+            ..vault_place
+        };
+        apply(
+            seed_project(
+                &store.snapshot(),
+                root_child,
+                root_child_place,
+                vec![root_id],
+                14,
+            ),
+            "put-root-child",
+            14,
+        );
+        apply(
+            seed_project(
+                &store.snapshot(),
+                root_sibling,
+                root_sibling_place,
+                Vec::new(),
+                15,
+            ),
+            "put-root-sibling",
+            15,
+        );
+
+        // Vault MAX_HOPS = 1; stricter MAX_HOPS = 0 on both Axis::Whole ancestors (`world_proj` and `root_id`).
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault max_hops = 1"),
+            "vault-mh-1",
+            16,
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(world_proj.0),
+                Value::Int(0),
+            )
+            .expect("world_proj max_hops = 0"),
+            "world-proj-mh-0",
+            17,
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(root_id.0),
+                Value::Int(0),
+            )
+            .expect("root_project max_hops = 0"),
+            "root-proj-mh-0",
+            18,
+        );
+
+        // 1-hop Delegate Grants (`ann -> d1 -> {d_vault, d_world, d_root_world}`).
+        let read_and_list = [powers::READ, n("notes.list")];
+        p.give(
+            d1,
+            &[powers::READ, n("notes.list"), powers::GIVE],
+            Reach::Vault,
+        );
+        for (to, reach, label) in [
+            (d_vault, Reach::Vault, "d_vault"),
+            (d_world, Reach::At(w), "d_world"),
+            (d_root_world, Reach::At(vault_place), "d_root_world"),
+        ] {
+            p.fold(
+                "d1",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: to,
+                    role: None,
+                    powers: read_and_list.iter().cloned().collect(),
+                    reach,
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .unwrap_or_else(|e| panic!("delegate to {label}: {e:?}"));
+        }
+
+        let snapshot = store.snapshot();
+        let mut folded = Folded::empty();
+        folded.people = p.people.clone().into();
+        folded.grant = p.grants.clone().into();
+        folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+        folded.store_seq = snapshot.seq();
+        let read = ReadState {
+            snapshot,
+            folded: Arc::new(folded),
+            tables: tables.clone(),
+            verbs: verbs.clone(),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: at(),
+        };
+
+        let list_decl = read
+            .tables
+            .verbs
+            .declared(&n("notes.list"))
+            .expect("notes.list")
+            .what
+            .decl
+            .clone();
+        let proved_actor = |name: &str| {
+            ProvedActor::Person(Proved {
+                person: p.person(name),
+                kind: core_people::ProofKind::SignIn,
+                strength: core_people::Strength::HostWord,
+                owner_grade: false,
+            })
+        };
+
+        // World-scoped Axis::Whole ancestor (`world_proj`) under both Reach::Vault and Reach::At(w).
+        for (label, holder, actor_name) in [
+            ("Reach::Vault", d_vault, "d_vault"),
+            ("Reach::At(w)", d_world, "d_world"),
+        ] {
+            for (t_label, target) in [
+                ("world_proj link.place", w),
+                ("world_proj project-axis", world_proj_axis),
+                ("world_child", world_child_place),
+            ] {
+                assert!(
+                    !reader_at(&read, &holder, &target)
+                        .expect("reader_at")
+                        .admits_at_in(Some(&read.snapshot), &target, Moment(10), level::PRIVATE),
+                    "{label}: 1-hop Delegate must be excluded at {t_label} via reader_at"
+                );
+                assert!(
+                    !scope_now(&read, &holder, &target)
+                        .expect("scope_now")
+                        .admits(&target, Moment(10), level::PRIVATE),
+                    "{label}: 1-hop Delegate must be excluded at {t_label} via scope_now"
+                );
+            }
+            assert!(
+                reader_at(&read, &holder, &world_sibling_place)
+                    .expect("reader_at sibling")
+                    .admits_at_in(
+                        Some(&read.snapshot),
+                        &world_sibling_place,
+                        Moment(10),
+                        level::PRIVATE,
+                    ),
+                "{label}: unrelated sibling in same world must remain admitted via reader_at"
+            );
+            assert!(
+                scope_now(&read, &holder, &world_sibling_place)
+                    .expect("scope_now sibling")
+                    .admits(&world_sibling_place, Moment(10), level::PRIVATE),
+                "{label}: unrelated sibling in same world must remain admitted via scope_now"
+            );
+            let actor = proved_actor(actor_name);
+            assert!(
+                judge_power(&read, &list_decl, &actor, None, &world_proj_axis).is_err(),
+                "{label}: judge_power must deny world_proj_axis under MAX_HOPS=0"
+            );
+            assert!(
+                judge_power(&read, &list_decl, &actor, None, &world_child_place).is_err(),
+                "{label}: judge_power must deny world_child under Axis::Whole parent MAX_HOPS=0"
+            );
+            assert!(
+                judge_power(&read, &list_decl, &actor, None, &world_sibling_place).is_ok(),
+                "{label}: judge_power must admit unrelated sibling in same world"
+            );
+        }
+
+        // `root_project` (Axis::Whole at `vault_place()`) under both Reach::Vault and Reach::At(vault_place()).
+        for (label, holder, actor_name) in [
+            ("Reach::Vault", d_vault, "d_vault"),
+            ("Reach::At(vault_place)", d_root_world, "d_root_world"),
+        ] {
+            for (t_label, target) in [
+                ("root_project link.place", vault_place),
+                ("root_project project-axis", root_proj_axis),
+                ("root_child", root_child_place),
+            ] {
+                assert!(
+                    !reader_at(&read, &holder, &target)
+                        .expect("reader_at")
+                        .admits_at_in(Some(&read.snapshot), &target, Moment(10), level::PRIVATE),
+                    "{label}: 1-hop Delegate must be excluded at {t_label} via reader_at"
+                );
+                assert!(
+                    !scope_now(&read, &holder, &target)
+                        .expect("scope_now")
+                        .admits(&target, Moment(10), level::PRIVATE),
+                    "{label}: 1-hop Delegate must be excluded at {t_label} via scope_now"
+                );
+            }
+            assert!(
+                reader_at(&read, &holder, &root_sibling_place)
+                    .expect("reader_at root_sibling")
+                    .admits_at_in(
+                        Some(&read.snapshot),
+                        &root_sibling_place,
+                        Moment(10),
+                        level::PRIVATE,
+                    ),
+                "{label}: unrelated sibling in default world must remain admitted via reader_at"
+            );
+            assert!(
+                scope_now(&read, &holder, &root_sibling_place)
+                    .expect("scope_now root_sibling")
+                    .admits(&root_sibling_place, Moment(10), level::PRIVATE),
+                "{label}: unrelated sibling in default world must remain admitted via scope_now"
+            );
+            let actor = proved_actor(actor_name);
+            assert!(
+                judge_power(&read, &list_decl, &actor, None, &root_proj_axis).is_err(),
+                "{label}: judge_power must deny root_proj_axis under MAX_HOPS=0"
+            );
+            assert!(
+                judge_power(&read, &list_decl, &actor, None, &root_child_place).is_err(),
+                "{label}: judge_power must deny root_child under root_project MAX_HOPS=0"
+            );
+            assert!(
+                judge_power(&read, &list_decl, &actor, None, &root_sibling_place).is_ok(),
+                "{label}: judge_power must admit unrelated root_sibling"
+            );
+        }
+
+        // Unrelated other world remains admitted under Reach::Vault.
+        assert!(
+            reader_at(&read, &d_vault, &other_w)
+                .expect("reader_at other_w")
+                .admits_at_in(Some(&read.snapshot), &other_w, Moment(10), level::PRIVATE),
+            "Reach::Vault 1-hop Delegate must stay admitted in unrelated worlds"
+        );
+    }
+
+    #[test]
+    fn judge_ruling_facet_narrowed_project_link_max_hops_blocks_other_facets_of_same_project() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_scope::ScopeValueRules;
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let tables = Arc::new(put_together(&core, &[]).expect("facet-narrowed tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "d1", "d_vault", "d_world"], &[]);
+        let ann_p = p.person("ann");
+        let d1 = p.holder("d1");
+        let d_vault = p.holder("d_vault");
+        let d_world = p.holder("d_world");
+
+        let w = world("ruling-facet-w");
+        let f1 = id("facet-one");
+        let f2 = id("facet-two");
+        let r2 = id("rel-two");
+
+        let pid = ProjectId(id("ruling-facet-proj"));
+        let child_pid = ProjectId(id("ruling-facet-child"));
+        let sib_pid = ProjectId(id("ruling-facet-sib"));
+
+        let pid_f1 = Place {
+            facet: Axis::One(f1),
+            project: Axis::One(pid.0),
+            ..w
+        };
+        let pid_f2 = Place {
+            facet: Axis::One(f2),
+            project: Axis::One(pid.0),
+            ..w
+        };
+        let pid_r2 = Place {
+            relationship: Axis::One(r2),
+            project: Axis::One(pid.0),
+            ..w
+        };
+        let child_f1 = Place {
+            facet: Axis::One(f1),
+            project: Axis::One(child_pid.0),
+            ..w
+        };
+        let child_f2 = Place {
+            facet: Axis::One(f2),
+            project: Axis::One(child_pid.0),
+            ..w
+        };
+        let sib_f2 = Place {
+            facet: Axis::One(f2),
+            project: Axis::One(sib_pid.0),
+            ..w
+        };
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("ruling-facet-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        for (proj, place, parents, when, tag) in [
+            (pid, pid_f1, Vec::new(), 10, "put-pid"),
+            (child_pid, child_f1, vec![pid], 11, "put-child"),
+            (sib_pid, sib_f2, Vec::new(), 12, "put-sib"),
+        ] {
+            let rev = SignedRevision::unsigned(
+                Revision {
+                    project: proj,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: Seats {
+                        lead: Some(ann_p),
+                        board: vec![ann_p],
+                        members: vec![ann_p],
+                        parents,
+                    },
+                    goal: None,
+                    home_room: id(&format!("home-{tag}")),
+                    place,
+                    slice: Slice::whole(),
+                    at: Moment(when),
+                },
+                ann_p,
+            );
+            apply(
+                core_project::moves::receive(&store.snapshot(), &rev, &handed).expect("seed"),
+                tag,
+                when,
+            );
+        }
+
+        // Vault MAX_HOPS = 1; stricter MAX_HOPS = 0 on `pid` (whose `link.place` is narrowed to `f1`).
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault mh=1"),
+            "vault-mh-1",
+            15,
+        );
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(pid.0),
+                Value::Int(0),
+            )
+            .expect("pid mh=0"),
+            "pid-mh-0",
+            16,
+        );
+
+        p.give(d1, &[powers::READ, powers::GIVE], Reach::Vault);
+        for (to, reach, label) in [
+            (d_vault, Reach::Vault, "d_vault"),
+            (d_world, Reach::At(w), "d_world"),
+        ] {
+            p.fold(
+                "d1",
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: to,
+                    role: None,
+                    powers: [powers::READ].into_iter().collect(),
+                    reach,
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            )
+            .unwrap_or_else(|e| panic!("delegate {label}: {e:?}"));
+        }
+
+        let snapshot = store.snapshot();
+        let mut folded = Folded::empty();
+        folded.people = p.people.clone().into();
+        folded.grant = p.grants.clone().into();
+        folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+        folded.store_seq = snapshot.seq();
+        let read = ReadState {
+            snapshot,
+            folded: Arc::new(folded),
+            tables,
+            verbs,
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: at(),
+        };
+
+        for (label, holder) in [("Reach::Vault", d_vault), ("Reach::At(w)", d_world)] {
+            for (t_label, target) in [
+                ("pid facet f1 (link.place)", pid_f1),
+                ("pid facet f2 (other facet)", pid_f2),
+                ("pid rel r2 (other relationship)", pid_r2),
+                ("child_pid facet f1", child_f1),
+                ("child_pid facet f2 (other facet)", child_f2),
+            ] {
+                assert!(
+                    !reader_at(&read, &holder, &target)
+                        .expect("reader_at")
+                        .admits_at_in(Some(&read.snapshot), &target, Moment(10), level::PRIVATE),
+                    "{label}: 1-hop Delegate must be excluded at {t_label} via reader_at"
+                );
+                assert!(
+                    !scope_now(&read, &holder, &target)
+                        .expect("scope_now")
+                        .admits(&target, Moment(10), level::PRIVATE),
+                    "{label}: 1-hop Delegate must be excluded at {t_label} via scope_now"
+                );
+            }
+            assert!(
+                reader_at(&read, &holder, &sib_f2)
+                    .expect("reader_at sib")
+                    .admits_at_in(Some(&read.snapshot), &sib_f2, Moment(10), level::PRIVATE),
+                "{label}: unrelated sibling project at facet f2 must remain admitted"
+            );
+            assert!(
+                reader_at(&read, &holder, &w)
+                    .expect("reader_at w")
+                    .admits_at_in(Some(&read.snapshot), &w, Moment(10), level::PRIVATE),
+                "{label}: non-project place at w outside pid must remain admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn judge_ruling_fallback_pack_on_the_way_and_powers_at_enforce_max_hops() {
+        use core_project::{Handed, Revision, RevisionKind, Seats, SignedRevision, Slice};
+
+        let mut core = core_declaration();
+        core.act_powers = vec![core_pack_api::ActPowerDecl::shut(
+            core_pack::verbs::ACCEPT_UPGRADE,
+            core_decls::setting::Loss::SecretLeaving,
+        )];
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        core.keys
+            .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                if decl.name == core_decls::grant::keys::MAX_HOPS {
+                    decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                } else {
+                    decl
+                }
+            }));
+        let notes_decl = notes();
+        let mut mail_decl = mail();
+        mail_decl.body = core_pack_api::BodyForm::Compiled;
+        mail_decl
+            .verbs
+            .push(VerbDecl::read(n("mail.send"), n("mail.req"), n("mail.res")));
+        let tables = Arc::new(
+            put_together(&core, &[notes_decl.clone(), mail_decl.clone()])
+                .expect("ruling paths tables"),
+        );
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "d1", "d2", "bea"], &[]);
+        let ann_p = p.person("ann");
+        let ann_h = p.holder("ann");
+        let d1 = p.holder("d1");
+        let d2 = p.holder("d2");
+        let bea_h = p.holder("bea");
+        let notes_pack = pack_holder(&n("notes"));
+        let mail_pack = pack_holder(&n("mail"));
+        let helper_pack = pack_holder(&n("helper"));
+
+        let w = world("ruling-paths-w");
+        let proj_id = ProjectId(id("ruling-paths-proj"));
+        let proj_place = Place {
+            project: Axis::One(proj_id.0),
+            ..w
+        };
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("ruling-paths-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let proj_rev = SignedRevision::unsigned(
+            Revision {
+                project: proj_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: Seats {
+                    lead: Some(ann_p),
+                    board: vec![ann_p],
+                    members: vec![ann_p],
+                    parents: Vec::new(),
+                },
+                goal: None,
+                home_room: id("ruling-paths-home"),
+                place: proj_place,
+                slice: Slice::whole(),
+                at: Moment(10),
+            },
+            ann_p,
+        );
+        apply(
+            core_project::moves::receive(&store.snapshot(), &proj_rev, &handed).expect("seed proj"),
+            "put-proj",
+            10,
+        );
+
+        let accept_power = core_pack::verbs::ACCEPT_UPGRADE;
+        let notes_read = n("notes.list");
+        let mail_send = n("mail.send");
+
+        // Make `bea` an Owner-by-role (so on a non-owner-grade key, `PowersAt::gives` routes
+        // through `non_owner_ordinary_allowed` for declared act-power verb `pack.accept_upgrade`).
+        p.fold(
+            "ann",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: bea_h,
+                role: Some(core_decls::grant::roles::OWNER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("give bea Owner role");
+
+        // Seed `d1` with 0-hop ordinary Grants so `d1` can issue 1-hop Delegate Grants.
+        p.give(
+            d1,
+            &[
+                powers::READ,
+                notes_read.clone(),
+                mail_send.clone(),
+                accept_power.clone(),
+                powers::GIVE,
+            ],
+            Reach::Vault,
+        );
+
+        // 1) `notes_pack`: 0-hop Grant bound to a stale content hash (will not count!) + 1-hop
+        //    Delegate fallback Grant that DOES count for `notes`'s active hash.
+        let g_notes_stale = p.give(notes_pack, &[notes_read.clone()], Reach::Vault);
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: notes_pack,
+                role: None,
+                powers: [notes_read.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("delegate notes_pack");
+
+        // Install active `notes` with `g_notes_stale` bound to a stale hash so `packs_grants_count`
+        // must fall back to the 1-hop Delegate Grant!
+        let (_, notes_batch) = core_pack::install_given(&store.snapshot(), &notes_decl, false, w)
+            .expect("install notes");
+        apply(
+            core_pack::grant_came_with(
+                notes_batch,
+                &notes_decl.name,
+                core_pack_api::ContentHash([0xaa; 32]),
+                g_notes_stale.0,
+            ),
+            "install-notes-stale-hash",
+            12,
+        );
+
+        // Install active `mail` with a valid 0-hop Grant (filler for fill tests).
+        let g_mail = p.give(mail_pack, &[mail_send.clone()], Reach::Vault);
+        let (_, mail_batch) = core_pack::install_given(&store.snapshot(), &mail_decl, false, w)
+            .expect("install mail");
+        apply(
+            core_pack::grant_came_with(
+                mail_batch,
+                &mail_decl.name,
+                mail_decl.content_hash(),
+                g_mail.0,
+            ),
+            "install-mail",
+            13,
+        );
+
+        // 2) `d2`: 1-hop Delegate holder for `notes.read` (`judge_on_the_way`, `PowersAt::gives`,
+        //    `judge_power`, `evaluate_effective_access_without_implicit_privilege`).
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: d2,
+                role: None,
+                powers: [notes_read.clone(), powers::READ].into_iter().collect(),
+                reach: Reach::Vault,
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("delegate d2");
+
+        // 3) `helper_pack`: pack on the way whose ONLY standing Grant is a 1-hop Delegate Grant
+        //    (`packs_on_the_way_reach`).
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: helper_pack,
+                role: None,
+                powers: [notes_read.clone()].into_iter().collect(),
+                reach: Reach::Vault,
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("delegate helper_pack");
+
+        // 4) `bea`: 1-hop Delegate Grant for `accept_power` (`non_owner_ordinary_allowed`).
+        p.fold(
+            "d1",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: bea_h,
+                role: None,
+                powers: [accept_power].into_iter().collect(),
+                reach: Reach::Vault,
+                kind: GrantKind::Delegate {
+                    ends: Moment(10_000),
+                },
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("delegate accept_power to bea");
+
+        let make_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = p.grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.rooted = true;
+            folded.store_seq = snapshot.seq();
+            assert_eq!(
+                folded.grant.policy().max_hops,
+                core_grant::access::DEFAULT_HOPS as usize,
+                "sanity: folded policy remains unrefreshed at DEFAULT_HOPS"
+            );
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let list_decl = tables
+            .verbs
+            .declared(&n("notes.list"))
+            .expect("notes.list")
+            .what
+            .decl
+            .clone();
+        let mail_send_decl = tables
+            .verbs
+            .declared(&n("mail.send"))
+            .expect("mail.send")
+            .what
+            .decl
+            .clone();
+        let accept_decl = tables
+            .verbs
+            .declared(&core_pack::verbs::ACCEPT_UPGRADE)
+            .expect("pack.accept_upgrade")
+            .what
+            .decl
+            .clone();
+
+        let notes_pack_actor = ProvedActor::Pack(n("notes"));
+        let d2_actor = ProvedActor::Person(Proved {
+            person: p.person("d2"),
+            kind: core_people::ProofKind::SignIn,
+            strength: core_people::Strength::HostWord,
+            owner_grade: false,
+        });
+        let bea_non_owner_grade = ProvedActor::Person(Proved {
+            person: p.person("bea"),
+            kind: core_people::ProofKind::SignIn,
+            strength: core_people::Strength::HostWord,
+            owner_grade: false,
+        });
+        let way_d2 = crate::types::OnTheWay {
+            asked: vec![d2],
+            power: notes_read.clone(),
+            reach: Reach::At(proj_place),
+        };
+        let fill_actor_d2 = ProvedActor::Carried {
+            outer: CallId(id("outer-d2")),
+            first: d2,
+            chain: vec![d2, mail_pack],
+            owner_grade: false,
+            sign_in_alone: false,
+        };
+        let way_owner = crate::types::OnTheWay {
+            asked: vec![ann_h],
+            power: notes_read.clone(),
+            reach: Reach::At(proj_place),
+        };
+        let fill_actor_pack_on_way = ProvedActor::Carried {
+            outer: CallId(id("outer-pack-on-way")),
+            first: ann_h,
+            chain: vec![ann_h, helper_pack, mail_pack],
+            owner_grade: true,
+            sign_in_alone: false,
+        };
+
+        let make_judged = |read: &ReadState,
+                           verb: &VerbDecl,
+                           owner: Name,
+                           actor: ProvedActor,
+                           power: Power,
+                           place: Place| Judged {
+            call: CallId(id("ruling-judge-again")),
+            verb: verb.clone(),
+            owner,
+            for_whom: actor.holder(),
+            actor,
+            input: InputRead {
+                place,
+                audience: Vec::new(),
+                money: None,
+                args: Vec::new(),
+                recipients: Vec::new(),
+            },
+            power,
+            settings: SettingsInForce::new(),
+            readers: Vec::new(),
+            audience: Audience {
+                destination: nobody_at(&place),
+                contacts: Vec::new(),
+                readers: Vec::new(),
+                route: None,
+                proved_members: BTreeSet::new(),
+            },
+            wait: Waits::Go(GoBasis::Read),
+            money: Money::None,
+            times: read.times,
+            seq: read.snapshot.seq(),
+        };
+
+        // Helper checking every path at `place` expects `admit`.
+        let assert_all_paths = |read: &ReadState, place: Place, admit: bool, stage: &str| {
+            let way_d2_at = crate::types::OnTheWay {
+                reach: Reach::At(place),
+                ..way_d2.clone()
+            };
+            let way_owner_at = crate::types::OnTheWay {
+                reach: Reach::At(place),
+                ..way_owner.clone()
+            };
+            // A. `packs_grants_count` fallback to 1-hop Delegate Grant.
+            assert_eq!(
+                judge_power(read, &list_decl, &notes_pack_actor, None, &place).is_ok(),
+                admit,
+                "{stage}: packs_grants_count fallback must match expected={admit}"
+            );
+            // B. `judge_on_the_way` (initial judgement via `judge_fill_power`).
+            assert_eq!(
+                judge_fill_power(
+                    read,
+                    &mail_send_decl,
+                    mail_pack,
+                    &way_d2_at,
+                    &fill_actor_d2,
+                    None,
+                    &place,
+                )
+                .is_ok(),
+                admit,
+                "{stage}: judge_on_the_way via judge_fill_power must match expected={admit}"
+            );
+            // C. `packs_on_the_way_reach` (initial judgement via `judge_fill_power`).
+            assert_eq!(
+                judge_fill_power(
+                    read,
+                    &mail_send_decl,
+                    mail_pack,
+                    &way_owner_at,
+                    &fill_actor_pack_on_way,
+                    None,
+                    &place,
+                )
+                .is_ok(),
+                admit,
+                "{stage}: packs_on_the_way_reach via judge_fill_power must match expected={admit}"
+            );
+            // D. `PowersAt::gives` matches `judge_power`.
+            let jp = judge_power(read, &list_decl, &d2_actor, None, &place).is_ok();
+            let pa = powers_at(read, &d2_actor, &place).gives(&list_decl);
+            assert_eq!(
+                jp, admit,
+                "{stage}: judge_power for d2 must match expected={admit}"
+            );
+            assert_eq!(
+                pa, jp,
+                "{stage}: PowersAt::gives must match judge_power for d2"
+            );
+            // E. `non_owner_ordinary_allowed` (Owner-by-role on non-owner-grade key with 1-hop
+            //    Delegate act power Grant on `pack.accept_upgrade`).
+            assert_eq!(
+                powers_at(read, &bea_non_owner_grade, &place).gives(&accept_decl),
+                admit,
+                "{stage}: non_owner_ordinary_allowed via PowersAt::gives must match expected={admit}"
+            );
+            // F. `evaluate_effective_access_without_implicit_privilege` enforces max_hops too.
+            let chain = parent_chain_of(read, &place).expect("chain");
+            let rt = role_table_in_force(read, &chain).expect("rt");
+            let eff = evaluate_effective_access_without_implicit_privilege(
+                read,
+                &d2,
+                &place,
+                &rt,
+                std::slice::from_ref(&notes_read),
+                BTreeSet::new(),
+                &core_scope::audience::AccessContextSignals {
+                    transport_identity: "ruling-test".to_string(),
+                    transport_claims_resident: false,
+                    place,
+                    consent_present: false,
+                    labeled_visitor: false,
+                },
+            );
+            assert_eq!(
+                eff.granted_powers.contains(&notes_read),
+                admit,
+                "{stage}: evaluate_effective_access_without_implicit_privilege must match expected={admit}"
+            );
+        };
+
+        // Stage 1: Vault MAX_HOPS = 1 -> all 1-hop paths admitted at both `w` and `proj_place`.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(1),
+            )
+            .expect("vault mh=1"),
+            "vault-mh-1",
+            20,
+        );
+        let r_vault1 = make_read();
+        assert!(
+            r_vault1
+                .folded
+                .act_power_descriptor(&r_vault1.tables, &core_pack::verbs::ACCEPT_UPGRADE)
+                .is_some(),
+            "sanity: pack.accept_upgrade act power descriptor must be active so PowersAt::gives routes via non_owner_ordinary_allowed"
+        );
+        assert_all_paths(&r_vault1, w, true, "Vault MAX_HOPS=1 at w");
+        assert_all_paths(
+            &r_vault1,
+            proj_place,
+            true,
+            "Vault MAX_HOPS=1 at proj_place",
+        );
+
+        // Capture live `Judged` fill calls while Vault MAX_HOPS = 1 so we can also prove commit-time
+        // `judge_again` enforces newly tightened Vault and per-project `MAX_HOPS = 0`!
+        let p_pack_fallback =
+            judge_power(&r_vault1, &list_decl, &notes_pack_actor, None, &proj_place)
+                .expect("pack fallback power at mh=1");
+        let j_pack_fallback = make_judged(
+            &r_vault1,
+            &list_decl,
+            n("notes"),
+            notes_pack_actor.clone(),
+            p_pack_fallback,
+            proj_place,
+        );
+        let p_on_the_way = judge_fill_power(
+            &r_vault1,
+            &mail_send_decl,
+            mail_pack,
+            &way_d2,
+            &fill_actor_d2,
+            None,
+            &proj_place,
+        )
+        .expect("on_the_way fill power at mh=1");
+        let j_on_the_way = make_judged(
+            &r_vault1,
+            &mail_send_decl,
+            n("mail"),
+            fill_actor_d2.clone(),
+            p_on_the_way,
+            proj_place,
+        );
+        let p_pack_on_way = judge_fill_power(
+            &r_vault1,
+            &mail_send_decl,
+            mail_pack,
+            &way_owner,
+            &fill_actor_pack_on_way,
+            None,
+            &proj_place,
+        )
+        .expect("packs_on_the_way fill power at mh=1");
+        let j_pack_on_way = make_judged(
+            &r_vault1,
+            &mail_send_decl,
+            n("mail"),
+            fill_actor_pack_on_way.clone(),
+            p_pack_on_way,
+            proj_place,
+        );
+        assert!(judge_again(&r_vault1, &j_pack_fallback).is_ok());
+        assert!(judge_again(&r_vault1, &j_on_the_way).is_ok());
+        assert!(judge_again(&r_vault1, &j_pack_on_way).is_ok());
+
+        // Stage 2: Per-project override `proj_id MAX_HOPS = 0` while Vault MAX_HOPS = 1:
+        //          `w` stays admitted; `proj_place` is denied across every path + commit-time `judge_again`!
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Project(proj_id.0),
+                Value::Int(0),
+            )
+            .expect("proj mh=0"),
+            "proj-mh-0",
+            25,
+        );
+        let r_proj0 = make_read();
+        assert_all_paths(
+            &r_proj0,
+            w,
+            true,
+            "per-project MAX_HOPS=0 outside proj at w",
+        );
+        assert_all_paths(
+            &r_proj0,
+            proj_place,
+            false,
+            "per-project MAX_HOPS=0 at proj_place",
+        );
+        assert!(
+            judge_again(&r_proj0, &j_pack_fallback).is_err(),
+            "judge_again must deny packs_grants_count fallback under per-project MAX_HOPS=0"
+        );
+        assert!(
+            judge_again(&r_proj0, &j_on_the_way).is_err(),
+            "judge_again must deny judge_on_the_way under per-project MAX_HOPS=0"
+        );
+        assert!(
+            judge_again(&r_proj0, &j_pack_on_way).is_err(),
+            "judge_again must deny packs_on_the_way_reach under per-project MAX_HOPS=0"
+        );
+
+        // Stage 3: Vault MAX_HOPS = 0 denies every path at `w` as well as `proj_place`.
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::MAX_HOPS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(0),
+            )
+            .expect("vault mh=0"),
+            "vault-mh-0",
+            30,
+        );
+        let r_vault0 = make_read();
+        assert_all_paths(&r_vault0, w, false, "Vault MAX_HOPS=0 at w");
+        assert_all_paths(
+            &r_vault0,
+            proj_place,
+            false,
+            "Vault MAX_HOPS=0 at proj_place",
+        );
+        assert!(
+            judge_again(&r_vault0, &j_pack_fallback).is_err(),
+            "judge_again must deny packs_grants_count fallback under Vault MAX_HOPS=0"
+        );
+        assert!(
+            judge_again(&r_vault0, &j_on_the_way).is_err(),
+            "judge_again must deny judge_on_the_way under Vault MAX_HOPS=0"
+        );
+        assert!(
+            judge_again(&r_vault0, &j_pack_on_way).is_err(),
+            "judge_again must deny packs_on_the_way_reach under Vault MAX_HOPS=0"
+        );
+    }
+
+    #[test]
+    fn judge_ruling_root_project_non_owner_included_in_subplace_roster_meet_all_and_epoch() {
+        use core_project::{Handed, Seats, SignedRevision};
+        use core_scope::audience::Shown;
+        use core_scope::disclosure::DisclosureProfile;
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        core.keys.extend(core_grant::access::setting_keys());
+        core.keys.push(
+            KeyDecl::new(
+                core_scope::KEY_DISCLOSURE_PROFILE,
+                Value::Text("meet_all_readers".into()),
+                Value::Text("meet_all_readers".into()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        let tables = Arc::new(put_together(&core, &[]).expect("root non-owner tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["owner", "bob", "bob2", "guest"], &[]);
+        let owner_p = p.person("owner");
+        let bob_p = p.person("bob");
+        let bob2_p = p.person("bob2");
+        let guest_p = p.person("guest");
+
+        let vault_place = core_vault::log::log_place();
+        let room_place = Place {
+            relationship: Axis::One(id("ruling-root-sub-room-rel")),
+            ..vault_place
+        };
+        let other_world = world("ruling-root-other-world");
+        assert!(room_place.is_inside(&vault_place));
+
+        // Give `guest` read access to BOTH `vault_place` and `other_world`.
+        // `bob` has NO Grant for `other_world` — only his PJ-6 `root_project` sight at `vault_place()`.
+        p.give(p.holder("guest"), &[powers::READ], Reach::At(vault_place));
+        p.give(p.holder("guest"), &[powers::READ], Reach::At(other_world));
+
+        let stamp = Stamp {
+            who: owner_p.0,
+            when: Moment(10),
+            basis: id("ruling-root-non-owner-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        let (root_id, root_batch) = core_project::moves::first_commit(
+            &store.snapshot(),
+            owner_p,
+            PersonKind::Human,
+            vault_place,
+            Moment(10),
+        )
+        .expect("seed root_project");
+        apply(root_batch, "put-root-project", 10);
+
+        // Nested sub-room inside `vault_place()` seating only `guest`.
+        let guest_actor = Actor {
+            who: guest_p.0,
+            kind: ActorKind::Human,
+        };
+        let room_id = id("ruling-root-sub-room");
+        let room = RoomRoster::make(
+            room_id,
+            room_place,
+            RoomRoles::shipped(),
+            &guest_actor,
+            Moment(11),
+        )
+        .expect("make sub-room")
+        .roster;
+        apply(
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                core_scope::KIND_ROOM_ROSTER,
+                room_place,
+                room.to_bytes(),
+            )),
+            "put-sub-room",
+            11,
+        );
+
+        let make_read = |people: &PeoplePart, grants: &GrantPart| {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = people.clone().into();
+            folded.grant = grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let r0 = make_read(&p.people, &p.grants);
+        let ep_vault0 = audience_epoch(&r0, &vault_place);
+        let ep_room0 = audience_epoch(&r0, &room_place);
+
+        // Seat non-Owner `bob` alongside Owner `owner` on `root_project`.
+        {
+            let handed = Handed::from_grant(&p.people, &p.grants, false);
+            let mut seat_bob =
+                core_project::moves::draft_change(&store.snapshot(), root_id, Moment(15))
+                    .expect("draft add bob");
+            seat_bob.seats = core_project::normalized(&Seats {
+                lead: None,
+                board: vec![owner_p],
+                members: vec![owner_p, bob_p],
+                parents: Vec::new(),
+            });
+            apply(
+                core_project::moves::receive(
+                    &store.snapshot(),
+                    &SignedRevision::unsigned(seat_bob, owner_p),
+                    &handed,
+                )
+                .expect("seat bob on root_project"),
+                "seat-bob",
+                15,
+            );
+        }
+
+        let r1 = make_read(&p.people, &p.grants);
+        let ep_vault1 = audience_epoch(&r1, &vault_place);
+        let ep_room1 = audience_epoch(&r1, &room_place);
+        assert_ne!(
+            ep_vault1.membership_rev, ep_vault0.membership_rev,
+            "adding non-Owner bob to root_project must advance audience_epoch at vault_place()"
+        );
+        assert_ne!(
+            ep_room1.membership_rev, ep_room0.membership_rev,
+            "adding non-Owner bob to root_project must advance audience_epoch at sub-room"
+        );
+
+        let mut show_verb = VerbDecl::read(n("notes.show"), n("notes.query"), n("notes.items"));
+        show_verb.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
+        for (label, place) in [("vault_place", vault_place), ("room_place", room_place)] {
+            let roster = destination_roster_for_read(&r1, &place);
+            assert!(
+                roster.member(&bob_p.0).is_some(),
+                "{label}: destination_roster_for_read must include non-Owner bob from root_project"
+            );
+            assert!(
+                roster.member(&owner_p.0).is_none(),
+                "{label}: destination_roster_for_read must NEVER include Owner from root_project"
+            );
+            let chain = parent_chain_of(&r1, &place).expect("chain");
+            let rt = role_table_in_force(&r1, &chain).expect("rt");
+            let aud = audience_and_route(
+                &r1,
+                &show_verb,
+                &InputRead {
+                    place,
+                    audience: Vec::new(),
+                    money: None,
+                    args: Vec::new(),
+                    recipients: Vec::new(),
+                },
+                &rt,
+                None,
+                &[],
+            )
+            .expect("audience_and_route");
+            assert!(
+                aud.proved_members.contains(&bob_p.0),
+                "{label}: audience_and_route proved_members must include bob"
+            );
+            assert!(
+                !aud.proved_members.contains(&owner_p.0),
+                "{label}: audience_and_route proved_members must NEVER include Owner from root_project"
+            );
+            assert!(
+                aud.readers.iter().any(|r| r.id() == bob_p.0)
+                    && !aud.readers.iter().any(|r| r.id() == owner_p.0),
+                "{label}: audience_and_route readers must include bob and exclude Owner"
+            );
+
+            // Fail-closed guardrail: when either `people` or `grants` is `None`, never leak Owner
+            // (or any unverified root_project seat).
+            for (g_label, ppl_opt, gr_opt) in [
+                ("people=None, grants=Some", None, Some(&p.grants)),
+                ("people=Some, grants=None", Some(&p.people), None),
+                ("people=None, grants=None", None, None),
+            ] {
+                let fail_closed = destination_roster_with_people_at(
+                    &r1.snapshot,
+                    &place,
+                    ppl_opt,
+                    gr_opt,
+                    Some(r1.times.authority),
+                );
+                assert!(
+                    fail_closed.member(&owner_p.0).is_none()
+                        && fail_closed.member(&bob_p.0).is_none(),
+                    "{label} ({g_label}): destination_roster_with_people_at must fail closed on root_project"
+                );
+            }
+        }
+
+        // Under MeetAllReaders at `room_place`: a row in `other_world` (outside bob's scope) is
+        // withheld because bob is in the destination roster, while a row inside `vault_place()`
+        // (within bob's PJ-6 root_project sight AND guest's sight) is admitted!
+        let room_chain = parent_chain_of(&r1, &room_place).expect("room chain");
+        let rt_room = role_table_in_force(&r1, &room_chain).expect("room rt");
+        let proj_room = project_audience(&r1, &room_place, &[], DisclosureProfile::MeetAllReaders);
+        let outside_bob_row = Shown {
+            row: id("outside-bob-row"),
+            place: other_world,
+            written: Moment(20),
+            level: level::PRIVATE,
+        };
+        let inside_bob_row = Shown {
+            row: id("inside-bob-row"),
+            place: room_place,
+            written: Moment(20),
+            level: level::PRIVATE,
+        };
+        let err = revalidate_projected_audience(
+            &r1,
+            &proj_room,
+            &room_place,
+            &[],
+            &rt_room,
+            &[],
+            &[outside_bob_row],
+        )
+        .expect_err("MeetAllReaders at room_place must withhold row outside bob's scope");
+        assert_eq!(err.word, core_scope::words::AUDIENCE_WIDER);
+        revalidate_projected_audience(
+            &r1,
+            &proj_room,
+            &room_place,
+            &[],
+            &rt_room,
+            &[],
+            &[inside_bob_row],
+        )
+        .expect("MeetAllReaders at room_place admits row inside both guest's and bob's PJ-6 scope");
+
+        // Changing bob's Standing to Out advances audience_epoch and removes bob from rosters.
+        p.people.put_out(&bob_p);
+        let r_bob_out = make_read(&p.people, &p.grants);
+        assert!(
+            destination_roster_for_read(&r_bob_out, &room_place)
+                .member(&bob_p.0)
+                .is_none(),
+            "Standing::Out bob must be excluded from room_place roster"
+        );
+        assert_ne!(
+            audience_epoch(&r_bob_out, &vault_place).membership_rev,
+            ep_vault1.membership_rev,
+            "putting seated root_project non-Owner Out must advance audience_epoch at vault_place()"
+        );
+        assert_ne!(
+            audience_epoch(&r_bob_out, &room_place).membership_rev,
+            ep_room1.membership_rev,
+            "putting seated root_project non-Owner Out must advance audience_epoch at room_place"
+        );
+
+        // Seat non-Owner `bob2`, then promote `bob2` to Owner role -> must advance epoch & drop `bob2`.
+        {
+            let handed = Handed::from_grant(&p.people, &p.grants, false);
+            let mut seat_bob2 =
+                core_project::moves::draft_change(&store.snapshot(), root_id, Moment(25))
+                    .expect("draft seat bob2");
+            seat_bob2.seats = core_project::normalized(&Seats {
+                lead: None,
+                board: vec![owner_p],
+                members: vec![owner_p, bob2_p],
+                parents: Vec::new(),
+            });
+            apply(
+                core_project::moves::receive(
+                    &store.snapshot(),
+                    &SignedRevision::unsigned(seat_bob2, owner_p),
+                    &handed,
+                )
+                .expect("seat bob2"),
+                "seat-bob2",
+                25,
+            );
+        }
+        let r_bob2 = make_read(&p.people, &p.grants);
+        let ep_vault_bob2 = audience_epoch(&r_bob2, &vault_place);
+        let ep_room_bob2 = audience_epoch(&r_bob2, &room_place);
+        assert!(
+            destination_roster_for_read(&r_bob2, &room_place)
+                .member(&bob2_p.0)
+                .is_some(),
+            "non-Owner bob2 seated on root_project must appear in room_place roster"
+        );
+
+        // Remove bob2 from root_project -> advances audience_epoch; then re-seat and promote to Owner.
+        {
+            let handed = Handed::from_grant(&p.people, &p.grants, false);
+            let mut remove_bob2 =
+                core_project::moves::draft_change(&store.snapshot(), root_id, Moment(30))
+                    .expect("draft remove bob2");
+            remove_bob2.seats = core_project::normalized(&Seats {
+                lead: None,
+                board: vec![owner_p],
+                members: vec![owner_p],
+                parents: Vec::new(),
+            });
+            apply(
+                core_project::moves::receive(
+                    &store.snapshot(),
+                    &SignedRevision::unsigned(remove_bob2, owner_p),
+                    &handed,
+                )
+                .expect("remove bob2"),
+                "remove-bob2",
+                30,
+            );
+        }
+        let r_removed = make_read(&p.people, &p.grants);
+        assert_ne!(
+            audience_epoch(&r_removed, &vault_place).membership_rev,
+            ep_vault_bob2.membership_rev,
+            "removing bob2 from root_project must advance audience_epoch at vault_place()"
+        );
+        assert_ne!(
+            audience_epoch(&r_removed, &room_place).membership_rev,
+            ep_room_bob2.membership_rev,
+            "removing bob2 from root_project must advance audience_epoch at room_place"
+        );
+
+        // Re-seat bob2, then promote bob2 to Owner role -> must advance epoch & exclude bob2!
+        {
+            let handed = Handed::from_grant(&p.people, &p.grants, false);
+            let mut reseat_bob2 =
+                core_project::moves::draft_change(&store.snapshot(), root_id, Moment(35))
+                    .expect("draft reseat bob2");
+            reseat_bob2.seats = core_project::normalized(&Seats {
+                lead: None,
+                board: vec![owner_p],
+                members: vec![owner_p, bob2_p],
+                parents: Vec::new(),
+            });
+            apply(
+                core_project::moves::receive(
+                    &store.snapshot(),
+                    &SignedRevision::unsigned(reseat_bob2, owner_p),
+                    &handed,
+                )
+                .expect("reseat bob2"),
+                "reseat-bob2",
+                35,
+            );
+        }
+        let r_reseated = make_read(&p.people, &p.grants);
+        let ep_vault_pre_promote = audience_epoch(&r_reseated, &vault_place);
+        let ep_room_pre_promote = audience_epoch(&r_reseated, &room_place);
+
+        p.fold(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: p.holder("bob2"),
+                role: Some(core_decls::grant::roles::OWNER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("promote bob2 to Owner");
+        let r_promoted = make_read(&p.people, &p.grants);
+        assert!(
+            destination_roster_for_read(&r_promoted, &vault_place)
+                .member(&bob2_p.0)
+                .is_none()
+                && destination_roster_for_read(&r_promoted, &room_place)
+                    .member(&bob2_p.0)
+                    .is_none(),
+            "promoting seated bob2 to Owner must exclude bob2 from root_project destination rosters"
+        );
+        assert_ne!(
+            audience_epoch(&r_promoted, &vault_place).membership_rev,
+            ep_vault_pre_promote.membership_rev,
+            "promoting seated root_project member to Owner must advance membership_rev at vault_place()"
+        );
+        assert_ne!(
+            audience_epoch(&r_promoted, &room_place).membership_rev,
+            ep_room_pre_promote.membership_rev,
+            "promoting seated root_project member to Owner must advance membership_rev at room_place"
+        );
+    }
+
+    #[test]
+    fn judge_ruling_root_project_owner_never_satisfies_owner_present_tier_b_at_vault_or_subroom() {
+        use core_project::{Handed, Seats, SignedRevision};
+        use core_scope::audience::Shown;
+        use core_scope::disclosure::{DisclosureProfile, Tier};
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        core.keys.extend(core_grant::access::setting_keys());
+        core.keys.push(
+            KeyDecl::new(
+                core_scope::KEY_DISCLOSURE_PROFILE,
+                Value::Text("meet_all_readers".into()),
+                Value::Text("meet_all_readers".into()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        let tables = Arc::new(put_together(&core, &[]).expect("owner tier-b tables"));
+        let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["owner", "owner2", "guest", "bob"], &[]);
+        let owner_p = p.person("owner");
+        let owner2_p = p.person("owner2");
+        let guest_p = p.person("guest");
+        let bob_p = p.person("bob");
+
+        // Give `owner2` the Owner role up front so later mutations touch ONLY `root_project`'s seats.
+        p.fold(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: p.holder("owner2"),
+                role: Some(core_decls::grant::roles::OWNER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("give owner2 Owner role");
+
+        let vault_place = core_vault::log::log_place();
+        let room_place = Place {
+            relationship: Axis::One(id("ruling-tierb-sub-room-rel")),
+            ..vault_place
+        };
+        let owner_private_world = world("ruling-tierb-owner-private");
+
+        let stamp = Stamp {
+            who: owner_p.0,
+            when: Moment(10),
+            basis: id("ruling-tierb-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+        apply(
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_scope::KEY_DISCLOSURE_PROFILE,
+                core_setting::SettingPlace::Vault,
+                Value::Text("owner_present_tier_b".into()),
+            )
+            .expect("set owner_present_tier_b"),
+            "set-profile-tier-b",
+            6,
+        );
+
+        let (root_id, root_batch) = core_project::moves::first_commit(
+            &store.snapshot(),
+            owner_p,
+            PersonKind::Human,
+            vault_place,
+            Moment(10),
+        )
+        .expect("seed root_project");
+        apply(root_batch, "put-root-project", 10);
+
+        // Sub-room inside `vault_place()` seating ONLY `guest` (no Owner).
+        let guest_actor = Actor {
+            who: guest_p.0,
+            kind: ActorKind::Human,
+        };
+        let room_id = id("ruling-tierb-sub-room");
+        let room = RoomRoster::make(
+            room_id,
+            room_place,
+            RoomRoles::shipped(),
+            &guest_actor,
+            Moment(11),
+        )
+        .expect("make sub-room")
+        .roster;
+        apply(
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                core_scope::KIND_ROOM_ROSTER,
+                room_place,
+                room.to_bytes(),
+            )),
+            "put-sub-room",
+            11,
+        );
+
+        let make_read = || {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = p.people.clone().into();
+            folded.grant = p.grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let mut show_verb = VerbDecl::read(n("notes.show"), n("notes.query"), n("notes.items"));
+        show_verb.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
+        let owner_private_row = Shown {
+            row: id("owner-private-tierb-row"),
+            place: owner_private_world,
+            written: Moment(20),
+            level: level::PRIVATE,
+        };
+
+        let assert_no_owner_presence = |read: &ReadState, stage: &str| {
+            for (label, place) in [("vault_place", vault_place), ("room_place", room_place)] {
+                let roster = destination_roster_for_read(read, &place);
+                assert!(
+                    roster.member(&owner_p.0).is_none() && roster.member(&owner2_p.0).is_none(),
+                    "{stage} ({label}): root_project must never inject Owners into destination_roster_for_read"
+                );
+                let chain = parent_chain_of(read, &place).expect("chain");
+                let rt = role_table_in_force(read, &chain).expect("rt");
+                let aud = audience_and_route(
+                    read,
+                    &show_verb,
+                    &InputRead {
+                        place,
+                        audience: vec![
+                            Named::Person(owner_p.0),
+                            Named::Person(owner2_p.0),
+                            Named::Person(guest_p.0),
+                        ],
+                        money: None,
+                        args: Vec::new(),
+                        recipients: Vec::new(),
+                    },
+                    &rt,
+                    None,
+                    &[],
+                )
+                .expect("audience_and_route");
+                assert!(
+                    !aud.proved_members.contains(&owner_p.0)
+                        && !aud.proved_members.contains(&owner2_p.0),
+                    "{stage} ({label}): untrusted audience + root_project must never manufacture proved Owner presence"
+                );
+                // Under OwnerPresentTierB, delivering a Tier B row outside non-Owner readers'
+                // scope must be refused at both `vault_place()` and `room_place` because no proved
+                // Owner is present! When `vault_place()` has no proved non-Owner seated yet, pass
+                // an external contact reader so the audience is non-empty; once a non-Owner (`bob`)
+                // is seated on `root_project` (or at `room_place` where `guest` is seated), empty
+                // contacts already carries a proved non-Owner reader.
+                let fallback_contact = id("ruling-tierb-external-contact");
+                let contacts: &[Id] = if roster.members.is_empty() {
+                    std::slice::from_ref(&fallback_contact)
+                } else {
+                    &[]
+                };
+                let proj =
+                    project_audience(read, &place, contacts, DisclosureProfile::OwnerPresentTierB);
+                let res = revalidate_projected_audience_with_clamp(
+                    read,
+                    &proj,
+                    &place,
+                    contacts,
+                    &rt,
+                    &[],
+                    &[owner_private_row],
+                    None,
+                    Tier::B,
+                );
+                assert!(
+                    res.is_err(),
+                    "{stage} ({label}): OwnerPresentTierB must refuse Tier B row when Owner is only seated on root_project"
+                );
+            }
+        };
+
+        let r0 = make_read();
+        let ep_vault0 = audience_epoch(&r0, &vault_place);
+        let ep_room0 = audience_epoch(&r0, &room_place);
+        assert_no_owner_presence(&r0, "initial root_project with owner");
+
+        // Mutate Owner-only seats on `root_project` (add `owner2`): must NOT inject Owner presence
+        // and must NOT alter `audience_epoch` at either `vault_place()` or `room_place`!
+        let handed = Handed::from_grant(&p.people, &p.grants, false);
+        let mut add_owner2 =
+            core_project::moves::draft_change(&store.snapshot(), root_id, Moment(20))
+                .expect("draft add owner2");
+        add_owner2.seats = core_project::normalized(&Seats {
+            lead: Some(owner2_p),
+            board: vec![owner_p, owner2_p],
+            members: vec![owner_p, owner2_p],
+            parents: Vec::new(),
+        });
+        apply(
+            core_project::moves::receive(
+                &store.snapshot(),
+                &SignedRevision::unsigned(add_owner2, owner_p),
+                &handed,
+            )
+            .expect("seat owner2 on root_project"),
+            "seat-owner2",
+            20,
+        );
+        let r1 = make_read();
+        assert_no_owner_presence(&r1, "after seating second Owner on root_project");
+        assert_eq!(
+            audience_epoch(&r1, &vault_place),
+            ep_vault0,
+            "mutating Owner-only seats on root_project must not alter audience_epoch at vault_place()"
+        );
+        assert_eq!(
+            audience_epoch(&r1, &room_place),
+            ep_room0,
+            "mutating Owner-only seats on root_project must not alter audience_epoch at room_place"
+        );
+
+        // Even with a non-Owner (`bob`) also seated on `root_project`, removing `owner2` (an
+        // Owner-only mutation) must not perturb `audience_epoch` or inject Owner presence!
+        let mut add_bob = core_project::moves::draft_change(&store.snapshot(), root_id, Moment(25))
+            .expect("draft add bob");
+        add_bob.seats = core_project::normalized(&Seats {
+            lead: Some(owner2_p),
+            board: vec![owner_p, owner2_p],
+            members: vec![owner_p, owner2_p, bob_p],
+            parents: Vec::new(),
+        });
+        apply(
+            core_project::moves::receive(
+                &store.snapshot(),
+                &SignedRevision::unsigned(add_bob, owner_p),
+                &handed,
+            )
+            .expect("seat bob alongside owners"),
+            "seat-bob-with-owners",
+            25,
+        );
+        let r_with_bob = make_read();
+        let ep_vault_bob = audience_epoch(&r_with_bob, &vault_place);
+        let ep_room_bob = audience_epoch(&r_with_bob, &room_place);
+        assert_no_owner_presence(&r_with_bob, "with non-Owner bob + Owners on root_project");
+
+        let mut drop_owner2 =
+            core_project::moves::draft_change(&store.snapshot(), root_id, Moment(30))
+                .expect("draft drop owner2");
+        drop_owner2.seats = core_project::normalized(&Seats {
+            lead: None,
+            board: vec![owner_p],
+            members: vec![owner_p, bob_p],
+            parents: Vec::new(),
+        });
+        apply(
+            core_project::moves::receive(
+                &store.snapshot(),
+                &SignedRevision::unsigned(drop_owner2, owner_p),
+                &handed,
+            )
+            .expect("drop owner2 from root_project"),
+            "drop-owner2",
+            30,
+        );
+        let r_drop_owner2 = make_read();
+        assert_no_owner_presence(
+            &r_drop_owner2,
+            "after removing owner2 while bob stays seated",
+        );
+        assert_eq!(
+            audience_epoch(&r_drop_owner2, &vault_place),
+            ep_vault_bob,
+            "removing Owner-only seat on root_project must not alter audience_epoch at vault_place()"
+        );
+        assert_eq!(
+            audience_epoch(&r_drop_owner2, &room_place),
+            ep_room_bob,
+            "removing Owner-only seat on root_project must not alter audience_epoch at room_place"
         );
     }
 }
