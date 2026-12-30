@@ -670,6 +670,17 @@ fn withdraw(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: WithdrawArgs = args(&WITHDRAW, input)?;
+    let caller = person_of(cx)?;
+    let is_owner = core_grant::is_owner(caller, &facts.folded.grant, &facts.folded.people);
+    if !is_owner {
+        if cx.actor != cx.for_whom || facts.called_by.is_some() {
+            return Err(no_such_ask());
+        }
+        let (ask, _) = core_checkin::read_ask(view, a.ask)?;
+        if ask.asker != caller {
+            return Err(no_such_ask());
+        }
+    }
     let batch = core_checkin::withdraw(view, a.ask, a.why, &here(cx, facts))?;
     Ok(CoreAnswer {
         output: Vec::new(),
@@ -1279,6 +1290,117 @@ mod tests {
                 .is_empty(),
             "a verb with no such effect"
         );
+    }
+
+    #[test]
+    fn checkin_withdraw_refuses_other_members_ask_without_oracle() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.people.admit(person("bob"), PersonKind::Human);
+        let ask = opened(&mut bed);
+
+        let on_other = bed
+            .run(
+                &verb("checkin.withdraw"),
+                person("bob"),
+                "withdraw-other",
+                &WithdrawArgs {
+                    ask,
+                    why: WithdrawReason::RunCancelled,
+                },
+            )
+            .expect_err("another non-owner member must be refused");
+        let on_missing = bed
+            .run(
+                &verb("checkin.withdraw"),
+                person("bob"),
+                "withdraw-missing",
+                &WithdrawArgs {
+                    ask: AskId(id("no such ask")),
+                    why: WithdrawReason::RunCancelled,
+                },
+            )
+            .expect_err("a missing ask must be refused");
+
+        assert_eq!(on_other.word, core_checkin::words::NO_SUCH_ASK);
+        assert_eq!(on_other, on_missing);
+        let (still_open, _) =
+            core_checkin::read_ask(&bed.store.snapshot(), ask).expect("ask still present");
+        assert_eq!(still_open.state, core_checkin::AskState::Open);
+    }
+
+    #[test]
+    fn checkin_withdraw_allows_own_asker_and_owner_and_blocks_nested_non_owner() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.people.admit(person("bob"), PersonKind::Human);
+        let ask = opened(&mut bed);
+        let withdraw_verb = verb("checkin.withdraw");
+        let withdraw_args = WithdrawArgs {
+            ask,
+            why: WithdrawReason::RunCancelled,
+        };
+        let args_bytes = frame(&withdraw_args);
+
+        let pack = Name::new("test.pack");
+        let nested_facts = CoreFacts {
+            called_by: Some(&pack),
+            ..bed.facts()
+        };
+        let nested = (withdraw_verb.run)(
+            &bed.cx(person("scout"), "withdraw-nested"),
+            &bed.store.snapshot(),
+            &args_bytes,
+            &nested_facts,
+        )
+        .expect_err("nested non-owner pack call must be refused");
+        assert_eq!(nested.word, core_checkin::words::NO_SUCH_ASK);
+        assert_eq!(nested, no_such_ask());
+
+        let mut delegated_cx = bed.cx(person("scout"), "withdraw-delegated");
+        delegated_cx.for_whom = core_decls::grant::Holder::person(person("bob"));
+        let delegated = (withdraw_verb.run)(
+            &delegated_cx,
+            &bed.store.snapshot(),
+            &args_bytes,
+            &bed.facts(),
+        )
+        .expect_err("delegated non-owner call must be refused");
+        assert_eq!(delegated.word, core_checkin::words::NO_SUCH_ASK);
+        assert_eq!(delegated, no_such_ask());
+
+        let (still_open, _) =
+            core_checkin::read_ask(&bed.store.snapshot(), ask).expect("ask still present");
+        assert_eq!(still_open.state, core_checkin::AskState::Open);
+
+        let own = bed
+            .run(
+                &withdraw_verb,
+                person("scout"),
+                "withdraw-own",
+                &withdraw_args,
+            )
+            .expect("direct own asker may withdraw their ask");
+        bed.apply(own.batch);
+        let (withdrawn_own, _) =
+            core_checkin::read_ask(&bed.store.snapshot(), ask).expect("ask still present");
+        assert_eq!(withdrawn_own.state, core_checkin::AskState::Withdrawn);
+
+        let mut owner_bed = Bed::with_owner("ann");
+        let other_ask = opened(&mut owner_bed);
+        let by_owner = owner_bed
+            .run(
+                &withdraw_verb,
+                person("ann"),
+                "withdraw-owner",
+                &WithdrawArgs {
+                    ask: other_ask,
+                    why: WithdrawReason::RunCancelled,
+                },
+            )
+            .expect("an Owner may withdraw another person's ask");
+        owner_bed.apply(by_owner.batch);
+        let (withdrawn_owner, _) = core_checkin::read_ask(&owner_bed.store.snapshot(), other_ask)
+            .expect("ask still present");
+        assert_eq!(withdrawn_owner.state, core_checkin::AskState::Withdrawn);
     }
 }
 
