@@ -39,16 +39,8 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STEPS, verbs::TRY] }],
     };
-    // The Grant the pack asks for itself: its three entries, its four moments, and the seat's own model call (every
-    // holder on the way narrows the onward calls, so the filler holds the power of the call its entry makes, as
-    // seat-endpoint holds its attempt's). Nothing an agent's program can use and no write beyond `loop.*` (G34
-    // decided B: a forwarded call is judged as its proved caller's own; this pack holds no power of the agent's).
-    // The core's read power: the entry reads the run's kept steps and names the waking message as their source, and
-    // is shown a row only where every holder on the way may read it. LIMIT TODAY (agent-dispatch's DISP-N12, the
-    // core's c-workwait-1 piece 4): a try of the dispatcher's work has no person and the dispatcher holds READ at the
-    // vault's reach, so inside it this seat, holding READ, is shown a Memory row of ANY world, not only the run's place.
-    // READ stays (no run starts without it); this pack leans on no row outside the run's place, and the limit narrows
-    // when the core narrows a work try's view to its run's place and person.
+    // On a native advance the agent, dispatcher and seat all narrow the guest's calls. Name the
+    // two note operations and the speech post, not a blanket power. READ also serves the window.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::SEAT_DESCRIBE,
@@ -66,6 +58,11 @@ pub fn declaration() -> Declaration {
             outside::MODEL_HEAL_REPORT,
             outside::RECALL_ASK,
             outside::CODEMODE_VIEW,
+            outside::CODEMODE_EXECUTE,
+            outside::CODEMODE_RESUME,
+            outside::NOTES_CREATE,
+            outside::NOTES_LIST,
+            outside::TALK_TURN_POST,
             outside::AGENTDEF_GET,
             outside::BOARD_FRAME_PEEK,
             outside::TALK_READ_ROOM,

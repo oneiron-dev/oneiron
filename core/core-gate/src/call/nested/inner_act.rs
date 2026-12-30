@@ -35,9 +35,10 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         }
         let is_program = matches!(&caller, InnerCaller::Program(_));
         let is_armers_program = matches!(&caller, InnerCaller::ArmersProgram(_));
-        let is_chain = match &caller {
-            InnerCaller::Chain(_) => true,
-            InnerCaller::Program(_) | InnerCaller::ArmersProgram(_) => false,
+        let is_chain = matches!(&caller, InnerCaller::Chain(..));
+        let key = match &caller {
+            InnerCaller::Chain(_, key) => *key,
+            _ => None,
         };
         let (chain, of_first) = caller.with_proof(self.of_first);
         let (fills, slot, fill_ordinal) = match fills {
@@ -52,7 +53,19 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         let (call_id, ordinal) = match (slot, forward_call) {
             (Some(slot), _) => (slot, fill_ordinal.unwrap_or(0)),
             (None, Some(forward_call)) => (forward_call, forward_ordinal.unwrap_or(0)),
-            (None, None) => (self.inner_call(verb, &input), self.take_ordinal()),
+            (None, None) => {
+                let call = if let Some(key) = key {
+                    CallId::of(&[
+                        b"gate.nested.keyed",
+                        &self.slot_base(&input),
+                        verb.as_str().as_bytes(),
+                        &key.to_stored(),
+                    ])
+                } else {
+                    self.inner_call(verb, &input)
+                };
+                (call, self.take_ordinal())
+            }
         };
         let req = CallReq {
             call: call_id,

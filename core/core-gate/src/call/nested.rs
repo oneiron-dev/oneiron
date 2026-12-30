@@ -329,7 +329,7 @@ pub(crate) struct ArmersProgram {
 }
 
 pub(crate) enum InnerCaller {
-    Chain(Vec<Holder>),
+    Chain(Vec<Holder>, Option<Id>),
     Program(Vec<Holder>),
     /// A firing of a `runs_armers_program` job invoking `codemode.execute` strictly as the armer.
     ArmersProgram(Holder),
@@ -338,7 +338,7 @@ pub(crate) enum InnerCaller {
 impl InnerCaller {
     fn with_proof(self, first: FirstProof) -> (Vec<Holder>, FirstProof) {
         match self {
-            Self::Chain(chain) => (chain, first),
+            Self::Chain(chain, _) => (chain, first),
             Self::Program(holders) => (
                 holders,
                 FirstProof {
@@ -359,7 +359,7 @@ impl InnerCaller {
 
 impl From<Vec<Holder>> for InnerCaller {
     fn from(chain: Vec<Holder>) -> Self {
-        Self::Chain(chain)
+        Self::Chain(chain, None)
     }
 }
 
@@ -1003,6 +1003,25 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
 }
 
 impl<'g> GateCalls<'g> {
+    fn call_in_slot(&self, verb: &Name, input: &[u8], key: Option<Id>) -> InnerCall {
+        // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
+        // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
+        // with it.
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return InnerCall::Refused(refusal);
+        }
+        if let Err(refusal) = self.no_carried_answer_held() {
+            return InnerCall::Refused(refusal);
+        }
+        match self.placed(verb, input) {
+            Ok((input, at)) => {
+                let caller = InnerCaller::Chain(self.chain.clone(), key);
+                self.inner_act(verb, input, caller, None, None, at, None)
+            }
+            Err(refusal) => InnerCall::Refused(refusal),
+        }
+    }
+
     /// Needs BOOK-N3 and MR-12: the outcome of the inner act the next `call_verb` of `verb` with `input` would find
     /// (`CoreCalls::inner_outcome`), read from the act's kept call; it starts nothing and takes no number. An answer
     /// made from served rows is handed only where `call_verb` hands it on a run again: the inner act this act waited on.

@@ -3,6 +3,11 @@ macro_rules! methods {
 
     /// Calls a declared verb (of another pack, or of the core) through the Gate.
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall;
+    /// The same nested call, naming its slot rather than relying on the order of earlier calls.
+    /// The Gate scopes the key to this outer act and request. It is never a caller-chosen Gate id.
+    fn call_verb_keyed(&self, verb: &Name, input: &[u8], _key: Id) -> InnerCall {
+        self.call_verb(verb, input)
+    }
     /// Runs one act of the caller's program under the holders the Gate judged for this act,
     /// without adding this pack or passing on owner grade. Each call has its own receipt and
     /// may be held. Direct-only verbs cannot be called this way.

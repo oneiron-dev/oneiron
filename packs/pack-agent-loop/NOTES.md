@@ -1,16 +1,20 @@
 # pack-agent-loop: notes of the first build, its three mends and the first parts of its window
 
-The pack `loop` is our own seat: it fills `dispatch.seat` of agent-dispatch. A step takes two tries: the first reads
-the run's kept steps and the words of the row the step is written from, builds what the model reads and commits the
-step's opened part (the request's digest and the one try that sends it); the second sends `model.generate.unkept`
-once, heals the reply onto the bare wire and commits the closed part with it. Both parts (`loop.step`) are written
-FROM the row that woke the run. ONE RULE: a request that may have left is never sent again by the loop. The program and the speech
-do not go out yet: their calls must be the AGENT's own acts carried with a proved caller (G34, decided B on Sun 6 Dec
-2026). The core built the carried call (c-carried-1 and 1b) for a try of a bridge's OWN run; this pack's entry is a
-fill inside the dispatcher's try and reaches no carry session (need CARRY-SEAT; "The carried part" below). This pack
-makes no act of the agent's program under its own Grant, keeps no stand-in for the carried call and no caller identity
-of its own: such a step is closed `NotCarried` and the run fails with `loop.program_not_carried`. Every place the next
-run fills is marked `NEEDS[CARRY-SEAT]`.
+The pack `loop` is our own seat: it fills `dispatch.seat` of agent-dispatch. The first try opens the step and
+commits the request digest and the one try that sends it. The second sends `model.generate.unkept` once, heals
+the reply and commits it in the closed part. Both parts are written FROM the row that woke the run. A request
+that may have left is never sent again by the loop.
+
+On a native `dispatch.advance` by the agent, the waiting reply can now progress without sending another model
+request. A later try calls `codemode.execute` under the proved caller at the step's place. The agent, dispatcher
+and seat must all hold the power of each guest call. With no proved agent or no Code Mode entry, a program still
+ends `NotCarried` (`loop.program_not_carried`). This is not a carry session for unattended work.
+
+`StepClosed.acts` keeps the Code Mode run id. A review wait resumes that journal, not the program from scratch.
+A program ended on a held inner act is terminal: the next model step sees a notice, not a resume. A Gate hold of
+the outer verb itself waits on the Gate. A finished program or a guest error gives the next step a bounded console.
+A successful reply with room speech posts it under the step's speech key and keeps the turn id. A speech-only or
+explicit rest ends the run. Only a waiting closed part can change, by version.
 
 ## The three numbers (on the builders' machine)
 - The carried part's run (Sun 6 Dec, agent-loop-5): code +35 lines (`body/carry.rs` 32, one in `body/mod.rs`, two in `lib.rs`), comments
@@ -178,8 +182,8 @@ The pure modules are in PORTED.md.
   names `grant.missing_power`. Another pack's read in such a plan needs its own power of all three, which no Grant here
   names. The model powers are NEEDED TODAY: the core asks the filler's Grant for
   every onward call (`core/core-gate/src/call/nested.rs`, the nested call's narrowing); they are dropped when
-  `CoreCalls::forward` exists. No further power is asked. No write beyond `loop.*` (and model-routing's own count by
-  its verb). agent-dispatch's Grant must hold the same (a line for the lead). LIMIT TODAY (agent-dispatch's DISP-N12,
+  `CoreCalls::forward` exists. For native advances both packs also ask for `codemode.execute`, `codemode.resume`,
+  `notes.create`, `notes.list` and `talk.turn.post` (in addition to reading the wake). LIMIT TODAY (agent-dispatch's DISP-N12,
   the core's c-workwait-1 piece 4): a try of the dispatcher's work has no person and the dispatcher holds READ at the
   vault's reach, so inside such a try this seat, holding READ, is shown a Memory row of ANY world, not only the run's
   place. READ stays (no run starts without it); the pack leans on no row outside the run's place.
@@ -253,15 +257,13 @@ The pure modules are in PORTED.md.
   the Gate's record of the inner off-the-record call did not answer it as made before). What closes it: a mark
   committed before the send in an act of its own that the same try's rerun sees (NEED-NOW journal-before-send),
   or the Gate answering the rerun's inner call as not at hand (then it closes not confirmed, as the body reads it).
-- The program's calls on the seat and the speech's post (CARRY-SEAT); the step's `acts` and `turn` stay empty.
+- Carrying programs from unattended dispatch work with no proved agent (CARRY-SEAT).
 - A note to a parked run, and a steer or an interrupt between steps (G162: `CoreCalls` has no note-to-try):
   `loop.seat.note` answers `taken: false`; `step_signals` is ported and not applied.
 - The four moments are declared and answer nothing; the loop does not call them around a step (G111, and the
   dispatcher holds no power for them: L2 in the first build's lines for the lead).
 - The ported `model_request::resumed_reply_text` names a wait's id in hex; it is not called today (it comes with G40
   and CARRY-SEAT): when it is, the id must not ride to the model.
-- `loop.console.inline_bytes` bounds the console a page of `loop.steps` shows; the console itself is the
-  sandbox's and stays empty until CARRY-SEAT.
 - The board's frame, the fold's window, the self brief, signals and interrupts (`step_signals`), continuations: the
   pure parts are ported (PORTED.md); the reads behind them are other packs' verbs the dispatcher does not hold for its
   seats yet (DISP-N5).

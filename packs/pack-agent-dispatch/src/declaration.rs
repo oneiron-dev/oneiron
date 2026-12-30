@@ -110,7 +110,8 @@ pub fn declaration() -> Declaration {
     };
     // Requests only its own work/cursor powers, the exact read powers it calls (`agentdef`, `tasks`,
     // `memory.read`), and the exact unkept/free/read seat onward powers — never wildcards, `WORK`,
-    // paid attempts, program carry, `memory.write`, or grant-giving powers.
+    // paid attempts, `memory.write`, or grant-giving powers. The loop's Code Mode calls, the
+    // two note operations and its speech post still need the proved agent's own powers.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::STEP,
@@ -125,6 +126,11 @@ pub fn declaration() -> Declaration {
             outside::BOARD_FRAME_PEEK,
             outside::RECALL_ASK,
             outside::CODEMODE_VIEW,
+            outside::CODEMODE_EXECUTE,
+            outside::CODEMODE_RESUME,
+            outside::NOTES_CREATE,
+            outside::NOTES_LIST,
+            outside::TALK_TURN_POST,
             outside::TALK_READ_ROOM,
             outside::TALK_READ_TURN,
             outside::TALK_READ_SPAN,

@@ -33,6 +33,7 @@ oxc_span = "=0.152.0"
 
 # The pack in a real, rooted vault beside the real `model-routing` (the model slot's walk) and the core's Memory.
 [dev-dependencies]
+pack-code-mode = { path = "../pack-code-mode" }
 proofs-host = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
 pack-recall-ranking = { path = "../pack-recall-ranking" }

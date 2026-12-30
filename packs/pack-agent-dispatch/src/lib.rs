@@ -153,6 +153,11 @@ pub mod outside {
     /// Code Mode's read of a program: a recall whose plan holds one, asked in the window of a run, runs it as this pack
     /// too, for this pack is on the way.
     pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
+    pub const CODEMODE_EXECUTE: Name = Name::new("codemode.execute");
+    pub const CODEMODE_RESUME: Name = Name::new("codemode.resume");
+    pub const NOTES_LIST: Name = Name::new("notes.list");
+    pub const NOTES_CREATE: Name = Name::new("notes.create");
+    pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
     pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
     pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
     pub const TALK_READ_SPAN: Name = Name::new("talk.read.span");

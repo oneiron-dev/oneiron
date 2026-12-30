@@ -18,7 +18,7 @@ fn int(cx: &ActContext, key: &core_pack_api::base::register::Name, default: i64)
 }
 
 /// The most bytes a page shows of one text; a key that is not set cuts nothing.
-fn most(cx: &ActContext, key: &core_pack_api::base::register::Name) -> usize {
+pub(super) fn most(cx: &ActContext, key: &core_pack_api::base::register::Name) -> usize {
     match cx.settings.get(key) {
         None | Some(Value::Absent) => usize::MAX,
         Some(value) => {

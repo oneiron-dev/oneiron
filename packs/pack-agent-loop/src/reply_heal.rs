@@ -169,6 +169,11 @@ fn heal_into(text: &str, repairs: &mut WireRepairs) -> Result<HealedReply, HealR
 /// cannot classify stays before the code for the sandbox to parse. Two sibling fences split the same way and the
 /// second reaches the gate as residual structure: they are never joined into one source.
 fn partition_reply(text: &str) -> (&str, &str) {
+    if let Some((first, speech)) = text.trim_start().split_once('\n')
+        && matches!(first.trim(), "rest()" | "rest();")
+    {
+        return (first, speech);
+    }
     if !text.trim_start().starts_with(CODE_FENCE) {
         return (text, "");
     }
@@ -225,7 +230,7 @@ fn strip_one_whole_exec_wrapper(input: &str) -> Option<&str> {
 /// The gate every healed reply passes: structure that survived the one-time heal is not guessed at. It checks
 /// wire structure only; the sandbox's parser checks the source.
 fn structural_gate(code: &str, trailing_speak: &str) -> Result<(), HealRefusal> {
-    if code.is_empty() {
+    if code.is_empty() && trailing_speak.is_empty() {
         return Err(HealRefusal::MissingProgram);
     }
     if has_wire_structure_in_source(code) {

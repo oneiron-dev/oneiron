@@ -42,8 +42,7 @@ fn declaration_validates_and_matches_body_pin() {
     assert!(seat_port.operation(&ports::SEAT_RUN).is_some());
     assert!(seat_port.operation(&ports::SEAT_NOTE).is_some());
 
-    // Requests only its own work entry power and the `agentdef` / `memory.read` setup powers —
-    // never `memory.write` or any power over the targets a child forwards.
+    // Native advances meet the dispatcher's exact onward powers as well as the agent's Grant.
     let expected_powers: std::collections::BTreeSet<Name> = [
         verbs::STEP,
         verbs::CURSOR_MOVE,
@@ -57,6 +56,11 @@ fn declaration_validates_and_matches_body_pin() {
         crate::outside::BOARD_FRAME_PEEK,
         crate::outside::RECALL_ASK,
         crate::outside::CODEMODE_VIEW,
+        crate::outside::CODEMODE_EXECUTE,
+        crate::outside::CODEMODE_RESUME,
+        crate::outside::NOTES_CREATE,
+        crate::outside::NOTES_LIST,
+        crate::outside::TALK_TURN_POST,
         crate::outside::TALK_READ_ROOM,
         crate::outside::TALK_READ_TURN,
         crate::outside::TALK_READ_SPAN,

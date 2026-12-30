@@ -143,6 +143,8 @@ fn dispatch() -> Declaration {
     let onward = [
         READ,
         outside::MODEL_HEAL_REPORT,
+        outside::CODEMODE_EXECUTE,
+        outside::CODEMODE_RESUME,
         outside::RECALL_ASK,
         outside::AGENTDEF_GET,
         outside::BOARD_FRAME_PEEK,
@@ -269,6 +271,8 @@ pub struct Loop {
     sent: Arc<Mutex<Vec<SlotRequest>>>,
 }
 
+pub mod programs;
+
 /// The offers of the house in its order: each by its name at the provider, and its model.
 pub const HOUSE: [(&str, &str); 4] = [
     ("wire-a", "family/a"),
@@ -284,6 +288,10 @@ impl Loop {
     }
 
     pub fn of(serve: Answers, paid: PaidBy, definitions: Definitions) -> Loop {
+        Self::build(Build::default(), serve, paid, definitions)
+    }
+
+    fn build(build: Build, serve: Answers, paid: PaidBy, definitions: Definitions) -> Loop {
         let sent = Arc::<Mutex<Vec<SlotRequest>>>::default();
         let kept = sent.clone();
         let model = move |name: &Name, args: &[u8], _: &dyn CoreCalls| {
@@ -305,7 +313,7 @@ impl Loop {
         };
         let steps = Steps::default();
         let seat = Steered::new(pack_agent_loop::body(), steps.clone());
-        let mut build = Build::default()
+        let mut build = build
             .with_pack(
                 pack_model_routing::declaration(),
                 pack_model_routing::body(),

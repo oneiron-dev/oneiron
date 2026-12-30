@@ -32,7 +32,7 @@ pub fn declarations() -> Vec<core_pack_api::Declaration> {
     ]
 }
 
-/// The one kind: a step of a run, in two parts each written once. It is published with the step's forms.
+/// The one kind: a step of a run, opened once and closed through any waits. It is published with the step's forms.
 pub use forms_agent_loop::kinds;
 
 /// The verbs: the read of steps, the four moments, and one entry per operation of `dispatch.seat`.
@@ -103,9 +103,7 @@ pub mod words {
     // closed step whose try parks, and a model-routing refusal parks the try; neither is a refusal of this pack's).
     /// An input or a stored row does not read as its form.
     pub const UNREADABLE: Name = Name::new("loop.unreadable");
-    /// The program's calls cannot go out as the agent's own acts yet: the carried call (G34) is served only to a try
-    /// of the bridge's own run, and a seat's entry is a fill inside the dispatcher's try (need CARRY-SEAT). The run
-    /// fails with this word and nothing of the program runs.
+    /// No Code Mode entry or no proved agent for this seat: nothing of the program ran.
     pub const PROGRAM_NOT_CARRIED: Name = Name::new("loop.program_not_carried");
     /// The try names no row it was made from (no wake with a cause and no child's prompt): a step is written from
     /// the message it was made from, so none can be written.
@@ -238,6 +236,9 @@ pub mod outside {
     /// Code Mode's read of a program: a plan of recall's that holds one runs it as whoever asked, and in a run's window
     /// that is the agent, the pack that runs it, and this one.
     pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
+    pub const CODEMODE_EXECUTE: Name = Name::new("codemode.execute");
+    pub const CODEMODE_RESUME: Name = Name::new("codemode.resume");
+    pub const NOTES_LIST: Name = Name::new("notes.list");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
@@ -247,7 +248,7 @@ pub mod outside {
     pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
     pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
     pub const TALK_READ_SPAN: Name = Name::new("talk.read.span");
-    /// The two verbs a try's program reaches, forwarded as the agent's own acts.
+    /// Also reached by a one-try program at the door.
     pub const NOTES_CREATE: Name = Name::new("notes.create");
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 }

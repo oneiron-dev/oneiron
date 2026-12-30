@@ -259,15 +259,16 @@ fn verify_forms_and_declarations() {
         .is_err()
     );
 
-    // Only the three Talk reads were added; zero Talk writes on dispatch or loop.
-    let talk_reads = [
+    // The seat reads the wake and posts its speech. No other Talk power is requested.
+    let talk_powers = [
         Name::new("talk.read.room"),
         Name::new("talk.read.turn"),
         Name::new("talk.read.span"),
+        Name::new("talk.turn.post"),
     ];
     let loop_decl = pack_agent_loop::declaration();
     for decl in [&dispatch_decl, &loop_decl] {
-        for power in &talk_reads {
+        for power in &talk_powers {
             assert!(
                 decl.grant_asked.powers.contains(power),
                 "{} missing {power}",
@@ -277,7 +278,7 @@ fn verify_forms_and_declarations() {
         for power in &decl.grant_asked.powers {
             if power.as_str().starts_with("talk.") {
                 assert!(
-                    talk_reads.contains(power),
+                    talk_powers.contains(power),
                     "{} must not ask unexpected talk power {power}",
                     decl.name
                 );

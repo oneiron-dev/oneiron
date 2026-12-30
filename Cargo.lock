@@ -5365,6 +5365,7 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "pack-agent-definitions",
+ "pack-code-mode",
  "pack-context-board",
  "pack-model-routing",
  "pack-recall-ranking",

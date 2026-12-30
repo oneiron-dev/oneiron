@@ -1,0 +1,346 @@
+//! The seat keeps the healed reply before making any call that could wait. Only a waiting
+//! step can advance here: Execute has no run yet, Resume names the one Code Mode already
+//! journalled, and Post never enters Code Mode again.
+
+use super::talk::ValidatedTurn;
+use super::{encode, steps};
+use crate::forms::{SeatRun, StepClosed, StepEnd};
+use crate::replay::speech_id;
+use crate::{keys, outside, words};
+use core_pack_api::base::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::{
+    ActContext, ActInput, ArmersProgramLanguage, CoreCalls, HeldAct, InnerCall, PlaceFrom, Version,
+};
+use forms_talk::{End, PartArgs, PostArgs, Posted, TurnPlacing};
+use serde::{Deserialize, Serialize};
+
+const REVIEW_NEEDED: Name = Name::new("codemode.review_needed");
+
+// The postcard fields of pack.list_verbs (VerbListed), as read by Code Mode's caller surface.
+#[derive(Deserialize)]
+struct Listed {
+    name: Name,
+    _owner: Name,
+    _input: Name,
+    _output: Name,
+    _writes: bool,
+    _power: Name,
+    _effects: Vec<Name>,
+    _holds_on_silence: bool,
+    granted: bool,
+    not_here: Option<(Option<Version>, Option<Version>, Option<Name>)>,
+    _opening: Option<(Name, bool)>,
+    _class: Option<Name>,
+    _spends: bool,
+    _place: PlaceFrom,
+}
+
+/// The runner requires an import list. This is only a list of names; a grant may change
+/// between tries and Gate judges every actual call anew. Distinguish an absent entry
+/// from an installed entry whose power the agent lacks.
+fn imports(core: &dyn CoreCalls) -> Result<Vec<Name>, StepEnd> {
+    let list = Name::new("pack.list_verbs");
+    let bytes = match core.call_verb(&list, &ActInput::default().encode()) {
+        InnerCall::Done(bytes) => bytes,
+        InnerCall::Refused(r) => return Err(StepEnd::Failed { word: r.word }),
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(StepEnd::NotConfirmed),
+    };
+    let listed = postcard::from_bytes::<Vec<Listed>>(&bytes).map_err(|_| StepEnd::Failed {
+        word: words::UNREADABLE,
+    })?;
+    if !listed.iter().any(|v| v.name == outside::CODEMODE_EXECUTE) {
+        return Err(StepEnd::NotCarried);
+    }
+    Ok(listed
+        .into_iter()
+        .filter(|v| v.granted && v.not_here.is_none())
+        .map(|v| v.name)
+        .collect())
+}
+
+/// Decide the next action at the sending try. The dispatcher carries just the import names
+/// between tries, never the program or speech. Those live on the source-bound step alone.
+pub(super) fn prepare(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    run: &SeatRun,
+    closed: &mut StepClosed,
+    room: bool,
+) -> Vec<u8> {
+    let reply = closed.replied.as_ref().expect("the model answered");
+    if reply.heal.refusal.is_some() {
+        return Vec::new();
+    }
+    if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
+        closed.end = StepEnd::NotCarried;
+    } else if reply.program.is_none() {
+        closed.end = after_success(closed, room);
+    } else {
+        match imports(core) {
+            Ok(names) => {
+                closed.end = StepEnd::Waits {
+                    on: outside::CODEMODE_EXECUTE,
+                };
+                return encode(&names);
+            }
+            Err(end) => closed.end = end,
+        }
+    }
+    Vec::new()
+}
+
+fn after_success(closed: &StepClosed, room: bool) -> StepEnd {
+    let reply = closed.replied.as_ref().expect("the model answered");
+    if room && closed.turn.is_none() && reply.speech.as_ref().is_some_and(|s| !s.trim().is_empty())
+    {
+        StepEnd::Waits {
+            on: outside::TALK_TURN_POST,
+        }
+    } else if reply.program.is_none() {
+        StepEnd::Rested
+    } else {
+        StepEnd::Ran
+    }
+}
+
+// Code Mode has no separate forms crate. Use its Execute wire and read the RunAnswer
+// prefix through output (the optional type-check report follows it).
+#[derive(Serialize)]
+enum CodeSource {
+    #[allow(dead_code)]
+    Vault,
+    Outside {
+        origin: String,
+    },
+}
+
+#[derive(Serialize)]
+struct Execute<'a> {
+    code: &'a str,
+    input: &'a [u8],
+    imports: Vec<Name>,
+    source: CodeSource,
+    framed: &'a [Name],
+    language: ArmersProgramLanguage,
+}
+
+#[derive(Deserialize)]
+struct RunAnswer {
+    run: Id,
+    state: RunState,
+    _calls: u64,
+    output: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+enum RunState {
+    Running,
+    Finished,
+    Failed { word: Name },
+    Cancelled,
+    AwaitingReview,
+    EndedOnHeld { held: Option<Id> },
+    Expired,
+}
+
+pub(super) enum Pending<'a> {
+    Execute(&'a str),
+    Resume(Id),
+    Post(&'a str),
+}
+
+pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
+    let StepEnd::Waits { on } = &closed.end else {
+        return None;
+    };
+    let reply = closed.replied.as_ref()?;
+    match (on, closed.acts.as_slice()) {
+        (name, []) if *name == outside::CODEMODE_EXECUTE => {
+            Some(Pending::Execute(reply.program.as_deref()?))
+        }
+        (name, [run]) if *name == REVIEW_NEEDED || *name == outside::CODEMODE_RESUME => {
+            Some(Pending::Resume(*run))
+        }
+        (name, _) if *name == outside::TALK_TURN_POST => {
+            Some(Pending::Post(reply.speech.as_deref()?))
+        }
+        _ => None,
+    }
+}
+
+impl Pending<'_> {
+    pub(super) fn advance(
+        self,
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        run: &SeatRun,
+        step: u64,
+        room: Option<&ValidatedTurn>,
+        closed: &mut StepClosed,
+    ) -> Result<(), HeldAct> {
+        if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
+            closed.end = StepEnd::Failed {
+                word: words::PROGRAM_NOT_CARRIED,
+            };
+            return Ok(());
+        }
+        let (verb, args) = match self {
+            Self::Execute(code) => {
+                let Some(imports) = run
+                    .left
+                    .as_deref()
+                    .and_then(|bytes| postcard::from_bytes(bytes).ok())
+                else {
+                    closed.end = StepEnd::Failed {
+                        word: words::UNREADABLE,
+                    };
+                    return Ok(());
+                };
+                let run_id = core_pack_api::base::hex::encode(&run.id.to_stored());
+                let origin = format!("loop {run_id} step {step}");
+                let args = Execute {
+                    code,
+                    input: &[],
+                    imports,
+                    source: CodeSource::Outside { origin },
+                    framed: &[],
+                    language: ArmersProgramLanguage::JavaScript,
+                };
+                (outside::CODEMODE_EXECUTE, encode(&args))
+            }
+            // RunNamed has just one field, the journal's run id.
+            Self::Resume(id) => (outside::CODEMODE_RESUME, encode(&id)),
+            Self::Post(text) => {
+                let Some(turn) = room else {
+                    closed.end = StepEnd::Failed {
+                        word: words::CAUSE_NOT_SHOWN,
+                    };
+                    return Ok(());
+                };
+                return post(core, turn, speech_id(&run.id, step), text, closed);
+            }
+        };
+        let frame = ActInput {
+            args,
+            ..ActInput::default()
+        }
+        .encode();
+        closed.end = match core.call_verb(&verb, &frame) {
+            InnerCall::Held(held) => return Err(held),
+            InnerCall::DoneNotAtHand(_) => StepEnd::NotConfirmed,
+            InnerCall::Refused(r)
+                if r.word == outside::NO_SUCH_VERB && verb == outside::CODEMODE_EXECUTE =>
+            {
+                StepEnd::NotCarried
+            }
+            InnerCall::Refused(r)
+                if r.word == REVIEW_NEEDED && verb == outside::CODEMODE_RESUME =>
+            {
+                StepEnd::Waits { on: r.word }
+            }
+            InnerCall::Refused(r) => StepEnd::Failed { word: r.word },
+            InnerCall::Done(bytes) => match postcard::take_from_bytes::<RunAnswer>(&bytes) {
+                Ok((answer, _)) => settle(cx, answer, room.is_some(), closed),
+                Err(_) => StepEnd::Failed {
+                    word: words::UNREADABLE,
+                },
+            },
+        };
+        Ok(())
+    }
+}
+
+fn settle(cx: &ActContext, answer: RunAnswer, room: bool, closed: &mut StepClosed) -> StepEnd {
+    if let Some(id) = closed.acts.first() {
+        if *id != answer.run {
+            return StepEnd::Failed {
+                word: words::UNREADABLE,
+            };
+        }
+    } else {
+        closed.acts.push(answer.run);
+    }
+    let most = steps::most(cx, &keys::CONSOLE_INLINE_BYTES);
+    let mut text = String::from_utf8_lossy(&answer.output).into_owned();
+    let end = match answer.state {
+        RunState::Finished => after_success(closed, room),
+        RunState::AwaitingReview => StepEnd::Waits { on: REVIEW_NEEDED },
+        RunState::Running => StepEnd::Waits {
+            on: outside::CODEMODE_RESUME,
+        },
+        RunState::EndedOnHeld { held } => {
+            text = "Inner act held for Check-In approval".into();
+            if let Some(id) = held {
+                closed.acts.push(id);
+                text.push_str(&format!(": {id}"));
+            }
+            StepEnd::Ran
+        }
+        // A guest's own failure is feedback, not a refusal of execute by the Gate.
+        RunState::Failed { word } => {
+            if text.is_empty() {
+                text = word.to_string();
+            }
+            StepEnd::Ran
+        }
+        RunState::Expired => {
+            text = "Code Mode run expired".into();
+            StepEnd::Ran
+        }
+        RunState::Cancelled => StepEnd::Failed {
+            word: Name::new("codemode.run_ended"),
+        },
+    };
+    closed.console = crate::steps::cut_to(&text, most);
+    end
+}
+
+fn post(
+    core: &dyn CoreCalls,
+    turn: &ValidatedTurn,
+    key: Id,
+    text: &str,
+    closed: &mut StepClosed,
+) -> Result<(), HeldAct> {
+    let post = PostArgs {
+        placing: TurnPlacing {
+            room: turn.room,
+            thread: turn.thread,
+            head: Some(turn.turn),
+            answers: None,
+            addressed: Vec::new(),
+            once_for: None,
+            continues: None,
+            regenerates: None,
+            started_session: None,
+        },
+        parts: vec![PartArgs {
+            text: text.trim().to_owned(),
+            quote: None,
+        }],
+        end: End::Complete,
+        level: None,
+    };
+    let frame = ActInput {
+        args: encode(&post),
+        place: Some(turn.place),
+        ..ActInput::default()
+    }
+    .encode();
+    closed.end = match core.call_verb_keyed(&outside::TALK_TURN_POST, &frame, key) {
+        InnerCall::Held(held) => return Err(held),
+        InnerCall::DoneNotAtHand(_) => StepEnd::NotConfirmed,
+        InnerCall::Refused(r) => StepEnd::Failed { word: r.word },
+        InnerCall::Done(bytes) => match postcard::from_bytes::<Posted>(&bytes) {
+            Ok(posted) => {
+                closed.turn = Some(posted.turn);
+                after_success(closed, true)
+            }
+            Err(_) => StepEnd::Failed {
+                word: words::UNREADABLE,
+            },
+        },
+    };
+    Ok(())
+}

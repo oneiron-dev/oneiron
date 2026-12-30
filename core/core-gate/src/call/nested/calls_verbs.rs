@@ -187,21 +187,11 @@ pub(super) use slot_firing_started_at;
 macro_rules! slot_call_verb {
     () => {
         fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-            // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
-            // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
-            // with it.
-            if let Some(refusal) = self.stopped.borrow().clone() {
-                return InnerCall::Refused(refusal);
-            }
-            if let Err(refusal) = self.no_carried_answer_held() {
-                return InnerCall::Refused(refusal);
-            }
-            match self.placed(verb, input) {
-                Ok((input, at)) => {
-                    self.inner_act(verb, input, self.chain.clone(), None, None, at, None)
-                }
-                Err(refusal) => InnerCall::Refused(refusal),
-            }
+            self.call_in_slot(verb, input, None)
+        }
+
+        fn call_verb_keyed(&self, verb: &Name, input: &[u8], key: Id) -> InnerCall {
+            self.call_in_slot(verb, input, Some(key))
         }
     };
 }

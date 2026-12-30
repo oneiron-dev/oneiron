@@ -152,8 +152,7 @@ pub struct StepClosed {
     pub replied: Option<Replied>,
     /// The sandbox's true console (never a block the model wrote).
     pub console: String,
-    /// The ids of the acts the program made, in order. NEEDS[CARRY-SEAT]: empty until a seat can carry a call as the
-    /// agent's.
+    /// The Code Mode run, followed by the held inner act if Code Mode disclosed it.
     pub acts: Vec<Id>,
     /// The id of the turn posted (the speech), when one was.
     pub turn: Option<Id>,
@@ -174,7 +173,7 @@ pub enum StepEnd {
     Declined,
     /// The reply did not heal: its refusal goes back to the model as the next step.
     Unreadable,
-    /// The program's calls could not go out as the agent's (NEEDS[CARRY-SEAT]): nothing of the program ran.
+    /// No proved agent or no Code Mode entry: nothing of the program ran.
     NotCarried,
     /// The request may have left and its end is not known (model-routing's `model.not_confirmed`, an answer not at
     /// hand, or a try that was to call and did not close the step): nothing is sent again, and the run fails.

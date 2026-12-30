@@ -2,6 +2,7 @@
 
 pub mod carry;
 pub mod one_try;
+mod program;
 pub mod run;
 pub mod steps;
 pub(crate) mod talk;
@@ -49,7 +50,7 @@ pub fn body_at_the_door() -> AgentLoop {
 
 /// The body with a host-installed pure local step source, used only when `loop.seat.run` is
 /// invoked as a live Gate-proved `dispatch.seat.run` fill; ordinary unbound fills keep the
-/// existing model/`NotCarried` path.
+/// native model path.
 pub fn body_with_local_steps(source: impl carry::LocalStepSource + 'static) -> AgentLoop {
     AgentLoop {
         declaration: crate::declaration(),

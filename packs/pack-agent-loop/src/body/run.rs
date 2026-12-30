@@ -8,12 +8,10 @@
 //! The next try builds and sends the full request and commits the closed part with the
 //! reply. ONE RULE: A REQUEST THAT MAY HAVE LEFT IS NEVER SENT AGAIN BY THE LOOP (old `models/media/calls.rs`, FIX
 //! 2245): only a word of model-routing's that says nothing left parks; every other end closes the step.
-//! The program and the speech do not go out: their acts must be the AGENT's own, carried with a proved caller (G34,
-//! decided B). The carried call the core built (c-carried-1, 1b) is served only to a try of a bridge's OWN run that a
-//! person's door call started; this entry is a fill of `dispatch.seat` inside the dispatcher's try, for a run a wake
-//! or a child's start began, so every forward it made would be refused `gate.not_a_carry_entry` (need CARRY-SEAT).
-//! The step is closed `NotCarried` and the run fails with `loop.program_not_carried`.
+//! Once kept, a healed reply waits for Code Mode or Talk. A held nested call can then
+//! re-enter its try without repeating either the model request or a finished program.
 
+use super::program;
 use super::talk::{self, ResolvedBranch};
 use super::window::{self, Built, LocalToolSource, Rode};
 use super::{decode, encode};
@@ -32,7 +30,9 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
 /// The teaching of the wire the model reads in its system prompt and its turn's instruction (the pack's file says
 /// the same to a reader).
-pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Speech for the room follows the program. Never write a console block: only the sandbox writes the console.";
+pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Use finish(text) to \
+    return output to the next step. To rest, send rest() on its own line followed by any speech \
+    for the room. Never write a console block: only the sandbox writes the console.";
 
 /// The row a step is written FROM, by agent-dispatch's own rule for its wake (NAMES[agent-dispatch], CHANGED-5): a
 /// child's prompt; else the row the first wake's cause gives: for a cause of kind `tasks.fact` (a plain table) the
@@ -195,6 +195,9 @@ pub fn replied_from(reply_parts: &[&str], finished_cleanly: bool, model: String)
         refusal: healed.as_ref().err().map(|refusal| refusal.reason().to_owned()),
     };
     let (program, speech) = match healed {
+        Ok(healed) if matches!(healed.code.as_str(), "" | "rest()" | "rest();") => {
+            (None, healed.trailing_speak)
+        }
         Ok(healed) => (Some(healed.code), healed.trailing_speak),
         Err(_) => (None, None),
     };
@@ -207,9 +210,8 @@ pub fn repairs_of(heal: &HealSeen) -> u32 {
     [heal.trimmed_transport_whitespace, heal.stripped_code_fence, heal.stripped_exec_wrapper].into_iter().map(u32::from).sum::<u32>().saturating_add(heal.discarded_console_blocks)
 }
 
-/// How a step with a reply ends while its program cannot go out. NEEDS[CARRY-SEAT]: here the program's calls run, each
-/// as an act of the agent carried with its proved caller, their ids kept in `StepClosed.acts`, then the speech is
-/// posted under an id made from the run and the step (a18). NOTES, "The carried part", says how, by the Gate's rules.
+/// The closed part when a program cannot be carried. A seat with a proved agent and a
+/// Code Mode entry prepares its next action before writing this part.
 pub fn closed_after(replied: Replied) -> StepClosed {
     let end = if replied.program.is_none() { StepEnd::Unreadable } else { StepEnd::NotCarried };
     StepClosed { replied: Some(replied), console: String::new(), acts: Vec::new(), turn: None, end }
@@ -280,13 +282,24 @@ impl Try<'_> {
         Ok(batch.and(self.put(step, Half::Board, part, &from)?))
     }
 
-    /// One part of one step, written once FROM all rows the step's words depend on (a part that stands refuses).
+    /// One part of one step, written once FROM all rows the step's words depend on.
     fn put(
         &self,
         step: u64,
         half: Half,
         part: StepPart,
         sources: &[RowKey],
+    ) -> Result<Batch, Refusal> {
+        self.write(step, half, part, sources, Expected::Absent)
+    }
+
+    fn write(
+        &self,
+        step: u64,
+        half: Half,
+        part: StepPart,
+        sources: &[RowKey],
+        expected: Expected,
     ) -> Result<Batch, Refusal> {
         let writer = WriteContext {
             writer: self.core.memory().writer().unwrap_or(Writer {
@@ -311,7 +324,7 @@ impl Try<'_> {
             .core
             .memory()
             .put_table_row(self.view, self.kind, &writer, draft, sources)?
-            .expect(key, Expected::Absent))
+            .expect(key, expected))
     }
 
     /// The step closes with no reply and the run fails (a request not confirmed, or failed for good).
@@ -497,18 +510,63 @@ impl Try<'_> {
         let finished = answered.finish == Finish::Stop;
         let replied = replied_from(&texts, finished, answered.served.model.clone());
         let healed = heal_to_report(&replied).is_some();
-        let closed = closed_after(replied);
+        let mut closed = closed_after(replied);
+        let room = self.source.table == TABLE_TURN || self.source.table == TABLE_MESSAGE;
+        let left = program::prepare(self.cx, self.core, &self.run, &mut closed, room);
         let end = closed.end.clone();
         let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
         let batch = self.with_board(batch, step, board, &sources)?;
-        Ok(match end {
-            // The refusal goes back to the model: that is the next step, after the wait of `loop.retry_waits`.
-            StepEnd::Unreadable => self.parked(batch, words::STEP_CLOSED),
-            // A healed reply is reported by the next try, once this closed part stands (a nested call commits at
-            // once, and the write-time scan may still refuse this batch): the try parks with no wait.
-            _ if healed => Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) },
-            _ => Answer { batch, ..ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(words::STEP_CLOSED) },
-        })
+        if end == StepEnd::Unreadable {
+            return Ok(self.parked(batch, words::STEP_CLOSED));
+        }
+        // Only a reply that stood at the write-time scan may be counted by the next try.
+        Ok(self.after_reply(batch, &end, left, healed))
+    }
+
+    fn after_reply(&self, batch: Batch, end: &StepEnd, left: Vec<u8>, report: bool) -> Answer {
+        if !report && let Some((seat, word)) = end_of_the_run(end) {
+            return Answer { batch, ..ended(seat).ending_in(word) };
+        }
+        let next = SeatEnd::Parked { after_ms: 0, left };
+        Answer { batch, ..ended(next).ending_in(words::STEP_CLOSED) }
+    }
+
+    /// Advance only the waiting version. The saved run, not the model's program or the
+    /// dispatcher's continuation, selects the journal to resume.
+    fn carry(
+        &self,
+        step: u64,
+        prior: &StepClosed,
+        action: program::Pending<'_>,
+    ) -> Result<Answer, Refusal> {
+        let key = step_key(&self.run.id, step, Half::Closed);
+        let row = self.view.get(&key).ok_or_else(|| {
+            Refusal::new(words::UNREADABLE, "the waiting step is not shown")
+        })?;
+        let Some(cause) = shown_cause(self.cx, self.view, self.core, &self.source) else {
+            return Ok(ended(SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN }));
+        };
+        let room = cause.talk.as_ref().map(|branch| &branch.wake.wake);
+        let mut closed = prior.clone();
+        if let Err(held) = action.advance(self.cx, self.core, &self.run, step, room, &mut closed) {
+            return Ok(Answer::waiting_on(held));
+        }
+        let end = closed.end.clone();
+        let batch = if closed == *prior {
+            Batch::new()
+        } else {
+            self.write(
+                step,
+                Half::Closed,
+                StepPart::Closed(closed),
+                &cause.sources,
+                Expected::Version(row.version()),
+            )?
+        };
+        if matches!(&end, StepEnd::Waits { on } if *on != outside::TALK_TURN_POST) {
+            return Ok(self.parked(batch, words::PARKED));
+        }
+        Ok(self.after_reply(batch, &end, Vec::new(), false))
     }
 }
 
@@ -525,11 +583,13 @@ pub(super) fn run(
         return Ok(ended(SeatEnd::Failed { word: words::NO_SOURCE }));
     };
     let kept = kept_steps(view, &run.id);
-    if let Some(last) = kept.last()
-        && let Some((end, word)) = last.closed.as_ref().and_then(|closed| end_of_the_run(&closed.end))
-    {
-        let word = if report_heal(core, &run, last) { words::HEALED } else { word };
-        return Ok(ended(end).ending_in(word));
+    if let Some(last) = kept.last() {
+        let reported = report_heal(core, &run, last);
+        if let Some((end, word)) = last.closed.as_ref().and_then(|closed| end_of_the_run(&closed.end))
+        {
+            let word = if reported { words::HEALED } else { word };
+            return Ok(ended(end).ending_in(word));
+        }
     }
     // A job's wake at or past its wrap time: the run ends landed, with no new work and no model call (the design's
     // part 9; LOOP-I5's wrap exception). An open step stays open: no later try of this run sends it.
@@ -537,6 +597,12 @@ pub(super) fn run(
         return Ok(ended(SeatEnd::Ended).ending_in(words::LANDED));
     }
     let this = Try { cx, view, core, kind, run, source, tools };
+    if let Some(last) = kept.last()
+        && let Some(closed) = &last.closed
+        && let Some(action) = program::pending(closed)
+    {
+        return this.carry(last.step, closed, action);
+    }
     match kept.split_last() {
         Some((last, before)) if last.closed.is_none() => match &last.opened {
             Some(opened) => this.send(last.step, opened, before),
