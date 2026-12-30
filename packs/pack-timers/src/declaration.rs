@@ -15,7 +15,7 @@ use core_pack_api::{
     Words,
 };
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);

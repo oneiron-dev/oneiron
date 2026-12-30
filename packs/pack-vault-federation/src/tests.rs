@@ -1891,7 +1891,7 @@ fn the_question_before_a_hold_reads_every_declared_verbs_form_and_nothing_longer
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.4.0 be85c085b1bcd4505937e6fcf073a1b21ec1015704135131eaf9febd19bf5bbd",
+        "0.5.0 a4de0b7bd9c9526d3a957f1577316f01a477fdad3200482a0c796904cf3f1aa2",
     );
 }
 

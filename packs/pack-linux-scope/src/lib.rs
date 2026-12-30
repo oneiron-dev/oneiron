@@ -25,7 +25,7 @@ pub fn body() -> LinuxScopeBody {
 }
 
 pub const PACK: Name = Name::new("linux-scope");
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub const HOST: &str = "linux-scope.host";
 

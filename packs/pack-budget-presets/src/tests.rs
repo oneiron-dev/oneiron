@@ -383,7 +383,7 @@ fn an_empty_or_unreadable_list_of_levels_still_tells_at_the_default_last_level()
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.3.0 4391be6fdd08d696235cc1ec65aef74588dde9b1974fc53d805342c6d2d1bc0d",
+        "0.4.0 8dc30ffc7ce4c9b5aa076cc8078bb49a7e029c679867c14bdd4aa2e7cfc74a78",
     );
 }
 

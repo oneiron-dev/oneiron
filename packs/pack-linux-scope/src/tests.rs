@@ -19,7 +19,7 @@ use std::cell::RefCell;
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.1.0 be7dd5275b30132fdd4b9d4918f8b501cbddd47bcf53245ca2d1e5237008f58c",
+        "0.2.0 d6f2071677d3ce3d533299bbf5d922551500264eb5beb8585a6de7756a34af31",
     );
 }
 
