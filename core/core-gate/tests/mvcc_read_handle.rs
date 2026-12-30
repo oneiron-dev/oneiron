@@ -2,13 +2,19 @@
 
 mod precision_sub_invalidation;
 
+use core_base::register::Name;
+use core_decls::grant::{GrantKind, Holder, keys as grant_keys};
+use core_decls::schedule::DAY_MS;
+use core_decls::setting::Value as SettingValue;
 use core_gate::core_body::part_b::vault::{RECEIPTS, ReceiptsAsk};
-use core_gate::{CallAnswer, CallReq, PinnedRead, PureReadOutcome, Times};
+use core_gate::{CallAnswer, CallId, CallReq, PinnedRead, PureReadOutcome, Times};
+use core_grant::Reach;
 use core_people::Presented;
 use core_rows::scope::Moment;
+use core_secret::KeyHandle;
 use proofs_host::calling_pack::CALL;
 use proofs_host::read_pair::{HOOKED, LOGGED, ONE, PAIR, open, request};
-use proofs_host::{decode, done, frame, log_place};
+use proofs_host::{Vault, decode, done, frame, log_place};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -136,4 +142,267 @@ fn mvcc_read_handle_defers_writes_and_logged_reads_to_gate_thread() {
         ));
     }
     assert_eq!(vault.host().gate().seq(), before);
+}
+
+fn request_as(
+    vault: &mut Vault,
+    who: Option<&KeyHandle>,
+    tag: &[u8],
+    verb: Name,
+    target: Name,
+) -> (CallReq, Times) {
+    let at = Moment(vault.now());
+    let times = Times {
+        recording: at,
+        authority: at,
+    };
+    let call = CallId::of(&[verb.as_str().as_bytes(), target.as_str().as_bytes(), tag]);
+    let presented = match who {
+        Some(key) => {
+            let challenge = vault.host().gate().challenge_for(call, times);
+            vault.device_keys().proof(key, &challenge.message())
+        }
+        None => vault
+            .host()
+            .gate()
+            .present_signing_key(call, times)
+            .expect("owner key"),
+    };
+    (
+        CallReq {
+            call,
+            verb,
+            input: frame(postcard::to_allocvec(&target).unwrap()),
+            presented,
+            for_whom: None,
+            place: log_place(),
+        },
+        times,
+    )
+}
+
+#[test]
+fn pure_read_proof_served_by_read_handle_cannot_be_replayed_to_bind_key() {
+    let mut vault = open();
+    let member = vault.let_in("member", None);
+    vault.give(
+        Holder::person(member.person),
+        None,
+        &[ONE, PAIR],
+        Reach::At(log_place()),
+    );
+    let ungranted = vault.let_in("ungranted", None);
+    let handle = vault.host().gate().read_handle();
+
+    // 1. Owner pure read served via read_handle cannot be replayed to bind_key (matching Gate::call).
+    let (owner_req, owner_times) = request_as(&mut vault, None, b"owner-read-handle", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&owner_req, owner_times, None),
+        PureReadOutcome::Done { .. }
+    ));
+    let err = vault
+        .host()
+        .gate()
+        .bind_key(owner_req.call, &owner_req.presented, owner_times)
+        .expect_err("owner pure-read proof served by read_handle must not bind a key");
+    assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
+
+    let (owner_gate_req, owner_gate_times) =
+        request_as(&mut vault, None, b"owner-gate-call", ONE, ONE);
+    done(vault.host().call(owner_gate_req.clone()), &ONE);
+    let gate_err = vault
+        .host()
+        .gate()
+        .bind_key(
+            owner_gate_req.call,
+            &owner_gate_req.presented,
+            owner_gate_times,
+        )
+        .expect_err("owner pure-read proof served by Gate::call must not bind a key");
+    assert_eq!(gate_err.word, core_gate::words::CALL_ID_REUSED);
+
+    // 2. Non-Owner pure read served via read_handle cannot be replayed to bind_key (matching Gate::call).
+    let (member_req, member_times) = request_as(
+        &mut vault,
+        Some(&member.key),
+        b"member-read-handle",
+        ONE,
+        ONE,
+    );
+    assert!(matches!(
+        handle.try_call_pure_read(&member_req, member_times, None),
+        PureReadOutcome::Done { .. }
+    ));
+    let err = vault
+        .host()
+        .gate()
+        .bind_key(member_req.call, &member_req.presented, member_times)
+        .expect_err("non-owner pure-read proof served by read_handle must not bind a key");
+    assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
+
+    let (member_gate_req, member_gate_times) =
+        request_as(&mut vault, Some(&member.key), b"member-gate-call", ONE, ONE);
+    done(vault.host().call(member_gate_req.clone()), &ONE);
+    let gate_err = vault
+        .host()
+        .gate()
+        .bind_key(
+            member_gate_req.call,
+            &member_gate_req.presented,
+            member_gate_times,
+        )
+        .expect_err("non-owner pure-read proof served by Gate::call must not bind a key");
+    assert_eq!(gate_err.word, core_gate::words::CALL_ID_REUSED);
+
+    // 3. Post-proof Refused on read_handle also records the call id so its proof cannot replay.
+    let (refused_req, refused_times) = request_as(
+        &mut vault,
+        Some(&ungranted.key),
+        b"post-proof-refused",
+        ONE,
+        ONE,
+    );
+    let PureReadOutcome::Refused(reason) =
+        handle.try_call_pure_read(&refused_req, refused_times, None)
+    else {
+        panic!("caller without power must be refused");
+    };
+    assert_eq!(reason.word, core_grant::words::MISSING_POWER);
+    let err = vault
+        .host()
+        .gate()
+        .bind_key(refused_req.call, &refused_req.presented, refused_times)
+        .expect_err("post-proof refused read must not bind a key");
+    assert_eq!(err.word, core_gate::words::CALL_ID_REUSED);
+
+    // 4. Pre-proof Refused must not pollute reads_answered: a valid handshake for the same call id still binds.
+    let (valid_req, pre_times) = request_as(
+        &mut vault,
+        Some(&member.key),
+        b"pre-proof-refused",
+        ONE,
+        ONE,
+    );
+    let mut bad_req = valid_req.clone();
+    bad_req.presented = Presented::OneMachine;
+    assert!(matches!(
+        handle.try_call_pure_read(&bad_req, pre_times, None),
+        PureReadOutcome::Refused(_)
+    ));
+    vault
+        .host()
+        .gate()
+        .bind_key(valid_req.call, &valid_req.presented, pre_times)
+        .expect("pre-proof refusal must not pollute reads_answered");
+}
+
+#[test]
+fn agent_pure_read_with_due_grant_last_use_defers_to_gate_writer() {
+    let mut vault = open();
+    let handle = vault.host().gate().read_handle();
+    let agent = vault.let_in_agent("bot", None);
+    let grant = vault.give_of_kind(
+        Holder::person(agent.person),
+        None,
+        &[ONE, PAIR],
+        Reach::At(log_place()),
+        GrantKind::Ordinary,
+    );
+    vault.put_setting(
+        grant_keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+        SettingValue::Int((2 * DAY_MS) as i64),
+    );
+    let initial_use =
+        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant)
+            .expect("give records initial last use");
+
+    // Same day as give: pure reads (direct and nested) run on the read handle.
+    let (day0_req, day0_times) = request_as(&mut vault, Some(&agent.key), b"agent-day0", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&day0_req, day0_times, None),
+        PureReadOutcome::Done { .. }
+    ));
+    let (pair0_req, pair0_times) =
+        request_as(&mut vault, Some(&agent.key), b"agent-pair-day0", PAIR, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&pair0_req, pair0_times, None),
+        PureReadOutcome::Done { .. }
+    ));
+
+    // Day 1 (>= 1 day since give): pure read defers to Gate writer, which records last_uses.
+    vault.tick_after(DAY_MS);
+    let (day1_req, day1_times) = request_as(&mut vault, Some(&agent.key), b"agent-day1", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&day1_req, day1_times, None),
+        PureReadOutcome::NeedsGateThread
+    ));
+    assert_eq!(
+        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
+        Some(initial_use)
+    );
+    done(vault.host().call(day1_req), &ONE);
+    assert_eq!(
+        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
+        Some(day1_times.recording)
+    );
+
+    // Subsequent pure reads on the same day succeed on the read handle.
+    let (day1_again, day1_again_times) =
+        request_as(&mut vault, Some(&agent.key), b"agent-day1-again", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&day1_again, day1_again_times, None),
+        PureReadOutcome::Done { .. }
+    ));
+
+    // Nested pure read whose pack Grant last-use is also >= 1 day old defers via nested run,
+    // then succeeds on the read handle once served by Gate::call.
+    let (pair1_req, pair1_times) =
+        request_as(&mut vault, Some(&agent.key), b"agent-pair-day1", PAIR, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&pair1_req, pair1_times, None),
+        PureReadOutcome::NeedsGateThread
+    ));
+    done(vault.host().call(pair1_req), &PAIR);
+    let (pair1_again, pair1_again_times) = request_as(
+        &mut vault,
+        Some(&agent.key),
+        b"agent-pair-day1-again",
+        PAIR,
+        ONE,
+    );
+    assert!(matches!(
+        handle.try_call_pure_read(&pair1_again, pair1_again_times, None),
+        PureReadOutcome::Done { .. }
+    ));
+
+    // Continuing daily reads past the 2-day pause window never triggers grant.paused.
+    vault.tick_after(DAY_MS);
+    let (day2_req, day2_times) = request_as(&mut vault, Some(&agent.key), b"agent-day2", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&day2_req, day2_times, None),
+        PureReadOutcome::NeedsGateThread
+    ));
+    done(vault.host().call(day2_req), &ONE);
+    assert_eq!(
+        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
+        Some(day2_times.recording)
+    );
+
+    vault.tick_after(DAY_MS);
+    let (day3_req, day3_times) = request_as(&mut vault, Some(&agent.key), b"agent-day3", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&day3_req, day3_times, None),
+        PureReadOutcome::NeedsGateThread
+    ));
+    done(vault.host().call(day3_req), &ONE);
+    assert_eq!(
+        core_grant::access::last_use_of(&vault.host().gate().store_snapshot(), &grant),
+        Some(day3_times.recording)
+    );
+    let (day3_again, day3_again_times) =
+        request_as(&mut vault, Some(&agent.key), b"agent-day3-again", ONE, ONE);
+    assert!(matches!(
+        handle.try_call_pure_read(&day3_again, day3_again_times, None),
+        PureReadOutcome::Done { .. }
+    ));
 }

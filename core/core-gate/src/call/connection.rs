@@ -21,7 +21,7 @@ use core_rows::time::Step;
 use core_secret::PublicKey;
 use core_vault::VaultId;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// A caller key proved once by a fresh challenge handshake against one open Gate.
 ///
@@ -172,9 +172,9 @@ const READS_PER_SHARD_MAX: usize = 512;
 /// The proof of a call and a handshake sign the same challenge, so the proof of a read, seen on its way, must bind no
 /// connection ([`Gate::bind_key`]). A call always selects the same shard: only that shard needs to remember how late
 /// a read it let go could have been asked.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ReadsAnswered {
-    shards: [Mutex<ReadsShard>; READS_SHARDS],
+    shards: Arc<[Mutex<ReadsShard>; READS_SHARDS]>,
 }
 
 #[derive(Debug, Default)]
@@ -188,12 +188,12 @@ impl ReadsAnswered {
     /// Of a Gate opened at `opened`: every read before this open was asked no later.
     pub(crate) fn since(opened: Moment) -> ReadsAnswered {
         ReadsAnswered {
-            shards: std::array::from_fn(|_| {
+            shards: Arc::new(std::array::from_fn(|_| {
                 Mutex::new(ReadsShard {
                     let_go: opened,
                     ..ReadsShard::default()
                 })
-            }),
+            })),
         }
     }
 

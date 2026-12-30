@@ -34,6 +34,7 @@ struct PublishedReadState {
     clock: Option<core_rows::time::StepClock>,
     index_space: Option<Id>,
     provider: core_secret::signing::MlDsa87ProviderId,
+    reads_answered: crate::call::connection::ReadsAnswered,
     // Only for content-addressed bytes. Row membership and permission come from `snapshot`.
     // Dropping the Gate revokes the handle, without keeping the open Store alive.
     blobs: Weak<Store>,
@@ -96,6 +97,7 @@ impl Gate {
             clock: self.ports.step_clock(),
             index_space: self.bound_index_space(),
             provider: self.mldsa87_status.serving,
+            reads_answered: self.reads_answered.clone(),
             blobs,
         })
     }
@@ -410,8 +412,19 @@ impl Worker<'_> {
             outer,
             read.times,
         )
-        .and_then(|f| admit_fresh(read, f))
         .map_err(|turned| match turned.answer {
+            CallAnswer::Refused { refusal, .. } => refusal,
+            _ => self.defer(),
+        })?;
+        // A host caller proof signs the same challenge `Gate::bind_key` verifies: record it
+        // immediately upon proof acceptance so neither a concurrent handshake nor a replay after
+        // Done or post-proof Refused can bind a connection from this call's proof.
+        if matches!(flight.origin, Origin::Host) {
+            self.state
+                .reads_answered
+                .keep(flight.call, read.times.authority);
+        }
+        let flight = admit_fresh(read, flight).map_err(|turned| match turned.answer {
             CallAnswer::Refused { refusal, .. } => refusal,
             _ => self.defer(),
         })?;
@@ -447,9 +460,11 @@ impl Worker<'_> {
             }
             Err(_) => return Err(self.defer()),
         };
+        let under = judged.under();
         if cut.is_some()
             || judged.audience.route.is_some()
             || shallow_read::needs_peer(read, &f, &judged)
+            || !super::last_uses(read, &under, times).is_empty()
         {
             return Err(self.defer());
         }
@@ -542,7 +557,7 @@ impl Worker<'_> {
             .audience
             .bind_sources_with_profile(&sources, times.authority, profile())?;
         let word = receipt_word(&read.snapshot, &judged, word)?;
-        let header = f.header(judged.input.place, judged.under());
+        let header = f.header(judged.input.place, under);
         let readers: Vec<_> = judged
             .readers
             .iter()
