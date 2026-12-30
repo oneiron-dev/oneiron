@@ -49,6 +49,181 @@ fn candidate(v: &mut Vault, who: EntityId, value: &str, source: &RowKey) -> Cand
 }
 
 #[test]
+fn settlement_enforces_fanout_tainted_width_cap_per_round() {
+    let mut v = vault();
+    v.put_setting(keys::FANOUT_TAINTED, Value::Int(1));
+    v.put_setting(
+        keys::SINGLE_VALUED_PREDICATES,
+        Value::Text("fact.drinks".into()),
+    );
+    // Each import can propose a change to a different person's stated head.
+    let tea = v.keep_record("tea", home());
+    let mut candidates = Vec::new();
+    for name in ["ana", "bo"] {
+        let who = entity(&mut v, name, home());
+        claim(&mut v, who, "water", Source::UserStated, &[], name, home());
+        let mut c = candidate(&mut v, who, "tea", &tea);
+        c.imported = true;
+        candidates.push(c);
+    }
+    let ask = SettleAsked { candidates };
+    let first: Settled = v.owner(verbs::SETTLE, &ask, home());
+    let mut deferred = Vec::new();
+    for item in &first.items {
+        match item.outcome {
+            ItemOutcome::Proposed { .. } => {}
+            ItemOutcome::Held { .. } => {
+                deferred.push(ask.candidates[item.candidate as usize].clone())
+            }
+            _ => panic!("{item:?}"),
+        }
+    }
+    assert_eq!(first.items.len(), 2);
+    assert_eq!(deferred.len(), 1);
+    let rows = v.rows_and_reopen();
+    assert_eq!(
+        rows.iter().filter(|(k, _)| k.table == TABLE_CLAIM).count(),
+        3
+    );
+    let next = SettleAsked {
+        candidates: deferred,
+    };
+    let second: Settled = v.owner(verbs::SETTLE, &next, home());
+    assert!(matches!(
+        second.items[0].outcome,
+        ItemOutcome::Proposed { .. }
+    ));
+}
+
+#[test]
+fn settlement_holds_observed_preference_below_bar_and_lands_above_bar() {
+    use core_pack_api::Answer;
+    use core_pack_api::rows::conversation::*;
+    use core_pack_api::rows::store::{Batch, Draft, Expected};
+    use proofs_host::{Steered, Steps, calling_pack};
+
+    let (mut keeper, caller) = calling_pack::calling_any([]);
+    keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
+    let steps = Steps::default();
+    let writer = Steered::pinned(keeper.pin(), caller, steps.clone());
+    let build = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(keeper.clone(), writer);
+    let mut v = Vault::open(build);
+    v.install(&keeper);
+    v.install(&declaration());
+    let owner = EntityId(v.owner_person().0);
+    let place = row(&mut v, &core_memory::entity_key(owner)).place;
+    v.put_setting(keys::OBSERVED_MIN_OBSERVATIONS, Value::Int(4));
+    v.put_setting(keys::OBSERVED_MIN_SESSIONS, Value::Int(3));
+
+    let conversation = ConversationId::of(&[b"drinks"]);
+    let turns = [0u8, 1, 2, 3, 4].map(|n| TurnId::of(&[&[n]]));
+    steps.next(calling_pack::CALL, move |call| {
+        let at = call.cx.at;
+        let level = level::PRIVATE;
+        let thread = ConversationBody {
+            person: owner.0,
+            at,
+            level,
+            within: None,
+            kept: vec![],
+        };
+        let root = conversation_key(conversation);
+        let mut rows = vec![Draft::in_form(root, TABLE_CONVERSATION, place, &thread)];
+        let opened = SessionBody {
+            conversation,
+            at,
+            anchor: None,
+            seated: None,
+            level,
+            kept: vec![],
+        };
+        let sessions = [0u8, 1, 2].map(|n| SessionId::of(&[&[n]]));
+        for session in sessions {
+            let key = session_key(conversation, session);
+            rows.push(Draft::in_form(key, TABLE_SESSION, place, &opened));
+        }
+        for (i, turn) in turns.into_iter().enumerate() {
+            let said = TurnBody {
+                conversation,
+                session: sessions[i / 2],
+                author: owner.0,
+                at,
+                follows: i.checked_sub(1).map(|j| turns[j]),
+                thread: None,
+                text: "tea".into(),
+                level,
+                kept: vec![],
+            };
+            let key = turn_key(conversation, turn);
+            rows.push(Draft::in_form(key, TABLE_TURN, place, &said));
+        }
+        let mut batch = Batch::new();
+        for draft in rows {
+            let draft = draft.unwrap();
+            batch = batch.expect(draft.key.clone(), Expected::Absent).put(draft);
+        }
+        Ok(Answer {
+            batch,
+            ..Answer::default()
+        })
+    });
+    let _: () = v.owner(calling_pack::CALL, &(), place);
+    let observation = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: "tea".into(),
+        fields: Default::default(),
+        source: Source::Observed,
+        level: level::PRIVATE,
+        written_from: vec![],
+        origin: vec![],
+        occurred: None,
+    };
+    let source = core_verb(&mut v, PUT_RECORD, &observation, place);
+    let mut preference = candidate(&mut v, owner, "tea", &source);
+    preference.place = place;
+    preference.predicate = "preference.drinks".into();
+    let citations = turns.map(|turn| {
+        let key = turn_key(conversation, turn);
+        let version = row(&mut v, &key).version();
+        Cited {
+            text: SourceAt { key, version },
+            quote: preference.quote,
+            whitespace_folded: false,
+        }
+    });
+    let settle = |v: &mut Vault, indices: [usize; 4]| -> Settled {
+        let mut c = preference.clone();
+        c.evidence.extend(indices.map(|i| citations[i].clone()));
+        v.owner(
+            verbs::SETTLE,
+            &SettleAsked {
+                candidates: vec![c],
+            },
+            place,
+        )
+    };
+    // Three turns in three sessions (one repeated), then four in just two.
+    for indices in [[0, 2, 4, 4], [0, 1, 2, 3]] {
+        let held = settle(&mut v, indices);
+        assert!(held.round.is_none());
+        assert_eq!(
+            held.items[0].outcome,
+            ItemOutcome::Held {
+                why: HeldWhy::ObservedBelowBar
+            }
+        );
+    }
+    let landed = settle(&mut v, [0, 1, 2, 4]);
+    assert!(landed.round.is_some());
+    let ItemOutcome::NewClaim { claim } = &landed.items[0].outcome else {
+        panic!("{landed:?}");
+    };
+    assert_eq!(body_of(&mut v, claim).belief, BeliefState::Believed);
+}
+
+#[test]
 fn pinned_quotes_from_a_live_turn_and_its_later_message_both_settle() {
     use core_pack_api::Answer;
     use core_pack_api::rows::conversation::*;

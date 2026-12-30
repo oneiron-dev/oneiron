@@ -134,6 +134,8 @@ pub struct RoundPlan {
     pub items: Vec<DerivedItem>,
     pub outcomes: Vec<Planned>,
     pub width: u32,
+    /// Candidate index and subject, before the group's evidence meet caps trust at Generated.
+    pub observed_preferences: Vec<(usize, EntityId)>,
 }
 
 fn before_the_lanes(candidate: &PlanCandidate, rules: &PlanRules) -> Option<Planned> {
@@ -165,8 +167,12 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
 
     // The candidates that reach the lanes, grouped by identity and value: one group is one restatement.
     let mut groups: BTreeMap<(ConflictIdentity, Vec<u8>), Vec<usize>> = BTreeMap::new();
+    let mut observed_preferences = Vec::new();
     for (i, c) in candidates.iter().enumerate().filter(|(i, _)| outcomes[*i].is_none()) {
         let subject = c.subject.expect("a candidate with no entity was refused above");
+        if crate::preference::is_observed_preference(Some(c.evidence), &c.predicate) {
+            observed_preferences.push((i, subject));
+        }
         groups.entry((identity_of(subject, &c.predicate, c.place), value_key(&c.predicate, &c.value))).or_default().push(i);
     }
     // A restatement with fewer distinct sources than the floor is held and named.
@@ -345,7 +351,15 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
     // One tainted candidate makes the whole round's work serial (the Setting's width for tainted content).
     let tainted = candidates.iter().any(|c| evidence_taint_blocks_consolidation(c.evidence));
     let width = if tainted { rules.fanout_tainted } else { rules.fanout_clean };
-    Ok(RoundPlan { items, outcomes: outcomes.into_iter().map(|o| o.expect("every candidate is answered")).collect(), width })
+    Ok(RoundPlan {
+        items,
+        outcomes: outcomes
+            .into_iter()
+            .map(|o| o.expect("every candidate is answered"))
+            .collect(),
+        width,
+        observed_preferences,
+    })
 }
 
 #[cfg(test)]

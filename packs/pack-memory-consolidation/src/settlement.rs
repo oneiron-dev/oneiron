@@ -2,6 +2,8 @@
 //! changing core-pack-api. The vault tests exercise both ends of this wire.
 use super::*;
 use crate::plan::{DerivedItem, Planned, RoundPlan};
+use crate::preference::{ObservationTurn, ObservedPreferenceBar, observed_preference_supported};
+use core_pack_api::rows::conversation::session_key;
 use core_pack_api::rows::memory::ClaimId;
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -125,6 +127,67 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
+    // Intake already checked the pins, places and quotes against this same view.
+    fn observation(
+        &self,
+        key: &RowKey,
+        subject: EntityId,
+        rows: &mut HashMap<RowKey, Option<Row>>,
+    ) -> Option<ObservationTurn> {
+        if key.table != TABLE_TURN {
+            return None;
+        }
+        let turn = cached_row(self.view, self.core, rows, key)?
+            .read_in_form::<TurnBody>()
+            .ok()?;
+        let prefix = turn.conversation.0.to_stored();
+        let id = Id::from_stored(key.key.strip_prefix(prefix.as_slice())?)?;
+        let session = session_key(turn.conversation, turn.session);
+        Some(ObservationTurn {
+            turn: EntityId(id),
+            own_live_turn: turn.author == subject.0,
+            live_session: cached_row(self.view, self.core, rows, &session)
+                .map(|_| EntityId(turn.session.0)),
+        })
+    }
+
+    fn below_bar(
+        &self,
+        cx: &ActContext,
+        observed: &[(usize, EntityId)],
+    ) -> Result<HashSet<u32>, Refusal> {
+        let mut held = HashSet::new();
+        if observed.is_empty() {
+            return Ok(held);
+        }
+        let owners = self.core.owners()?;
+        let minimum = |key: &Name, default| {
+            cx.settings
+                .get(key)
+                .and_then(|v| v.as_int())
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or(default)
+        };
+        let canon = ObservedPreferenceBar::CANON;
+        let configured = ObservedPreferenceBar {
+            observations: minimum(&keys::OBSERVED_MIN_OBSERVATIONS, canon.observations),
+            sessions: minimum(&keys::OBSERVED_MIN_SESSIONS, canon.sessions),
+        };
+        let mut rows = HashMap::new();
+        for &(i, subject) in observed {
+            let bar = ObservedPreferenceBar::for_subject(configured, owners.contains(&subject.0));
+            let turns: Vec<_> = self.asked.candidates[i]
+                .evidence
+                .iter()
+                .filter_map(|q| self.observation(&q.text.key, subject, &mut rows))
+                .collect();
+            if bar.and_then(|bar| observed_preference_supported(&turns, bar)) != Some(true) {
+                held.insert(i as u32);
+            }
+        }
+        Ok(held)
+    }
+
     fn sources(&self, indices: &[usize]) -> Vec<At> {
         let mut seen = BTreeSet::new();
         let mut sources = Vec::new();
@@ -348,9 +411,8 @@ impl ConsolidateBody {
         }
         // A held inner call can have landed before this re-read. Its atomic
         // journal wins over a second plan made against the new heads.
-        if let Some(report) = journal(cx, view)? {
-            return settled(cx, items, report);
-        }
+        let prior = journal(cx, view)?;
+        let below_bar = planner.below_bar(cx, &plan.observed_preferences)?;
         let count = items.len() as u32;
         let mut request = Derive {
             round: cx.act,
@@ -358,6 +420,23 @@ impl ConsolidateBody {
             items: Vec::new(),
         };
         for (indices, item) in groups.into_iter().zip(plan.items) {
+            // The unit of both the write and the width is a whole item. Never
+            // send part of a marker, or credit a duplicate of a held support.
+            let hold = if indices.iter().any(|i| below_bar.contains(i)) {
+                Some(HeldWhy::ObservedBelowBar)
+            } else if prior.is_some() || request.items.len() >= plan.width as usize {
+                // Soaking is the wire's wait-until-a-later-round hold. On
+                // replay, settled overwrites it for every journalled item.
+                Some(HeldWhy::Soaking)
+            } else {
+                None
+            };
+            if let Some(why) = hold {
+                for i in indices {
+                    items[i as usize].outcome = ItemOutcome::Held { why };
+                }
+                continue;
+            }
             let first = indices[0] as usize;
             match planner.translate(item, first) {
                 Ok(move_) => request.items.push((indices, move_)),
@@ -367,6 +446,9 @@ impl ConsolidateBody {
                     }
                 }
             }
+        }
+        if let Some(report) = prior {
+            return settled(cx, items, report);
         }
         if request.items.is_empty() {
             return Ok(read_only(&Settled { round: None, items }));
