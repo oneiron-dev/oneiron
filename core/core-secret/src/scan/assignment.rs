@@ -4,7 +4,7 @@
 // shapes/assignment_syntax.rs (the literals, copied as they are). The write door's reading only: the release
 // door's is the broker's strip. A handle this scan left reads as NEW's handle text (`[secret:...]`).
 
-const SEGMENT_BREAKS: [char; 9] = ['\n', '\r', ',', ';', '{', '}', '&', '[', ']'];
+const SEGMENT_BREAKS: [char; 6] = ['\n', '\r', ',', ';', '{', '}'];
 const ASSIGNMENT_SEPARATORS: [char; 2] = ['=', ':'];
 const EXPORT_PREFIX: &str = "export ";
 const ASSIGNMENT_QUOTES: [char; 2] = ['"', '\''];
@@ -180,33 +180,13 @@ pub(super) fn assignment_span_in_segment(segment: &str) -> Option<(usize, usize)
     Some((start, start + candidate.len()))
 }
 
-/// True when `bytes[start..end]` is the body of a secret handle (`[secret:<12 lowercase hex>]`)
-/// enclosed by `[` and `]` in `bytes`. Because `[` and `]` break assignment segments, skipping
-/// handle text avoids misclassifying `[secret:<id>]` as a `secret:` sensitive assignment.
-pub(super) fn is_secret_handle_segment(bytes: &[u8], start: usize, end: usize) -> bool {
-    start > 0
-        && bytes[start - 1] == b'['
-        && bytes.get(end) == Some(&b']')
-        && bytes[start..end]
-            .strip_prefix(b"secret:")
-            .is_some_and(|rest| {
-                rest.len() == 12
-                    && rest
-                        .iter()
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            })
-}
-
 /// Every span of `text` where a value is assigned to a credential's name, by byte offsets.
 pub(super) fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
     let base = text.as_ptr() as usize;
     text.split(SEGMENT_BREAKS)
         .filter_map(|line| {
-            let offset = line.as_ptr() as usize - base;
-            if is_secret_handle_segment(text.as_bytes(), offset, offset + line.len()) {
-                return None;
-            }
             let (rel_start, rel_end) = assignment_span_in_segment(line)?;
+            let offset = line.as_ptr() as usize - base;
             Some((offset + rel_start, offset + rel_end))
         })
         .collect()

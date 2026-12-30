@@ -668,7 +668,6 @@ impl JsonLiteral {
 
 fn scan_raw_bytes(raw: &[u8], out: &mut Vec<Candidate>) {
     let mut pos = 0;
-    let mut had_invalid_utf8 = false;
     while pos < raw.len() {
         match std::str::from_utf8(&raw[pos..]) {
             Ok(valid) => {
@@ -682,21 +681,6 @@ fn scan_raw_bytes(raw: &[u8], out: &mut Vec<Candidate>) {
                     scan_utf8_windowed(valid, pos, out);
                 }
                 pos += good + err.error_len().unwrap_or(1);
-                had_invalid_utf8 = true;
-            }
-        }
-    }
-    if had_invalid_utf8 {
-        for found in crate::scan::find_bytes(raw) {
-            if found.start < found.end {
-                out.push(Candidate {
-                    start: found.start,
-                    end: found.end,
-                    decoded: None,
-                    outer_decoded: None,
-                    from_json: false,
-                    depth: 0,
-                });
             }
         }
     }
