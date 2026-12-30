@@ -317,7 +317,44 @@ mod tests {
             PortAnswer::Refused(by_rule(&format!("no port {}", call.port)))
         }
         fn memory(&self) -> &dyn MemoryCalls {
-            unreachable!("not called by kind resolution")
+            use core_pack_api::rows::memory::{
+                Filter, Found, NewRecord, Query, RecordId, Seen, WriteContext, Writer,
+            };
+            use core_pack_api::rows::store::KindDecl;
+
+            struct NoWriter;
+            impl MemoryCalls for NoWriter {
+                fn writer(&self) -> Option<Writer> {
+                    None
+                }
+                fn put_record(
+                    &self,
+                    _: &dyn View,
+                    _: &KindDecl,
+                    _: &WriteContext,
+                    _: NewRecord,
+                ) -> Result<(RecordId, Batch), Refusal> {
+                    unreachable!()
+                }
+                fn archive(
+                    &self,
+                    _: &dyn View,
+                    _: &WriteContext,
+                    _: &RowKey,
+                ) -> Result<Batch, Refusal> {
+                    unreachable!()
+                }
+                fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
+                    unreachable!()
+                }
+                fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+                    unreachable!()
+                }
+                fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+                    unreachable!()
+                }
+            }
+            &NoWriter
         }
         fn setting_at_row(
             &self,

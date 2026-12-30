@@ -3,13 +3,17 @@
 
 use super::hooks::SEALED_HEAD;
 use super::jobs::AgedRow;
+use super::kinds::KindRow;
 use super::note::{Note, ROW_KINDS, fields_of, fields_of_fork, hangs_on, note_key, row_kind};
+use super::project_kind::{name_of_key, registration_for};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
 use crate::forms::{DiaryReadsCleared, EditArgs, Edited};
 use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_edit::changed_span;
-use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
+use crate::note_kinds::{
+    Level, NoteOverrides, SHIPPED_KINDS, check_overrides, note_defaults, shipped_kind_defaults,
+};
 use crate::note_lifecycle::{
     EditAction, archive_or_restore_allowed, edit_action, seal_allowed,
 };
@@ -24,6 +28,7 @@ use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The most tags, targets, sources or cited claims one call names, and the most bytes of a title or a tag: ceilings
 /// that keep the process alive, set high; no policy. A note's text has no ceiling here (`notes.note.max_bytes`).
@@ -178,6 +183,49 @@ impl Act<'_> {
     }
 }
 
+/// As in `notes.kind.list`, the scan supplies names, not which registration stands here.
+fn kind_names_in_force(act: &Act) -> Vec<String> {
+    let mut names = BTreeSet::from(SHIPPED_KINDS.map(|(kind, _)| kind.to_owned()));
+    names.extend(
+        act.view
+            .scan(&kinds::KIND, b"")
+            .into_iter()
+            .filter(|(_, row)| row.kind == kinds::KIND)
+            .filter_map(|(key, _)| name_of_key(&key)),
+    );
+    names
+        .into_iter()
+        .filter(|kind| {
+            shipped_kind_defaults(kind).is_some()
+                || registration_for(act.view, kind, &act.cx.place)
+                    .and_then(|(_, row)| row.read_in_form::<KindRow>().ok())
+                    .is_some_and(|stored| !stored.archived)
+        })
+        .filter(|kind| act.kind_in_force(kind, &act.cx.place).is_some())
+        .collect()
+}
+
+const MAX_LISTED_KINDS: usize = 32;
+
+fn unknown_kind(act: &Act, kind: &str) -> Refusal {
+    let names = kind_names_in_force(act);
+    let (listed, rest) = names.split_at(names.len().min(MAX_LISTED_KINDS));
+    let mut why = format!("no kind of note {kind:?} is in force here");
+    if !listed.is_empty() {
+        why.push_str(". In force: ");
+        why.push_str(&listed.join(", "));
+    }
+    if !rest.is_empty() {
+        why.push_str(&format!(", and {} more", rest.len()));
+    }
+    why.push_str(" (notes.kind.list gives each with its defaults). ");
+    why.push_str(match act.writer().class {
+        WriterClass::Human => "Register a new kind with notes.kind.register.",
+        _ => "A new kind is registered by a person, or by a pack under its own name.",
+    });
+    Refusal::new(words::KIND_UNKNOWN, why)
+}
+
 /// `notes.create`. It asks no model and waits for none (NOTE-I1): only an agent's own note can have a shortest length
 /// (`notes.auto.min_chars`, not set by default), and only here, at its birth.
 pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
@@ -187,10 +235,9 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     if args.title.len() > TITLE_BYTES_AT_MOST || args.tags.iter().any(|tag| tag.len() > TITLE_BYTES_AT_MOST) || args.origin.as_ref().is_some_and(|origin| origin.len() > TITLE_BYTES_AT_MOST) {
         return Err(by_rule(&format!("a title, a tag and an origin hold at most {TITLE_BYTES_AT_MOST} bytes each")));
     }
-    let unknown = || Refusal::new(words::KIND_UNKNOWN, format!("no kind of note {:?} is in force: register it with notes.kind.register", args.kind));
     let kind = act
         .kind_in_force(&args.kind, &act.cx.place)
-        .ok_or_else(unknown)?;
+        .ok_or_else(|| unknown_kind(act, &args.kind))?;
     let overrides: NoteOverrides = args.overrides.into();
     check_overrides(&overrides).map_err(|_| by_rule("days are named exactly with an archive_after_days override, and are positive"))?;
     let in_force = note_defaults(kind, &overrides);
