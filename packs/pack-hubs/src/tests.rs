@@ -6,6 +6,20 @@ use crate::declaration;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 
+#[test]
+fn hubs_form_walker_covers_every_declared_verb() {
+    use core_pack_api::{FormNames, forms::Walked};
+
+    let mut probe = FormNames::default();
+    crate::forms(&mut probe);
+    probe
+        .against(&declaration())
+        .expect("each declared input and output must be walked exactly once");
+    for (name, kind) in probe.0 {
+        assert!(matches!(kind, Walked::Form(_)), "{name} was walked as bytes");
+    }
+}
+
 /// A verb that sends something of the vault out says so: the search (a person's words) and the scan (the names
 /// of a package's dependencies) each reach a guarded effect and name the loss; a search's listing is not kept; the
 /// listing that sifts here is a read that reaches no effect; a fetched package stays on its machine.

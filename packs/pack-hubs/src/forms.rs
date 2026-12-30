@@ -3,6 +3,7 @@
 //! filler of a port spells the port's forms again in its own crate and compares the bytes. The forms another pack
 //! asks with (a hash's origins, a pin, the input of a verb that takes nothing) are in the crate `forms-hubs`.
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 pub use core_pack_api::declaration::{BundleMember, PackageRow, ResolvedMember};
@@ -431,4 +432,38 @@ impl SignalRow {
         let s = &self.signal;
         crate::signal::SignalReceipt { provider: s.provider.clone(), scanned_at: s.scanned_at, verdict: s.verdict, risk: s.risk, completeness: s.completeness, governance: s.governance, scanned_at_declared: self.scanned_at_declared, static_input_digest: self.static_input_digest.clone() }
     }
+}
+
+/// Each declared form once, including forms shared by verbs and port operations.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<HubPut>(names::HUB_PUT);
+    w.form::<HubArgs>(names::HUB_ARGS);
+    w.form::<HubDone>(names::HUB_DONE);
+    w.form::<RefSet>(names::REF_SET);
+    w.form::<RefArgs>(names::REF_ARGS);
+    w.form::<PackageArgs>(names::PACKAGE_ARGS);
+    w.form::<PackageOfRef>(names::PACKAGE_OF_REF);
+    w.form::<PackageDone>(names::PACKAGE_DONE);
+    w.form::<Scanned>(names::SCANNED);
+    w.form::<TakeDone>(names::TAKE_DONE);
+    w.form::<Discover>(names::DISCOVER);
+    w.form::<UpdateSettle>(names::UPDATE_SETTLE);
+    w.form::<UpdateSettled>(names::UPDATE_SETTLED);
+    w.form::<UpdatesChecked>(names::UPDATES_CHECKED);
+    w.form::<Vec<UpdateSeen>>(names::UPDATES);
+    w.form::<Nothing>(names::NOTHING);
+    w.form::<Vec<HubListed>>(names::HUBS);
+    w.form::<Vec<OriginRow>>(names::ORIGINS);
+    w.form::<Vec<Signal>>(names::SIGNALS);
+
+    w.form::<ListRequest>(names::LIST_REQUEST);
+    w.form::<Listing>(names::LISTING);
+    w.form::<FetchRequest>(names::FETCH_REQUEST);
+    w.form::<FetchedPackage>(names::FETCHED_PACKAGE);
+    w.form::<ScanRequest>(names::SCAN_REQUEST);
+    w.form::<Signal>(names::SIGNAL);
+    w.form::<Fetched>(names::FETCHED);
+    w.form::<Taken>(names::TAKEN);
+    w.form::<core_pack_api::RequestFrame>(names::REQUEST_FRAME);
+    w.form::<core_pack_api::FarAnswer>(names::FAR_ANSWER);
 }

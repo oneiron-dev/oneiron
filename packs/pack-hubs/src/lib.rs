@@ -22,6 +22,7 @@ mod tests;
 pub use body::{HubsBody, hub_key, package_key, ref_key};
 pub use declaration::{VERSION, declaration};
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
 
@@ -165,4 +166,9 @@ pub const ADVISORY_PATH: &str = "/v1/querybatch";
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> HubsBody {
     HubsBody::new()
+}
+
+/// Walk the forms of the pack's verbs and ports for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
 }
