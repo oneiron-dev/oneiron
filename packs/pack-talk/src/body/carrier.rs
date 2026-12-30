@@ -258,6 +258,8 @@ pub(super) struct WakeEval {
     pub(super) wake_due: Option<Id>,
     pub(super) watched: super::watch::Due,
     pub(super) answer: WakeLine,
+    /// The room's turns wait for their burst to settle (`talk.wake.debounce_ms`): a take moves no point past them.
+    pub(super) settling: bool,
 }
 
 impl WakeEval {

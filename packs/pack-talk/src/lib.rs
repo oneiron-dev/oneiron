@@ -297,7 +297,18 @@ pub mod keys {
     /// Risky, Owner-only Vault map from exact place (keyed as `WAKE_CLOCK`) to bound room, lead, issuing carrier,
     /// authorised turn workload id and current authority revision. Empty by default.
     pub const WAKE_PLACEMENT: Name = Name::new("talk.wake.placement");
+    /// Milliseconds a room's turns settle before they wake its lead: a burst of the Owner's messages wakes one turn,
+    /// [`super::WAKE_DEBOUNCE_DEFAULT_MS`] by default, at most [`super::WAKE_DEBOUNCE_MAX_MS`] (also the most a burst
+    /// is held after its first turn); 0 wakes at the first turn, as before this key.
+    pub const WAKE_DEBOUNCE_MS: Name = Name::new("talk.wake.debounce_ms");
 }
+
+/// The settle debounce a room's wake has when `talk.wake.debounce_ms` says nothing, in milliseconds.
+pub const WAKE_DEBOUNCE_DEFAULT_MS: u64 = 3_500;
+
+/// The most a room's wake is held for a burst to settle, after the burst's first turn, in milliseconds; also the
+/// largest `talk.wake.debounce_ms` read.
+pub const WAKE_DEBOUNCE_MAX_MS: u64 = 12_000;
 
 /// The effect its writes reach. Not guarded.
 pub mod effects {

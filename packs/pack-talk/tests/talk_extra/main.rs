@@ -17,3 +17,4 @@ mod talk_last_activity;
 mod tool_event_wake;
 mod turn_models_making_receipt;
 mod wake_clock_by_exact_place;
+mod wake_settles_and_gates;

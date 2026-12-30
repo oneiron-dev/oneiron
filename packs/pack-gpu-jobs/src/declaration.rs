@@ -449,13 +449,14 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who may do what by default: a member reads, pins, withdraws, places and cancels; a guest reads an order.
+/// Who may do what by default: a member reads, pins, withdraws, places and cancels, and pages the reports it leads (a
+/// caller who leads nothing reads an empty page: `oneiron hook start` asks for it every turn); a guest reads an order.
 /// `gpu.order.place_open` is in no preset.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
     use verbs::*;
     vec![
-        RolePreset { role: MEMBER, powers: vec![WORKLOAD_READ, ORDER_READ, ORDER_LIST, ORDER_BY_KEY, MACHINE_LIST, OUTPUT_READ, WORKLOAD_PIN, WORKLOAD_WITHDRAW, ORDER_PLACE, ORDER_CANCEL] },
+        RolePreset { role: MEMBER, powers: vec![WORKLOAD_READ, ORDER_READ, ORDER_LIST, ORDER_BY_KEY, MACHINE_LIST, OUTPUT_READ, REPORT_PAGE, WORKLOAD_PIN, WORKLOAD_WITHDRAW, ORDER_PLACE, ORDER_CANCEL] },
         RolePreset { role: GUEST, powers: vec![ORDER_READ] },
     ]
 }

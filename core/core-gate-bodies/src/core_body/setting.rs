@@ -2058,7 +2058,8 @@ mod tests {
             .risky(),
         );
         let mut b = Bench::of(&core);
-        b.tables = core_pack::put_together(&core, &[pack_decl]).expect("tables put together");
+        b.tables = crate::core_body::part_a::testing::put_together(&core, &[pack_decl])
+            .expect("tables put together");
         let added = core_setting::keys_new_in_build(&b.view(), &b.tables.keys).expect("new keys");
         b.apply(id("core"), added).expect("new key defaults land");
 
@@ -2649,11 +2650,9 @@ mod tests {
         );
 
         let mut b = Bench::of(&core_decl);
-        b.tables = core_pack::put_together_with(
-            &core_decl,
-            &[model_decl],
-            &[(PACK_MODEL, RULE_SEAT_OWNER, seat_rule)],
-        )
+        let mut supplied = core_machine::settings::supplied_rules(core_pack::CORE);
+        supplied.push((PACK_MODEL, RULE_SEAT_OWNER, seat_rule));
+        b.tables = core_pack::put_together_with(&core_decl, &[model_decl], &supplied)
         .expect("tables with seat signer supplied rule");
         let new_keys = core_setting::keys_new_in_build(&b.view(), &b.tables.keys)
             .expect("accept model.roles default");

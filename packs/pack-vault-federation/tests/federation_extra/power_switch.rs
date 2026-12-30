@@ -650,7 +650,9 @@ fn unnamed_agent_on_is_idempotent_and_blind_off_refuses() {
     vault.install(&declaration());
     let project_p = vault.start_project("P", world);
 
-    // Admit an agent WITHOUT naming this machine for it (`core_machine::agent_reach == Proposes`).
+    // Admit an agent WITHOUT naming this machine for it, in a vault whose agents act only where named
+    // (`core_machine::agent_reach == Proposes`).
+    vault.agents_act_only_where_named();
     let agent_unnamed = vault.let_in_agent("AgentUnnamed", None);
     let holder_u = Holder::person(agent_unnamed.person);
     let bp = Name::new("fed.power.offer.make");

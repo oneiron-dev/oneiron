@@ -444,7 +444,9 @@ pub trait View {
     /// between the two is weighed, not handed to the act, unless [`View::returns`] names it after or the act reads it
     /// by itself; a thing a search weighed and did not return is no use of it. The two nest, each begin with its end.
     /// A view that keeps no uses does nothing.
-    fn weighs(&self, _begins: bool) {}
+    fn weighs(&self, _begins: bool) -> bool {
+        false
+    }
     /// The row at `key`, given while a search weighed, is handed back whole (a hit the search returns): a use of it.
     /// A view that keeps no uses does nothing.
     fn returns(&self, _key: &RowKey) {}

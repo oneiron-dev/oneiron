@@ -8,12 +8,13 @@ use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
     KEPT_BY, MACHINE, NOT_KEPT_WHOLE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE,
     ROOM_TURNS, THREAD_VAR, TOOK, UNREAD, asks_digest, close_killed_starts, close_sessionless_in,
-    closing_text, current_seat, doors_taken, exchange, flat, harness_gone, harness_of, keep_mark,
-    kept_by_live, lineage, mark_closed, mark_line, mark_open, mark_opened, newest_room_args,
-    one_line, open_file, open_in_room, opened_of, over_ssh, own_turn, owner_words, pause_before,
-    refusal_code, result_of, same_harness, same_machine, server_gone, session_file, session_named,
-    session_of, sessionless_mark, sessionless_marks, standing, text_of, this_machine, turn_args,
-    utc_text, view, whole_text, words_of,
+    closing_text, current_seat, doors_taken, exchange, flat, harness_gone, harness_lines,
+    is_harness_line, keep_mark, kept_by_live, lineage, mark_closed, mark_line, mark_open,
+    mark_opened, marked_harness, newest_room_args, one_line, open_file, open_in_room, opened_of,
+    over_ssh, own_turn, owner_words, pause_before, refusal_code, result_of, same_harness,
+    same_machine, server_gone, session_file, session_named, session_of, sessionless_mark,
+    sessionless_marks, standing, text_of, this_machine, turn_args, utc_text, view, whole_text,
+    words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -93,6 +94,7 @@ pub(super) fn is_mark_meta(line: &str) -> bool {
         || line.starts_with(CUT_LOG_LINE)
         || line.starts_with(BOOKED_LINE)
         || line.starts_with(WENT_ON)
+        || is_harness_line(line)
 }
 
 /// Normalized whole-ask FNV-1a 64-bit digest (16 hex chars); carries no prompt text.
@@ -843,7 +845,7 @@ fn mark_field<'a>(text: &'a str, starts: &str) -> &'a str {
 /// Whether the harness that the mark `text` names ran where that of this process (`mine`, its lineage) runs: on this
 /// machine, and in the SSH form at the same client.
 fn ran_here(text: &str, mine: &[String]) -> bool {
-    let (here, harness) = (this_machine(), harness_of(mine));
+    let (here, harness) = (this_machine(), marked_harness(mine));
     let [(theirs, their_boot), (ours, our_boot)] = [mark_field(text, MACHINE), &here]
         .map(|machine| machine.split_once(' ').unwrap_or((machine, "-")));
     let [their_client, our_client] = [mark_field(text, HARNESS), &harness]
@@ -1574,11 +1576,7 @@ fn write_open_mark(folder: &Path, session: &str, extras: &[String]) {
     let preserved_kept = live_kept_by_lines(&file);
     let staged = file.with_extension(format!("{}.part", std::process::id()));
     let processes = lineage();
-    let harness = if session.starts_with(DOOR_SESSION) {
-        String::new()
-    } else {
-        format!("{HARNESS}{}\n", harness_of(&processes))
-    };
+    let harness = harness_lines(session, &processes);
     let mut made = format!(
         "{session}\n{at}\n{}\n{MACHINE}{}\n{harness}",
         processes.join("\n"),
@@ -1589,7 +1587,8 @@ fn write_open_mark(folder: &Path, session: &str, extras: &[String]) {
         made.push('\n');
     }
     for extra in extras {
-        if !extra.is_empty() {
+        // what names the harness and the scope is this process's, written above
+        if !extra.is_empty() && !is_harness_line(extra) {
             made.push_str(extra);
             made.push('\n');
         }

@@ -39,8 +39,9 @@ fn an_open_fork(vault: &mut Vault, head: DocumentId) -> DocumentId {
 }
 
 /// An agent let in as a member, given `documents.accept` at the home place by the Owner's own Grant, calls it on
-/// `fork`: the held act.
+/// `fork`: the held act. The vault's agents act only where a machine is named for them, and this one is named nowhere.
 fn an_agents_accept_is_held(vault: &mut Vault, fork: DocumentId) -> (LetIn, HeldId) {
+    vault.agents_act_only_where_named();
     let agent = vault.let_in_agent("an agent of the studio", Some(home()));
     let accept = AcceptArgs::Fork { fork, how: AcceptHow::Merge };
     // A member's role does not hold the power: a missing power is a missing verb, and nothing is asked.

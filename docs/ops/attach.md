@@ -78,6 +78,10 @@ call is. An OAuth seat's `tools` list works the same way. Each listed verb
 tool has `.` written `_` (`notes_create`). Direct calls by either name (`codemode.execute` or `codemode_execute`)
 still work even when not listed. Use `{"args": <the verb's input form as JSON>, "place": <a place>}`. The schema of `args` gives
 the fields of that form with their types and which are required; a refusal is the tool's error in the Gate's words.
+Over HTTP (an OAuth seat) a call with no `place` takes the seat's bound place. A call that names another place goes on
+to the Gate only where the seat's own key holds a Grant there: the server asks `pack.list_verbs` at that place with the
+key and needs one verb marked `granted` (`checkin.request_opening` does not count); otherwise the request is refused
+with 403 as before. A yes is kept for 60 seconds for that seat; the Gate still judges every call at its place.
 A tool's arguments may also carry `"call": "<your own name for the call>"`: a write sent again under the same name with the same
 args (after a lost reply, from a new session) makes no second write and answers with the first answer; the same name with
 other args is refused (`gate.call_id_reused`). A seat's names are its own (the server tells the door each under the key's

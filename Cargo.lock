@@ -5482,6 +5482,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "forms-board",
+ "forms-recall-ranking",
  "forms-tasks",
  "host-node",
  "pack-agent-definitions",

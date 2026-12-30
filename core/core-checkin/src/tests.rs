@@ -1338,6 +1338,44 @@ fn ck_5_a_go_is_spent_once_by_the_gate() {
     assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(2))), words::NOT_A_GO);
 }
 
+/// `checkin.withdraw` at a caller's word: the asker withdraws its own ask; a caller who is not an Owner is refused on
+/// another person's ask, and the ask still waits; an Owner withdraws anyone's.
+#[test]
+fn a_caller_who_is_not_an_owner_withdraws_only_an_ask_of_its_own() {
+    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+    let why = WithdrawReason::RunCancelled;
+    let mut v = Vault::new();
+    let plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
+    let ask = v.open(&plan, &a, &asker("ag"), two_rungs(), 0);
+    assert_eq!(
+        word(withdraw_as(&v.view(), ask, why, Some(person("other")), false, &here(1))),
+        words::NOT_OWN_ASK
+    );
+    assert_eq!(
+        word(withdraw_as(&v.view(), ask, why, None, false, &here(1))),
+        words::NOT_OWN_ASK,
+        "a caller that is no person"
+    );
+    assert_eq!(v.ask(ask).state, AskState::Open, "the ask still waits");
+    let own = withdraw_as(&v.view(), ask, why, Some(person("ag")), false, &here(2)).unwrap();
+    v.apply(own).unwrap();
+    assert_eq!(
+        (v.ask(ask).state, v.ask(ask).closed),
+        (AskState::Withdrawn, Some(words::WITHDRAWN_RUN_CANCELLED))
+    );
+    // An Owner withdraws an ask another person made.
+    let mut v = Vault::new();
+    let ask = v.open(&plan, &a, &asker("ag"), two_rungs(), 0);
+    let by_owner = withdraw_as(&v.view(), ask, why, Some(person("owner")), true, &here(1)).unwrap();
+    v.apply(by_owner).unwrap();
+    assert_eq!(v.ask(ask).state, AskState::Withdrawn);
+    let missing = AskId(id("no ask"));
+    assert_eq!(
+        word(withdraw_as(&v.view(), missing, why, Some(person("ag")), false, &here(2))),
+        words::NO_SUCH_ASK
+    );
+}
+
 #[test]
 fn ck_12_a_withdrawn_ask_allows_nothing() {
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);

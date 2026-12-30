@@ -17,8 +17,10 @@ use host_node::hook::{REPLY_VIEW_VAR, SESSION_VAR};
 use serde_json::{Value, json};
 use std::process::Command;
 
-/// A harness of which each process runs one hook and is gone.
-const SHORT_LIVED: &str = "#!/bin/sh\n\"$@\"\n";
+/// A harness of which each process runs one hook and is gone. It names itself as the harness of its start
+/// (`ONEIRON_HARNESS_PID`), so a later start of the seat takes its turn for ended as soon as it is gone; a harness read
+/// from the start's ancestors waits out the grace first (row hook-start-names-its-harness).
+const SHORT_LIVED: &str = "#!/bin/sh\nONEIRON_HARNESS_PID=$$ \"$@\"\n";
 
 /// A room and the place it stands in.
 #[derive(Clone, Debug)]
@@ -104,9 +106,15 @@ impl Session<'_> {
 
     /// The same of a session whose process is gone when this returns, with no end.
     pub fn start_and_die(&self) -> String {
+        self.start_under(SHORT_LIVED)
+    }
+
+    /// The same of a session whose harness is the shell script `harness`, handed the start's command line: what the
+    /// start shows.
+    pub fn start_under(&self, harness: &str) -> String {
         let hook = self.starting();
         let mut process = Command::new("/bin/sh");
-        process.arg(script(self.home.machine.folder(), "harness", SHORT_LIVED));
+        process.arg(script(self.home.machine.folder(), "harness", harness));
         process.arg(hook.get_program()).args(hook.get_args());
         process.env_clear();
         process.envs(

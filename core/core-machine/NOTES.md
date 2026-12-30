@@ -615,9 +615,13 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: 
 - **A temporary machine**: a link with `TemporaryUse { job, cutoff }`; its Grant is `GrantKind::ComputePermit { ends: cutoff }`
   (TRIAL[machine-7]); it may give itself up (`machine.removed`, reason `GaveUp`).
 - **GR-8** (`naming.rs`): `machine.agent_named` (by an Owner or a holder of `machine.name_agent`; a move act ends the naming it
-  moves from) and `agent_reach(part, people, rooting, actor, machine) -> Acts | Proposes`, the value the Gate hands to the
-  judgement (ARCH-0093 1.6: where the answer is no, "the agent's reach on that machine is 'propose'"). A human needs no naming;
-  with no root every agent is named by definition; a removed machine names nobody.
+  moves from) and `agent_reach(part, people, rooting, default, actor, machine) -> Acts | Proposes`, the value the Gate hands to
+  the judgement (ARCH-0093 1.6: where the answer is no, "the agent's reach on that machine is 'propose'"). A human needs no naming;
+  with no root every agent is named by definition; a removed machine names nobody. Since 29 Dec 2026 (the owner's ask: work that
+  moves between his machines, a backup that takes over) `default` is the vault's risky Setting `machine.agent_reach_default`
+  (`settings::agent_reach_default`): `any_admitted_machine`, the default, lets an agent act on every machine that is in;
+  `named_only` keeps the naming, and a rooted vault whose only machine in is the one asked about counts it as named for every
+  agent. Any other word is refused (`machine.agent_reach_default_unknown`); what does not read reads as `named_only`.
 - **The removal**: `removal_drafts` gives the removal and a take-back of every standing Grant of the machine, for one commit;
   `holder_stands` says a machine holder counts only while it is in. `MachinePart::stood_at` is the standing of a machine at an
   act (VA-11), for People's `signer_is_machine`.

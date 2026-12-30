@@ -2410,7 +2410,7 @@ fn the_snapshot_stands_only_in_the_gates_custody_and_the_seats_mark() {
     }
 }
 
-use host_node::hook::OPEN_TURNS;
+use host_node::hook::{HARNESS_GONE_GRACE_SECONDS, OPEN_TURNS};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WAITED_DAYS_SECS: u64 = 7 * 86_400;
@@ -3602,8 +3602,18 @@ fn every_kind_of_mark_has_a_way_out() {
             far.door.take_sent().is_empty() && far.vault_mark(s_open).is_some(),
             "state 15c: local mark inside non-gone open turn is untouched"
         );
-        // Once the open turn's harness is dead (`dead_runs`), the next start recovers and clears it.
-        fs::write(&open_path, open_text.replace(&live_runs, &dead_runs)).unwrap();
+        // Once the open turn's harness is dead (`dead_runs`), and its start past the grace ago (a harness read from the
+        // start's ancestors), the next start recovers and clears it.
+        let began = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(HARNESS_GONE_GRACE_SECONDS + 5);
+        let began = began.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let mut dead: Vec<String> = open_text
+            .replace(&live_runs, &dead_runs)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        dead[1] = began.as_nanos().to_string();
+        fs::write(&open_path, dead.join("\n") + "\n").unwrap();
         edit_vault_mark(&far, s_open, |m| m["runs"] = json!(dead_runs));
         far.door.clear_records();
         let _ = far.start_without_kit("sweep-15c-dead", "open dead local recovered");

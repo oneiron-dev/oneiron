@@ -5,8 +5,8 @@
 
 use core_pack_api::base::hex;
 use host_node::hook::{
-    AS_VAR, ENDED_WITHOUT_END_MARK, NOT_KEPT_WHOLE, OPEN_TURNS, PLACE_VAR, ROOM_VAR, SESSION_LOGS,
-    SESSION_VAR, TRANSCRIPT, TRANSCRIPT_UNREAD, UNREAD, WROTE,
+    AS_VAR, ENDED_WITHOUT_END_MARK, HARNESS_GONE_GRACE_SECONDS, NOT_KEPT_WHOLE, OPEN_TURNS,
+    PLACE_VAR, ROOM_VAR, SESSION_LOGS, SESSION_VAR, TRANSCRIPT, TRANSCRIPT_UNREAD, UNREAD, WROTE,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -591,9 +591,21 @@ impl Seat<'_> {
         marks.into_iter().find(|mark| mark["session"] == session)
     }
 
-    /// The harness of `session` is killed: no end comes, and its marks name a process that is gone.
+    /// The harness of `session` is killed: no end comes, and its marks name a process that is gone. Its start was
+    /// past the grace ago, which a harness read from the start's ancestors waits out before another start closes its
+    /// turn.
     fn kill(&self, session: &str) {
         self.runs_in(session, GONE);
+        let open = self.folder.as_ref().unwrap().join(OPEN_TURNS);
+        let open = open.join(hex::encode(session.as_bytes()));
+        if let Ok(mark) = fs::read_to_string(&open) {
+            let began =
+                std::time::SystemTime::now() - Duration::from_secs(HARNESS_GONE_GRACE_SECONDS + 5);
+            let began = began.duration_since(std::time::UNIX_EPOCH).unwrap();
+            let mut lines: Vec<String> = mark.lines().map(str::to_owned).collect();
+            lines[1] = began.as_nanos().to_string();
+            fs::write(open, lines.join("\n") + "\n").unwrap();
+        }
     }
 
     /// The marks of `session` name the process `harness` as the one that runs it, and not this one.

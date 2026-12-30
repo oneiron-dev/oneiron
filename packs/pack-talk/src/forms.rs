@@ -1369,6 +1369,9 @@ pub struct OpenAsks {
 
 /// `talk.wake.read` and `talk.wake.take`: what is due at the frame's ONE place for the lead of `room`. `page`: the
 /// turns one page of the room's read takes (`None`: 64). `expect_entry`: raw expected model-entry selector on take.
+/// `filter`: the lane's gate and the turns its host admits ([`WakeFilter`]); `None` wakes on every turn, as before. The
+/// filter is not one of the form's fields: it travels as its own tagged extension (`placed::GATE_TAG`) after them, so a
+/// call without one has the very bytes it had before the filter existed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeArgs {
     pub room: Id,
@@ -1377,6 +1380,46 @@ pub struct WakeArgs {
     pub page: Option<u32>,
     #[serde(default, deserialize_with = "read_wake_tail")]
     pub expect_entry: Option<String>,
+    #[serde(skip)]
+    pub filter: Option<WakeFilter>,
+}
+
+/// Which turns of the room wake a gated lane. A lead seated in many rooms wakes at once on the turns meant for it and
+/// is pinged ([`WakePing`]) about the others, which its host hands to the lead's decision model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeGate {
+    /// A turn that addresses the lead, answers a message of the lead's own, or is a job's end; a turn the host admits.
+    Mentions,
+    /// As [`WakeGate::Mentions`], and the Owner's words that address nobody: the lane of a room whose project the lead
+    /// leads (its host read `project.read_seats`).
+    MentionsAndOwner,
+}
+
+/// A gated lane's filter: its gate, and the turns of earlier pings the lead's decision model chose to wake on. An
+/// admitted turn wakes as any other (it is still a turn not of the lead, complete and not taken); an id of no such
+/// turn admits nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeFilter {
+    pub gate: WakeGate,
+    #[serde(default)]
+    pub admit: Vec<Id>,
+}
+
+/// The most admitted turn ids a [`WakeFilter`] may carry (M-5).
+pub const WAKE_ADMIT_MAX: usize = 64;
+
+/// The most pings one wake answer carries: the newest ones.
+pub const WAKE_PINGS_MAX: usize = 16;
+
+/// A turn the gate kept from waking the lead: who wrote it, when, and whether an Owner did. It holds no word of the
+/// turn: the carrier that reads it reads no text, and the host reads the turn itself with the lead's own key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakePing {
+    pub turn: Id,
+    pub author: Id,
+    pub owner: bool,
+    pub at: Moment,
 }
 
 /// What a wake read says, in ONE line: "paused", "due now: <reason>", "not before <unix seconds>: <reason>", "on a
@@ -1400,6 +1443,10 @@ pub struct WakeLine {
     /// Model-entry selector of the due timer (`""` when malformed/duplicate), `None` otherwise.
     #[serde(default, deserialize_with = "read_wake_tail")]
     pub entry: Option<String>,
+    /// Under a gate ([`WakeArgs::filter`]): the turns it kept from waking the lead, oldest first, at most
+    /// [`WAKE_PINGS_MAX`]. Empty with no gate, while paused, and on old answers.
+    #[serde(default, deserialize_with = "read_wake_tail")]
+    pub pings: Vec<WakePing>,
 }
 
 /// Postcard does not apply `serde(default)` at EOF. Probe for one trailing field:

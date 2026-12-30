@@ -29,7 +29,7 @@ pub(crate) fn sources(call: &Call<'_>, lead: Id, turns: &[TurnSeen]) -> Vec<Word
             let words = if relayed {
                 carried_words(t)
             } else {
-                has_words(t)
+                has_words(t) || crate::body::turn_files::holds_a_file(call, t.row.room, t.turn)
             };
             (words && seen.insert(t.turn)).then_some(WordSource {
                 turn: t.turn,

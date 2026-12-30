@@ -127,8 +127,8 @@ impl View for Shortlist<'_> {
         self.view.ahead(keys);
     }
 
-    fn weighs(&self, begins: bool) {
-        self.view.weighs(begins);
+    fn weighs(&self, begins: bool) -> bool {
+        self.view.weighs(begins)
     }
 
     fn returns(&self, key: &RowKey) {

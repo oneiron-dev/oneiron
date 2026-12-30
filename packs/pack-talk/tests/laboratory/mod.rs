@@ -150,6 +150,10 @@ impl Lab {
     /// With talk as `talk` declares it (an earlier version) and the packs of `more` beside it: a pack `notes` of
     /// `more` stands in for the real one.
     pub fn with(talk: Declaration, more: Build) -> Lab {
+        let settles = talk
+            .keys
+            .iter()
+            .any(|key| key.name == keys::WAKE_DEBOUNCE_MS);
         let steps = Steps::default();
         let steered = Steered::pinned(talk.pin(), pack_talk::body(), steps.clone());
         let mut build = more.with_pack(talk, steered);
@@ -180,6 +184,11 @@ impl Lab {
             heads: BTreeMap::new(),
         };
         lab.room = lab.make_room(nowhere.place);
+        // A burst's settle debounce (`talk.wake.debounce_ms`) would hold each wake a few seconds of the laboratory's
+        // clock: the laboratory wakes at the first turn, and a test of the debounce sets it again.
+        if settles {
+            lab.set(keys::WAKE_DEBOUNCE_MS, json!(0));
+        }
         lab
     }
 
@@ -511,6 +520,7 @@ impl Lab {
             lead,
             page: None,
             expect_entry: None,
+            filter: None,
         }
     }
 

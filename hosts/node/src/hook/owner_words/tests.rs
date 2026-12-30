@@ -313,7 +313,7 @@ impl Lead {
         let mut words = Words::find(folder, ROOM, &me, &mut pages, &arrived, &mut unread);
         let first = words.next(ROOM, most, SIZE);
         if let Ok(read) = self.room.whole(&first) {
-            words.take(&first, &read);
+            words.take(&first, &read, &|_| false);
         }
         let all = words.read_on(&self.room, ROOM, most, SIZE).is_ok();
         words.keep();

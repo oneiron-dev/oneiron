@@ -423,7 +423,7 @@ From the declarations in `gate/src/core_body/` (part A and part B). Wanted:
 - `vault.hand_root_on`: a Deputy "never holds the org root" (ARCH-0082 `#powers`).
 - `pack.install`, `pack.replace`, `pack.upgrade`, `pack.lift_hold`, `pack.switch_off`, `pack.switch_on`, `pack.remove`: "an
   agent calls it when its Grant names it" (DESIGN.md 4.5): a named Grant, no role row.
-- `checkin.let_go`, `checkin.withdraw`: the core's moves at `tick` (table 1.15), no person's (verbs-b-21).
+- `checkin.let_go`: the core's move at `tick` (table 1.15), no person's (verbs-b-21). `checkin.withdraw` is in the Member and Admin rows since 29 Dec 2026: Check-in's rule lets a caller who is not an Owner withdraw only an ask they made (`checkin.not_own_ask`).
 Not wanted, or not wholly:
 - `people.accept`, `people.decline`: the invitee, who is not in, and whom no Grant can name yet (verbs-b-6).
 - `grant.make_owner`: the page gives the Deputy "ownership transfer: ask"; Grant's rule keeps it the Owner's (grant-7).

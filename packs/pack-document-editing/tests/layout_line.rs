@@ -391,6 +391,8 @@ fn a_fork_with_its_tree_is_edited_alone_and_brings_its_changes_back_beside_the_h
     assert_eq!(words(&ours), ["one", "two, on the head"]);
     assert_eq!(words(&theirs), ["one, on the fork", "two"]);
 
+    // The vault's agents act only where a machine is named for them, and this one is named nowhere: its accept asks.
+    vault.agents_act_only_where_named();
     let agent = vault.let_in_agent("an agent of the studio", Some(home()));
     let power = [verbs::ACCEPT];
     vault.give(

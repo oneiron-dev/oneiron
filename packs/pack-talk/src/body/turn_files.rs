@@ -276,6 +276,17 @@ fn held(call: &Call<'_>, room: Id, turn: Id) -> Vec<(Id, FileRow, Row)> {
         .collect()
 }
 
+/// Whether the turn holds a file part the view gives: one look at its rows, at most one row read. A turn of files and
+/// no words is still somebody's words to the room (a screenshot dropped with nothing said).
+pub(super) fn holds_a_file(call: &Call<'_>, room: Id, turn: Id) -> bool {
+    let prefix = rows_prefix(room, turn);
+    let end = prefix_upper_bound(&prefix);
+    !call
+        .view
+        .scan_range(&kinds::TURN_FILE, &prefix, end.as_deref(), 1)
+        .is_empty()
+}
+
 /// Maximum room-wide file or view rows prefetched in a single bounded scan on multi-turn pages.
 const PREFETCH_LIMIT: usize = 64;
 

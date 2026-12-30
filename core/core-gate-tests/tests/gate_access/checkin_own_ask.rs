@@ -6,7 +6,7 @@ mod laboratory;
 use core_base::register::Name;
 use core_checkin::words::*;
 use core_checkin::{AskId, KIND_ASK, Reply, WithdrawReason, ask_key, read_ask};
-use core_decls::grant::powers;
+use core_decls::grant::{powers, roles};
 use core_gate::HeldId;
 use core_gate::call::read_held;
 use core_gate::core_body::part_a::memory::{self, Redaction};
@@ -159,4 +159,36 @@ fn ended_ask_time_and_dropped_word() {
     redact(&mut desk, note);
     desk.lab.tick();
     desk.ended(ask, WITHDRAWN_PACK_OFF);
+}
+
+/// `checkin.withdraw` is a member's, for an ask of its own: the role's power lets the asker take back what waits; a
+/// member is refused on another person's ask, which waits on; the Owner withdraws anyone's.
+#[test]
+fn a_member_withdraws_its_own_waiting_ask_and_no_one_elses() {
+    let mut desk = Desk::new();
+    desk.lab.give_role(desk.mina.holder(), roles::MEMBER);
+    let bo = desk.lab.let_in("Bo", &[powers::READ]);
+    let why = WithdrawReason::RunCancelled;
+    let (_, _, ask) = desk.asks();
+    assert_eq!(desk.state(ask), OwnAskSeen::Waits);
+    // With no role, nobody but an Owner holds the power.
+    let by_bo = refused(desk.lab.call(&bo, WITHDRAW, &WithdrawArgs { ask, why }));
+    assert_eq!(by_bo.word, core_grant::words::MISSING_POWER);
+    desk.lab.give_role(bo.holder(), roles::MEMBER);
+    let by_bo = refused(desk.lab.call(&bo, WITHDRAW, &WithdrawArgs { ask, why }));
+    assert_eq!(by_bo.word, NOT_OWN_ASK);
+    assert_eq!(
+        desk.state(ask),
+        OwnAskSeen::Waits,
+        "another member's word leaves it waiting"
+    );
+    done(
+        desk.lab
+            .call(&desk.mina, WITHDRAW, &WithdrawArgs { ask, why }),
+    );
+    desk.ended(ask, WITHDRAWN_RUN_CANCELLED);
+    // The Owner withdraws the member's ask.
+    let (_, _, ask) = desk.asks();
+    done(desk.lab.call(OWNER, WITHDRAW, &WithdrawArgs { ask, why }));
+    desk.ended(ask, WITHDRAWN_RUN_CANCELLED);
 }

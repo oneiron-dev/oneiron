@@ -627,9 +627,27 @@ impl Lab {
         self.let_in_as(label, PersonKind::Human, powers)
     }
 
-    /// An agent let in with these powers and NOT named on any machine (so its writes propose).
+    /// An agent let in with these powers and NOT named on any machine, in a vault whose agents act only where a
+    /// machine is named for them ([`Lab::agents_act_only_where_named`]), so its writes propose.
     pub fn let_in_unnamed_agent(&mut self, label: &str, powers: &[Name]) -> Device {
+        if self.start != Rooting::Unrooted {
+            self.agents_act_only_where_named();
+        }
         self.let_in_as(label, PersonKind::Agent, powers)
+    }
+
+    /// The vault's agents act only on a machine named for them (GR-8 as it stood before the default
+    /// `any_admitted_machine`): the Owner sets `machine.agent_reach_default` to `named_only`, and pairs a second
+    /// machine of his while this one is the only machine in the vault (one machine counts as named for every agent).
+    pub fn agents_act_only_where_named(&mut self) {
+        let named_only = core_machine::AgentReachDefault::NamedOnly;
+        if core_machine::agent_reach_default(&self.gate.folded.setting) != named_only {
+            let word = Value::Text(named_only.setting().into());
+            self.set(core_machine::KEY_AGENT_REACH_DEFAULT, word);
+        }
+        if self.gate.folded.machine.is_only_machine_in(&self.machine()) {
+            drop(self.pair());
+        }
     }
 
     /// The same for an agent, named on this machine when the vault has a root.

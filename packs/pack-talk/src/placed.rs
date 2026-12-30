@@ -1,7 +1,7 @@
 //! Guarded placed-wake wire codec (`seat` tag, `Claim`/`Finish`, `GuardedWake`) and pure
 //! place-slot admission rules for `talk.wake.read` and `talk.wake.take`.
 
-use crate::forms::{self, WakeArgs, WakeClock, WakeLine};
+use crate::forms::{self, WakeArgs, WakeClock, WakeFilter, WakeLine};
 use crate::kinds;
 use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
@@ -15,6 +15,35 @@ use std::fmt;
 
 /// Fixed four-byte ASCII wire tag following `postcard(WakeArgs)` on guarded wake calls.
 pub const SEAT_TAG: &[u8; 4] = b"seat";
+
+/// Fixed four-byte ASCII wire tag of a gated lane's filter: `postcard(WakeArgs) || b"gate" || postcard(WakeFilter)`,
+/// then the `seat` tag and its action where the call is guarded. A call without a filter has no such bytes, so every
+/// encoding made before the filter existed decodes as it did.
+pub const GATE_TAG: &[u8; 4] = b"gate";
+
+/// The filter's bytes, when the args carry one, for after `postcard(WakeArgs)`.
+fn filter_bytes(args: &WakeArgs) -> Vec<u8> {
+    args.filter.as_ref().map_or_else(Vec::new, |filter| {
+        [
+            GATE_TAG.as_slice(),
+            &postcard::to_allocvec(filter).expect("a wake filter encodes"),
+        ]
+        .concat()
+    })
+}
+
+/// The filter after the args' own bytes, and what follows it.
+fn split_filter(tail: &[u8]) -> Result<(Option<WakeFilter>, &[u8]), &'static str> {
+    let Some(after) = tail.strip_prefix(GATE_TAG) else {
+        return Ok((None, tail));
+    };
+    let (filter, rest) = postcard::take_from_bytes::<WakeFilter>(after)
+        .map_err(|_| "wake filter does not decode")?;
+    if filter.admit.len() > forms::WAKE_ADMIT_MAX {
+        return Err("wake filter admit list exceeds limit");
+    }
+    Ok((Some(filter), rest))
+}
 
 /// One hour in issuer recording-clock milliseconds (`ActContext.at`).
 pub const HOUR_MS: u64 = 3_600_000;
@@ -116,20 +145,42 @@ pub enum WakeOutput {
     Guarded(GuardedWake),
 }
 
-/// Encode guarded `talk.wake.read` args: `postcard(WakeArgs) || b"seat"`.
+/// Encode guarded `talk.wake.read` args: `postcard(WakeArgs) [|| b"gate" || postcard(WakeFilter)] || b"seat"`.
 pub fn encode_read_args(args: &WakeArgs) -> Vec<u8> {
-    postcard::to_allocvec(&(args, *SEAT_TAG)).expect("plain wake read args")
+    [
+        postcard::to_allocvec(args).expect("plain wake read args"),
+        filter_bytes(args),
+        SEAT_TAG.to_vec(),
+    ]
+    .concat()
 }
 
-/// Encode guarded `talk.wake.take` args: `postcard(WakeArgs) || b"seat" || postcard(Action)`.
+/// Encode guarded `talk.wake.take` args: `postcard(WakeArgs) [|| filter] || b"seat" || postcard(Action)`.
 pub fn encode_take_args(args: &WakeArgs, action: &Action) -> Vec<u8> {
-    postcard::to_allocvec(&(args, *SEAT_TAG, action)).expect("plain wake take args")
+    [
+        postcard::to_allocvec(args).expect("plain wake take args"),
+        filter_bytes(args),
+        SEAT_TAG.to_vec(),
+        postcard::to_allocvec(action).expect("plain wake take action"),
+    ]
+    .concat()
+}
+
+/// Encode plain (unguarded) wake args: `postcard(WakeArgs) [|| b"gate" || postcard(WakeFilter)]`.
+pub fn encode_plain_args(args: &WakeArgs) -> Vec<u8> {
+    [
+        postcard::to_allocvec(args).expect("plain wake args"),
+        filter_bytes(args),
+    ]
+    .concat()
 }
 
 /// Decode `talk.wake.read` args, refusing malformed, trailing, ambiguous or future tails.
 pub fn decode_read_args(bytes: &[u8]) -> Result<WakeInput, &'static str> {
-    let (args, tail) =
+    let (mut args, tail) =
         postcard::take_from_bytes::<WakeArgs>(bytes).map_err(|_| "wake args do not decode")?;
+    let (filter, tail) = split_filter(tail)?;
+    args.filter = filter;
     if tail.is_empty() {
         return Ok(WakeInput::Plain(args));
     }
@@ -141,8 +192,10 @@ pub fn decode_read_args(bytes: &[u8]) -> Result<WakeInput, &'static str> {
 
 /// Decode `talk.wake.take` args, refusing malformed, trailing, ambiguous or future tails.
 pub fn decode_take_args(bytes: &[u8]) -> Result<WakeInput, &'static str> {
-    let (args, tail) =
+    let (mut args, tail) =
         postcard::take_from_bytes::<WakeArgs>(bytes).map_err(|_| "wake args do not decode")?;
+    let (filter, tail) = split_filter(tail)?;
+    args.filter = filter;
     if tail.is_empty() {
         return Ok(WakeInput::Plain(args));
     }
@@ -348,6 +401,8 @@ struct HumanWakeInputRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     expect_entry: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<&'a WakeFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<SeatJsonRef<'a>>,
 }
 
@@ -360,17 +415,20 @@ struct HumanWakeInputOwned {
     #[serde(default)]
     expect_entry: Option<String>,
     #[serde(default)]
+    filter: Option<WakeFilter>,
+    #[serde(default)]
     seat: Option<SeatJsonOwned>,
 }
 
 impl Serialize for WakeInput {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if !s.is_human_readable() {
-            return match self {
-                WakeInput::Plain(args) => args.serialize(s),
-                WakeInput::SeatRead(args) => (args, *SEAT_TAG).serialize(s),
-                WakeInput::SeatTake { args, action } => (args, *SEAT_TAG, action).serialize(s),
+            let (args, seat, action) = match self {
+                WakeInput::Plain(args) => (args, false, None),
+                WakeInput::SeatRead(args) => (args, true, None),
+                WakeInput::SeatTake { args, action } => (args, true, Some(action)),
             };
+            return BinaryFrame { args, seat, action }.serialize(s);
         }
         let (args, seat) = match self {
             WakeInput::Plain(args) => (args, None),
@@ -389,35 +447,87 @@ impl Serialize for WakeInput {
             lead: args.lead,
             page: args.page,
             expect_entry: args.expect_entry.as_deref(),
+            filter: args.filter.as_ref(),
             seat,
         }
         .serialize(s)
     }
 }
 
-struct TagProbe(bool);
+/// The binary frame of a wake call, in order: the args, the filter (tag and form) when there is one, the seat tag
+/// when the call is guarded, and its action. A postcard tuple has no length of its own: the bytes are the parts'.
+struct BinaryFrame<'a> {
+    args: &'a WakeArgs,
+    seat: bool,
+    action: Option<&'a Action>,
+}
+
+impl Serialize for BinaryFrame<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let parts = 1
+            + 2 * usize::from(self.args.filter.is_some())
+            + usize::from(self.seat)
+            + usize::from(self.action.is_some());
+        let mut t = s.serialize_tuple(parts)?;
+        t.serialize_element(self.args)?;
+        if let Some(filter) = &self.args.filter {
+            t.serialize_element(GATE_TAG)?;
+            t.serialize_element(filter)?;
+        }
+        if self.seat {
+            t.serialize_element(SEAT_TAG)?;
+        }
+        if let Some(action) = self.action {
+            t.serialize_element(action)?;
+        }
+        t.end()
+    }
+}
+
+/// The extensions after the args: an optional filter (`gate` and its form), then an optional seat tag.
+struct TagProbe(Option<WakeFilter>, bool);
 impl<'de> Deserialize<'de> for TagProbe {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Probe;
         impl<'de> Visitor<'de> for Probe {
             type Value = TagProbe;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("optional fixed seat tag")
+                f.write_str("optional wake filter and fixed seat tag")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                // Postcard's hint is `None` once fewer bytes remain than parts are left to read: at the frame's end.
                 if seq.size_hint().is_none() {
-                    return Ok(TagProbe(false));
+                    return Ok(TagProbe(None, false));
                 }
                 let tag: [u8; 4] = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::custom("truncated wake tag"))?;
-                if tag != *SEAT_TAG {
+                if tag == *SEAT_TAG {
+                    return Ok(TagProbe(None, true));
+                }
+                if tag != *GATE_TAG {
                     return Err(de::Error::custom("unknown wake extension tag"));
                 }
-                Ok(TagProbe(true))
+                let filter: WakeFilter = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::custom("truncated wake filter"))?;
+                if filter.admit.len() > forms::WAKE_ADMIT_MAX {
+                    return Err(de::Error::custom("wake filter admit list exceeds limit"));
+                }
+                if seq.size_hint().is_none() {
+                    return Ok(TagProbe(Some(filter), false));
+                }
+                let seat: [u8; 4] = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::custom("truncated wake tag"))?;
+                if seat != *SEAT_TAG {
+                    return Err(de::Error::custom("unknown wake extension tag"));
+                }
+                Ok(TagProbe(Some(filter), true))
             }
         }
-        d.deserialize_tuple(1, Probe)
+        d.deserialize_tuple(3, Probe)
     }
 }
 
@@ -473,6 +583,12 @@ impl<'de> Deserialize<'de> for WakeInput {
                 lead: h.lead,
                 page: h.page,
                 expect_entry: h.expect_entry,
+                filter: match h.filter {
+                    Some(f) if f.admit.len() > forms::WAKE_ADMIT_MAX => {
+                        return Err(de::Error::custom("wake filter admit list exceeds limit"));
+                    }
+                    other => other,
+                },
             };
             return Ok(match h.seat {
                 None => WakeInput::Plain(args),
@@ -487,8 +603,9 @@ impl<'de> Deserialize<'de> for WakeInput {
                 },
             });
         }
-        let (args, TagProbe(has_tag), ActionProbe(action), ExpectEof) =
+        let (mut args, TagProbe(filter, has_tag), ActionProbe(action), ExpectEof) =
             <(WakeArgs, TagProbe, ActionProbe, ExpectEof)>::deserialize(d)?;
+        args.filter = filter;
         match (has_tag, action) {
             (false, None) => Ok(WakeInput::Plain(args)),
             (true, None) => Ok(WakeInput::SeatRead(args)),
@@ -575,6 +692,8 @@ struct HumanWakeOutputOwned {
     #[serde(default)]
     entry: Option<String>,
     #[serde(default)]
+    pings: Vec<forms::WakePing>,
+    #[serde(default)]
     binding: Option<Binding>,
     #[serde(default)]
     revision: Option<Id>,
@@ -624,6 +743,7 @@ impl<'de> Deserialize<'de> for WakeOutput {
                 clock: h.clock,
                 watch_ids: h.watch_ids,
                 entry: h.entry,
+                pings: h.pings,
             };
             return match (h.binding, h.revision, h.admitted) {
                 (None, None, None)
@@ -725,6 +845,7 @@ mod tests {
             lead: tid(2),
             page,
             expect_entry: None,
+            filter: None,
         }
     }
 
@@ -819,6 +940,7 @@ mod tests {
             }),
             watch_ids: vec![],
             entry: None,
+            pings: vec![],
         };
         let plain_bytes = postcard::to_allocvec(&WakeOutput::Plain(plain.clone())).unwrap();
         assert_eq!(plain_bytes, postcard::to_allocvec(&plain).unwrap());

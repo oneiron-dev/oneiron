@@ -4,6 +4,7 @@
 //! the machine's Grant admits. Whether a machine may become the home machine is Replica's, at the
 //! hand-over; Machine gives the pick and the value Replica needs ([`HomeCandidate`]).
 
+use crate::naming::AgentReachDefault;
 use crate::{MachineId, MachinePart, MachineState, Residence, powers, words};
 use core_decls::grant::Holder;
 use core_grant::{GrantPart, Reach, Verdict, judge_with};
@@ -11,8 +12,13 @@ use core_people::{ActDraft, PeoplePart};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_scope::ParentChain;
-use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType};
-use core_setting::{ACT_SET, KeyTable, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead, SlotWrite};
+use core_decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, PlaceKind, SuppliedRule, Sync, Value, ValueType,
+};
+use core_setting::{
+    ACT_SET, KeyTable, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead,
+    SlotStanding, SlotWrite,
+};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +70,12 @@ pub const KEY_WS_PLAIN_BEYOND_LOOPBACK: Name = Name::new("machine.ws_plain_beyon
 pub const KEY_PEER_REDIAL_MS: Name = Name::new("machine.peer_redial_ms");
 /// Default redial pace for [`KEY_PEER_REDIAL_MS`]: 500 milliseconds.
 pub const PEER_REDIAL_DEFAULT_MS: i64 = 500;
+/// Which machines of a rooted vault an agent's Grant counts on (GR-8), at the vault: `any_admitted_machine` (the
+/// default: every machine that is in) or `named_only` (only a machine named for the agent by `machine.name_agent`, and
+/// the one machine of a vault that has one machine in). Risky: it decides whether an agent's writes on a machine not
+/// named for it run or wait for a holder's tap. Any other word is refused ([`agent_reach_default_rule`]); a value that
+/// does not read, and a slot that does not stand settled, read as `named_only` ([`agent_reach_default`]).
+pub const KEY_AGENT_REACH_DEFAULT: Name = Name::new("machine.agent_reach_default");
 /// Where this machine's HTTP MCP door listens on loopback: empty (`""`, default) means not served;
 /// otherwise a loopback socket address (`127.0.0.1:<port>` or `[::1]:<port>`). Non-loopback
 /// addresses are refused before commit and before bind.
@@ -374,6 +386,18 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         KeyDecl::new(KEY_REMOVE_LAST_FULL_COPY, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
             .at(&[PlaceKind::Vault])
             .risky(),
+        // Risky: it decides whether an agent's writes on a machine not named for it run or wait for a holder's tap.
+        // No order: each change is the Owner's, or under a Grant of his that names the key. Machine supplies the check
+        // that refuses any other word; a row that does not read stands as `named_only`, the narrower reach.
+        KeyDecl::new(
+            KEY_AGENT_REACH_DEFAULT,
+            Value::Text(AgentReachDefault::AnyAdmittedMachine.setting().into()),
+            Value::Text(AgentReachDefault::NamedOnly.setting().into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky()
+        .supplied_rule(KEY_AGENT_REACH_DEFAULT),
         // Door stop wait: absent (no deadline cutting live work) by default; any explicit ms cap is stricter.
         KeyDecl::new(KEY_DOOR_STOP_WAIT_MS, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
             .absent(AbsentEnd::Loosest, ValueType::Int)
@@ -504,9 +528,42 @@ pub fn residence_slot(machine: &MachineId) -> SlotId {
     SlotId { key: KEY_RESIDENCE, place: SettingPlace::Machine(machine.0) }
 }
 
-fn machine_keys() -> KeyTable {
-    KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k)))
+/// The rule Machine supplies for [`KEY_AGENT_REACH_DEFAULT`]: the key has no order, and a change that writes any word
+/// but `any_admitted_machine` or `named_only` is refused ([`words::AGENT_REACH_DEFAULT_UNKNOWN`]). A clear passes: the
+/// slot then reads the default.
+pub fn agent_reach_default_rule() -> SuppliedRule {
+    SuppliedRule {
+        no_wider: |a, b| a == b,
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_text().and_then(AgentReachDefault::from_setting).is_none()) {
+                return Err(Refusal::new(
+                    words::AGENT_REACH_DEFAULT_UNKNOWN,
+                    "machine.agent_reach_default must be any_admitted_machine or named_only",
+                ));
+            }
+            Ok(())
+        },
+        check_signed: None,
+    }
+}
+
+/// The rules Machine supplies for its keys, each handed in as `owner`'s: the Gate declares Machine's keys in the core's
+/// declaration and hands them under the core's name; Machine's own table ([`key_table`]) under `machine`.
+pub fn supplied_rules(owner: Name) -> Vec<(Name, Name, SuppliedRule)> {
+    vec![(owner, KEY_AGENT_REACH_DEFAULT, agent_reach_default_rule())]
+}
+
+/// Machine's keys as a table of keys, with the rules Machine supplies, under the notion's name `machine`.
+pub fn key_table() -> KeyTable {
+    let machine = Name::new("machine");
+    KeyTable::build_with(setting_keys().into_iter().map(|k| (machine.clone(), k)), supplied_rules(machine.clone()))
         .expect("Machine's keys are declared once and hold together (tested)")
+}
+
+/// [`key_table`], made once for the readers of Setting's part below.
+fn machine_keys() -> &'static KeyTable {
+    static KEYS: std::sync::LazyLock<KeyTable> = std::sync::LazyLock::new(key_table);
+    &KEYS
 }
 
 /// True when Setting's part says the vault lets its last full copy be removed
@@ -514,7 +571,23 @@ fn machine_keys() -> KeyTable {
 /// strictest (SG-2).
 pub fn allows_removing_last_full_copy(setting: &SettingPart) -> bool {
     let slot = SlotId { key: KEY_REMOVE_LAST_FULL_COPY, place: SettingPlace::Vault };
-    matches!(setting.read(&slot, &machine_keys(), &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
+    matches!(setting.read(&slot, machine_keys(), &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
+}
+
+/// The vault's [`KEY_AGENT_REACH_DEFAULT`], as Setting's part says it. No act on the slot, or a clear that stands:
+/// [`AgentReachDefault::AnyAdmittedMachine`], the key's default. Fails closed to [`AgentReachDefault::NamedOnly`], as
+/// the Gate's other readers of a risky word fail closed (`scope.wake_stranger_mode`): a slot that does not stand
+/// settled (a change that waits, is held, or conflicts), a row that does not read, and a word that is not one of the
+/// two.
+pub fn agent_reach_default(setting: &SettingPart) -> AgentReachDefault {
+    let slot = SlotId { key: KEY_AGENT_REACH_DEFAULT, place: SettingPlace::Vault };
+    match setting.read(&slot, machine_keys(), &SlotRead::NoRow) {
+        None => AgentReachDefault::NamedOnly,
+        Some((_, standing)) if !matches!(standing, SlotStanding::Empty | SlotStanding::Settled) => AgentReachDefault::NamedOnly,
+        Some((SlotRead::NoRow, _)) => AgentReachDefault::default(),
+        Some((SlotRead::Value(v), _)) => v.as_text().and_then(AgentReachDefault::from_setting).unwrap_or(AgentReachDefault::NamedOnly),
+        Some((SlotRead::Unreadable, _)) => AgentReachDefault::NamedOnly,
+    }
 }
 
 /// The home keeps everything (RP-8; CROSS-ARCH-0024 `#my-network`): a lower level there would drop
@@ -540,7 +613,7 @@ pub fn home_keeps_everything(part: &MachinePart, machine: &MachineId, level: Res
 /// read: thin, the strictest (SG-2). A lost accepted default is not seen here (it is a row, not
 /// part of the fold); where that matters the reader takes Setting's `value_in_force`.
 pub fn residence_from_setting(setting: &SettingPart, machine: &MachineId) -> ResidenceLevel {
-    match setting.read(&residence_slot(machine), &machine_keys(), &SlotRead::NoRow) {
+    match setting.read(&residence_slot(machine), machine_keys(), &SlotRead::NoRow) {
         None | Some((SlotRead::NoRow, _)) => ResidenceLevel::DEFAULT,
         Some((SlotRead::Value(v), _)) => ResidenceLevel::of_value(&v).unwrap_or(ResidenceLevel::Thin),
         Some((SlotRead::Unreadable, _)) => ResidenceLevel::Thin,

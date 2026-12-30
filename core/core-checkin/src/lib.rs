@@ -58,7 +58,7 @@ pub use ask::{
     answers_passed_on, ask_id, ask_key, ask_of_due, bind, close_covered_by_standing, end_objection,
     erase_person, erased_stand_in, give_more_time, jobs, notice, object, on_due, open, open_asks,
     open_asks_for, open_for_power, owed_markers,
-    pass_answer_on, read_ask, receipt_of, settled_go, spend, withdraw, withdraw_by_gate,
+    pass_answer_on, read_ask, receipt_of, settled_go, spend, withdraw, withdraw_as, withdraw_by_gate,
 };
 pub use decide::{
     AskPlan, AskTo, ContributorEvaluation, ContributorSubject, DecideIn, Decision, GoBasis, Guards,
@@ -123,6 +123,8 @@ pub mod words {
     pub const SHORTER_WAIT: Name = Name::new("checkin.shorter_wait");
     pub const GO_BOUND: Name = Name::new("checkin.go_bound");
     pub const NOTHING_TO_WITHDRAW: Name = Name::new("checkin.nothing_to_withdraw");
+    /// `checkin.withdraw` by a caller who is not an Owner, of an ask another person made.
+    pub const NOT_OWN_ASK: Name = Name::new("checkin.not_own_ask");
     pub const NOT_A_GO: Name = Name::new("checkin.not_a_go");
     pub const ALREADY_SPENT: Name = Name::new("checkin.already_spent");
     pub const NO_WINDOW: Name = Name::new("checkin.no_window");
@@ -193,6 +195,7 @@ pub fn words() -> Vec<Name> {
         SHORTER_WAIT,
         GO_BOUND,
         NOTHING_TO_WITHDRAW,
+        NOT_OWN_ASK,
         NOT_A_GO,
         ALREADY_SPENT,
         NO_WINDOW,

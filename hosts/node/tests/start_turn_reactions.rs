@@ -179,6 +179,7 @@ fn a_mark_and_its_take_back_wake_nobody_and_answer_no_held_ask() {
             lead: bo.person.0,
             page: None,
             expect_entry: None,
+            filter: None,
         };
         let told: WakeLine = v.done_by(None, verb, &lead, home());
         told.line

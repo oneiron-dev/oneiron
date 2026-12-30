@@ -224,7 +224,7 @@ pub use key_records::{
     key_activation_draft, key_record_draft, key_records_named_draft, key_records_released_draft, key_retirement_draft,
 };
 pub use answers::{answer_later, confirm_held, let_drop};
-pub use naming::{AgentReach, agent_reach};
+pub use naming::{AgentReach, AgentReachDefault, agent_reach};
 pub use pairing::{
     ChallengeBoundPin, NotGivenByPairing, PAIRING_DOES_NOT_GIVE, PAIRING_GIVES, PairingAnswer, PairingLink,
     PairingLinkId, Redeemed, TemporaryUse, receiving_key_draft,
@@ -233,13 +233,13 @@ pub use removal::{ProvedFullCopies, grants_ended_by_removal, job_end_drafts, rem
 pub use signature::{check_statement, sign_statement};
 pub use settings::{
     CARD_TOOL_WAIT_DEFAULT_MS, CODE_GUEST_BUDGET_DEFAULT, DEFAULT_WS_LISTEN, HomeCandidate,
-    KEY_CARD_TOOL_WAIT_MS, KEY_CODE_GUEST_BUDGET, KEY_DOOR_STOP_WAIT_MS, KEY_HOME_PICK,
+    KEY_AGENT_REACH_DEFAULT, KEY_CARD_TOOL_WAIT_MS, KEY_CODE_GUEST_BUDGET, KEY_DOOR_STOP_WAIT_MS, KEY_HOME_PICK,
     KEY_MCP_HTTP_LISTEN, KEY_MLDSA87_PROVIDER, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE,
     KEY_PEER_REDIAL_MS, KEY_START_SHOWN_CHARS, KEY_STEP_PROFILE, KEY_UNIT_READABLE_PATHS,
     KEY_WS_ADDRESS, KEY_WS_LISTEN, KEY_WS_PLAIN_BEYOND_LOOPBACK, LoopbackListen,
     MLDSA87_PROVIDER_FASTPQ, MLDSA87_PROVIDER_ML_DSA, PEER_REDIAL_DEFAULT_MS, RESIDENCE_LEVELS,
     ResidenceLevel, ResidenceLevelRow, START_SHOWN_DEFAULT_CHARS, STEP_PROFILE_ALL,
-    STEP_PROFILE_OFF, StepProfile, UNIT_READABLE_PATHS_TEXT, home_candidate, home_keeps_everything,
+    STEP_PROFILE_OFF, StepProfile, UNIT_READABLE_PATHS_TEXT, agent_reach_default, home_candidate, home_keeps_everything,
     mldsa87_provider_of_value, residence_draft, residence_from_setting, residence_within_grant,
     unit_readable_paths_in_force, unit_readable_paths_of_value,
 };
@@ -552,6 +552,12 @@ impl MachinePart {
     }
     pub fn set_home(&mut self, machine: MachineId) {
         self.home = Some(machine);
+    }
+    /// True when `machine` is in and no other machine is: the vault stands on this one machine.
+    pub fn is_only_machine_in(&self, machine: &MachineId) -> bool {
+        self.is_in(machine)
+            && self.one.is_none_or(|one| one == *machine)
+            && self.machines.values().all(|r| r.standing != MachineStanding::In || r.id == *machine)
     }
     /// Every machine that is in, in id order.
     pub fn everyone_in(&self) -> Vec<MachineId> {
@@ -998,6 +1004,8 @@ pub mod words {
     pub const RECEIVING_KEY_REPLACED: Name = Name::new("machine.receiving_key_replaced");
     /// `machine.mcp_http_listen` was given a non-loopback or unreadable address.
     pub const MCP_HTTP_NOT_LOOPBACK: Name = Name::new("machine.mcp_http_not_loopback");
+    /// `machine.agent_reach_default` was given a word that is not `any_admitted_machine` or `named_only`.
+    pub const AGENT_REACH_DEFAULT_UNKNOWN: Name = Name::new("machine.agent_reach_default_unknown");
 
     pub const ALL: &[Name] = &[
         NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
@@ -1010,7 +1018,7 @@ pub mod words {
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
         KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE, KEY_GENERATION_NOT_NEXT, RECEIVING_KEY_REPLACED,
-        KEY_RECORD_INVENTORY_NOT_HANDED, CAPSULE_NAMED_OTHERWISE, MCP_HTTP_NOT_LOOPBACK,
+        KEY_RECORD_INVENTORY_NOT_HANDED, CAPSULE_NAMED_OTHERWISE, MCP_HTTP_NOT_LOOPBACK, AGENT_REACH_DEFAULT_UNKNOWN,
     ];
 }
 

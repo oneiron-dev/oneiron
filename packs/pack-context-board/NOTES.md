@@ -13,15 +13,15 @@ no other crate of the core.
 
 | # | Sentence (short) | State | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | A build of the state part returns typed sections and their text, makes no ranked search, keeps its row before the model call; nothing to read gives `board.none` and no row | PASSED | `gate::a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its_row_and_a_caller_with_nothing_to_read_gets_board_none_and_no_row`. The place is a world (a room is another pack's row); the pack calls no ranked search anywhere yet; `board.none` is the flag `Frame::none` of the answer (see board-8) |
+| 1 | A build of the state part returns typed sections and their text, makes no ranked search, keeps its row before the model call; nothing to read gives `board.none` and no row | PASSED | `gate::a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its_row_and_a_caller_with_nothing_to_read_gets_board_none_and_no_row`. The place is a world (a room is another pack's row); only a query with a message asks for ranked search; `board.none` is the flag `Frame::none` of the answer (see board-8) |
 | 2 | Two readers with different Grants at one place: no line, label or count from a world only the other may read | PASSED | `gate::two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_count_from_a_world_only_the_other_may_read` (each first sees her own world's pinned row; and the other's kept frame reads as gone). For a row pinned in a room that one member may not read: `pins::a_reader_who_may_not_read_a_pinned_row_gets_no_line_no_word_and_no_count_of_it` |
-| 3 | The query part renders the reply of the ranked search with the stamp the core holds; a fake heading or a closing fence changes no structure | NOT PASSED | waits for the pack that ranks (no forms published). The second half is proved for a row of another pack's section: `gate::a_row_whose_text_holds_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure_of_the_frame`, and for a pinned text: `pins::a_pinned_text_with_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure` |
+| 3 | The query part renders the reply of the ranked search with the stamp the core holds; a fake heading or a closing fence changes no structure | PASSED | `memories_and_fold_note::board_frame_query_populates_memories_section_from_recall_ask`. The second half is proved for a row of another pack's section: `gate::a_row_whose_text_holds_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure_of_the_frame`, and for a pinned text: `pins::a_pinned_text_with_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure` |
 | 4 | With the total at 200 the frame fits: rows below each pinned floor are cut, last rendered first, no pinned row is cut, the frame names the cut, no frame is refused | PASSED | `gate::with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_last_rendered_first_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused`. On the board's own count of tokens: BOARD-N1 is filed. Of pins whose words are more than the cap: `pins::pins_with_more_words_than_the_cap_keep_their_lines_the_longest_as_passages_that_open_whole` (part 13) |
 | 5 | After a close, a reopen and a tick a read of an earlier step returns the same lines at the served versions; a repeat returns the first frame; one row for each step | PASSED | `gate::after_a_close_a_reopen_and_a_tick_a_read_of_an_earlier_step_returns_the_same_lines_and_a_repeat_returns_the_first_frame_and_one_row_stands_for_each_step`, and for a step that builds both parts `gate::a_query_build_of_a_step_keeps_a_row_of_its_own_and_a_repeat_of_the_state_build_answers_the_first_state_frame`: the part is in a frame's id, so ONE ROW STANDS FOR EACH PART OF A STEP. The lines are kept as the bytes served; a source EDITED since is G28 |
 | 6 | An erase of one source seals the frame row in the same commit and the read refuses the whole frame; after a fold the read refuses with `board.beyond_fold` | first half PASSED as TAKEN; second half NOT PASSED: G10 | First half: `gate::an_erase_of_one_source_takes_the_frame_row_in_the_same_commit_and_the_read_answers_board_frame_gone`. The core TAKES a row that names an erased source; it does not seal it. The lead's ruling: taken stands (a row that is gone is stricter than a sealed one), so ruling (e), the Owner opens a sealed frame, has nothing to open here. Second half: `gate::a_fold_called_by_a_pack_from_its_own_job_is_held_for_the_owner_and_the_frame_is_not_folded` runs the fold on the path of its real caller and states the hold as it stands (see part 5, "the fold waits for a person"). The fold itself is proved on the Owner's own confirmed call: `gate::after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_the_build_refuse_board_beyond_fold_and_write_nothing` |
 | 7 | A staged layout edit applies on the first keeping build of the next turn; a peek writes no row and applies none; an absent or refused filler leaves its section out | PASSED | `gate::a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_peek_writes_no_row_and_applies_none_and_an_absent_or_refused_filler_leaves_its_section_out` |
 | 8 | A frame for an agent whose model runs outside holds no row its route does not admit; the fence's key is changed by the Owner only and the change stands in the list of changes | NOT PASSED | G94 (the route). The second half is proved: `owed::the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_in_a_stored_row` (a member who may set a NORMAL key of the pack is refused the risky one with `setting.risky_needs_owner`; the Owner's change is a row of `setting.change`) |
-| 9 | A build whose ranked search would need a paid stage with an ask is still built, nothing spent; a drop, a fold and a pin dropped change rows of the pack's three kinds only | NOT PASSED | the first half waits for the pack that ranks. Second half, `gate::a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only`: the drop and the pin dropped are proved; the fold is proved WHERE IT RUNS, on the Owner's own confirmed call (the stored row after it holds no served text and no key of a served row, and keeps its turn and its hash; that it keeps its token counts is the unit test `a_folded_frame_keeps_its_id_its_hash_its_turn_and_its_token_counts_and_nothing_else`). On the path of its real caller, a pack's own job, the fold is held: that part is NOT PASSED, G10 (sentence 6's test states the hold) |
+| 9 | A build whose ranked search would need a paid stage with an ask is still built, nothing spent; a drop, a fold and a pin dropped change rows of the pack's three kinds only | NOT PASSED | the first half has no paid-stage test. Second half, `gate::a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only`: the drop and the pin dropped are proved; the fold is proved WHERE IT RUNS, on the Owner's own confirmed call (the stored row after it holds no served text and no key of a served row, and keeps its turn and its hash; that it keeps its token counts is the unit test `a_folded_frame_keeps_its_id_its_hash_its_turn_and_its_token_counts_and_nothing_else`). On the path of its real caller, a pack's own job, the fold is held: that part is NOT PASSED, G10 (sentence 6's test states the hold) |
 
 The four every pack owes: installed and used with no step by hand, and once after a close, a reopen and a tick
 (`owed::the_pack_is_installed_...`, `owed::after_a_close_a_reopen_and_a_tick_...`); a second reader who must not see
@@ -46,6 +46,9 @@ of the audience may see. Proved with a member who is shown two worlds building f
 - The caller of `board.frame.build` or `board.frame.peek` names ONE pack in `BuildArgs::filler`. The board calls that
   pack's entry once for the state part, and once more for the query part when the build is for the query part. With no
   filler named, a frame holds the board's own sections alone.
+- A query with a message also asks `recall.ask` as the reader, inside the frame's place. The `memories` section
+  carries the returned passages in rank order, with keys and versions checked through the frame's own view. A refused
+  read leaves the section out and records the reason in the explanation.
 - The section's key is the filler's pack name; its heading is that name in upper case. A layout, the shares and the
   rows of a section name it by that key. The answer names no section, so a filler cannot fill another's.
 - The board checks every answer before it renders a line: at most `rows_max` rows are kept; a row has at most 16
@@ -132,11 +135,11 @@ one-part `render` (see part 5, "cut until a caller exists").
   a pinned row are among the served lines: `pins::an_erase_of_a_pinned_row_takes_its_line_and_every_kept_frame_that_holds_a_word_of_it`;
   what a frame with a page's words names beside the page is in part 13.
 - A `board.layout` row holds shares, section keys, state tokens (short lower-case tokens), the keys of the rows a fold
-  keeps open, and the views its reader made with the words of their blocks. It goes with its reader's erase (below).
+  keeps open, its note (at most 512 bytes), and the views its reader made with the words of their blocks. It goes
+  with its reader's erase (below).
   The first view a dispatch child makes has in it what its start changed of the view: its document and the row name
   the rows those words came from as their sources, so an erase of one takes both in the same commit, and every frame
-  drawn from that view (`tests/fork_layout/context.rs`). A fold's NOTE is the agent's own words and is still refused:
-  with the row now going with its agent a next run can keep it (see part 5).
+  drawn from that view (`tests/fork_layout/context.rs`).
 - THE LAYOUT A DISPATCH CHILD STARTS WITH is not a row of this pack: the Gate keeps it (`gate.run_layout`, keyed by the
   child's run). It holds what a `board.layout` row holds, and it goes in the same commit as the erase of the child's
   agent or of whoever it was made from (`tests/fork_layout.rs`, `a_childs_start_goes_with_the_erase_...`). It names no
@@ -182,9 +185,6 @@ one-part `render` (see part 5, "cut until a caller exists").
 
 ## 5. What is NOT done, each with its reason
 
-- The MEMORIES section over `recall.ask` (old: `memories.rs`, `memories_frame.rs`, `memories_projection.rs`,
-  `memory_writers.rs`, `explain.rs`, and the server's `memories.rs`, `replay.rs`: 1,583 lines): the pack that ranks has
-  published no forms yet. `// NAMES[recall-ranking]` stands where the call goes. Sentences 3 and 9 (first half) wait.
 - What changed since the last frame (931 old lines), the self brief with the agent's forks (1,334) and the roster of
   people with the stored `about` line (700): not started. The old "what changed" leans on a connection's read set,
   which is a host's now, and on claims' lifecycle; each is a run of its own.
@@ -199,10 +199,7 @@ one-part `render` (see part 5, "cut until a caller exists").
   collapses the section to its counts and the frame says so. The old bound is carried as it was; no new cap is added.
 - A count of tokens: the board counts four bytes to a token. The old engine counted with an outside tokenizer; one
   count for every pack is asked of the core (BOARD-N1). The cap holds on the board's count only.
-- The push floor for recalled lines (`board.recall.push_floor`): a key of the brief that no code reads until the
-  memories section is built, so it is not declared.
-- A fold's note is still refused. The reason it was refused is gone (a layout row now goes with its agent's erase,
-  the brief's "erased with: the agent"): keeping the note is a small piece for a next run, with its erase proof.
+- The push floor for recalled lines (`board.recall.push_floor`) is not applied.
 - A fork starts from its parent's LAYOUT (part 12), and from nothing else of it: no frame, no pin, no waiting edit and
   no count of a fold comes along, and the board is still not told which run the parent is (G83, closed for the
   layout only).
@@ -329,8 +326,7 @@ so no put again of it drops one.
   child's own applied layout, or its own start when it has applied none; opened by anyone else it is their ordinary
   layout there; with neither it is the Owner's default (`board.layout.default`) as it stood. Shares, folds, the rows a
   fold keeps open and filters come along; a fold's counts do not (`Layout::fork_seed`), so a fold shows no "since"
-  until an edit of the child's own applies. The Gate copies no fold's note either: no stored layout holds one today
-  (part 4), and one is its writer's own words. A repeated spawn binds nothing again.
+  until an edit of the child's own applies. The Gate copies no fold's note either: it is its writer's own words. A repeated spawn binds nothing again.
 - WHO THE CHILD IS comes from the Gate (`CoreCalls::child_layout`, answered to the board alone, from the run the act
   was proved to be made in), never from `BuildArgs::run`, which stays the caller's own word.
 - A LAYOUT OF ITS OWN. A child's `board.layout` row is keyed by its agent, the place and the child's run

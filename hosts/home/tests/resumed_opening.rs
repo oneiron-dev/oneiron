@@ -4,8 +4,8 @@ use host_mcp::{DOOR_START, START_FIELD};
 use host_node::door::DOOR_VAR;
 use host_node::hook::{
     BEAT_BOUND_SECONDS, CUT, DIED, DOOR_SESSION, ENDED_WITHOUT_END, ENDED_WITHOUT_END_MARK,
-    GIVEN_AT_DOOR, HARNESS_DIED, OPEN_TURNS, PLACE_VAR, REPLY_VIEW_VAR, ROOM_VAR, SESSION_VAR,
-    UNREAD, WROTE,
+    GIVEN_AT_DOOR, HARNESS_DIED, HARNESS_GONE_GRACE_SECONDS, OPEN_TURNS, PLACE_VAR, REPLY_VIEW_VAR,
+    ROOM_VAR, SESSION_VAR, UNREAD, WROTE,
 };
 use proofs_host::mcp::Mcp;
 use proofs_host::program::{Home, Seat, fed, note, said, text, with, world};
@@ -359,9 +359,14 @@ fn a_failed_or_killed_harness_ends_its_turn() {
     desk.start("dead", "killed");
     let killed = desk.open("dead");
     let mark = fs::read_to_string(desk.mark("dead")).unwrap();
-    let gone = mark.lines().map(|line| {
+    // Its harness is gone, and its start was past the grace ago (a harness read from the start's ancestors).
+    let began = SystemTime::now() - Duration::from_secs(HARNESS_GONE_GRACE_SECONDS + 5);
+    let began = began.duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let gone = mark.lines().enumerate().map(|(n, line)| {
         if line.starts_with("harness ") {
             "harness 999999999/1\n".into()
+        } else if n == 1 {
+            format!("{began}\n")
         } else {
             format!("{line}\n")
         }

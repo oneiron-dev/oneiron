@@ -332,6 +332,19 @@ pub(crate) mod testing {
     pub(crate) const KEY_CAP: Name = Name::new("setting.trial_cap");
     pub(crate) const KEY_LOCAL: Name = Name::new("setting.trial_local");
 
+    /// `core_pack::put_together` with the rules the notions below the Gate supply for the keys a test declaration
+    /// takes (Machine's, `core_machine::settings::supplied_rules`), handed in as the core's as `tables.rs` hands them.
+    pub(crate) fn put_together(
+        core: &Declaration,
+        compiled: &[Declaration],
+    ) -> Result<Tables, Refusal> {
+        core_pack::put_together_with(
+            core,
+            compiled,
+            &core_machine::settings::supplied_rules(core_pack::CORE),
+        )
+    }
+
     /// The core's own declaration as `tables.rs` (G2) would put it together for part A: Pack's part,
     /// part A's verbs and effects, the nine guarded effects as Check-in names them, Memory's and
     /// Scope's kinds, part A's words, and two keys for the tests.
@@ -423,7 +436,7 @@ pub(crate) mod testing {
 
         /// The same vault under a declaration a test extends (a key more).
         pub(crate) fn of(declaration: &Declaration) -> Bench {
-            let tables = core_pack::put_together(declaration, &[])
+            let tables = crate::core_body::part_a::testing::put_together(declaration, &[])
                 .expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
             let store_for_labels = store.clone();
@@ -728,7 +741,7 @@ mod tests {
     fn every_declaration_of_part_a_passes_the_checks_a_packs_would() {
         let core = core_declaration();
         validate(&core).expect("the core's declaration with part A's verbs validates");
-        let tables = core_pack::put_together(&core, &[])
+        let tables = crate::core_body::part_a::testing::put_together(&core, &[])
             .expect("and puts together: every undo verb and effect it names is declared");
         for v in super::verbs() {
             let entry = tables
@@ -760,7 +773,8 @@ mod tests {
 
     #[test]
     fn erase_reaches_the_guarded_effect_and_the_loss_of_data_with_no_copy() {
-        let tables = core_pack::put_together(&core_declaration(), &[]).expect("puts together");
+        let tables = crate::core_body::part_a::testing::put_together(&core_declaration(), &[])
+            .expect("puts together");
         let erase = tables
             .verbs
             .get(&super::memory::ERASE)

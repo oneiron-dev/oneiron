@@ -826,7 +826,8 @@ mod tests {
         assert_eq!((spy.lookups, spy.seat_calls), (1, 1));
         assert_no_bearer_leak(&resp, secret);
 
-        // Client attempts to override seat's bound place in tools/call -> fail closed 403, 0 door calls.
+        // Client names another place in tools/call: a non-object place is refused at once; another object place is
+        // let through only where the Gate says the seat's key holds a grant, and this door never answers -> 403.
         let bound_seat = Seat {
             issuer: host.issuer.clone(),
             subject: "alice".into(),

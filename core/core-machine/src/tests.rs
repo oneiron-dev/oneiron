@@ -643,7 +643,7 @@ fn a_full_copy_needs_a_grant_on_the_whole_vault() {
 fn the_two_keys_are_settings_at_a_machine() {
     let mut w = World::start_a();
     let (laptop, _, _) = w.pair(1, Reach::Vault, None, None);
-    let keys = KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k))).unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
     let set = core_setting::set(&w.store.snapshot(), &keys, &KEY_RESIDENCE, SettingPlace::Machine(laptop.0), ResidenceLevel::FullCopy.value()).unwrap();
     apply(&mut w.wh, set).unwrap();
@@ -747,10 +747,18 @@ fn gr_8_an_agents_grant_counts_on_a_machine_only_where_that_machine_is_named_for
     let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours }), None);
     let (agent, _) = w.member(b"agent", PersonKind::Agent);
     let (human, human_key) = w.member(b"human", PersonKind::Human);
-    let reach = |w: &World, who: &PersonId, m: MachineId| agent_reach(&w.part, &w.people, &w.rooting, who, Some(m));
+    // The vault's Setting machine.agent_reach_default is named_only: the naming decides.
+    let named_only = AgentReachDefault::NamedOnly;
+    let reach = |w: &World, who: &PersonId, m: MachineId| {
+        agent_reach(&w.part, &w.people, &w.rooting, named_only, who, Some(m))
+    };
     assert_eq!(reach(&w, &agent, laptop), AgentReach::Proposes);
     assert_eq!(reach(&w, &human, laptop), AgentReach::Acts, "a human's Grant needs no naming");
-    assert_eq!(agent_reach(&w.part, &w.people, &Rooting::None, &agent, None), AgentReach::Acts, "with no root, named by definition");
+    assert_eq!(
+        agent_reach(&w.part, &w.people, &Rooting::None, named_only, &agent, None),
+        AgentReach::Acts,
+        "with no root, named by definition"
+    );
     let name = |agent: PersonId, machine: MachineId, moved_from: Option<MachineId>| {
         ActDraft::of(KIND_AGENT_NAMED, &AgentNamed { agent, machine, moved_from })
     };
@@ -779,6 +787,167 @@ fn gr_8_an_agents_grant_counts_on_a_machine_only_where_that_machine_is_named_for
     let rm = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
     w.fold(&rm, PLAIN).unwrap();
     assert_eq!(reach(&w, &agent, laptop), AgentReach::Proposes);
+}
+
+/// Setting's part after the Owner's signed set of `machine.agent_reach_default` to `word` at the vault.
+fn agent_reach_default_set_to(w: &mut World, word: &str) -> core_setting::SettingPart {
+    use core_rows::act::FoldRule;
+    use core_setting::{
+        ActProofs, Actor, Doubt, SettingActPayload, SettingFold, SettingHanded, SlotWrite,
+    };
+    let mut setting = core_setting::SettingPart::default();
+    let val = Value::Text(word.into());
+    let write = SlotWrite::set(KEY_AGENT_REACH_DEFAULT, SettingPlace::Vault, &val, Vec::new());
+    let payload = SettingActPayload { writes: vec![write] }.encode();
+    let draft = ActDraft { kind: core_setting::ACT_SET, payload };
+    let act = w.sign_next(&w.owner_key.clone(), draft);
+    let keys = key_table();
+    let by_owner = ActProofs {
+        decider: Some(Actor::Person(w.owner.0)),
+        power_live: true,
+        doubt: Doubt::None,
+        kin: Default::default(),
+    };
+    let handed = SettingHanded {
+        keys: &keys,
+        proofs: &by_owner,
+        signer_is_owner: true,
+        owner_grants: &[],
+        ancestors: &Default::default(),
+        rows: &Default::default(),
+        rootings_batch: false,
+    };
+    SettingFold.fold_act(&mut setting, &act.parts().unwrap(), &handed).unwrap();
+    setting
+}
+
+/// The owner's ask of 29 Dec 2026 (fluid work across machines, a backup that takes over): by default an agent of a
+/// rooted vault acts on every machine that is in, with no naming; a removed machine, a machine the vault does not hold
+/// and an act on no machine stay "propose".
+#[test]
+fn gr_8_by_default_an_agent_acts_on_every_machine_that_is_in_the_vault() {
+    let mut w = World::start_a();
+    let yours = LinkAnswer { owner: w.owner, class: MachineClass::Yours };
+    let (laptop, _, _) = w.pair(1, Reach::Vault, Some(yours), None);
+    let (agent, _) = w.member(b"agent", PersonKind::Agent);
+    let default = agent_reach_default(&core_setting::SettingPart::default());
+    assert_eq!(
+        default,
+        AgentReachDefault::AnyAdmittedMachine,
+        "no act on the slot reads the default"
+    );
+    let reach = |w: &World, m: Option<MachineId>| {
+        agent_reach(&w.part, &w.people, &w.rooting, default, &agent, m)
+    };
+    assert!(!w.part.is_named(&agent, &laptop) && !w.part.is_named(&agent, &w.home));
+    assert_eq!(reach(&w, Some(w.home)), AgentReach::Acts, "the first machine, not named");
+    assert_eq!(reach(&w, Some(laptop)), AgentReach::Acts, "a paired machine, not named");
+    assert_eq!(reach(&w, None), AgentReach::Proposes, "an act on no machine");
+    let p = core_base::fingerprint::Purpose::new("test.machine");
+    let stranger = MachineId(Id::of(p, &[b"not in the vault"]));
+    assert_eq!(reach(&w, Some(stranger)), AgentReach::Proposes, "a machine not in the vault");
+    let rm_draft = ActDraft::of(
+        KIND_REMOVED,
+        &Removal { machine: laptop, reason: RemovalReason::ByOwner },
+    );
+    let rm = w.sign_next(&w.owner_key.clone(), rm_draft);
+    w.fold(&rm, PLAIN).unwrap();
+    assert_eq!(reach(&w, Some(laptop)), AgentReach::Proposes, "a removed machine");
+    assert_eq!(reach(&w, Some(w.home)), AgentReach::Acts);
+    // The Owner's set of the default word reads the same.
+    let setting = agent_reach_default_set_to(&mut w, "any_admitted_machine");
+    assert_eq!(agent_reach_default(&setting), AgentReachDefault::AnyAdmittedMachine);
+}
+
+/// The onboarding trap (single-machine default): under `named_only`, an agent of a rooted vault whose only machine
+/// that is in is the one asked about acts there with no naming; once a second machine is in, an agent not named
+/// proposes on both, until a naming.
+#[test]
+fn gr_8_under_named_only_the_one_machine_of_a_vault_counts_as_named_until_a_second_is_paired() {
+    let mut w = World::start_a();
+    let (agent, _) = w.member(b"agent", PersonKind::Agent);
+    let setting = agent_reach_default_set_to(&mut w, "named_only");
+    let named_only = agent_reach_default(&setting);
+    assert_eq!(named_only, AgentReachDefault::NamedOnly);
+    let reach = |w: &World, m: MachineId| {
+        agent_reach(&w.part, &w.people, &w.rooting, named_only, &agent, Some(m))
+    };
+    assert!(w.part.is_only_machine_in(&w.home));
+    assert_eq!(reach(&w, w.home), AgentReach::Acts, "the vault's one machine counts as named");
+    let yours = LinkAnswer { owner: w.owner, class: MachineClass::Yours };
+    let (laptop, _, _) = w.pair(1, Reach::Vault, Some(yours), None);
+    assert!(!w.part.is_only_machine_in(&w.home) && !w.part.is_only_machine_in(&laptop));
+    assert_eq!(
+        (reach(&w, w.home), reach(&w, laptop)),
+        (AgentReach::Proposes, AgentReach::Proposes),
+        "two machines in: the naming decides"
+    );
+    let named = AgentNamed { agent, machine: laptop, moved_from: None };
+    let a = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_AGENT_NAMED, &named));
+    w.fold(&a, PLAIN).unwrap();
+    assert_eq!((reach(&w, w.home), reach(&w, laptop)), (AgentReach::Proposes, AgentReach::Acts));
+    // The same vault under the default: the agent acts on both.
+    let any = AgentReachDefault::AnyAdmittedMachine;
+    let home_reach = agent_reach(&w.part, &w.people, &w.rooting, any, &agent, Some(w.home));
+    assert_eq!(home_reach, AgentReach::Acts);
+}
+
+/// `machine.agent_reach_default` is a risky vault key with two words: any other word is refused, and what does not
+/// read reads as the narrower `named_only`.
+#[test]
+fn the_agent_reach_default_is_a_risky_vault_key_that_refuses_any_other_word() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy};
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_AGENT_REACH_DEFAULT)
+        .expect("declared");
+    assert_eq!(
+        (decl.places.as_slice(), decl.set_by, decl.rule),
+        (&[PlaceKind::Vault][..], SetBy::Risky, CompareRule::NotComparable)
+    );
+    assert_eq!(
+        (decl.default, decl.strictest),
+        (Value::Text("any_admitted_machine".into()), Value::Text("named_only".into()))
+    );
+    for word in [AgentReachDefault::AnyAdmittedMachine, AgentReachDefault::NamedOnly] {
+        assert_eq!(AgentReachDefault::from_setting(word.setting()), Some(word));
+    }
+    assert_eq!(AgentReachDefault::from_setting("everywhere"), None);
+    let mut w = World::start_a();
+    let keys = key_table();
+    apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
+    let set = |w: &World, value: Value| {
+        core_setting::set(
+            &w.store.snapshot(),
+            &keys,
+            &KEY_AGENT_REACH_DEFAULT,
+            SettingPlace::Vault,
+            value,
+        )
+    };
+    let bad = [
+        Value::Text("everywhere".into()),
+        Value::Text("Named_Only".into()),
+        Value::Text(String::new()),
+    ];
+    for refused in bad {
+        assert_eq!(word(set(&w, refused)), words::AGENT_REACH_DEFAULT_UNKNOWN);
+    }
+    assert_eq!(
+        word(set(&w, Value::Bool(true))),
+        core_setting::words::WRONG_TYPE,
+        "a value of another type"
+    );
+    set(&w, Value::Text("named_only".into())).expect("one of the two words");
+    // A machine's own slot takes no value of the key.
+    let at_machine = core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_AGENT_REACH_DEFAULT,
+        SettingPlace::Machine(w.home.0),
+        Value::Text("named_only".into()),
+    );
+    assert!(at_machine.is_err());
 }
 
 #[test]
@@ -879,9 +1048,18 @@ fn words_kinds_and_purposes_are_declared_once() {
     check_purposes_distinct(&purposes()).unwrap();
     let keys = setting_keys();
     use core_decls::setting::PlaceKind;
-    // The level, the home pick, and the host knobs sit at a machine; the switch for the removal of the last full copy is the vault's.
-    assert!(keys.iter().all(|k| k.places == vec![if k.name == KEY_REMOVE_LAST_FULL_COPY { PlaceKind::Vault } else { PlaceKind::Machine }]));
-    let table = KeyTable::build(keys.into_iter().map(|k| (Name::new("machine"), k))).unwrap();
+    // The level, the home pick, and the host knobs sit at a machine; the switch for the removal of the last full copy
+    // and the agents' reach are the vault's.
+    let at_the_vault = [KEY_REMOVE_LAST_FULL_COPY, KEY_AGENT_REACH_DEFAULT];
+    assert!(keys.iter().all(|k| {
+        let place = if at_the_vault.contains(&k.name) {
+            PlaceKind::Vault
+        } else {
+            PlaceKind::Machine
+        };
+        k.places == vec![place]
+    }));
+    let table = key_table();
     let stop_wait = table.require(&KEY_DOOR_STOP_WAIT_MS).expect("door_stop_wait_ms");
     assert_eq!(
         (&stop_wait.default, stop_wait.absent),
@@ -924,12 +1102,7 @@ fn ws_listen_is_a_risky_machine_setting_with_loopback_ephemeral_default() {
     assert_eq!(decl.strictest, Value::Text(DEFAULT_WS_LISTEN.into()));
 
     let mut w = World::start_a();
-    let keys = KeyTable::build(
-        setting_keys()
-            .into_iter()
-            .map(|k| (Name::new("machine"), k)),
-    )
-    .unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
     let at = ReadAt { machine: Some(w.home.0), ..ReadAt::vault() };
     assert_eq!(
@@ -975,12 +1148,7 @@ fn ws_address_is_a_risky_machine_setting_empty_by_default() {
     assert_eq!(decl.strictest, Value::Text(String::new()));
 
     let mut w = World::start_a();
-    let keys = KeyTable::build(
-        setting_keys()
-            .into_iter()
-            .map(|k| (Name::new("machine"), k)),
-    )
-    .unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
     let at = ReadAt { machine: Some(w.home.0), ..ReadAt::vault() };
     assert_eq!(
@@ -1026,12 +1194,7 @@ fn ws_plain_beyond_loopback_is_a_risky_machine_setting_false_by_default() {
     assert_eq!(decl.strictest, Value::Bool(false));
 
     let mut w = World::start_a();
-    let keys = KeyTable::build(
-        setting_keys()
-            .into_iter()
-            .map(|k| (Name::new("machine"), k)),
-    )
-    .unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
     let at = ReadAt {
         machine: Some(w.home.0),
@@ -1096,12 +1259,7 @@ fn peer_redial_ms_is_an_install_machine_setting_with_default() {
     assert_eq!(decl.strictest, Value::Int(PEER_REDIAL_DEFAULT_MS));
 
     let mut w = World::start_a();
-    let keys = KeyTable::build(
-        setting_keys()
-            .into_iter()
-            .map(|k| (Name::new("machine"), k)),
-    )
-    .unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
     let at = ReadAt {
         machine: Some(w.home.0),
@@ -1234,12 +1392,7 @@ fn mldsa87_provider_is_a_risky_machine_setting_defaulting_to_fastpq() {
     );
 
     let mut w = World::start_a();
-    let keys = KeyTable::build(
-        setting_keys()
-            .into_iter()
-            .map(|k| (Name::new("machine"), k)),
-    )
-    .unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
     let at = ReadAt {
         machine: Some(w.home.0),
@@ -1315,8 +1468,7 @@ fn unit_readable_paths_is_a_risky_machine_setting_empty_by_default() {
     );
 
     let mut w = World::start_a();
-    let keys =
-        KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k))).unwrap();
+    let keys = key_table();
     apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
 
     // Unset: empty (nothing more).

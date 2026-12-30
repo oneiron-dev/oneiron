@@ -704,12 +704,14 @@ fn freeze_project_ancestors(read: &ReadState) -> BTreeMap<Id, Vec<Place>> {
 
 fn freeze_agent_reach(read: &ReadState, holders: &[Holder]) -> AgentReach {
     let rooting = judge::rooting_of(&read.folded.vault);
+    let default = core_machine::agent_reach_default(&read.folded.setting);
     let here = MachineId(read.machine);
     let proposes = holders.iter().filter_map(|h| h.person_id()).any(|p| {
         agent_reach(
             &read.folded.machine,
             &read.folded.people,
             &rooting,
+            default,
             &core_people::PersonId(p),
             Some(here),
         ) == core_machine::AgentReach::Proposes

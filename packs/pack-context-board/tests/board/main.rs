@@ -5,6 +5,8 @@ mod board_forms;
 mod board_room_pin_drop;
 mod board_room_pin_policy;
 mod gate;
+mod memories_and_fold_note;
+mod mixed_scope_room;
 mod pins;
 mod set_up;
 mod views;

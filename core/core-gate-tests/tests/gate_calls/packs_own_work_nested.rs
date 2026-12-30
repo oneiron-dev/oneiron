@@ -389,3 +389,316 @@ fn a_nested_act_with_a_guarded_effect_from_inside_own_work_is_not_let_go() {
         );
     }
 }
+
+/// H-6: `memory.read_row` and `memory.search` invoked inside a nested act carrying a mixed-scope room
+/// audience (Owner + project-only member) must not fail with `scope.audience_wider` and must never leak
+/// SEALED or Vault-only `TABLE_DOCUMENT` `OpId`s in `EntityBody.text_version`, while still hydrating
+/// `text_version` for entities whose document edits are visible to the entire audience.
+#[test]
+fn mixed_scope_memory_read_and_search_hide_sealed_and_vault_doc_ops() {
+    use core_base::fingerprint::Id;
+    use core_gate::core_body::part_a::memory::{
+        DocumentEditForm, EDIT_DOCUMENT, PUT_ENTITY, PutEntityInput, READ_ROW, SEARCH, SearchHit,
+        SearchQuery, SeenRow,
+    };
+    use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, MAKE_ROOM, Nothing, RoomAdd};
+    use core_gate::core_body::part_b::grant::GIVE;
+    use core_grant::fold::Give;
+    use core_grant::{GrantKind, Reach};
+    use core_memory::shapes::TABLE_DOCUMENT;
+    use core_pack_api::ShownTo;
+    use core_rows::memory::{EntityBody, Source, TABLE_ENTITY};
+    use core_rows::scope::level;
+    use core_rows::store::{DocumentForm, KindDecl, Shape};
+
+    const H6_PACK: Name = Name::new("h6_reader");
+    const H6_DOC: Name = Name::new("h6_reader.doc");
+    const H6_READ: Name = Name::new("h6_reader.nested_read");
+    const H6_SEARCH: Name = Name::new("h6_reader.nested_search");
+
+    let mut decl = declared(H6_PACK, &[]);
+    let mut doc_kind = KindDecl::new(
+        H6_DOC,
+        TABLE_ENTITY,
+        Shape::Entity {
+            document: Some(DocumentForm::Text),
+        },
+    );
+    doc_kind.indexed.words = true;
+    decl.kinds = vec![doc_kind];
+    let mut read_verb = VerbDecl::read(H6_READ, H6_PACK, H6_PACK);
+    read_verb.shows_to = ShownTo::Input {
+        people: true,
+        contacts: true,
+    };
+    let mut search_verb = VerbDecl::read(H6_SEARCH, H6_PACK, H6_PACK);
+    search_verb.shows_to = ShownTo::Input {
+        people: true,
+        contacts: true,
+    };
+    decl.verbs = vec![read_verb, search_verb];
+    decl.grant_asked.powers.insert(powers::READ);
+
+    let pack = pack_of(decl, |run| {
+        let (target_verb, target_args) = if *run.verb == H6_READ {
+            let key: RowKey = run.args();
+            (READ_ROW, encode(&key))
+        } else {
+            let query: SearchQuery = run.args();
+            (SEARCH, encode(&query))
+        };
+        let frame = ActInput {
+            args: target_args,
+            ..ActInput::default()
+        }
+        .encode();
+        match run.core.call_verb(&target_verb, &frame) {
+            InnerCall::Done(bytes) => Ok(Answer {
+                output: bytes,
+                ..Answer::default()
+            }),
+            InnerCall::Refused(refusal) => Err(refusal),
+            other => panic!("unexpected nested call answer: {other:?}"),
+        }
+    });
+
+    let mut lab = Lab::with_packs(vec![pack]);
+    let vault_world = core_gate::open::vault_place();
+    let (_project_id, project) = lab.start_project("H6 Project", None);
+
+    // Project-only member: holds READ and the two pack read verbs at `project` alone (not vault-wide, not sealed).
+    let local = lab.let_in("local_h6", &[]);
+    let give_local = Give::new(
+        local.holder(),
+        None,
+        [powers::READ, H6_READ, H6_SEARCH].into_iter().collect(),
+        Reach::At(project),
+        GrantKind::Ordinary,
+    );
+    lab.owner(GIVE, &give_local);
+
+    // Room at `project` holds both Owner and `local`, so `ShownTo::Input` verbs at `project` carry a mixed-scope audience.
+    let room: Id = lab
+        .rows()
+        .scan(&core_scope::TABLE_ROOM, b"")
+        .into_iter()
+        .find_map(|(_, row)| {
+            core_scope::room::RoomRoster::from_bytes(&row.body)
+                .ok()
+                .filter(|r| *r.place() == project)
+                .map(|r| r.room())
+        })
+        .unwrap_or_else(|| decode(&done(lab.call_at(OWNER, MAKE_ROOM, &Nothing, project)).0));
+    done(lab.call_at(
+        OWNER,
+        ADD_TO_ROOM,
+        &RoomAdd {
+            room,
+            who: local.person.0,
+            history: History::Full,
+            role: None,
+        },
+        project,
+    ));
+
+    // A SEALED source entity at `project`.
+    let sealed_source: RowKey = decode(
+        &done(lab.call_at(
+            OWNER,
+            PUT_ENTITY,
+            &PutEntityInput {
+                kind: H6_DOC,
+                origin: b"h6-sealed-src".to_vec(),
+                label: "sealed source".into(),
+                fields: Default::default(),
+                level: level::SEALED,
+                written_from: Vec::new(),
+            },
+            project,
+        ))
+        .0,
+    );
+
+    // 1. Project entity with a visible edit followed by a SEALED-lineage `TABLE_DOCUMENT` edit.
+    let entity_sealed = lab.keep_entity(OWNER, H6_DOC, "amber lantern", project);
+    done(lab.call_at(
+        OWNER,
+        EDIT_DOCUMENT,
+        &DocumentEditForm::splice(
+            entity_of(&entity_sealed),
+            0,
+            0,
+            "public base".into(),
+            Source::UserStated,
+            Vec::new(),
+        ),
+        project,
+    ));
+    done(lab.call_at(
+        OWNER,
+        EDIT_DOCUMENT,
+        &DocumentEditForm::splice(
+            entity_of(&entity_sealed),
+            11,
+            0,
+            " sealed addendum".into(),
+            Source::UserStated,
+            vec![sealed_source],
+        ),
+        project,
+    ));
+
+    // 2. Project entity whose `TABLE_DOCUMENT` edit lives at Vault scope (outside `project`).
+    let entity_vault = lab.keep_entity(OWNER, H6_DOC, "cedar compass", project);
+    done(lab.call_at(
+        OWNER,
+        EDIT_DOCUMENT,
+        &DocumentEditForm::splice(
+            entity_of(&entity_vault),
+            0,
+            0,
+            "vault only note".into(),
+            Source::UserStated,
+            Vec::new(),
+        ),
+        project,
+    ));
+    let vault_doc_ops: Vec<(Vec<u8>, core_rows::store::Row)> =
+        lab.rows().scan(&TABLE_DOCUMENT, &entity_vault.key);
+    assert!(
+        !vault_doc_ops.is_empty(),
+        "entity_vault must have a document op"
+    );
+    let mut move_to_vault = Batch::new();
+    for (k, row) in vault_doc_ops {
+        move_to_vault = move_to_vault.put(Draft::new(
+            RowKey::new(TABLE_DOCUMENT, k),
+            row.kind,
+            vault_world,
+            row.body,
+        ));
+    }
+    lab.plant(move_to_vault);
+
+    // 3. Project entity with only a visible project `TABLE_DOCUMENT` edit (control).
+    let entity_public = lab.keep_entity(OWNER, H6_DOC, "maple bridge", project);
+    done(lab.call_at(
+        OWNER,
+        EDIT_DOCUMENT,
+        &DocumentEditForm::splice(
+            entity_of(&entity_public),
+            0,
+            0,
+            "open bridge text".into(),
+            Source::UserStated,
+            Vec::new(),
+        ),
+        project,
+    ));
+
+    // Direct Owner reads prove all three entities actually carry live `text_version` heads.
+    let direct_version = |lab: &mut Lab, key: &RowKey| {
+        let seen: Option<SeenRow> = decode(&done(lab.call_at(OWNER, READ_ROW, key, project)).0);
+        seen.expect("owner sees entity")
+            .row
+            .read::<EntityBody>()
+            .expect("entity body")
+            .text_version
+            .expect("owner sees document head")
+    };
+    let sealed_version = direct_version(&mut lab, &entity_sealed);
+    let vault_version = direct_version(&mut lab, &entity_vault);
+    let public_version = direct_version(&mut lab, &entity_public);
+    assert!(!sealed_version.heads.is_empty());
+    assert!(!vault_version.heads.is_empty());
+    assert!(!public_version.heads.is_empty());
+
+    // Nested `memory.read_row` under the mixed-scope room audience: zero `scope.audience_wider`,
+    // zero SEALED or Vault-only `OpId` leakage, while public document head stays hydrated.
+    let nested_read_sealed: Option<SeenRow> =
+        decode(&done(lab.call_at(OWNER, H6_READ, &entity_sealed, project)).0);
+    let body_sealed = nested_read_sealed
+        .expect("entity_sealed itself is visible at project")
+        .row
+        .read::<EntityBody>()
+        .expect("entity body");
+    assert_eq!(
+        body_sealed.text_version, None,
+        "sealed TABLE_DOCUMENT OpIds must not leak into mixed-scope memory.read_row"
+    );
+
+    let nested_read_vault: Option<SeenRow> =
+        decode(&done(lab.call_at(OWNER, H6_READ, &entity_vault, project)).0);
+    let body_vault = nested_read_vault
+        .expect("entity_vault itself is visible at project")
+        .row
+        .read::<EntityBody>()
+        .expect("entity body");
+    assert_eq!(
+        body_vault.text_version, None,
+        "vault-only TABLE_DOCUMENT OpIds must not leak into mixed-scope memory.read_row"
+    );
+
+    let nested_read_public: Option<SeenRow> =
+        decode(&done(lab.call_at(OWNER, H6_READ, &entity_public, project)).0);
+    let body_public = nested_read_public
+        .expect("entity_public is visible")
+        .row
+        .read::<EntityBody>()
+        .expect("entity body");
+    assert_eq!(
+        body_public.text_version,
+        Some(public_version.clone()),
+        "public project document head remains hydrated"
+    );
+
+    // Nested `memory.search` under the mixed-scope room audience: zero `scope.audience_wider`,
+    // zero SEALED or Vault-only `OpId` leakage.
+    let search_q = |words: &str| SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: vec![TABLE_ENTITY],
+        limit: 10,
+        inside: Vec::new(),
+    };
+
+    let hits_sealed: Vec<SearchHit> =
+        decode(&done(lab.call_at(OWNER, H6_SEARCH, &search_q("lantern"), project)).0);
+    for hit in &hits_sealed {
+        if let Some(body) = hit.row.read::<EntityBody>()
+            && let Some(ver) = &body.text_version
+        {
+            for op in &sealed_version.heads {
+                assert!(
+                    !ver.heads.contains(op),
+                    "sealed OpId {op:?} leaked via mixed-scope memory.search"
+                );
+            }
+        }
+    }
+
+    let hits_vault: Vec<SearchHit> =
+        decode(&done(lab.call_at(OWNER, H6_SEARCH, &search_q("compass"), project)).0);
+    let vault_hit = hits_vault
+        .iter()
+        .find(|hit| hit.key == entity_vault)
+        .expect("visible entity_vault is returned by mixed-scope memory.search");
+    let vault_hit_body = vault_hit.row.read::<EntityBody>().expect("entity body");
+    assert_eq!(
+        vault_hit_body.text_version, None,
+        "vault-only TABLE_DOCUMENT OpIds must not leak via mixed-scope memory.search"
+    );
+
+    let hits_public: Vec<SearchHit> =
+        decode(&done(lab.call_at(OWNER, H6_SEARCH, &search_q("maple"), project)).0);
+    let public_hit = hits_public
+        .iter()
+        .find(|hit| hit.key == entity_public)
+        .expect("entity_public is returned by mixed-scope memory.search");
+    let public_hit_body = public_hit.row.read::<EntityBody>().expect("entity body");
+    assert_eq!(
+        public_hit_body.text_version,
+        Some(public_version),
+        "public project document head remains hydrated in memory.search"
+    );
+}

@@ -52,6 +52,35 @@ pub mod ceilings {
     pub const SHORT_NAME_CHARS: usize = 40;
 }
 
+/// Characters forbidden inside a task's short name: Unicode control chars (`Cc`), Unicode line/paragraph separators
+/// (`U+2028`, `U+2029`), and bidi override/isolate/mark format characters (M-8).
+pub(super) fn is_forbidden_short_name_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Validates a stored `short_name` entity field on read so empty, over-length, control, line-break, or bidi-spoofed
+/// values injected via raw entity writes are never served (M-8).
+pub(super) fn clean_stored_short_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.chars().any(is_forbidden_short_name_char)
+        || name.chars().count() > ceilings::SHORT_NAME_CHARS
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
 /// The key of a task: its entity's.
 pub fn task_key(task: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, task)
@@ -269,7 +298,7 @@ impl Meta {
             accept_after_ms: fields
                 .get("accept_after_ms")
                 .and_then(|number| number.parse().ok()),
-            short_name: fields.get("short_name").cloned(),
+            short_name: fields.get("short_name").and_then(|raw| clean_stored_short_name(raw)),
         })
     }
 }

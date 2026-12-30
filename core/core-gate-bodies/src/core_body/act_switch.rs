@@ -607,6 +607,7 @@ fn holder_reasons_at(
             &folded.machine,
             &folded.people,
             &folded.rooting(),
+            core_machine::agent_reach_default(&folded.setting),
             &p,
             Some(MachineId(machine)),
         ) {
@@ -1974,7 +1975,7 @@ mod tests {
             .at(&[PlaceKind::Vault])
             .risky(),
         );
-        bed.tables = core_pack::put_together(&core, &[]).expect("tables");
+        bed.tables = crate::core_body::part_a::testing::put_together(&core, &[]).expect("tables");
         let mut defaults_batch = Batch::new();
         for key_decl in &core.keys {
             let row = core_setting::DefaultRow {

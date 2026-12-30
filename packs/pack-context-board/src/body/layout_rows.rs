@@ -240,10 +240,6 @@ pub(crate) fn stage(call: &Call<'_>, asked: LayoutCall) -> Result<(LayoutStaged,
     if edits.edits.len() > EDITS_PER_CALL_MAX || row.staged.len() + edits.edits.len() > EDITS_STAGED_MAX {
         return Err(refused("more edits than one call stages (64) or than may wait (256)"));
     }
-    // A fold's note is the agent's own words: it is not kept yet.
-    if edits.edits.iter().any(|edit| matches!(edit, LayoutEdit::Fold { note: Some(_), .. })) {
-        return Err(refused("a fold's note is not kept yet: name the fold without a note"));
-    }
     if row.staged.is_empty() && row.next.is_none() {
         row.staged_during = kept::last_turn(call);
     }

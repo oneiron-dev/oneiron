@@ -71,6 +71,7 @@ impl Rig {
             lead,
             page,
             expect_entry,
+            filter: None,
         });
         let ask = json!({"verb": "talk.wake.read", "place": self.home.place, "args_raw": hex::encode(&args)});
         let answer = self.home.tell_as(&self.carrier, ask);

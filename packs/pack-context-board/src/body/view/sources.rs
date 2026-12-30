@@ -38,7 +38,7 @@ pub(super) fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
-fn asked(call: &Call<'_>, verb: &Name, args: Vec<u8>) -> Result<ViewRead, WhyOmitted> {
+pub(crate) fn asked(call: &Call<'_>, verb: &Name, args: Vec<u8>) -> Result<ViewRead, WhyOmitted> {
     let frame = ActInput {
         args,
         ..ActInput::default()

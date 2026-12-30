@@ -659,6 +659,12 @@ impl Vault {
     pub fn install(&mut self, declaration: &Declaration) -> TickReport {
         let installed = self.owner_frame(core_pack::verbs::INSTALL, ActInput { args: declaration.encode(), ..ActInput::default() }, core_vault::log::log_place());
         done(installed, &core_pack::verbs::INSTALL);
+        // A talk that settles a burst of turns (`talk.wake.debounce_ms`) would hold each wake of a test a few seconds:
+        // the laboratory's vault wakes at a room's first turn, and a test of the debounce sets it again.
+        let debounce = Name::new("talk.wake.debounce_ms");
+        if declaration.keys.iter().any(|key| key.name == debounce) {
+            self.put_setting(debounce, SettingValue::Int(0));
+        }
         self.tick_after(100)
     }
 
@@ -1177,6 +1183,7 @@ impl Vault {
                 &folded.machine,
                 &folded.people,
                 &folded.rooting(),
+                core_machine::agent_reach_default(&folded.setting),
                 &p,
                 Some(MachineId(machine)),
             ) {

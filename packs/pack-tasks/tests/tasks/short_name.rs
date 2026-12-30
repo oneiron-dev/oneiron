@@ -252,6 +252,11 @@ fn a_short_name_over_forty_characters_or_with_a_control_character_is_refused_and
         ("Search\nhit".to_string(), words::INPUT_UNREADABLE),
         ("Search\thit".to_string(), words::INPUT_UNREADABLE),
         ("\u{7}bell".to_string(), words::INPUT_UNREADABLE),
+        ("Line\u{2028}sep".to_string(), words::INPUT_UNREADABLE),
+        ("Para\u{2029}sep".to_string(), words::INPUT_UNREADABLE),
+        ("Spoof\u{202E}txt".to_string(), words::INPUT_UNREADABLE),
+        ("Iso\u{2066}late\u{2069}".to_string(), words::INPUT_UNREADABLE),
+        ("Mark\u{200F}bidi".to_string(), words::INPUT_UNREADABLE),
     ];
     let before = written(&mut t);
     for (name, word) in &refused {

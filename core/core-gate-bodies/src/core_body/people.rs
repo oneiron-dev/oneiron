@@ -1665,7 +1665,7 @@ mod tests {
         }];
         let mut core_decl = declaration();
         core_decl.keys = core_machine::settings::setting_keys();
-        bed.tables = core_pack::put_together(&core_decl, &[artifacts_decl])
+        bed.tables = crate::core_body::part_a::testing::put_together(&core_decl, &[artifacts_decl])
             .expect("core + artifacts declarations put together");
 
         // Write an uploaded file and standing version 1 with bound bytes at `place()`.

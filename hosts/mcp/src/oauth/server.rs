@@ -7,8 +7,8 @@ use super::cimd::{
 };
 use super::http::{
     DEFAULT_OAUTH_IO_TIMEOUT, PublicIssuer, WireRequest, borrow_request, content_type_is,
-    html_escape, parse_form_unique, percent_encode, read_http_request, trim_ows,
-    validate_allowlist_host, write_http_response,
+    html_escape, parse_form_unique, percent_encode, read_http_request, redirect_uri_matches,
+    trim_ows, validate_allowlist_host, write_http_response,
 };
 use super::pkce::{validate_code_challenge, verify_pkce_s256};
 use super::store::{
@@ -587,7 +587,8 @@ impl OAuthService {
         params: &BTreeMap<String, String>,
     ) -> Result<AuthorizeParams, Response> {
         let (books, expected_resource) = self.load_books_context()?;
-        // Step 1: validate client_id & exact redirect_uri BEFORE any redirect is possible.
+        // Step 1: validate client_id & redirect_uri BEFORE any redirect is possible. The match is
+        // exact, except that a registered loopback `http://` URI admits any port (RFC 8252 §7.3).
         let Some(client_id) = params.get("client_id").filter(|s| !s.is_empty()) else {
             return Err(bad_authorize_html("missing client_id"));
         };
@@ -597,9 +598,13 @@ impl OAuthService {
         let Some(redirect_uri) = params.get("redirect_uri").filter(|s| !s.is_empty()) else {
             return Err(bad_authorize_html("missing redirect_uri"));
         };
-        if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
+        if !client
+            .redirect_uris
+            .iter()
+            .any(|registered| redirect_uri_matches(registered, redirect_uri))
+        {
             return Err(bad_authorize_html(
-                "redirect_uri does not exactly match registered client redirect_uris",
+                "redirect_uri does not match registered client redirect_uris",
             ));
         }
         // Step 2: validate response_type, PKCE S256, RFC 8707 resource, scope, and optional state.
@@ -952,6 +957,8 @@ impl OAuthService {
                         "authorization code has expired",
                     )));
                 }
+                // The code record holds the URI offered at /authorize (with its loopback port),
+                // so /token stays an exact match against it.
                 if rec.client_id != client.client_id
                     || rec.redirect_uri != *redirect_uri
                     || rec.resource != *resource

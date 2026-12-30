@@ -1179,7 +1179,7 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
     };
     use core_gate::tables::keys::HOLD_OUTSIDE_CLAIMS;
     use core_machine::acts::AgentNamed;
-    use core_machine::{AgentReach, agent_reach};
+    use core_machine::{AgentReach, AgentReachDefault, agent_reach};
     use core_pack::verbs::INSTALL as PACK_INSTALL;
     use core_pack_api::{BodyForm, Declaration, Version};
     use core_people::PersonKind;
@@ -1367,6 +1367,7 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
             &lab.gate.folded.machine,
             &lab.gate.folded.people,
             &lab.gate.folded.rooting(),
+            AgentReachDefault::NamedOnly,
             &bot.person,
             Some(peer_machine),
         ),
@@ -1487,6 +1488,7 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
             &peer.folded.machine,
             &peer.folded.people,
             &peer.folded.rooting(),
+            AgentReachDefault::NamedOnly,
             &bot.person,
             Some(peer_machine),
         ),
@@ -1538,6 +1540,7 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
             &lab.gate.folded.machine,
             &lab.gate.folded.people,
             &lab.gate.folded.rooting(),
+            AgentReachDefault::NamedOnly,
             &bot.person,
             Some(peer_machine),
         ),

@@ -1,4 +1,5 @@
 mod house_clock_one;
+mod house_clock_rooms;
 mod house_clock_slow_door;
 mod import_folder;
 mod library_jobs_within_the_grant;

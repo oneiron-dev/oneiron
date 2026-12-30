@@ -18,9 +18,9 @@
 //! over live and one found in its folder are one.
 use super::resumed::{BoundAsk, OpenMark};
 use super::{
-    HARNESS, HarnessState, Hook, MACHINE, SESSION_FIELDS, harness_gone, harness_of,
-    harness_state_on, lineage, newest_room_args, one_line, open_file, over_ssh, session_named,
-    session_of, stream, this_machine, whole_text,
+    HARNESS, HarnessState, Hook, MACHINE, SESSION_FIELDS, harness_gone, harness_state_on, lineage,
+    marked_harness, newest_room_args, one_line, open_file, over_ssh, session_named, session_of,
+    stream, this_machine, whole_text,
 };
 use crate::door;
 use core_base::fingerprint::file_hash;
@@ -873,7 +873,7 @@ impl Mark {
         }
         self.place = hook.place.clone().or_else(|| self.place.take());
         if start || self.runs.is_empty() {
-            let harness = harness_of(&lineage());
+            let harness = marked_harness(&lineage());
             self.runs = format!("{MACHINE}{}\n{HARNESS}{harness}", this_machine());
         }
     }

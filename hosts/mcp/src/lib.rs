@@ -90,6 +90,7 @@
 
 mod board;
 mod current;
+mod granted_places;
 pub mod http;
 mod model_reply;
 pub mod oauth;
@@ -371,13 +372,60 @@ fn effective_door_start(replies: &Replies) -> DoorStart {
 /// and a bound non-empty JSON object place. Only [`Server::keyed`] constructs one.
 pub(crate) struct KeyedServer<'a> {
     server: &'a Server,
-    _key: &'a OwnKey,
+    key: &'a OwnKey,
     place: Value,
 }
 
 impl KeyedServer<'_> {
-    pub(crate) fn place_matches(&self, requested: &Value) -> bool {
-        requested == &self.place
+    /// Whether a call that names `requested` as its place may go on to the Gate: the seat's bound place, or a
+    /// strictly valid sub-place CONTAINED inside `self.place` (C-1: never escaping to Owner Home, Other World, or any
+    /// sibling world/project) where the seat's key holds a grant, as `pack.list_verbs` asked there says
+    /// ([`granted_places`]). Fail-closed: malformed places, escapes outside `self.place`, errors, refusals, or no
+    /// granted verb all return `false`, and Gate-answered denials are negative-cached (H-5).
+    pub(crate) fn admits_place(&self, requested: &Value, replies: &Replies) -> bool {
+        if requested == &self.place {
+            return true;
+        }
+        let Some((bound_canon, asked_canon)) =
+            granted_places::canonical_contained_place(requested, &self.place)
+        else {
+            return false;
+        };
+        if asked_canon == bound_canon {
+            return true;
+        }
+        let public = self.key.public();
+        let asked = granted_places::PlaceAsked {
+            door: self.server.door.clone(),
+            key: (public.format(), *public.as_bytes()),
+            bound: bound_canon,
+            asked: asked_canon,
+        };
+        let lock = || {
+            replies
+                .state
+                .granted_places
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(cached) = lock().lookup(&asked, std::time::Instant::now()) {
+            return cached;
+        }
+        let listed = self
+            .server
+            .ask(&format!(
+                "{{\"verb\":{},\"place\":{},\"args\":null}}",
+                json!(LIST_VERBS),
+                asked.asked
+            ))
+            .ok();
+        let Some(answer) = listed.as_ref() else {
+            return false;
+        };
+        let granted = answer.get("error").is_none()
+            && granted_places::grants_any_verb(answer.pointer("/result/output"));
+        lock().keep(asked, granted, std::time::Instant::now());
+        granted
     }
 
     #[cfg(test)]
@@ -448,6 +496,8 @@ struct RepliesState {
     start: Mutex<StartState>,
     /// Monotonic usage counter for LRU eviction of idle HTTP reply buffers.
     last_used: AtomicU64,
+    /// The Gate's recent yeses for this seat's calls at places other than its bound one ([`granted_places`]).
+    granted_places: Mutex<granted_places::GrantedPlaces>,
 }
 
 /// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`; and the start at
@@ -602,6 +652,7 @@ impl Replies {
                     beside: true,
                 }),
                 last_used: AtomicU64::new(REPLIES_TOUCH_SEQ.fetch_add(1, Ordering::Relaxed)),
+                granted_places: Mutex::default(),
             }),
             at_initialize: false,
             exposed_tools: Arc::default(),
@@ -1415,7 +1466,7 @@ impl Server {
         }
         Some(KeyedServer {
             server: self,
-            _key: key,
+            key,
             place,
         })
     }

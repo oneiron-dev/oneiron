@@ -8,7 +8,7 @@
 //! never representable in any serialized disk type: only domain-separated 32-byte BLAKE3 digests
 //! are persisted.
 
-use super::http::{valid_scope, valid_subject, validate_redirect_uri};
+use super::http::{parse_redirect_uri, valid_scope, valid_subject, validate_redirect_uri};
 use super::pkce::validate_code_challenge;
 use crate::http::books::{
     BearerDigest, DEFAULT_SCOPE, SeatEntry, canonical_key_folder, canonical_place_json,
@@ -512,8 +512,11 @@ impl OAuthClients {
                     "DCR client must have at least one redirect_uri",
                 ));
             }
+            // The file holds no allowlist: it is held to the same shape predicate the DCR and CIMD
+            // checks build on (`parse_redirect_uri`), so every URI they accept is also a valid
+            // stored one; the allowlist is checked again when the client is resolved.
             for uri in &client.redirect_uris {
-                if !uri.starts_with("https://") || uri.contains('#') || uri.contains('*') {
+                if parse_redirect_uri(uri).is_err() {
                     return Err(invalid_data("invalid redirect_uri in mcp-oauth-clients"));
                 }
             }
@@ -570,6 +573,8 @@ impl OAuthClients {
 }
 
 /// Validates redirect URIs for a registered or CIMD client against the current Owner allowlist.
+/// DCR, CIMD and the resolution of a stored client all call this, so they share one predicate
+/// ([`validate_redirect_uri`]) and cannot disagree on what a valid redirect URI is.
 pub fn validate_client_redirect_uris(
     uris: &[String],
     allowed_hosts: &[String],

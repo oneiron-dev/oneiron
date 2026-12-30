@@ -326,8 +326,11 @@ impl Act<'_> {
     /// `tasks.input_too_large`.
     pub(super) fn short_name(&self, asked: &str) -> Result<Option<String>, Refusal> {
         let name = asked.trim();
-        if name.chars().any(char::is_control) {
-            return Err(refuse(words::INPUT_UNREADABLE, "a task's short name holds no control character or line break"));
+        if name.chars().any(super::rows::is_forbidden_short_name_char) {
+            return Err(refuse(
+                words::INPUT_UNREADABLE,
+                "a task's short name holds no control character, line break, or bidi format character",
+            ));
         }
         let chars = name.chars().count();
         if chars > ceilings::SHORT_NAME_CHARS {

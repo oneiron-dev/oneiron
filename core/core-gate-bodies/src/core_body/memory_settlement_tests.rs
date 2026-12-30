@@ -67,7 +67,7 @@ fn bench() -> Bench {
     ]);
     pack.settlement = Some(settlement);
     let mut b = Bench::of(&core);
-    b.tables = core_pack::put_together(&core, &[pack]).unwrap();
+    b.tables = crate::core_body::part_a::testing::put_together(&core, &[pack]).unwrap();
     let defaults = core_setting::keys_new_in_build(&b.view(), &b.tables.keys).unwrap();
     b.apply(b.machine, defaults).unwrap();
     b

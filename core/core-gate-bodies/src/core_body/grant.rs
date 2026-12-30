@@ -942,7 +942,9 @@ mod tests {
                     .risky(),
                 );
             }
-            let tables = std::sync::Arc::new(core_pack::put_together(&decl, &[]).unwrap());
+            let tables = std::sync::Arc::new(
+                crate::core_body::part_a::testing::put_together(&decl, &[]).unwrap(),
+            );
             let (store, mut write) = core_store::Store::open_in_memory();
             let owner_a = person("owner-a");
             let stamp = core_rows::store::Stamp {
@@ -1658,7 +1660,7 @@ mod tests {
         let mut bed = Bed::with_owner("ann");
         let mut decl = declaration();
         decl.keys = core_grant::access::setting_keys();
-        bed.tables = core_pack::put_together(&decl, &[]).unwrap();
+        bed.tables = crate::core_body::part_a::testing::put_together(&decl, &[]).unwrap();
         bed.apply(core_setting::first_commit(&bed.tables.keys));
         let (ann, bob, cat, dan) = (person("ann"), person("bob"), person("cat"), person("dan"));
         for p in [bob, cat, dan] {

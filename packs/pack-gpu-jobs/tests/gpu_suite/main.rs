@@ -1,5 +1,6 @@
 //! Shared integration harness. Keep process-global and externally selected tests separate.
 
+mod a_member_pages_reports;
 mod another_pack_asks_the_same;
 mod fleet_box_state_and_loss;
 mod fleet_cache_list_and_make_room;

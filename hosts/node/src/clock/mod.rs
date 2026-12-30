@@ -46,8 +46,11 @@
 mod boxed_turn;
 mod definition;
 mod guard;
+mod lanes;
 mod record;
 mod turn;
+
+pub use lanes::{Decide, DecideFallback, LaneGate, LaneOf, RoomLane, RoomSet};
 
 pub mod handoff;
 pub mod native;
@@ -169,6 +172,19 @@ pub struct Profile {
         deserialize_with = "native::deserialize_native"
     )]
     pub native: Option<native::NativeReference>,
+    /// The gate of this room's lane (`lanes`): `None` wakes the lead on every turn of the room, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<LaneGate>,
+    /// The lead's decision model for the pings of a gated lane (`lanes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decide: Option<Decide>,
+    /// More rooms than `room`, one lane each (`lanes`): the clock then runs the lanes and no turn itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rooms: Option<RoomSet>,
+    /// On the profile of one lane of a set: the set's own room and workspace, which the lead's and the carrier's
+    /// install name (their `.made`); the lane's workspace is the set's with its kit led to the lane's room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_of: Option<LaneOf>,
     #[serde(skip)]
     validated_scope: Option<returns::Scope>,
     #[serde(skip)]
@@ -408,7 +424,13 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
     validate_raw_entries(&raw)?;
     let mut p: Profile = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
     p.entries.as_deref().map_or(Ok(()), validate_entries)?;
-    valid(raw["place"] == json!(p.place) && p.place == Place::whole_world(p.place.world))?;
+    // A lane of a set acts at its room's own place, inside the set's world (the Owner's limits and word are by place).
+    let in_set = p.lane_of.as_ref().is_some_and(|set| {
+        set.place == Place::whole_world(p.place.world) && p.place.is_inside(&set.place)
+    });
+    valid(
+        raw["place"] == json!(p.place) && (p.place == Place::whole_world(p.place.world) || in_set),
+    )?;
     valid(
         [&p.vault, &p.room, &p.lead, &p.carrier]
             .into_iter()
@@ -416,6 +438,18 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
             .all(|s| id(s)),
     )?;
     valid(p.lead != p.carrier)?;
+    if let Some(set) = &p.rooms {
+        valid(
+            p.native.is_none()
+                && p.lane_of.is_none()
+                && p.harness_protocol == HarnessProtocol::ClaudeCode
+                && set.rooms.iter().all(|lane| id(&lane.room)),
+        )?;
+    }
+    if let Some(set) = &p.lane_of {
+        valid(id(&set.room) && set.new.is_absolute())?;
+    }
+    valid(p.native.is_none() || (p.gate.is_none() && p.decide.is_none()))?;
     handoff::validate(&p, raw.get("receivers"))?;
     boxed_turn::validate(&p)?;
     if let Some(table) = &p.table {
@@ -511,8 +545,10 @@ impl Profile {
             .ok_or(InvalidProfile)?;
         let expected = format!("{role}-{company}");
         valid(key.file_name() == Some(expected.as_ref()))?;
-        valid(field("room") == Some(&self.room) && field("person") == Some(person))?;
-        valid(place(field("place").ok_or(InvalidProfile)?)? == self.place)?;
+        let bound = self.lane_of.as_ref().map_or(&self.room, |set| &set.room);
+        valid(field("room") == Some(bound) && field("person") == Some(person))?;
+        let bound_place = self.lane_of.as_ref().map_or(self.place, |set| set.place);
+        valid(place(field("place").ok_or(InvalidProfile)?)? == bound_place)?;
         if role == "carrier" {
             valid(json(field("key").ok_or(InvalidProfile)?)? == json!(signer.public()))?;
         } else {
@@ -522,7 +558,8 @@ impl Profile {
                 _ => return Err(InvalidProfile),
             }
             if let Some(dir) = field("new_seat") {
-                valid(canon_profile(Path::new(dir))? == canon_profile(&self.new)?)?;
+                let new = self.lane_of.as_ref().map_or(&self.new, |set| &set.new);
+                valid(canon_profile(Path::new(dir))? == canon_profile(new)?)?;
             }
         }
         Ok(company.to_owned())
@@ -593,7 +630,19 @@ impl Profile {
     }
 
     fn call(&self, key: &Path, verb: &str, args: Value, name: &str) -> ClockResult<Value> {
-        let params = json!({"place":self.place,"verb":verb,"args":args,"call":name});
+        self.call_at(key, &json!(self.place), verb, args, name)
+    }
+
+    /// As [`Profile::call`], at another place than the profile's.
+    fn call_at(
+        &self,
+        key: &Path,
+        place: &Value,
+        verb: &str,
+        args: Value,
+        name: &str,
+    ) -> ClockResult<Value> {
+        let params = json!({"place":place,"verb":verb,"args":args,"call":name});
         let key = open_key(key)?;
         let (reply, _) = call_as(&self.seats, &key, &params.to_string())?;
         Ok(reply)
@@ -619,6 +668,9 @@ struct Wake {
     clock: Option<Control>,
     #[serde(default)]
     entry: Option<String>,
+    /// Under a gate: the turns it kept from waking the lead (`lanes::consider`).
+    #[serde(default)]
+    pings: Vec<lanes::Ping>,
 }
 
 impl Wake {
@@ -706,6 +758,9 @@ impl Profile {
         let mut args = json!({"room":self.room,"lead":self.lead,"page":64});
         if let Some(entry) = expect_entry {
             args["expect_entry"] = json!(entry);
+        }
+        if let Some(filter) = lanes::filter(self) {
+            args["filter"] = filter;
         }
         args
     }
@@ -956,6 +1011,10 @@ impl Profile {
                 && store.recover(Some(read.takes))?
             {
                 arming = false;
+                // A gated lane's pings go to the lead's decision model once each; what it wakes on is due next tick.
+                if read.due().is_none() {
+                    lanes::consider(self, &read.pings);
+                }
                 if !stopping() {
                     handoff::sweep(self, &store, &read)?;
                     self.tick_with(profile_arg, &mut store, read, host.as_deref_mut())?;
@@ -1669,6 +1728,9 @@ fn foreground(path: &Path) -> ClockResult<()> {
     let profile = read_profile(path)?;
     check_clock_profile(env::consts::OS, profile.native.is_some())?;
     valid(profile.native.is_none())?;
+    if profile.rooms.is_some() {
+        return lanes::serve_rooms(&profile);
+    }
     profile.serve(path)
 }
 
@@ -2001,6 +2063,7 @@ mod hold_defect_tests {
             _rows: 1,
             clock,
             entry: None,
+            pings: Vec::new(),
         }
     }
 

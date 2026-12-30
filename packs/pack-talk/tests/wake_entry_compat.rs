@@ -19,6 +19,7 @@ fn wake_entry_compat() {
         lead,
         page: Some(64),
         expect_entry: entry.map(Into::into),
+        filter: None,
     };
     let old = raw(&(room, lead, Some(64u32)));
     assert_eq!(decode::<WakeInput>(&old), WakeInput::Plain(args(None)));
@@ -76,6 +77,7 @@ fn wake_entry_compat() {
         clock: clock.clone(),
         watch_ids: vec![room],
         entry: Some("plan".into()),
+        pings: Vec::new(),
     };
     let base = WakeLine {
         clock: None,
@@ -109,7 +111,8 @@ fn wake_entry_compat() {
         let cut = &pair[1].0[..pair[0].0.len() + 1];
         assert!(postcard::from_bytes::<WakeLine>(cut).is_err());
     }
-    assert_eq!(raw(&whole), frames[3].0);
+    // A line of today ends in its pings (none here): the bytes of the whole frame, then the empty list.
+    assert_eq!(raw(&whole), [frames[3].0.as_slice(), &[0]].concat());
     assert!(
         json!(frames[0].1)
             .as_object()
@@ -129,6 +132,7 @@ fn a_take_names_the_entry_it_expects() {
         let args = WakeArgs {
             page: Some(1),
             expect_entry: entry.map(Into::into),
+            filter: None,
             ..lab.wake_args(lead.person.0)
         };
         lab.done(by, verb, &args)

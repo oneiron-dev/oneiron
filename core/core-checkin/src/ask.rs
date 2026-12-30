@@ -2252,6 +2252,27 @@ pub fn withdraw(
     withdraw_with(view, id, word, here)
 }
 
+/// Withdraw at a caller's word (the verb `checkin.withdraw`): an Owner withdraws any ask; anybody else only an ask they
+/// made themselves, whose asker (the person whose act waits) is the caller (`by`, the proved caller when a person).
+/// Another person's ask is refused with [`words::NOT_OWN_ASK`]; the rest is [`withdraw`].
+pub fn withdraw_as(
+    view: &dyn View,
+    id: AskId,
+    why: WithdrawReason,
+    by: Option<PersonId>,
+    by_is_owner: bool,
+    here: &Here,
+) -> Result<Batch, Refusal> {
+    let (ask, _) = read_ask(view, id)?;
+    if !by_is_owner && by != Some(ask.asker) {
+        return Err(Refusal::new(
+            words::NOT_OWN_ASK,
+            "only an Owner withdraws an ask another person made",
+        ));
+    }
+    withdraw(view, id, why, here)
+}
+
 /// Why the Gate itself withdraws an ask, beside the core's three reasons (gate-g6-12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GateWithdrawReason {

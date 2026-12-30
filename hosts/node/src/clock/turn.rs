@@ -879,6 +879,8 @@ fn open_turn(t: &Turn, v: &Validated, snapshot: &RoomSnapshot) -> Result<Opening
         .current_dir(&v.new_canon)
         .env_clear();
     apply_kit_env(&mut cmd, t, v);
+    // The clock is the harness of the turn it opens: its mark is closed as soon as the clock is gone.
+    cmd.envs(this_process().map(|me| ("ONEIRON_HARNESS_PID", me)));
     let cap = run_command_io(&mut cmd, None, MAX_HOOK_BYTES, 64 * 1024)
         .map_err(|_| "hook_start_failed")?;
     if cap.status.code() != Some(0) || cap.status.signal().is_some() || cap.stdout_truncated {
@@ -909,6 +911,21 @@ fn open_turn(t: &Turn, v: &Validated, snapshot: &RoomSnapshot) -> Result<Opening
         msg_count,
         recall,
     })
+}
+
+/// This process as `/proc` names it, `<pid>/<its start time>`: the harness a hook start names in its mark
+/// (`ONEIRON_HARNESS_PID`, host-node's `hook::HARNESS_PID_VAR`).
+fn this_process() -> Option<String> {
+    let me = fs::read_link("/proc/self").ok()?;
+    let pid = me.file_name()?.to_str()?.to_owned();
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let started = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .to_owned();
+    Some(format!("{pid}/{started}"))
 }
 
 fn prompt_stdin(recall: &str, task: &str) -> Vec<u8> {

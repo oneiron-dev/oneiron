@@ -23,7 +23,7 @@ use core_setting::{ActProofs, Actor, Doubt, KeyTable, ReadAt, SettingActPayload,
 use core_vault::{Ancestry, SignedAct};
 
 fn keys() -> KeyTable {
-    KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k))).unwrap()
+    key_table()
 }
 
 fn proofs(decider: Actor, power_live: bool) -> ActProofs {

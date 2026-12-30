@@ -389,11 +389,16 @@ impl Frame {
         words.map(|u| bytes(&u.lines)).sum()
     }
 
-    pub fn answers(&mut self, answers: &[Value], room: Option<&str>) {
+    pub fn answers(
+        &mut self,
+        answers: &[Value],
+        room: Option<&str>,
+        files: &BTreeMap<String, Vec<String>>,
+    ) {
         if let Some(room) = room {
             for answer in answers {
-                let lines =
-                    answer_block_with_reports(std::slice::from_ref(answer), Some(room), &[]);
+                let one = std::slice::from_ref(answer);
+                let lines = answer_block_with_reports(one, Some(room), &[], files);
                 let id = text_of(&answer["turn"]);
                 let read = format!("{READ_TURN} {}", turn_args(room, &answer["turn"]));
                 self.add(

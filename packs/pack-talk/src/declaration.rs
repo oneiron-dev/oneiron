@@ -590,6 +590,12 @@ fn declared_keys() -> Vec<KeyDecl> {
         .at(&[PlaceKind::Vault, PlaceKind::Person]),
         int(keys::MESSAGE_SPLIT_AT, MESSAGE_SPLIT_AT_BYTES).at(&[PlaceKind::Vault]),
         int(keys::THREAD_FRESH_FOR, THREAD_FRESH_FOR_S).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        // The settle debounce of a room's wake; read at most `WAKE_DEBOUNCE_MAX_MS`.
+        int(
+            keys::WAKE_DEBOUNCE_MS,
+            crate::WAKE_DEBOUNCE_DEFAULT_MS as i64,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
         // Today's `conversation_dag.reply_strips.max_page`: smaller is stricter, and a stored 0 reads as 1.
         KeyDecl::new(
             keys::REPLY_STRIPS_PAGE_MAX,

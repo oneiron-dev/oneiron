@@ -332,8 +332,9 @@ impl AdmittedSeat<'_> {
         if is_local_helper_call(value) {
             return Err(Denied::AccessDenied);
         }
+        // A place other than the seat's bound one goes on only when contained inside the bound place and granted.
         if let Some(requested) = requested_call_place(value, legacy)?
-            && !self.server.place_matches(&requested)
+            && !self.server.admits_place(&requested, self.replies)
         {
             return Err(Denied::AccessDenied);
         }

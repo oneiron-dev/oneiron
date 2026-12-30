@@ -86,7 +86,7 @@ fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting
     // The way through that may lose: the Owner switches the vault's risky Setting on.
     let mut setting = SettingPart::default();
     assert!(!allows_removing_last_full_copy(&setting));
-    let keys = KeyTable::build(setting_keys().into_iter().map(|k| (core_base::register::Name::new("machine"), k))).unwrap();
+    let keys = key_table();
     let write = SlotWrite::set(KEY_REMOVE_LAST_FULL_COPY, SettingPlace::Vault, &Value::Bool(true), Vec::new());
     let on = w.sign_next(&w.owner_key.clone(), ActDraft { kind: core_setting::ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() });
     let by_owner = ActProofs { decider: Some(Actor::Person(w.owner.0)), power_live: true, doubt: Doubt::None, kin: Default::default() };

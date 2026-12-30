@@ -2790,7 +2790,8 @@ mod tests {
             .stamp
             .basis;
 
-        b.tables = core_pack::put_together(&core, &[select_alpha.clone()]).unwrap();
+        b.tables = crate::core_body::part_a::testing::put_together(&core, &[select_alpha.clone()])
+            .unwrap();
         b.call(&pv::REMOVE, owner, world(), &select_alpha.name)
             .unwrap();
         let (removed_stored, removed_row) = core_pack::read_row(&b.view(), &select_alpha.name)
@@ -2812,10 +2813,10 @@ mod tests {
             Name::new("select"),
             Name::new("select"),
         ));
-        b.tables = core_pack::put_together(&core, &[]).unwrap();
+        b.tables = crate::core_body::part_a::testing::put_together(&core, &[]).unwrap();
         b.call_raw(&pv::INSTALL, owner, world(), successor.encode())
             .unwrap();
-        b.tables = core_pack::put_together(&core, &[successor]).unwrap();
+        b.tables = crate::core_body::part_a::testing::put_together(&core, &[successor]).unwrap();
         assert_eq!(
             core_pack::check_install(&b.tables, &select_alpha)
                 .unwrap_err()
@@ -3338,7 +3339,9 @@ mod tests {
             .unwrap();
         b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
             .unwrap();
-        b.tables = core_pack::put_together(&core, &[a_v1.clone(), b_v1.clone()]).unwrap();
+        b.tables =
+            crate::core_body::part_a::testing::put_together(&core, &[a_v1.clone(), b_v1.clone()])
+                .unwrap();
 
         // Both upgrades are individually non-widening:
         // - beta v2 adds ordinary verb `beta.v2`
@@ -3374,7 +3377,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
                 .collect();
-            core_pack::put_together(&core, &decls)
+            crate::core_body::part_a::testing::put_together(&core, &decls)
         };
         let res = accept_non_widening_upgrades_with(
             &cx,
@@ -3419,7 +3422,9 @@ mod tests {
             .unwrap();
         b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
             .unwrap();
-        b.tables = core_pack::put_together(&core, &[a_v1.clone(), b_v1.clone()]).unwrap();
+        b.tables =
+            crate::core_body::part_a::testing::put_together(&core, &[a_v1.clone(), b_v1.clone()])
+                .unwrap();
 
         let mut a_v2 = a_v1.clone();
         a_v2.version = Version::new(1, 1, 0);
@@ -3465,7 +3470,7 @@ mod tests {
                     .into_iter()
                     .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
                     .collect();
-                core_pack::put_together(&core, &decls)
+                crate::core_body::part_a::testing::put_together(&core, &decls)
             },
         )
         .unwrap();
@@ -3507,7 +3512,7 @@ mod tests {
             b.call_raw(&pv::INSTALL, owner, world(), d.encode())
                 .unwrap();
         }
-        b.tables = core_pack::put_together(
+        b.tables = crate::core_body::part_a::testing::put_together(
             &core,
             &[
                 ok_v1.clone(),
@@ -3554,7 +3559,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
                 .collect();
-            core_pack::put_together(&core, &decls)
+            crate::core_body::part_a::testing::put_together(&core, &decls)
         };
 
         let mixed = vec![
@@ -3811,10 +3816,12 @@ mod tests {
         let a_v1 = make_alpha(0);
         b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
             .unwrap();
-        b.tables = core_pack::put_together(&core, &[b_v1.clone()]).unwrap();
+        b.tables = crate::core_body::part_a::testing::put_together(&core, &[b_v1.clone()]).unwrap();
         b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
             .unwrap();
-        b.tables = core_pack::put_together(&core, &[a_v1.clone(), b_v1.clone()]).unwrap();
+        b.tables =
+            crate::core_body::part_a::testing::put_together(&core, &[a_v1.clone(), b_v1.clone()])
+                .unwrap();
         b.folded.rooted = true;
         b.folded
             .pins
@@ -3850,7 +3857,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
                 .collect();
-            core_pack::put_together(&core, &decls)
+            crate::core_body::part_a::testing::put_together(&core, &decls)
         };
         let res = accept_non_widening_upgrades_with(
             &cx,

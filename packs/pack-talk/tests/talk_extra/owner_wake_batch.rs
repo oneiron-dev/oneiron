@@ -192,6 +192,14 @@ impl House {
             limits.map(|(key, n)| (key, Value::Int(n))),
         );
         house.note("resumed", "wake-pause");
+        // Each read here asks what is due at once: no burst settles (`talk.wake.debounce_ms` 0).
+        let answer = house.vault.set_signed_at(
+            None,
+            keys::WAKE_DEBOUNCE_MS,
+            SettingPlace::Vault,
+            Value::Int(0),
+        );
+        done(answer, &Name::new("setting.set"));
         house
     }
 
@@ -263,6 +271,7 @@ impl House {
             lead: lead.person.0,
             page: Some(2),
             expect_entry,
+            filter: None,
         };
         let answer = self
             .vault
@@ -462,6 +471,7 @@ fn placed(house: &mut House) {
         lead: lead.person.0,
         page: Some(2),
         expect_entry: None,
+        filter: None,
     };
     let read = |house: &mut House| {
         let answer = guarded(house, verbs::WAKE_READ, encode_read_args(&args));

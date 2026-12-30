@@ -108,7 +108,8 @@ impl View for SpyView<'_> {
     fn seq(&self) -> u64 {
         self.inner.seq()
     }
-    fn weighs(&self, begins: bool) {
+    fn weighs(&self, begins: bool) -> bool {
+        let was = self.weigh_depth.get() > 0;
         if begins {
             self.weigh_begins.set(self.weigh_begins.get() + 1);
             self.weigh_depth.set(self.weigh_depth.get() + 1);
@@ -120,6 +121,7 @@ impl View for SpyView<'_> {
                     .expect("balanced weighs(false)"),
             );
         }
+        was
     }
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         let hit = self.cache.borrow().get(what).cloned();

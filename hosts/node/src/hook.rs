@@ -248,17 +248,46 @@
 //! every read of a start fails as before. No read is told again: an end that could not read the room keeps the turn
 //! as one of its own with one post, or says it is not kept.
 //!
+//! THE START NAMES ITS HARNESS (row hook-start-names-its-harness): a start's mark names the process that holds its turn,
+//! and a later start of another session closes that turn ENDED WITHOUT AN END only once that process is gone. A launcher
+//! that knows it is the harness says so: `hook start --harness-pid <pid>[/<start time>]` (else [`HARNESS_PID_VAR`]), a
+//! live process of this user on this machine, is the mark's harness (`harness-source explicit`), closed as soon as it is
+//! gone; with [`HARNESS_MACHINE_VAR`] naming another machine the harness is `far <that machine>`, never looked at from
+//! here. A harness named so that is not taken is one line on the standard error, and the start goes on with its own
+//! ancestors' harness: the nearest that is no runner of the hook line, but never an ssh server's process (`sshd`,
+//! `sshd-session`, `sshd-auth`, `sshd: ...`): met first, it makes the harness `far sshd`. A harness read so is closed by
+//! another session's start only [`HARNESS_GONE_GRACE_SECONDS`] after its mark's moment: it may have ended with the start
+//! while the turn's real harness goes on. A mark names its scope (`--mark-scope <word>`, else [`MARK_SCOPE_VAR`]; none:
+//! [`DEFAULT_SCOPE`]), and a start closes the marks of its own scope alone: a room's quick start never closes a company
+//! box's work turn (scope `work`), and the next work start does.
+//!
+//! THE JOB REPORTS ARE ASKED FOR WHERE THEY MAY BE READ (row hook-start-skips-a-refused-gpu-report-page): a start's
+//! `gpu.report.page` refused for want of the power (`grant.missing_power`) is noted in the key folder
+//! ([`GPU_REPORT_SKIP`]); while the note is younger than [`GPU_REPORT_SKIP_SECONDS`] a start leaves the call out, and a
+//! done answer takes the note away ([`gpu_report`]).
+//!
+//! THE FILES DROPPED INTO A TURN REACH ITS READER (row hook-start-fetches-turn-files): under each turn a start shows
+//! whole (the Owner's words, the answers to the person's asks, a recalled turn), one line for each file part of it: the
+//! file's name, kind and length and the absolute path a start wrote it to, or why it was not fetched (withheld, erased,
+//! too large, a kind not fetched, refused). Pictures, PDF, JSON and text of at most [`ATTACHMENT_BYTES_MAX`] bytes are
+//! fetched, checked against their length and hash, into `<attachments>/<12 hex of the turn>/<order>-<name>` (folders
+//! 0700, files 0600), where `<attachments>` is [`ATTACHMENTS_DIR_VAR`] when set, else `<cwd>/.oneiron/attachments`
+//! (the hook input's `cwd`, else the process's: an absolute directory of this user, not `/`), else
+//! `<key folder>/attachments` ([`attachments`]). No fetch fails a start.
+//!
 //! THE SESSION'S OWN LOG (row seat-ingests-at-end-and-next-start): the event that names a session names its log too. A
 //! start marks where it lies, each end hands the whole of it over (`import.session`), whatever the room shows of the
 //! exchange, and a start hands over what an end did not ([`SESSION_LOGS`]). The room's turn names the session the vault
 //! keeps the log as ([`TRANSCRIPT`]), and the session names the turn.
 
+mod attachments;
 mod carried;
 mod closing;
 mod end_notice;
 mod ending;
 mod exchange;
 mod frame;
+mod gpu_report;
 mod kept;
 mod late_end;
 mod linked_answers;
@@ -272,7 +301,12 @@ mod standing;
 pub mod start_blocks;
 pub mod stream;
 mod turn_walk;
+pub use attachments::{
+    ATTACHMENT_BYTES_MAX, ATTACHMENT_FILES_MAX, ATTACHMENT_START_BYTES_MAX, ATTACHMENTS,
+    ATTACHMENTS_DIR_VAR,
+};
 pub use closing::{CUT, DIED, HARNESS_DIED, NO_WORDS, closes};
+pub use gpu_report::{GPU_REPORT_SKIP, GPU_REPORT_SKIP_SECONDS};
 pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
 pub use live_import::{LOG_KEPT, LOG_NEXT, SESSION_LOGS, TRANSCRIPT};
 pub use resumed::{INTERRUPTED_TURNS, go_on_at_door};
@@ -1399,6 +1433,11 @@ struct Hook {
     table: Option<String>,
     /// What a start shows of the earlier work on each task given to the person ([`HANDOFF_VAR`]).
     handoff: Handoff,
+    /// The harness's working directory as the hook's input names it (`cwd`): where a start keeps the files of the
+    /// turns it shows ([`attachments`]).
+    cwd: Option<PathBuf>,
+    /// The file parts of the turns this start read, and the lines of those it fetched ([`attachments`]).
+    attachments: RefCell<attachments::Attachments>,
 }
 
 /// `hook <event> ...`, with the key folder `--as` named before it (or `ONEIRON_AS`).
@@ -1416,6 +1455,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let mut answers = std::env::var(ANSWERS_VAR).ok();
     let mut addressed_flags: Vec<String> = Vec::new();
     let mut session = None;
+    let (mut harness_pid, mut mark_scope) = (None::<String>, None::<String>);
     let (mut compact, mut goes_on, mut host_ended) = (false, false, false);
     let mut table = std::env::var(TABLE_VAR).ok();
     let mut flags = rest;
@@ -1446,6 +1486,10 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 addressed_flags.push(who.to_string());
             }
             ["--session", id] => session = Some(id.to_string()),
+            ["--harness-pid", pid] if event == "start" => harness_pid = Some(pid.to_string()),
+            ["--mark-scope", word] if event == "start" && is_scope(word) => {
+                mark_scope = Some(word.to_string());
+            }
             ["--table", at] => table = Some(at.to_string()),
             ["--count", n] => match n.parse() {
                 Ok(n) => count = Some(n),
@@ -1453,6 +1497,13 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             },
             _ => return usage(),
         }
+    }
+    if event == "start" {
+        // Before any mark is written: what this start's marks name as its harness and its scope.
+        let _ = MARK_NAMING.set(MarkNaming::named(
+            harness_pid.as_deref(),
+            mark_scope.as_deref(),
+        ));
     }
     let folder = as_folder.map(PathBuf::from).or_else(|| {
         std::env::var_os(AS_VAR)
@@ -1528,6 +1579,8 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         placing,
         table,
         handoff: Handoff::named(std::env::var(HANDOFF_VAR).ok().as_deref()).unwrap_or_default(),
+        cwd: None,
+        attachments: RefCell::default(),
     };
     match event {
         "start" => {
@@ -1542,6 +1595,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             } else {
                 String::new()
             };
+            hook.cwd = cwd_of_input(&input);
             let focus = std::env::var(FOCUS_VAR).ok();
             let focus = focus.filter(|focus| query.is_none() && !words_of(focus).is_empty());
             FOCUS.set(focus);
@@ -1599,7 +1653,8 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: [--as <folder>] hook start [--query <words>] [--cause compact] [--place <json>] \
          [--room <id>] [--thread <id>] [--answers <id>] [--addressed <person>] [--count <n>] \
-         [--session <id>] [--goes-on] [--table <json>] | \
+         [--session <id>] [--goes-on] [--table <json>] [--harness-pid <pid>[/<start time>]] \
+         [--mark-scope <word>] | \
          [--as <folder>] hook compact [--session <id>] | \
          [--as <folder>] hook end [--place <json>] [--room <id>] [--thread <id>] \
          [--answers <id>] [--addressed <person>] [--session <id>] [--host-ended] < turn"
@@ -1667,11 +1722,7 @@ fn mark_open(folder: &std::path::Path, session: &str) {
     // and a hook's start names its harness after it (row m3-killed-hook-start-is-closed-at-next): a later start of the
     // seat tells by it whether the harness still lives
     let processes = lineage();
-    let harness = if session.starts_with(DOOR_SESSION) {
-        String::new()
-    } else {
-        format!("{HARNESS}{}\n", harness_of(&processes))
-    };
+    let harness = harness_lines(session, &processes);
     let made = format!(
         "{session}\n{at}\n{}\n{MACHINE}{}\n{harness}",
         processes.join("\n"),
@@ -2148,6 +2199,9 @@ pub fn beat_kept(folder: &std::path::Path) {
 /// The harness a hook start runs under, as its mark names it: `far <the ssh client's address and port>` at the far end
 /// of an ssh (the SSH form: the harness runs on another machine), else the nearest of the start's ancestors
 /// (`processes`, itself first) that is no mere runner of the hook line ([`runner`]); `-` when none is read.
+/// AN SSHD IS NO HARNESS (row hook-start-names-its-harness): an ancestor that is an ssh server's ([`sshd`]), met before
+/// any other, says the start ran at the far end of an ssh whose environment was not handed on (a forced command that
+/// runs the hook with a clean one): the harness is `far sshd`, which no start looks at from here.
 fn harness_of(processes: &[String]) -> String {
     if over_ssh() {
         let client = std::env::var("SSH_CONNECTION").unwrap_or_default();
@@ -2160,13 +2214,291 @@ fn harness_of(processes: &[String]) -> String {
                 .join(" ")
         );
     }
-    processes
-        .iter()
-        .skip(1)
-        .take(4)
-        .find(|p| !runner(p))
-        .cloned()
-        .unwrap_or_else(|| "-".into())
+    harness_in(processes, ancestor_of)
+}
+
+/// What an ancestor of a hook start is to its harness line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ancestor {
+    /// A mere runner of the hook line ([`runner`]): the walk goes on above it.
+    Runner,
+    /// An ssh server's process ([`sshd`]): the harness is at the far end of that ssh.
+    Sshd,
+    /// The harness.
+    Harness,
+}
+
+fn ancestor_of(process: &str) -> Ancestor {
+    if sshd(process) {
+        Ancestor::Sshd
+    } else if runner(process) {
+        Ancestor::Runner
+    } else {
+        Ancestor::Harness
+    }
+}
+
+/// The harness line of a start whose ancestors are `processes` (itself first), each judged by `kind`.
+fn harness_in(processes: &[String], kind: impl Fn(&str) -> Ancestor) -> String {
+    for process in processes.iter().skip(1).take(4) {
+        match kind(process) {
+            Ancestor::Runner => continue,
+            Ancestor::Sshd => return FAR_SSHD.into(),
+            Ancestor::Harness => return process.clone(),
+        }
+    }
+    "-".into()
+}
+
+/// The harness line of a start that met an ssh server's process before its harness ([`harness_of`]).
+const FAR_SSHD: &str = "far sshd";
+
+/// Whether the process `<pid>/<its start time>` is an ssh server's: its name `sshd`, `sshd-session` or `sshd-auth`, or a
+/// command line that sshd set to `sshd: ...` (a connection's own process).
+fn sshd(process: &str) -> bool {
+    let Some((pid, _)) = process.split_once('/') else {
+        return false;
+    };
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if matches!(comm.trim_end(), "sshd" | "sshd-session" | "sshd-auth") {
+        return true;
+    }
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| cmdline.starts_with(b"sshd:"))
+}
+
+/// The variable that names the process a hook start's harness is, `<pid>` or `<pid>/<its start time>` (row
+/// hook-start-names-its-harness); `--harness-pid` names it too, and wins.
+pub const HARNESS_PID_VAR: &str = "ONEIRON_HARNESS_PID";
+/// The variable that names the machine of the harness [`HARNESS_PID_VAR`] names: its machine id (`/etc/machine-id`).
+/// Another machine's: the mark's harness is `far <that machine>`, never looked at from here.
+pub const HARNESS_MACHINE_VAR: &str = "ONEIRON_HARNESS_MACHINE";
+/// The variable that names the scope of a start's mark ([`SCOPE_LINE`]); `--mark-scope` names it too, and wins.
+pub const MARK_SCOPE_VAR: &str = "ONEIRON_MARK_SCOPE";
+/// The scope of a mark that names none.
+pub const DEFAULT_SCOPE: &str = "turn";
+/// The first words of a mark's line that names its scope: a start closes only the marks of its own scope.
+pub const SCOPE_LINE: &str = "scope ";
+/// The first words of a mark's line that says its harness was named to the start, not read from its ancestors.
+pub const HARNESS_SOURCE: &str = "harness-source ";
+/// What [`HARNESS_SOURCE`] says of a harness named to the start.
+pub const EXPLICIT: &str = "explicit";
+/// THE GRACE (row hook-start-names-its-harness): a mark whose harness was read from the start's ancestors is closed by
+/// another session's start only this many seconds after the mark's moment, though that harness is gone.
+pub const HARNESS_GONE_GRACE_SECONDS: u64 = 120;
+
+/// Whether `word` is a scope: a short word of `[a-z0-9-]`.
+pub fn is_scope(word: &str) -> bool {
+    (1..=32).contains(&word.len())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// What this process's start marks say of their harness and their scope, as named to it: by the flags of `hook start`
+/// (set once, by [`main`], before any mark is written) or by the variables.
+#[derive(Debug, Default)]
+struct MarkNaming {
+    /// The harness line of the harness named and taken.
+    harness: Option<String>,
+    /// The scope named.
+    scope: Option<String>,
+}
+
+static MARK_NAMING: std::sync::OnceLock<MarkNaming> = std::sync::OnceLock::new();
+
+impl MarkNaming {
+    /// From the flags (`pid`, `scope`), else the variables. A harness or a scope not taken is said in one line on the
+    /// standard error, and the start goes on with its ancestors' harness and the default scope.
+    fn named(pid: Option<&str>, scope: Option<&str>) -> Self {
+        let pid = pid.map(str::to_owned).or_else(|| {
+            std::env::var(HARNESS_PID_VAR)
+                .ok()
+                .filter(|p| !p.trim().is_empty())
+        });
+        let machine = std::env::var(HARNESS_MACHINE_VAR)
+            .ok()
+            .filter(|m| !m.trim().is_empty());
+        let harness = pid.and_then(|pid| {
+            let proc = std::path::Path::new("/proc");
+            match named_harness(&pid, machine.as_deref(), &this_machine(), proc) {
+                Ok(line) => Some(line),
+                Err(why) => {
+                    eprintln!(
+                        "oneiron hook: the harness named ({pid}) is not taken: {why}; the start's ancestors name it"
+                    );
+                    None
+                }
+            }
+        });
+        let scope = scope.map(str::to_owned).or_else(|| {
+            let word = std::env::var(MARK_SCOPE_VAR).ok()?;
+            let word = word.trim().to_owned();
+            if word.is_empty() {
+                return None;
+            }
+            if !is_scope(&word) {
+                eprintln!(
+                    "oneiron hook: the mark scope named ({word}) is not taken: a scope is a short word of a-z, 0-9 and -; the mark's scope is {DEFAULT_SCOPE}"
+                );
+                return None;
+            }
+            Some(word)
+        });
+        Self { harness, scope }
+    }
+
+    fn get() -> &'static Self {
+        MARK_NAMING.get_or_init(|| Self::named(None, None))
+    }
+}
+
+/// THE HARNESS NAMED TO A START (row hook-start-names-its-harness): the harness line of the process `asked` names
+/// (`<pid>` or `<pid>/<its start time>`, looked at in `proc`): `far <machine>` when `machine` names another machine than
+/// this one (`here`, its `<machine> <boot>`), never looked at; else `<pid>/<its start time>` of a process of this machine
+/// that lives and is this user's. Why not, else.
+fn named_harness(
+    asked: &str,
+    machine: Option<&str>,
+    here: &str,
+    proc: &std::path::Path,
+) -> Result<String, String> {
+    let asked = asked.trim();
+    let ours = here.split(' ').next().unwrap_or("-");
+    if let Some(machine) = machine.map(str::trim) {
+        let plain = (1..=64).contains(&machine.len())
+            && machine
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !plain {
+            return Err(format!("the machine named ({machine}) is no machine id"));
+        }
+        if ours == "-" || machine != ours {
+            return Ok(format!("far {machine}"));
+        }
+    }
+    let (pid, started) = match asked.split_once('/') {
+        Some((pid, started)) => (pid, Some(started)),
+        None => (asked, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(pid) || pid.trim_start_matches('0').is_empty() || !started.is_none_or(digits) {
+        return Err("it is no process: <pid> or <pid>/<its start time>".into());
+    }
+    let at = proc.join(pid);
+    let stat = std::fs::read_to_string(at.join("stat"))
+        .map_err(|_| "no such process lives on this machine".to_owned())?;
+    let fields: Vec<&str> = stat
+        .rfind(')')
+        .map(|i| stat[i + 1..].split_whitespace().collect())
+        .unwrap_or_default();
+    if fields.first() == Some(&"Z") {
+        return Err("it has ended".into());
+    }
+    let Some(&lived_from) = fields.get(19) else {
+        return Err("its start time is not read".into());
+    };
+    if started.is_some_and(|started| started != lived_from) {
+        return Err(format!(
+            "it is another process than the one named (it started at {lived_from})"
+        ));
+    }
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(&at).map(|m| m.uid());
+    // SAFETY: geteuid takes no arguments, has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if owner.ok() != Some(me) {
+        return Err("it is not a process of this user".into());
+    }
+    Ok(format!("{pid}/{lived_from}"))
+}
+
+/// The harness a start of this process marks: the one named to it, else the one its ancestors (`processes`) give.
+fn marked_harness(processes: &[String]) -> String {
+    MarkNaming::get().harness_of(processes)
+}
+
+/// The lines a start's mark of `session` names its harness and its scope by ([`MarkNaming::lines`]).
+fn harness_lines(session: &str, processes: &[String]) -> String {
+    MarkNaming::get().lines(session, processes)
+}
+
+impl MarkNaming {
+    fn harness_of(&self, processes: &[String]) -> String {
+        self.harness
+            .clone()
+            .unwrap_or_else(|| harness_of(processes))
+    }
+
+    /// The harness ([`HARNESS`], none for a door's own start), that it was named ([`HARNESS_SOURCE`]), and the scope
+    /// ([`SCOPE_LINE`]) when one was named.
+    fn lines(&self, session: &str, processes: &[String]) -> String {
+        let mut lines = String::new();
+        if !session.starts_with(DOOR_SESSION) {
+            lines.push_str(&format!("{HARNESS}{}\n", self.harness_of(processes)));
+            if self.harness.is_some() {
+                lines.push_str(&format!("{HARNESS_SOURCE}{EXPLICIT}\n"));
+            }
+        }
+        if let Some(scope) = &self.scope {
+            lines.push_str(&format!("{SCOPE_LINE}{scope}\n"));
+        }
+        lines
+    }
+}
+
+/// Whether a line of a mark is one [`harness_lines`] writes: a rewrite of the mark writes them anew.
+fn is_harness_line(line: &str) -> bool {
+    line.starts_with(HARNESS_SOURCE) || line.starts_with(SCOPE_LINE)
+}
+
+/// The scope of the start whose mark is `text` ([`DEFAULT_SCOPE`] when it names none).
+fn mark_scope(text: &str) -> &str {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix(SCOPE_LINE))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SCOPE)
+}
+
+/// The scope of this process's starts.
+fn own_scope() -> &'static str {
+    MarkNaming::get().scope.as_deref().unwrap_or(DEFAULT_SCOPE)
+}
+
+/// Whether the harness of the mark `text` was named to its start ([`HARNESS_SOURCE`]).
+fn harness_named(text: &str) -> bool {
+    text.lines()
+        .any(|l| l.trim().strip_prefix(HARNESS_SOURCE) == Some(EXPLICIT))
+}
+
+/// Whether the mark `text` names as its harness a process of its machine that its start read from its ancestors, and
+/// is within [`HARNESS_GONE_GRACE_SECONDS`] of its moment (its second line) at `now`: no other session's start takes that
+/// process's end for the turn's yet. A named harness, a harness at the far end of an ssh (judged by the servers that
+/// took the mark) and a mark of long ago are in no grace.
+fn in_grace(text: &str, now: std::time::SystemTime) -> bool {
+    let Some(at) = text
+        .lines()
+        .nth(1)
+        .and_then(|l| l.trim().parse::<u128>().ok())
+    else {
+        return false;
+    };
+    let local = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(HARNESS))
+        .is_some_and(|h| h.contains('/') && !h.starts_with("far"));
+    let now = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let grace = u128::from(HARNESS_GONE_GRACE_SECONDS) * 1_000_000_000;
+    local && !harness_named(text) && now.saturating_sub(at) < grace
+}
+
+/// This process as a mark names it, `<pid>/<its start time>`.
+#[cfg(test)]
+fn this_process() -> Option<String> {
+    lineage().into_iter().next()
 }
 
 /// Whether the process `<pid>/<its start time>` only runs a hook line for its harness and ends with it: a shell given
@@ -2764,6 +3096,11 @@ fn close_killed_starts(
         if resumed::held_elsewhere(&text, room).is_some() {
             continue;
         }
+        // A START CLOSES THE MARKS OF ITS OWN SCOPE (row hook-start-names-its-harness): a room's quick turn never a work
+        // turn's, which the next work start closes.
+        if mark_scope(&text) != own_scope() {
+            continue;
+        }
         let modified = file.metadata().and_then(|m| m.modified()).ok();
         let beat_age = modified
             .and_then(|m| now.duration_since(m).ok())
@@ -2775,6 +3112,11 @@ fn close_killed_starts(
         }) else {
             continue;
         };
+        // THE GRACE: a harness read from the start's ancestors may have been a process that ended with the start
+        // itself, while the turn's real harness goes on; a named one is closed as soon as it is gone.
+        if !door && in_grace(&text, now) {
+            continue;
+        }
         // the mark is taken by this start alone; a start that lost the race leaves it to the one that won
         let taken = path.with_extension(format!("{}.closing", std::process::id()));
         if std::fs::rename(&path, &taken).is_err() {
@@ -3255,6 +3597,21 @@ fn session_of_input(text: &str) -> Option<String> {
         Ok(Value::Object(o)) => session_of(&o),
         _ => None,
     }
+}
+
+/// The working directory a hook's JSON event names (`cwd`, as Claude Code's hooks give it): absolute, or none.
+fn cwd_of_input(text: &str) -> Option<PathBuf> {
+    let body = match unframe(text) {
+        Unframed::Carried(body) | Unframed::Raw(body) => body.trim(),
+        Unframed::Damaged(_) => return None,
+    };
+    let event = serde_json::from_str::<Value>(body).ok()?;
+    let cwd = PathBuf::from(event.get("cwd")?.as_str()?);
+    (cwd.is_absolute()
+        && !cwd
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)))
+    .then_some(cwd)
 }
 
 fn session_of(o: &serde_json::Map<String, Value>) -> Option<String> {
@@ -4582,13 +4939,15 @@ fn addressed_to(t: &Value, me: &Value) -> bool {
 /// its words whole, then each owed job report line.
 #[cfg(test)]
 fn answer_block(answers: &[Value], room: &str) -> Vec<String> {
-    answer_block_with_reports(answers, Some(room), &[])
+    answer_block_with_reports(answers, Some(room), &[], &BTreeMap::new())
 }
 
+/// The same, each answer's `[file]` lines (`files`, by the turn's id) under its words.
 fn answer_block_with_reports(
     answers: &[Value],
     room: Option<&str>,
     owed_reports: &[pack_gpu_jobs::forms::ReportItem],
+    files: &BTreeMap<String, Vec<String>>,
 ) -> Vec<String> {
     let total = answers.len() + owed_reports.len();
     if total == 0 {
@@ -4618,6 +4977,7 @@ fn answer_block_with_reports(
                 text.lines().count()
             )));
             lines.extend(text.lines().map(|line| format!("  | {line}")));
+            lines.extend_from_slice(attachments::files_of(files, t));
         }
     }
     for item in owed_reports {
@@ -5375,6 +5735,7 @@ impl Hook {
         for ((args, told), answer) in args.iter().zip(&told).zip(answers) {
             let read = self.answered(READ_TURN, args, told, answer)?;
             if let Some(turn) = read.pointer("/output/turn").filter(|t| !t.is_null()) {
+                self.note_turn_files(&read);
                 whole.push(turn.clone());
             }
         }
@@ -5408,6 +5769,7 @@ impl Hook {
             }
         };
         let cut = page["turns"].as_array().cloned().unwrap_or_default();
+        self.attachments.borrow_mut().record(page.get("turn_files"));
         let (mut whole, mut to_read) = (Vec::new(), Vec::new());
         for t in may_show {
             match cut.iter().find(|c| c["turn"] == t["turn"]) {
@@ -5766,7 +6128,9 @@ impl Hook {
         linked_answers::distinct(&mut to_read);
         let mut whole = match self.whole_turns(room, &to_read) {
             Ok(whole) => {
-                owner.take(&owner_first, &whole);
+                owner.take(&owner_first, &whole, &|turn| {
+                    self.attachments.borrow().holds(turn)
+                });
                 whole
             }
             Err(e) => {
@@ -5813,8 +6177,20 @@ impl Hook {
             })
             .collect();
         best.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        best.truncate(count);
+        // THE FILES DROPPED INTO A TURN REACH ITS READER (row hook-start-fetches-turn-files): those of the Owner's words,
+        // the answers and the recalled turns this start shows, in one go.
+        let shown: Vec<&Value> = owner
+            .shown_turns()
+            .iter()
+            .chain(&answers)
+            .chain(best.iter().map(|(_, _, t)| t))
+            .collect();
+        self.attach_files(room, &shown);
+        owner.attach(self.attachments.borrow().lines().clone());
         let turns_at = lines.len();
-        for (_, _, t) in best.into_iter().take(count) {
+        let recalled_turns = best.len();
+        for (_, _, t) in best {
             recalled.push(format!("turn {}", text_of(&t["turn"])));
             lines.push(view::line(format!(
                 "- turn {} in room {}, kept by {} at {}{}: {}",
@@ -5825,13 +6201,14 @@ impl Hook {
                 marks::of(&t),
                 kept::words(&t, 400)
             )));
+            lines.extend_from_slice(self.attachments.borrow().lines_of(&t));
         }
         if lines.len() > turns_at {
             let n = lines.len() - turns_at;
             parts.push(Part::of(
                 &lines[turns_at],
                 n,
-                format!("the {n} turns of the room your words find"),
+                format!("the {recalled_turns} turns of the room your words find"),
                 "talk.read.room",
                 &newest_room_args(room, &Value::Null, Some(ROOM_TURNS)),
                 None,
@@ -5988,11 +6365,14 @@ impl Hook {
             calls.extend(start_blocks::question("charter"));
             calls.extend(standing::policy_calls());
             calls.extend(stream::calls());
-            calls.push((
-                "gpu.report.page",
-                "gpu.report.page",
-                r#"{"after":null,"limit":64}"#.into(),
-            ));
+            // Not asked of a seat refused it for want of the power within the last six hours ([`gpu_report`]).
+            if !gpu_report::skipped(self.folder.as_deref()) {
+                calls.push((
+                    gpu_report::GPU_REPORT_PAGE,
+                    gpu_report::GPU_REPORT_PAGE,
+                    r#"{"after":null,"limit":64}"#.into(),
+                ));
+            }
             calls.push(start_blocks::peek(asked_at));
         }
         // THE FIRST START OF A SESSION: one name more, for the read of the person's newest opened turn, when the start
@@ -6085,6 +6465,9 @@ impl Hook {
             .zip(&told)
             .zip(answers)
             .map(|(((label, verb, args), told), answer)| {
+                if *label == gpu_report::GPU_REPORT_PAGE {
+                    gpu_report::note(self.folder.as_deref(), &answer);
+                }
                 (*label, self.answered(verb, args, told, answer))
             })
             .collect();
@@ -6482,13 +6865,13 @@ impl Hook {
             &mut parts,
         );
         // Owed job reports from `gpu.report.page` (non-mutating, descending page order, reachable beyond wake cursor).
-        let owed_reports = self.owed_job_reports(answered.remove("gpu.report.page"));
+        let owed_reports = self.owed_job_reports(answered.remove(gpu_report::GPU_REPORT_PAGE));
         // The answers' block, and the turns/reports it shows among what the opening names as recalled.
         if let Some(b) = &mut board {
             b.owner(std::mem::take(&mut owner), read_room);
-            b.answers(&answers, read_room);
+            b.answers(&answers, read_room, self.attachments.borrow().lines());
             if !owed_reports.is_empty() {
-                let reports = answer_block_with_reports(&[], None, &owed_reports);
+                let reports = answer_block_with_reports(&[], None, &owed_reports, &BTreeMap::new());
                 let refs = owed_reports
                     .iter()
                     .map(|r| format!("report {}", r.report.to_hex()))
@@ -6539,7 +6922,12 @@ impl Hook {
                 thread_lines_shown = block;
             }
         }
-        let answer_lines_shown = answer_block_with_reports(&answers, read_room, &owed_reports);
+        let answer_lines_shown = answer_block_with_reports(
+            &answers,
+            read_room,
+            &owed_reports,
+            self.attachments.borrow().lines(),
+        );
         if let Some(first) = answer_lines_shown.first() {
             let (verb, args) = match (read_room, answers.is_empty()) {
                 (Some(r), false) => (
@@ -9148,6 +9536,172 @@ mod tests {
     }
 
     // Guards against a transcript holding private material being posted whole to the room.
+    /// An ancestor that is an ssh server's, met before the harness, says the start ran at the far end of an ssh: its
+    /// line is `far sshd`, never the server's own process, which ends with the ssh command.
+    #[test]
+    fn a_start_under_an_sshd_names_no_process_of_it_as_its_harness() {
+        use Ancestor::{Harness, Runner, Sshd};
+        let lineage: Vec<String> = ["10/1", "11/1", "12/1", "13/1", "14/1", "15/1"]
+            .map(String::from)
+            .to_vec();
+        let kinds = |kinds: &'static [Ancestor]| {
+            move |p: &str| {
+                let n: usize = p.split('/').next().unwrap().parse().unwrap();
+                kinds.get(n - 11).copied().unwrap_or(Harness)
+            }
+        };
+        // The gate's shape on the door host: the hook, then the sshd session of its own ssh.
+        assert_eq!(harness_in(&lineage, kinds(&[Sshd])), FAR_SSHD);
+        // A shell given -c between them is a runner: the walk goes on to the sshd.
+        assert_eq!(harness_in(&lineage, kinds(&[Runner, Sshd])), FAR_SSHD);
+        // A harness before any sshd is the harness, as before (a harness started in an ssh session).
+        assert_eq!(
+            harness_in(&lineage, kinds(&[Runner, Harness, Sshd])),
+            "12/1"
+        );
+        assert_eq!(harness_in(&lineage, kinds(&[Harness])), "11/1");
+        // Runners alone: none read.
+        let runners: &[Ancestor] = &[Runner, Runner, Runner, Runner, Runner];
+        assert_eq!(harness_in(&lineage, kinds(runners)), "-");
+        // This test's own process is no sshd.
+        assert!(!sshd(&this_process().unwrap()));
+        assert!(!sshd("not a process"));
+    }
+
+    /// A harness named to a start is taken when it is a live process of this user on this machine, or named on another
+    /// machine; else why not is said.
+    #[test]
+    fn a_named_harness_is_taken_when_it_lives_here_or_runs_elsewhere() {
+        let here = this_machine();
+        let proc = std::path::Path::new("/proc");
+        let me = this_process().unwrap();
+        let (pid, started) = me.split_once('/').unwrap();
+        assert_eq!(named_harness(pid, None, &here, proc), Ok(me.clone()));
+        assert_eq!(named_harness(&me, None, &here, proc), Ok(me.clone()));
+        let ours = here.split(' ').next().unwrap();
+        if ours != "-" {
+            assert_eq!(named_harness(pid, Some(ours), &here, proc), Ok(me.clone()));
+        }
+        // Another machine's process is never looked at from here.
+        let far = "0123456789abcdef0123456789abcdef";
+        if ours != far {
+            assert_eq!(
+                named_harness("999999999", Some(far), &here, proc),
+                Ok(format!("far {far}"))
+            );
+        }
+        assert!(named_harness(pid, Some("not a machine"), &here, proc).is_err());
+        // The pid given again to another process, a process that ended, one that never was, no process at all.
+        let other = format!("{pid}/{}", started.parse::<u64>().unwrap() + 1);
+        assert!(named_harness(&other, None, &here, proc).is_err());
+        let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let gone = child.id().to_string();
+        child.wait().unwrap();
+        assert!(named_harness(&gone, None, &here, proc).is_err());
+        for not in ["999999999", "0", "", "abc", "12/x", "-5"] {
+            assert!(named_harness(not, None, &here, proc).is_err(), "{not}");
+        }
+        // Not this user's: any live process in /proc owned by another uid (e.g. PID 1 outside a user/PID namespace).
+        // SAFETY: geteuid takes no arguments, has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if let Some(foreign_pid) = std::fs::read_dir(proc).ok().and_then(|entries| {
+            entries.flatten().find_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                if !name.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                use std::os::unix::fs::MetadataExt;
+                let meta = std::fs::metadata(entry.path()).ok()?;
+                (meta.uid() != me).then_some(name)
+            })
+        }) {
+            assert!(named_harness(&foreign_pid, None, &here, proc).is_err());
+        }
+    }
+
+    /// The lines a mark names its harness and its scope by: a named harness says so; a scope stands when named.
+    #[test]
+    fn a_marks_harness_and_scope_lines_say_how_it_was_named() {
+        let processes: Vec<String> = vec![this_process().unwrap()];
+        let named = MarkNaming {
+            harness: Some("4242/7".into()),
+            scope: Some("work".into()),
+        };
+        assert_eq!(
+            named.lines("s1", &processes),
+            format!("{HARNESS}4242/7\n{HARNESS_SOURCE}{EXPLICIT}\n{SCOPE_LINE}work\n")
+        );
+        // A door's own start names no harness, but its scope.
+        assert_eq!(
+            named.lines(&format!("{DOOR_SESSION}x"), &processes),
+            format!("{SCOPE_LINE}work\n")
+        );
+        let none = MarkNaming::default();
+        let lines = none.lines("s1", &processes);
+        assert!(
+            lines.starts_with(HARNESS)
+                && !lines.contains(HARNESS_SOURCE)
+                && !lines.contains(SCOPE_LINE)
+        );
+        for scope in ["turn", "work", "room-talk", "a1"] {
+            assert!(is_scope(scope), "{scope}");
+        }
+        for scope in ["", "Work", "work turn", "work_turn", &"w".repeat(33)] {
+            assert!(!is_scope(scope), "{scope}");
+        }
+    }
+
+    /// A mark of no scope line is of the default scope; one whose harness was read from the start's ancestors waits out
+    /// the grace from its moment, and one whose harness was named does not.
+    #[test]
+    fn the_scope_of_a_mark_and_the_grace_of_an_inferred_harness() {
+        let here = this_machine();
+        let now = std::time::SystemTime::now();
+        let ns = |ago: u64| {
+            (now - Duration::from_secs(ago))
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        };
+        let mark = |ago: u64, more: &str| {
+            format!(
+                "s\n{}\n111/1\n{MACHINE}{here}\n{HARNESS}999999999/1\n{more}",
+                ns(ago)
+            )
+        };
+        assert_eq!(mark_scope(&mark(0, "")), DEFAULT_SCOPE);
+        assert_eq!(mark_scope(&mark(0, &format!("{SCOPE_LINE}work\n"))), "work");
+        assert_eq!(own_scope(), DEFAULT_SCOPE);
+        // The parse of a mark is the same with the new lines as without.
+        let old = resumed::OpenMark::parse(&mark(0, "room r\n")).unwrap();
+        let new = resumed::OpenMark::parse(&mark(
+            0,
+            &format!("{HARNESS_SOURCE}{EXPLICIT}\n{SCOPE_LINE}work\nroom r\n"),
+        ))
+        .unwrap();
+        assert_eq!(old, new);
+        // Inferred: in the grace until its moment is HARNESS_GONE_GRACE_SECONDS old.
+        assert!(in_grace(&mark(0, ""), now));
+        assert!(in_grace(&mark(HARNESS_GONE_GRACE_SECONDS - 5, ""), now));
+        assert!(!in_grace(&mark(HARNESS_GONE_GRACE_SECONDS + 1, ""), now));
+        assert!(!in_grace("s\n1\n111/1\n", now), "a mark of long ago");
+        // A harness at the far end of an ssh is judged by the servers that took its mark, never by the grace.
+        let far = |line: &str| format!("s\n{}\n111/1\n{MACHINE}{here}\n{HARNESS}{line}\n", ns(0));
+        for line in ["far sshd", "far 10.0.0.7 4001", "-"] {
+            assert!(!in_grace(&far(line), now), "{line}");
+        }
+        // Named: never in the grace; its harness is gone, and so is its turn.
+        let named = mark(0, &format!("{HARNESS_SOURCE}{EXPLICIT}\n"));
+        assert!(!in_grace(&named, now));
+        assert!(harness_gone_on(&named, Some(0), &here).is_some());
+        assert!(harness_named(&named) && !harness_named(&mark(0, "")));
+        // The lines the start writes are no processes of it and stand among a mark's other lines.
+        assert!(resumed::is_mark_meta(&format!("{SCOPE_LINE}work")));
+        assert!(resumed::is_mark_meta(&format!(
+            "{HARNESS_SOURCE}{EXPLICIT}"
+        )));
+    }
+
     #[test]
     fn private_material_in_an_end_is_never_posted_to_the_room() {
         let done = |output: Value| json!({"result": {"answer": "done", "output": output, "receipt": {"actor": {"id": "me"}}}});
@@ -9176,6 +9730,8 @@ mod tests {
             placing: HookPlacing::default(),
             table: None,
             handoff: Handoff::default(),
+            cwd: None,
+            attachments: RefCell::default(),
         };
         let event = json!({"asked": "read", "said": "done", "session": "s1", "exchange_parts": [
             {"type": "tool_call", "id": "one", "name": "read", "input": {"password": "hunter2"}}

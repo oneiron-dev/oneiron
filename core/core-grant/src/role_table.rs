@@ -165,7 +165,7 @@ pub fn default_role_table() -> Value {
     };
     let mut admin: Vec<Name> = with_own(vec![
         READ, WORK, ARCHIVE, DELETE_OWN, DELETE, SHARE_OWN, SEND_AS_IDENTITY, INVITE, REMOVE, ASSIGN_ROLE, GIVE, TAKE_BACK,
-        START_PROJECT,
+        START_PROJECT, WITHDRAW,
     ]);
     admin.extend(CORE_ACT_POWERS.iter().cloned());
     let mut deputy = admin.clone();
@@ -175,7 +175,7 @@ pub fn default_role_table() -> Value {
         (roles::DEPUTY, deputy),
         (roles::ADMIN, admin),
         (roles::STEWARD, with_own(vec![READ, WORK, DERIVE, ARCHIVE, DELETE_OWN, SHARE_OWN])),
-        (roles::MEMBER, with_own(vec![READ, WORK, ARCHIVE, DELETE_OWN, SHARE_OWN, SEND_AS_IDENTITY, START_PROJECT])),
+        (roles::MEMBER, with_own(vec![READ, WORK, ARCHIVE, DELETE_OWN, SHARE_OWN, SEND_AS_IDENTITY, START_PROJECT, WITHDRAW])),
         (roles::DELEGATE, with_own(vec![READ, WORK, ARCHIVE])),
         (roles::GUEST, vec![READ]),
     ];

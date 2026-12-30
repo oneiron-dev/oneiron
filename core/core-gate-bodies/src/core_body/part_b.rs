@@ -420,7 +420,8 @@ pub(crate) mod testing {
     pub fn tables() -> Tables {
         let mut core = declaration();
         core.keys = core_machine::settings::setting_keys();
-        core_pack::put_together(&core, &[]).expect("part B's declaration puts together alone")
+        crate::core_body::part_a::testing::put_together(&core, &[])
+            .expect("part B's declaration puts together alone")
     }
 
     pub struct Bed {

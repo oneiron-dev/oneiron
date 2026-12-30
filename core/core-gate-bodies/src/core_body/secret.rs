@@ -676,7 +676,8 @@ mod tests {
         let mut bed = Bed::with_owner("ann");
         let mut core = declaration();
         core.keys = core_secret::settings::setting_keys();
-        bed.tables = core_pack::put_together(&core, &[]).expect("the declaration with Secret's keys");
+        bed.tables = crate::core_body::part_a::testing::put_together(&core, &[])
+            .expect("the declaration with Secret's keys");
         let mut ks = Keystore::in_memory();
         let s = kept(&mut bed, &mut ks, false);
         let lend = |basis| LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: Moment(10_000), basis };

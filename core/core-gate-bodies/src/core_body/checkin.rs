@@ -670,6 +670,10 @@ fn withdraw(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: WithdrawArgs = args(&WITHDRAW, input)?;
+    // An Owner withdraws any ask; anybody else, a member with the role's power, only an ask of their own.
+    let by = core_grant::HolderPerson::as_person(&cx.actor);
+    let by_is_owner =
+        by.is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people));
     let caller = person_of(cx)?;
     let is_owner = core_grant::is_owner(caller, &facts.folded.grant, &facts.folded.people);
     if !is_owner {
@@ -681,7 +685,7 @@ fn withdraw(
             return Err(no_such_ask());
         }
     }
-    let batch = core_checkin::withdraw(view, a.ask, a.why, &here(cx, facts))?;
+    let batch = core_checkin::withdraw_as(view, a.ask, a.why, by, by_is_owner, &here(cx, facts))?;
     Ok(CoreAnswer {
         output: Vec::new(),
         batch,

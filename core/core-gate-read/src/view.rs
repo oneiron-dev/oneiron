@@ -1326,11 +1326,13 @@ impl NarrowedView {
         match body {
             BodyOf::Core => {
                 !self.core_rows_seen_by_every_reader
-                    || self.sees_reading(
-                        &row.place,
-                        row.stamp.when,
-                        level_of(&self.base.borrow(), key, row),
-                    )
+                    || (self.core_field_admits(key, row)
+                        && self.sees_reading(
+                            &row.place,
+                            row.stamp.when,
+                            level_of(&self.base.borrow(), key, row),
+                        )
+                        && self.core_memory_admits(key, row))
             }
             // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
             // Own-job access to held rows belongs only to the act's own pack, never to a borrowed pack's reader rules.
@@ -1408,6 +1410,45 @@ impl NarrowedView {
     /// a person started ([`HeldFor::Caller`]) is judged by every term, those that name people against that caller
     /// (the act's first reader, whose value is `values[0]`), so a held row is given only where its holder or the
     /// Owner started the act.
+    /// The row's own `readers` served-floor predicate (H-6) checked across every reader of a
+    /// `BodyOf::Core` act with `core_rows_seen_by_every_reader` enabled.
+    fn core_field_admits(&self, key: &RowKey, row: &Row) -> bool {
+        row.readers.is_none() || {
+            let values = self.values_for_row(key, row);
+            !values.is_empty()
+                && values.iter().all(|value| {
+                    core_memory::readers_field_admits(&*self.base.borrow(), value, row)
+                })
+        }
+    }
+
+    /// Full Memory admission guard for `BodyOf::Core` acts with `core_rows_seen_by_every_reader`
+    /// (`memory.read_row`, `memory.search`; H-6): ensures `TABLE_DOCUMENT` edits (including
+    /// lineage-sealed / vault-only ops), content rows, and per-row index entries honor every
+    /// reader in `self.readers`, while leaving non-Memory tables (e.g. `scope.room`), side tables,
+    /// and shared index tables to `core_field_admits` + `sees_reading`.
+    fn core_memory_admits(&self, key: &RowKey, row: &Row) -> bool {
+        let t = &key.table;
+        let check_memory = content(t)
+            || *t == core_memory::shapes::TABLE_DOCUMENT
+            || (t.is_under(&INDEX_PREFIX)
+                && INDEX_TABLES.contains(t)
+                && *t != core_memory::index::TABLE_COUNT
+                && *t != core_memory::index::TABLE_VECTOR_NODE);
+        if !check_memory {
+            return true;
+        }
+        !self.readers.is_empty()
+            && self.readers.iter().enumerate().all(|(at, reader)| {
+                let held = if self.is_pack(at) && at > 0 && !self.is_pack(0) {
+                    HeldFor::Caller
+                } else {
+                    HeldFor::Itself
+                };
+                self.memory_admits_with_heard(reader, held, key, row, None)
+            })
+    }
+
     fn field_admits_with_heard(
         &self,
         pack: &Name,
@@ -2660,10 +2701,11 @@ impl View for NarrowedView {
         self.search_words(query, scope, each)
     }
 
-    fn weighs(&self, begins: bool) {
+    fn weighs(&self, begins: bool) -> bool {
         let now = self.weighing.get();
         self.weighing
             .set(if begins { now.saturating_add(1) } else { now.saturating_sub(1) });
+        now > 0
     }
 
     fn returns(&self, key: &RowKey) {
@@ -4609,5 +4651,21 @@ mod tests {
         .with_viewer_disclosure(vd_meet);
         assert!(view_meet.get(&rk_fam_b).is_none());
         assert!(view_meet.get(&rk_room_b).is_some());
+    }
+
+    #[test]
+    fn nested_weighs_returns_prior_active_state_and_preserves_outer_depth() {
+        let v = vault();
+        let view = NarrowedView::new(&read(&v), BodyOf::Core, owner(), Vec::new());
+        assert!(!view.weighs(true));
+        assert_eq!(view.weighing.get(), 1);
+        assert!(view.weighs(true));
+        assert_eq!(view.weighing.get(), 2);
+        assert!(view.weighs(false));
+        assert_eq!(view.weighing.get(), 1);
+        assert!(view.weighs(false));
+        assert_eq!(view.weighing.get(), 0);
+        assert!(!view.weighs(false));
+        assert_eq!(view.weighing.get(), 0);
     }
 }

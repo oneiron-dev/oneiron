@@ -545,6 +545,11 @@ impl Home {
             first.make(&[]);
             first.open();
             packs.iter().for_each(|pack| first.install(pack));
+            // As the in-process vault's install: a home with talk wakes at a room's first turn (no settle debounce);
+            // a test of the debounce sets it again.
+            if packs.contains(&"talk") {
+                first.set("talk.wake.debounce_ms", serde_json::json!({"Int": 0}));
+            }
             first.stop();
             [first.machine.data(), first.machine.keys()]
                 .iter()

@@ -41,6 +41,34 @@ impl Vault {
         second
     }
 
+    /// The vault's agents act only on a machine named for them, as GR-8 stood before `machine.agent_reach_default`
+    /// was `any_admitted_machine` by default: the Owner puts the Setting to `named_only` and, while this machine is
+    /// the only one in the vault (one machine counts as named for every agent there), pairs a second machine that
+    /// only a key in memory answers for: no host runs it and nothing is exchanged with it. An agent not named on this
+    /// machine then proposes here.
+    pub fn agents_act_only_where_named(&mut self) {
+        let named_only = core_machine::AgentReachDefault::NamedOnly;
+        let word = core_pack_api::decls::setting::Value::Text(named_only.setting().into());
+        self.put_setting(core_machine::KEY_AGENT_REACH_DEFAULT, word);
+        let here = MachineId(self.host().gate().machine());
+        if !self.host().gate().folded.machine.is_only_machine_in(&here) {
+            return;
+        }
+        let place = core_vault::log::log_place();
+        let answer = LinkAnswer { owner: self.owner_person(), class: MachineClass::Yours };
+        let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(answer), temporary: None };
+        let offer: ChallengeBoundPin = self.owner(SHOW_LINK, &link, place);
+        let mut keys = core_secret::Keystore::in_memory();
+        let key = keys.generate();
+        let answer = core_machine::pairing::answer_pin(&keys, &key, &offer)
+            .expect("a key in memory answers the link");
+        let joined: MachineId = self.owner(REDEEM, &answer, place);
+        assert!(
+            self.host().gate().folded.machine.is_in(&joined),
+            "the second machine is in the vault"
+        );
+    }
+
     /// Each of the two machines sends the other what its Gate says it may and takes in what arrived, until a
     /// round takes nothing in. NOTHING either sends may be refused.
     /// Each machine answers the other's asks for the large bytes of the rows it sends (`Host::receive_asking`,

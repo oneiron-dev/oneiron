@@ -183,7 +183,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             "phone.working_min",
         ]
     );
-    assert_eq!(d.keys.len(), 19, "no key that no code reads");
+    assert_eq!(d.keys.len(), 20, "no key that no code reads");
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
@@ -397,7 +397,7 @@ fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_n
     use core_pack_api::decls::setting::Value;
     let d = declaration();
     let ints: Vec<_> = d.keys.iter().filter_map(|key| match key.default { Value::Int(n) => Some((key.name.clone(), n)), _ => None }).collect();
-    assert_eq!(ints.len(), 7);
+    assert_eq!(ints.len(), 8);
     for key in NOT_SET {
         let read =
             |value: Option<Value>| crate::declaration::int_in_force(&d.keys, value.as_ref(), &key);

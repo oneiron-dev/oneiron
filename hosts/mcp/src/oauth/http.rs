@@ -144,7 +144,13 @@ pub fn parse_cimd_url(raw: &str, allowed_hosts: &[String]) -> Result<ParsedCimdU
 }
 
 /// Validates a host name passed via `--allow-redirect-host` or `--allow-cimd-host`.
+///
+/// A bare hostname, or exactly the IPv6 loopback literal `[::1]` (RFC 8252 §7.3): no other
+/// bracketed or colon-bearing form is admitted.
 pub fn validate_allowlist_host(raw: &str) -> io::Result<String> {
+    if raw == IPV6_LOOPBACK_LITERAL {
+        return Ok(raw.to_string());
+    }
     if raw.is_empty()
         || raw.trim() != raw
         || raw.contains('*')
@@ -161,9 +167,41 @@ pub fn validate_allowlist_host(raw: &str) -> io::Result<String> {
     Ok(raw.to_ascii_lowercase())
 }
 
-/// Validates a redirect URI: clean `https://`, no userinfo/fragment/wildcards/dot-segments,
-/// and exact host match in `allowed_hosts`.
-pub fn validate_redirect_uri(raw: &str, allowed_hosts: &[String]) -> Result<(), String> {
+/// The IPv6 loopback literal admitted in the redirect allowlist and in loopback redirect URIs.
+pub const IPV6_LOOPBACK_LITERAL: &str = "[::1]";
+
+/// The loopback hosts that may use plain `http://` redirect URIs (RFC 8252 §7.3), and only when
+/// the Owner has also allowlisted them with `--allow-redirect-host`.
+pub const LOOPBACK_REDIRECT_HOSTS: &[&str] = &["127.0.0.1", "localhost", IPV6_LOOPBACK_LITERAL];
+
+/// True when `host` (canonical lowercase, as [`parse_authority`] returns it) is one of the exact
+/// loopback literals in [`LOOPBACK_REDIRECT_HOSTS`].
+pub fn is_loopback_redirect_host(host: &str) -> bool {
+    LOOPBACK_REDIRECT_HOSTS.contains(&host)
+}
+
+/// The scheme of a well-formed redirect URI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedirectScheme {
+    /// `https://` with any valid host.
+    Https,
+    /// `http://` whose host is a loopback literal (RFC 8252 §7.3).
+    LoopbackHttp,
+}
+
+/// A well-formed redirect URI split into its parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedRedirectUri<'a> {
+    pub scheme: RedirectScheme,
+    pub authority: Authority,
+    /// Path and query exactly as written after the authority (may be empty).
+    pub path_and_query: &'a str,
+}
+
+/// Parses the allowlist-independent shape of a redirect URI: a clean `https://` URI, or an
+/// `http://` URI whose host is a loopback literal; no userinfo, fragment, wildcard or dot
+/// segment. Callers that know the Owner allowlist use [`validate_redirect_uri`].
+pub fn parse_redirect_uri(raw: &str) -> Result<ParsedRedirectUri<'_>, String> {
     if raw.is_empty() || raw.len() > MAX_URI_BYTES {
         return Err("redirect_uri must be non-empty and at most 2048 bytes".into());
     }
@@ -173,14 +211,18 @@ pub fn validate_redirect_uri(raw: &str, allowed_hosts: &[String]) -> Result<(), 
     {
         return Err("redirect_uri contains forbidden characters, fragment, or wildcards".into());
     }
-    let Some(rest) = raw.strip_prefix("https://") else {
-        return Err("redirect_uri must use https://".into());
+    let (scheme, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+        (RedirectScheme::Https, rest)
+    } else if let Some(rest) = raw.strip_prefix("http://") {
+        (RedirectScheme::LoopbackHttp, rest)
+    } else {
+        return Err("redirect_uri must use https:// (or http:// on a loopback host)".into());
     };
-    let without_query = rest.split_once('?').map_or(rest, |(before, _)| before);
-    let (auth_raw, path) = match without_query.split_once('/') {
-        Some((auth, tail)) => (auth, format!("/{tail}")),
-        None => (without_query, String::new()),
-    };
+    let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (auth_raw, path_and_query) = rest.split_at(auth_end);
+    let path = path_and_query
+        .split_once('?')
+        .map_or(path_and_query, |(before, _)| before);
     if auth_raw.contains('@') {
         return Err("redirect_uri must not contain userinfo".into());
     }
@@ -189,13 +231,54 @@ pub fn validate_redirect_uri(raw: &str, allowed_hosts: &[String]) -> Result<(), 
     }
     let authority = parse_authority(auth_raw)
         .ok_or_else(|| "redirect_uri has an invalid host authority".to_string())?;
-    if !allowed_hosts.iter().any(|h| h == &authority.host) {
+    if scheme == RedirectScheme::LoopbackHttp && !is_loopback_redirect_host(&authority.host) {
+        return Err(
+            "redirect_uri must use https:// unless its host is 127.0.0.1, localhost or [::1]"
+                .into(),
+        );
+    }
+    Ok(ParsedRedirectUri {
+        scheme,
+        authority,
+        path_and_query,
+    })
+}
+
+/// The one predicate for a valid registered or stored redirect URI: the shape of
+/// [`parse_redirect_uri`] plus an exact host match in `allowed_hosts` (the Owner allowlist).
+/// Plain `http://` therefore needs both a loopback literal host and that host allowlisted.
+pub fn validate_redirect_uri(raw: &str, allowed_hosts: &[String]) -> Result<(), String> {
+    let parsed = parse_redirect_uri(raw)?;
+    if !allowed_hosts.iter().any(|h| h == &parsed.authority.host) {
         return Err(format!(
             "redirect_uri host {:?} is not in the Owner allowlist",
-            authority.host
+            parsed.authority.host
         ));
     }
     Ok(())
+}
+
+/// Decides whether a `redirect_uri` offered at `/authorize` matches a registered one.
+///
+/// A registered loopback `http://` URI matches an offered URI with the same scheme, host and
+/// path+query and any port (RFC 8252 §7.3: native clients bind an ephemeral port). Every other
+/// registered URI needs an exact string match.
+pub fn redirect_uri_matches(registered: &str, offered: &str) -> bool {
+    if registered == offered {
+        return true;
+    }
+    let Ok(reg) = parse_redirect_uri(registered) else {
+        return false;
+    };
+    if reg.scheme != RedirectScheme::LoopbackHttp {
+        return false;
+    }
+    let Ok(off) = parse_redirect_uri(offered) else {
+        return false;
+    };
+    off.scheme == RedirectScheme::LoopbackHttp
+        && off.authority.host == reg.authority.host
+        && off.path_and_query == reg.path_and_query
 }
 
 /// Validates a canonical `https://` or `http://` authority string (`host` or `host:port`).

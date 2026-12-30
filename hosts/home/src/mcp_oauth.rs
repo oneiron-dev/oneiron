@@ -6,6 +6,11 @@
 //! - `oneiron mcp-oauth seat remove --subject <seat> [--keys <dir>]`
 //! - `oneiron mcp-oauth consent-code --seat <subject> [--ttl <secs>] [--keys <dir>]`
 //! - `oneiron mcp-oauth serve --listen 127.0.0.1:<port> --public-issuer <https-url> [--allow-redirect-host <host>]... [--allow-cimd-host <host>]... [--access-ttl <secs>] [--refresh-ttl <secs>] [--keys <dir>]`
+//!
+//! `--allow-redirect-host` takes a bare hostname or a loopback literal (`127.0.0.1`, `localhost`,
+//! `[::1]`). A redirect URI is `https://` on an allowlisted host, or `http://` on an allowlisted
+//! loopback literal (RFC 8252 §7.3); a registered loopback `http://` URI matches an offered one
+//! at `/authorize` on any port, with the same host and path+query.
 
 use host_mcp::http::books::{MAX_HTTP_REPLY_BUDGET, canonical_place_json};
 use host_mcp::oauth::{
@@ -33,7 +38,13 @@ const USAGE: &str = concat!(
     "       oneiron mcp-oauth consent-code --seat <subject> [--ttl <secs>] [--keys <dir>]\n",
     "       oneiron mcp-oauth serve --listen 127.0.0.1:<port> --public-issuer <https-url> ",
     "[--allow-redirect-host <host>]... [--allow-cimd-host <host>]... ",
-    "[--access-ttl <secs>] [--refresh-ttl <secs>] [--keys <dir>]",
+    "[--access-ttl <secs>] [--refresh-ttl <secs>] [--keys <dir>]\n",
+    "\n",
+    "  --allow-redirect-host <host>  adds an exact host to the redirect allowlist (beside chatgpt.com\n",
+    "      and platform.openai.com): a bare hostname, or one of the loopback literals 127.0.0.1,\n",
+    "      localhost, [::1]. Redirect URIs are https:// on an allowlisted host; plain http:// is\n",
+    "      admitted only on an allowlisted loopback literal (RFC 8252 7.3, native clients such as\n",
+    "      `codex mcp login`), and such a URI matches at /authorize on any port.",
 );
 
 /// Routes `oneiron mcp-oauth ...`. Returns `None` for any other command.

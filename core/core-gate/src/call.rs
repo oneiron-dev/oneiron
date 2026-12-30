@@ -4466,13 +4466,19 @@ fn declared_core_body(
 
 /// Display lists only. Removing a row may remove an entry or its description, never an
 /// authority check, a negative fact, or one side of a roster intersection.
-const CORE_LISTS_OF_ROWS: [Name; 1] = [crate::core_body::part_a::scope::READ_ROOMS];
+const CORE_LISTS_OF_ROWS: [Name; 3] = [
+    crate::core_body::part_a::scope::READ_ROOMS,
+    crate::core_body::part_a::memory::READ_ROW,
+    crate::core_body::part_a::memory::SEARCH,
+];
 
-/// Even with no destination members, a viewer read checks the caller's scope over
-/// everything served. In either case filter before the directory scan is recorded.
+/// Filter these reads before recording rows for a nested act's audience. A room
+/// directory read as the viewer also checks the caller even without a destination.
 fn lists_only_rows_its_audience_sees(f: &Flight, judged: &Judged) -> bool {
     matches!(&f.origin, Origin::Nested { audience, .. }
-        if !audience.is_empty() || nested::view_read::in_view_read())
+        if !audience.is_empty()
+            || (judged.verb.name == crate::core_body::part_a::scope::READ_ROOMS
+                && nested::view_read::in_view_read()))
         && matches!(f.row.body, VerbBody::Core(_))
         && CORE_LISTS_OF_ROWS.contains(&judged.verb.name)
 }

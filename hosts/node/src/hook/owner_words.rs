@@ -32,6 +32,10 @@ pub(super) trait Reads {
     fn page(&self, after: &Value, rows: usize, order: &str) -> Result<Value, String>;
     /// The turns named, whole; one the reader is not shown is left out.
     fn whole(&self, turns: &[Value]) -> Result<Vec<Value>, String>;
+    /// Whether a turn read whole holds file parts (a screenshot dropped with no words).
+    fn holds_files(&self, _turn: &str) -> bool {
+        false
+    }
 }
 
 pub(super) struct AtDoor<'a> {
@@ -50,6 +54,9 @@ impl Reads for AtDoor<'_> {
     }
     fn whole(&self, turns: &[Value]) -> Result<Vec<Value>, String> {
         self.hook.whole_turns(self.room, turns)
+    }
+    fn holds_files(&self, turn: &str) -> bool {
+        self.hook.attachments.borrow().holds(turn)
     }
 }
 
@@ -422,6 +429,8 @@ pub(super) struct Words {
     keep: Option<(PathBuf, Kept)>,
     /// What is owed could not be kept: the next start has to be told again of what came in.
     pub again: bool,
+    /// The `[file]` lines of the turns read whole, by the turn's id ([`super::attachments`]).
+    files: BTreeMap<String, Vec<String>>,
 }
 
 impl Words {
@@ -536,13 +545,21 @@ impl Words {
     }
 
     /// Takes the turns `asked`, the next of them, as they were read whole just now. One the reader is no longer shown,
-    /// or shown no word of, is owed no more.
-    pub(super) fn take(&mut self, asked: &[Value], read: &[Value]) {
+    /// or shown neither a word nor a file of (`holds_files`), is owed no more.
+    pub(super) fn take(
+        &mut self,
+        asked: &[Value],
+        read: &[Value],
+        holds_files: &dyn Fn(&str) -> bool,
+    ) {
         let first = self.whole.len();
         let rest = self.owed.split_off(first + asked.len());
         for word in self.owed.split_off(first) {
             let turn = read.iter().find(|t| t["turn"] == *word.spot.turn);
-            if let Some(turn) = turn.filter(|t| !words_in(t).trim().is_empty()) {
+            let shown = |t: &&Value| {
+                !words_in(t).trim().is_empty() || t["turn"].as_str().is_some_and(holds_files)
+            };
+            if let Some(turn) = turn.filter(shown) {
                 self.whole.push(turn.clone());
                 self.owed.push(word);
             }
@@ -566,7 +583,7 @@ impl Words {
             if next.is_empty() {
                 break;
             }
-            self.take(&next, &reads.whole(&next)?);
+            self.take(&next, &reads.whole(&next)?, &|turn| reads.holds_files(turn));
         }
         Ok(())
     }
@@ -587,7 +604,25 @@ impl Words {
     /// Each of them that was read whole, as the start prints it.
     pub(super) fn said(&self, room: &str) -> Vec<Vec<String>> {
         let read = self.owed.iter().zip(&self.whole);
-        read.map(|(word, turn)| word.lines(turn, room)).collect()
+        read.map(|(word, turn)| self.lines_of(word, turn, room))
+            .collect()
+    }
+
+    /// The turns of them read whole.
+    pub(super) fn shown_turns(&self) -> &[Value] {
+        &self.whole
+    }
+
+    /// The `[file]` lines of the turns read whole, by the turn's id: each stands under its word's lines.
+    pub(super) fn attach(&mut self, files: BTreeMap<String, Vec<String>>) {
+        self.files = files;
+    }
+
+    /// A word as the start prints it: its lines, and the lines of its files.
+    fn lines_of(&self, word: &Word, turn: &Value, room: &str) -> Vec<String> {
+        let mut lines = word.lines(turn, room);
+        lines.extend_from_slice(super::attachments::files_of(&self.files, turn));
+        lines
     }
 
     /// The block, its part in the start's map and how many of the words `said` it shows, in a start that shows `rest`
@@ -637,7 +672,7 @@ impl Words {
     pub(super) fn units(&self, room: &str) -> Vec<Unit> {
         let mut units = Vec::new();
         for (word, turn) in self.owed.iter().zip(&self.whole) {
-            let mut lines = word.lines(turn, room);
+            let mut lines = self.lines_of(word, turn, room);
             if units.is_empty() {
                 lines.insert(0, HEAD.to_owned());
             }

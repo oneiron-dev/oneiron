@@ -1611,3 +1611,384 @@ fn loopback_bind_and_wire_framing_cl_te_refusal() {
     stop.store(true, Ordering::Release);
     handle.join().unwrap();
 }
+
+const LOOPBACK_REDIRECT_URI: &str = "http://127.0.0.1:54321/callback";
+
+fn loopback_service(bx: &TestBox, extra_redirect_hosts: &[&str]) -> OAuthService {
+    let hosts: Vec<String> = extra_redirect_hosts.iter().map(|h| h.to_string()).collect();
+    let cfg = OAuthConfig::new(
+        bx.keys_dir.clone(),
+        PUBLIC_ISSUER,
+        &hosts,
+        &[],
+        DEFAULT_ACCESS_TTL_SECS,
+        DEFAULT_REFRESH_TTL_SECS,
+    )
+    .unwrap();
+    OAuthService::new(cfg)
+}
+
+fn register_with_redirects(svc: &OAuthService, uris: &[&str], now: u64) -> Response {
+    let body = json!({ "redirect_uris": uris, "token_endpoint_auth_method": "none" }).to_string();
+    svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/register",
+            headers: &[("Host", PUBLIC_HOST), ("Content-Type", "application/json")],
+            body: &body,
+        },
+        now,
+    )
+}
+
+fn authorize_get(svc: &OAuthService, client_id: &str, redirect_uri: &str, now: u64) -> Response {
+    svc.handle(
+        Request {
+            method: "GET",
+            target: &format!(
+                "/oauth/authorize?{}",
+                form_encode(&[
+                    ("response_type", "code"),
+                    ("client_id", client_id),
+                    ("redirect_uri", redirect_uri),
+                    ("code_challenge", RFC7636_CHALLENGE),
+                    ("code_challenge_method", "S256"),
+                    ("resource", PUBLIC_RESOURCE),
+                    ("scope", DEFAULT_SCOPE),
+                ])
+            ),
+            headers: &[("Host", PUBLIC_HOST)],
+            body: "",
+        },
+        now,
+    )
+}
+
+/// Approves at `/authorize` with `redirect_uri` and returns the 302 Location.
+fn authorize_approve(svc: &OAuthService, client_id: &str, redirect_uri: &str, now: u64) -> String {
+    let (consent_code, _) = svc.mint_consent_code("alice", 300, now).unwrap();
+    let form = form_encode(&[
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("code_challenge", RFC7636_CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("resource", PUBLIC_RESOURCE),
+        ("scope", DEFAULT_SCOPE),
+        ("state", "st-loopback"),
+        ("subject", "alice"),
+        ("consent_code", &consent_code),
+        ("decision", "approve"),
+    ]);
+    let resp = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/authorize",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form,
+        },
+        now,
+    );
+    assert_eq!(resp.status, 302, "{}", resp.body);
+    header_of(&resp, "Location")
+        .expect("Location header")
+        .to_string()
+}
+
+fn token_exchange(
+    svc: &OAuthService,
+    client_id: &str,
+    code: &str,
+    redirect_uri: &str,
+    now: u64,
+) -> Response {
+    svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/token",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form_encode(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", client_id),
+                ("redirect_uri", redirect_uri),
+                ("resource", PUBLIC_RESOURCE),
+                ("code_verifier", RFC7636_VERIFIER),
+            ]),
+        },
+        now,
+    )
+}
+
+#[test]
+fn rfc8252_loopback_redirect_shape_allowlist_and_port_match() {
+    // `[::1]` is the one new allowlist form; every other colon or bracket form stays refused.
+    assert_eq!(validate_allowlist_host("[::1]").unwrap(), "[::1]");
+    for bad in [
+        "::1",
+        "[::2]",
+        "[0:0:0:0:0:0:0:1]",
+        "[::1]:8080",
+        "127.0.0.1:8080",
+        "[::ffff:127.0.0.1]",
+        " [::1]",
+    ] {
+        assert!(
+            validate_allowlist_host(bad).is_err(),
+            "allowlist must refuse {bad:?}"
+        );
+    }
+    assert_eq!(validate_allowlist_host("127.0.0.1").unwrap(), "127.0.0.1");
+    assert_eq!(validate_allowlist_host("localhost").unwrap(), "localhost");
+
+    let all = |hosts: &[&str]| hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+    let loopbacks = all(&[
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "127.0.0.1.evil.com",
+        "evil",
+    ]);
+
+    // http:// only on an allowlisted loopback literal.
+    for ok in [
+        "http://127.0.0.1:54321/callback",
+        "http://127.0.0.1/callback",
+        "http://localhost:8080/cb?x=1",
+        "http://[::1]:7777/callback",
+    ] {
+        validate_redirect_uri(ok, &loopbacks).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "http://127.0.0.1.evil.com/cb",
+        "http://localhost@evil/cb",
+        "http://127.0.0.1@evil/cb",
+        "http://localhost:80@evil/cb",
+        "http://evil/cb",
+        "http://chatgpt.com/cb",
+        "http://[0:0:0:0:0:0:0:1]:80/cb",
+        "http://127.0.0.1:0/cb",
+        "http://127.0.0.1:54321/cb#frag",
+        "http://127.0.0.1:54321/a/../cb",
+        "http://127.0.0.1:54321//cb",
+        "ftp://127.0.0.1/cb",
+    ] {
+        assert!(
+            validate_redirect_uri(bad, &loopbacks).is_err(),
+            "redirect_uri {bad} must be refused"
+        );
+    }
+    // A loopback literal that is not allowlisted is refused.
+    assert!(validate_redirect_uri("http://127.0.0.1:1/cb", &all(&["localhost"])).is_err());
+    assert!(validate_redirect_uri("http://[::1]:1/cb", &all(&["127.0.0.1"])).is_err());
+    // https rules are unchanged: any valid allowlisted host, port kept exact at match time.
+    validate_redirect_uri("https://localhost:8443/cb", &loopbacks).unwrap();
+    validate_redirect_uri(REDIRECT_URI, &all(&["chatgpt.com"])).unwrap();
+
+    // /authorize match: a loopback http:// registration admits any port, same host and path+query.
+    let reg = "http://127.0.0.1:54321/callback";
+    assert!(redirect_uri_matches(reg, reg));
+    assert!(redirect_uri_matches(reg, "http://127.0.0.1:60001/callback"));
+    assert!(redirect_uri_matches(reg, "http://127.0.0.1/callback"));
+    assert!(redirect_uri_matches(
+        "http://127.0.0.1/callback",
+        "http://127.0.0.1:9/callback"
+    ));
+    assert!(redirect_uri_matches(
+        "http://[::1]:1/callback?a=b",
+        "http://[::1]:2/callback?a=b"
+    ));
+    for bad in [
+        "http://localhost:54321/callback",
+        "http://[::1]:54321/callback",
+        "https://127.0.0.1:54321/callback",
+        "http://127.0.0.1:54321/other",
+        "http://127.0.0.1:54321/callback/",
+        "http://127.0.0.1:54321/callback?x=1",
+        "http://127.0.0.1.evil.com:54321/callback",
+        "http://127.0.0.1@evil:54321/callback",
+        "http://127.0.0.1:54321/callback#f",
+    ] {
+        assert!(
+            !redirect_uri_matches(reg, bad),
+            "{bad} must not match {reg}"
+        );
+    }
+    // https registrations stay an exact match (no port freedom).
+    assert!(!redirect_uri_matches(
+        "https://localhost:8443/cb",
+        "https://localhost:9443/cb"
+    ));
+    assert!(!redirect_uri_matches(
+        REDIRECT_URI,
+        "https://chatgpt.com:444/connector_platform_oauth_redirect"
+    ));
+}
+
+#[test]
+fn rfc8252_loopback_dcr_reload_authorize_any_port_and_exact_token() {
+    let bx = TestBox::new("loopback-dcr");
+    bx.register_alice();
+    let now = 1_800_000_000;
+
+    // Without the loopback literals allowlisted, DCR refuses them (and http on a non-loopback
+    // host is refused even when that host is allowlisted).
+    let plain = loopback_service(&bx, &["127.0.0.1.evil.com", "evil"]);
+    for bad in [
+        LOOPBACK_REDIRECT_URI,
+        "http://localhost:5555/callback",
+        "http://[::1]:5555/callback",
+        "http://chatgpt.com/callback",
+        "http://127.0.0.1.evil.com/callback",
+        "http://localhost@evil/callback",
+    ] {
+        let resp = register_with_redirects(&plain, &[bad], now);
+        assert_eq!(resp.status, 400, "DCR must refuse {bad}: {}", resp.body);
+        assert_eq!(resp_json(&resp)["error"], json!("invalid_redirect_uri"));
+    }
+    assert!(
+        !oauth_clients_in(&bx.keys_dir).exists(),
+        "a refused registration must not write the clients file"
+    );
+
+    // With 127.0.0.1 and [::1] allowlisted: DCR accepts, the file is written and reloads.
+    let svc = loopback_service(&bx, &["127.0.0.1", "[::1]"]);
+    let resp = register_with_redirects(&svc, &["http://localhost:5555/callback"], now);
+    assert_eq!(
+        resp.status, 400,
+        "localhost is not allowlisted here: {}",
+        resp.body
+    );
+    let resp = register_with_redirects(&svc, &["http://chatgpt.com/callback"], now);
+    assert_eq!(
+        resp.status, 400,
+        "http on a non-loopback host: {}",
+        resp.body
+    );
+
+    let resp = register_with_redirects(&svc, &[LOOPBACK_REDIRECT_URI], now);
+    assert_eq!(resp.status, 201, "{}", resp.body);
+    let v4_client = resp_json(&resp)["client_id"].as_str().unwrap().to_string();
+    let resp = register_with_redirects(&svc, &["http://[::1]:7777/callback"], now);
+    assert_eq!(resp.status, 201, "{}", resp.body);
+    let v6_client = resp_json(&resp)["client_id"].as_str().unwrap().to_string();
+
+    let reloaded = OAuthClients::load(&oauth_clients_in(&bx.keys_dir))
+        .expect("the clients file holding loopback redirect URIs reloads");
+    assert_eq!(
+        reloaded.find(&v4_client).unwrap().redirect_uris,
+        vec![LOOPBACK_REDIRECT_URI.to_string()]
+    );
+    assert_eq!(
+        reloaded.find(&v6_client).unwrap().redirect_uris,
+        vec!["http://[::1]:7777/callback".to_string()]
+    );
+    // A fresh service (as after a restart) reads the same file and resolves the client.
+    let svc = loopback_service(&bx, &["127.0.0.1", "[::1]"]);
+
+    // /authorize: the same host and path on another port is accepted (RFC 8252 §7.3).
+    for (cid, offered) in [
+        (v4_client.as_str(), LOOPBACK_REDIRECT_URI),
+        (v4_client.as_str(), "http://127.0.0.1:60001/callback"),
+        (v4_client.as_str(), "http://127.0.0.1/callback"),
+        (v6_client.as_str(), "http://[::1]:43210/callback"),
+    ] {
+        let resp = authorize_get(&svc, cid, offered, now);
+        assert_eq!(resp.status, 200, "{offered}: {}", resp.body);
+    }
+    // Another host, scheme, path or query is refused without a redirect.
+    for offered in [
+        "http://localhost:54321/callback",
+        "http://[::1]:54321/callback",
+        "https://127.0.0.1:54321/callback",
+        "http://127.0.0.1:54321/other",
+        "http://127.0.0.1:54321/callback?extra=1",
+        "http://127.0.0.1.evil.com:54321/callback",
+        "http://127.0.0.1@evil:54321/callback",
+    ] {
+        let resp = authorize_get(&svc, &v4_client, offered, now);
+        assert_eq!(resp.status, 400, "{offered} must be refused");
+        assert!(
+            header_of(&resp, "Location").is_none(),
+            "{offered}: no redirect"
+        );
+    }
+
+    // Approve on an ephemeral port: the code goes to that port; /token wants that exact URI.
+    let offered = "http://127.0.0.1:60001/callback";
+    let loc = authorize_approve(&svc, &v4_client, offered, now);
+    assert!(
+        loc.starts_with("http://127.0.0.1:60001/callback?"),
+        "the code goes to the offered port: {loc}"
+    );
+    let code = parse_redirect_query(&loc).get("code").unwrap().clone();
+    for other in [
+        LOOPBACK_REDIRECT_URI,
+        "http://127.0.0.1:60002/callback",
+        "http://127.0.0.1/callback",
+    ] {
+        let resp = token_exchange(&svc, &v4_client, &code, other, now + 1);
+        assert_eq!(resp.status, 400, "token with {other}: {}", resp.body);
+        assert_eq!(resp_json(&resp)["error"], json!("invalid_grant"));
+    }
+    let resp = token_exchange(&svc, &v4_client, &code, offered, now + 1);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert!(resp_json(&resp)["access_token"].as_str().is_some());
+
+    // [::1] allowlisted works end to end too.
+    let offered6 = "http://[::1]:43210/callback";
+    let loc = authorize_approve(&svc, &v6_client, offered6, now + 2);
+    assert!(loc.starts_with("http://[::1]:43210/callback?"), "{loc}");
+    let code6 = parse_redirect_query(&loc).get("code").unwrap().clone();
+    let resp = token_exchange(&svc, &v6_client, &code6, offered6, now + 3);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+
+    // If the Owner drops the loopback host from the allowlist, the stored client no longer resolves.
+    let narrowed = loopback_service(&bx, &["[::1]"]);
+    let resp = authorize_get(&narrowed, &v4_client, LOOPBACK_REDIRECT_URI, now + 4);
+    assert_eq!(resp.status, 400, "{}", resp.body);
+}
+
+#[test]
+fn stored_clients_file_holds_redirect_uris_to_the_shared_shape() {
+    let bx = TestBox::new("loopback-store");
+    let path = oauth_clients_in(&bx.keys_dir);
+    let client = |uri: &str| RegisteredClient {
+        client_id: "dcr_stored".into(),
+        client_secret_digest: None,
+        redirect_uris: vec![uri.to_string()],
+        token_endpoint_auth_method: TokenEndpointAuthMethod::None,
+        created_at: 1,
+        last_used_at: 1,
+    };
+    for ok in [
+        REDIRECT_URI,
+        LOOPBACK_REDIRECT_URI,
+        "http://localhost/callback",
+        "http://[::1]:1/callback",
+    ] {
+        let mut clients = OAuthClients::new();
+        clients.clients.push(client(ok));
+        clients
+            .save_atomic(&path)
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+        OAuthClients::load(&path).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "http://evil.example.test/cb",
+        "http://127.0.0.1.evil.com/cb",
+        "http://localhost@evil/cb",
+        "https://chatgpt.com/cb#frag",
+        "javascript:alert(1)",
+    ] {
+        let mut clients = OAuthClients::new();
+        clients.clients.push(client(bad));
+        assert!(clients.validate().is_err(), "stored {bad} must be refused");
+    }
+}

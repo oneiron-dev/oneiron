@@ -113,6 +113,37 @@ pub(super) fn control(call: &Call<'_>, rows: &mut u64) -> Control {
     }
 }
 
+/// The settle debounce of a room's wake, in milliseconds: `talk.wake.debounce_ms` in force, at most
+/// [`crate::WAKE_DEBOUNCE_MAX_MS`]; 0 settles nothing.
+fn debounce_ms(call: &Call<'_>) -> u64 {
+    call.body
+        .int(call.cx, &keys::WAKE_DEBOUNCE_MS)
+        .ok()
+        .and_then(|ms| u64::try_from(ms).ok())
+        .unwrap_or(crate::WAKE_DEBOUNCE_DEFAULT_MS)
+        .min(crate::WAKE_DEBOUNCE_MAX_MS)
+}
+
+/// When a burst of turns has settled: `debounce` after its newest turn, and never later than
+/// [`crate::WAKE_DEBOUNCE_MAX_MS`] after its first, so a room that never falls quiet still wakes its lead.
+/// `None`: the burst has settled at `now` (or nothing settles).
+pub(in crate::body) fn settles_at(
+    first: Moment,
+    newest: Moment,
+    debounce: u64,
+    now: Moment,
+) -> Option<u64> {
+    if debounce == 0 {
+        return None;
+    }
+    let clamped_first = first.0.min(now.0);
+    let clamped_newest = newest.0.min(now.0);
+    let at = clamped_newest
+        .saturating_add(debounce)
+        .min(clamped_first.saturating_add(crate::WAKE_DEBOUNCE_MAX_MS));
+    (now.0 < at).then_some(at)
+}
+
 fn wake_line(paused: bool, due: Option<&str>, later: Option<(Option<u64>, String)>) -> String {
     match (paused, due, later) {
         (true, _, _) => "paused".into(),
@@ -194,10 +225,35 @@ pub(in crate::body) fn evaluate_wake(
         mut due,
         took,
         newest,
-    } = wake_batch::since(call, args.room, args.lead, mark.read_on, page, taken)?;
+        first_at,
+        newest_at,
+        pings,
+    } = wake_batch::since(
+        call,
+        args.room,
+        args.lead,
+        mark.read_on,
+        page,
+        taken,
+        args.filter.as_ref(),
+    )?;
     rows += seen as u64;
 
     let mut later = None;
+    // A burst of turns wakes the lead once, when it has settled (`talk.wake.debounce_ms`): until then the room's
+    // turns are not due, name no due token (a clock reads a quiet line), and the line says when they will be. A timer
+    // or a watch hit is never held back.
+    let mut newest = newest;
+    let mut settling = false;
+    if due.is_some()
+        && let (Some(first), Some(newest_at)) = (first_at, newest_at)
+        && let Some(at) = settles_at(first, newest_at, debounce_ms(call), call.cx.at)
+    {
+        let reason = due.take().unwrap_or_default();
+        later = Some((Some(at.div_ceil(1_000)), format!("settling, {reason}")));
+        newest = None;
+        settling = true;
+    }
     let mut wake_due = None;
     let mut wake_entry = None;
     if let Some(w) = newest_wake.filter(|w| !taken(w.id)) {
@@ -209,7 +265,12 @@ pub(in crate::body) fn evaluate_wake(
                 wake_entry = wake_entry_from_tags(&w.tags);
                 due.get_or_insert_with(|| format!("the wake the lead set: {reason}"));
             }
-            _ => later = Some((at, reason)),
+            // The earlier of a settling burst and the lead's own timer is the one the line names.
+            _ => match (&later, at) {
+                (Some((Some(settle), _)), Some(at)) if *settle <= at => {}
+                (Some((Some(_), _)), None) => {}
+                _ => later = Some((at, reason)),
+            },
         }
     }
     let paused = matches!(control, Control::Paused(_));
@@ -233,6 +294,11 @@ pub(in crate::body) fn evaluate_wake(
         clock,
         watch_ids,
         entry: (!paused).then_some(wake_entry).flatten(),
+        pings: if paused || settling {
+            Vec::new()
+        } else {
+            pings
+        },
     };
     Ok(WakeEval {
         control,
@@ -246,6 +312,7 @@ pub(in crate::body) fn evaluate_wake(
         wake_due,
         watched,
         answer,
+        settling,
     })
 }
 
@@ -262,7 +329,9 @@ pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer
     if let Some(reason) = eval.due.take() {
         let (answer, batch) = eval.finish_take(call, &args, reason, event)?;
         Ok(done(&answer, batch))
-    } else if eval.read_on != eval.mark.read_on
+    } else if !eval.settling
+        && eval.answer.pings.is_empty()
+        && eval.read_on != eval.mark.read_on
         && (eval.target.expected == Expected::Absent || eval.seen > eval.page)
     {
         // Bound empty polls without counting a take or replacing the last take's record.

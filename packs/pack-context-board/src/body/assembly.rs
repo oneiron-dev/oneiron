@@ -448,6 +448,100 @@ fn left_out(cut: &mut Cut, key: &str) {
     }
 }
 
+const MEMORIES: &str = "memories";
+const RECALL_ASK: Name = Name::new("recall.ask");
+
+/// Recall is a query of the frame itself, after the view's blocks. Record the read in
+/// the explanation, but not the caller's message in the kept plan.
+fn memories_block() -> PlannedBlock {
+    PlannedBlock {
+        path: vec![MEMORIES.into()],
+        source: BlockSource::Query(Query {
+            read: RECALL_ASK,
+            args: Vec::new(),
+            filter: Vec::new(),
+            rows: None,
+            sort: Vec::new(),
+        }),
+        folded: false,
+        placement: Placement::Tail,
+        when: definition::When::Always,
+        size: Default::default(),
+        reasons: BTreeMap::new(),
+    }
+}
+
+/// Ask as the frame's reader at this place. Keep recall's order and passages, but
+/// take visibility and the version of each row from the board's own view.
+fn memories_section(
+    call: &Call<'_>,
+    asked: &Asked<'_>,
+    question: &str,
+) -> Result<Drafted, WhyOmitted> {
+    let most = asked.settings.rows_of(MEMORIES);
+    let rows = asked.layout.row_allotment(MEMORIES, asked.cap, most);
+    let tokens = asked
+        .layout
+        .share_tokens(MEMORIES, asked.cap)
+        .unwrap_or(asked.cap);
+    // Zero means unbounded to recall, not an empty allotment.
+    if rows == 0 || tokens == 0 {
+        return Err(WhyOmitted::Nothing);
+    }
+    let args = forms_recall_ranking::AskArgs {
+        question: question.to_owned(),
+        inside: vec![call.cx.place],
+        rows: Some(u32::try_from(rows).unwrap_or(u32::MAX)),
+        reader_tokens: Some(tokens as u64),
+        ..Default::default()
+    };
+    let input = postcard::to_allocvec(&args).expect("plain data");
+    let read = sources::asked(call, &RECALL_ASK, input)?;
+    let reply: forms_recall_ranking::Reply =
+        postcard::from_bytes(&read.output).map_err(|_| WhyOmitted::Unreadable)?;
+    let lines: Vec<Line> = reply
+        .rows
+        .into_iter()
+        .take(rows)
+        .filter_map(|row| {
+            let stored = call.view.get(&row.key)?;
+            Some(Line {
+                text: format!("{} text={}", handle(&row.key), text_leaf(&row.text)),
+                row: Some(row.key),
+                version: Some(stored.version()),
+                verbs: Vec::new(),
+                pinned: false,
+            })
+        })
+        .collect();
+    let total = lines.len();
+    if total == 0 {
+        return Err(WhyOmitted::Nothing);
+    }
+    Ok(Drafted {
+        key: MEMORIES.into(),
+        heading: "MEMORIES".into(),
+        part: Part::Query,
+        total: total as u64,
+        policy: SectionPolicy {
+            pinned: false,
+            rank: Some(CollapseRank::MemorySnippets),
+        },
+        lines,
+        undrawn: Vec::new(),
+        count_rows: vec![format!("count: {total}")],
+        summary: Some(FoldSummary::total(total)),
+        of: OfBlock::default(),
+    })
+}
+
+fn omitted(record: &mut BlockSeen, why: WhyOmitted, cut: &mut Cut) {
+    if matches!(why, WhyOmitted::Refused(_) | WhyOmitted::Unreadable) {
+        left_out(cut, id_of(&record.planned));
+    }
+    record.state = BlockState::Omitted(why);
+}
+
 /// The section of a block of an author's own: its rows drawn as any other row is, or its lines. It has no rank, so the
 /// board's own sections collapse before a line of it is cut.
 fn authored(call: &Call<'_>, block: &PlannedBlock, read: Read, outside: bool) -> Result<Drafted, WhyOmitted> {
@@ -804,17 +898,23 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
                 let folded = record.planned.folded;
                 Drafted { of: OfBlock { block: number, size, folded, prefix, ..section.of }, ..section }
             })),
-            Err(why) => {
-                if matches!(why, WhyOmitted::Refused(_) | WhyOmitted::Unreadable) {
-                    left_out(&mut cut, id_of(&record.planned));
-                }
-                record.state = BlockState::Omitted(why);
-            }
+            Err(why) => omitted(&mut record, why, &mut cut),
         }
         seen.push(record);
     }
-    // NAMES[recall-ranking]: on the query part the MEMORIES section is the reply of `recall.ask`, each line with the
-    // stamp the core holds. It is not built until the pack that ranks publishes the forms of that verb.
+    if let (Part::Query, Some(question)) = (args.part, args.message.as_deref())
+        && !question.trim().is_empty()
+    {
+        let mut record = explain::unseen(&view, memories_block(), &Read::default());
+        match memories_section(call, &with, question) {
+            Ok(mut section) => {
+                section.of.block = seen.len();
+                drafted.push(section);
+            }
+            Err(why) => omitted(&mut record, why, &mut cut),
+        }
+        seen.push(record);
+    }
     // A section a rule of the frame refuses (a row over the ceiling) is left out, and the frame says so.
     let (mut sections, mut whole) = (Vec::new(), Vec::new());
     drafted.retain(|draft| match draft.section(&rules, settings.attention_rows) {

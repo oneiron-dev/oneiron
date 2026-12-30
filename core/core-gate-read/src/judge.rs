@@ -860,15 +860,18 @@ fn kept_setting<T: Clone + Send + Sync + 'static>(
     Ok(made.2.clone())
 }
 
-/// GR-8 for every agent among the holders, on this machine: the strictest wins.
+/// GR-8 for every agent among the holders, on this machine, under the vault's
+/// `machine.agent_reach_default` (`core_machine::agent_reach_default`): the strictest wins.
 pub fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
     let rooting = rooting_of(&read.folded.vault);
+    let default = core_machine::agent_reach_default(&read.folded.setting);
     let here = MachineId(read.machine);
     let proposes = holders.iter().filter_map(Holder::as_person).any(|p| {
         agent_reach(
             &read.folded.machine,
             &read.folded.people,
             &rooting,
+            default,
             &p,
             Some(here),
         ) == AgentReach::Proposes
@@ -5136,7 +5139,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         && judged.verb.is_write()
         && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes
     {
-        return Err(ended("the machine is no longer named for the agent".into()));
+        return Err(ended("the agent no longer reaches this machine".into()));
     }
     // A fill (its power says so, as below): the packs on the way still reach its place at the write.
     if let ([filler], true) = (
@@ -8000,17 +8003,8 @@ mod tests {
         );
     }
 
-    // An agent on a machine not named for it must wait for a holder tap, or its writes execute with no owner ask.
-    #[test]
-    fn an_agent_on_a_machine_not_named_for_it_waits_for_a_holder_tap() {
-        let v = vault();
-        let mut p = People::new(&["ann"], &["scribe"]);
-        p.give(
-            p.holder("scribe"),
-            &[n("notes.write")],
-            Reach::At(world("a")),
-        );
-        let mut read = read_state(&v, &p, MachinePart::default(), true);
+    /// The vault's part once the Owner's first act roots it (GR-8 reads the rooting).
+    fn rooted_by_the_owner(p: &People) -> core_vault::VaultPart {
         let owner_key = p.ks.public(&p.keys["ann"].1).expect("the Owner's key");
         let first = SignedAct::sign(
             ActBody {
@@ -8042,7 +8036,94 @@ mod tests {
             },
         )
         .expect("the vault is rooted");
-        std::sync::Arc::make_mut(&mut read.folded).vault = vault_part.into();
+        vault_part
+    }
+
+    /// Setting's part after the Owner's signed set of `machine.agent_reach_default` to `named_only`.
+    fn agent_reach_named_only(p: &People) -> core_setting::SettingPart {
+        use core_rows::act::FoldRule;
+        use core_setting::{
+            ActProofs, Actor, Doubt, SettingActPayload, SettingFold, SettingHanded, SlotWrite,
+        };
+        let key = core_machine::KEY_AGENT_REACH_DEFAULT;
+        let word = Value::Text(core_machine::AgentReachDefault::NamedOnly.setting().into());
+        let write = SlotWrite::set(key, core_setting::SettingPlace::Vault, &word, Vec::new());
+        let (owner, h) = p.keys["ann"];
+        let act = SignedAct::sign(
+            ActBody {
+                vault: None,
+                kind: core_setting::ACT_SET,
+                payload: SettingActPayload {
+                    writes: vec![write],
+                }
+                .encode(),
+                signer: p.ks.public(&h).expect("the Owner's key"),
+                seq: 2,
+                parents: Vec::new(),
+                at: Moment(2),
+                actor: None,
+            },
+            &p.ks,
+            &h,
+        )
+        .expect("the Owner's set signs");
+        let keys = core_machine::settings::key_table();
+        let by_owner = ActProofs {
+            decider: Some(Actor::Person(owner.0)),
+            power_live: true,
+            doubt: Doubt::None,
+            kin: Default::default(),
+        };
+        let handed = SettingHanded {
+            keys: &keys,
+            proofs: &by_owner,
+            signer_is_owner: true,
+            owner_grants: &[],
+            ancestors: &Default::default(),
+            rows: &Default::default(),
+            rootings_batch: false,
+        };
+        let mut setting = core_setting::SettingPart::default();
+        let parts = act.parts().expect("the act's parts");
+        SettingFold
+            .fold_act(&mut setting, &parts, &handed)
+            .expect("the Owner's set folds");
+        assert_eq!(
+            core_machine::agent_reach_default(&setting),
+            core_machine::AgentReachDefault::NamedOnly
+        );
+        setting
+    }
+
+    /// This machine and one other, both in the vault, neither named for anybody.
+    fn two_machines_in() -> MachinePart {
+        let mut ks = Keystore::in_memory();
+        let mut machines = MachinePart::default();
+        for name in ["this machine", "the laptop"] {
+            let h = ks.generate();
+            machines.admit(MachineRecord {
+                id: MachineId(id(name)),
+                key: ks.public(&h).expect("a machine's key"),
+                class: MachineClass::Yours,
+                residence: Residence(0),
+                standing: MachineStanding::In,
+            });
+        }
+        machines
+    }
+
+    // An agent on a machine not named for it must wait for a holder tap, or its writes execute with no owner ask.
+    #[test]
+    fn an_agent_on_a_machine_not_named_for_it_waits_for_a_holder_tap() {
+        let v = vault();
+        let mut p = People::new(&["ann"], &["scribe"]);
+        p.give(
+            p.holder("scribe"),
+            &[n("notes.write")],
+            Reach::At(world("a")),
+        );
+        let mut read = read_state(&v, &p, MachinePart::default(), true);
+        std::sync::Arc::make_mut(&mut read.folded).vault = rooted_by_the_owner(&p).into();
         let req = request(&p, "scribe", "notes.write", ActInput::default());
         let j = judged(&read, &req).expect("the agent holds the power");
         assert_eq!(
@@ -8054,6 +8135,52 @@ mod tests {
             matches!(j.wait, Waits::Ask { .. }),
             "its write waits for a holder tap"
         );
+        // Under named_only, this machine in the vault beside another, and named for nobody: the same.
+        let mut read = read_state(&v, &p, two_machines_in(), true);
+        std::sync::Arc::make_mut(&mut read.folded).vault = rooted_by_the_owner(&p).into();
+        std::sync::Arc::make_mut(&mut read.folded).setting = agent_reach_named_only(&p).into();
+        let j = judged(&read, &req).expect("the agent holds the power");
+        assert_eq!(
+            j.power.agent,
+            AgentReach::Proposes,
+            "named_only: no machine is named for the agent here"
+        );
+        assert!(
+            matches!(j.wait, Waits::Ask { .. }),
+            "its write waits for a holder tap"
+        );
+    }
+
+    /// The owner's ask of 29 Dec 2026: by default an agent's Grant counts on every machine that is in the vault, so its
+    /// write on this machine, which is named for nobody, is not turned into "always ask".
+    #[test]
+    fn by_default_an_agent_on_a_machine_that_is_in_writes_with_no_holder_tap() {
+        let v = vault();
+        let mut p = People::new(&["ann"], &["scribe"]);
+        p.give(
+            p.holder("scribe"),
+            &[n("notes.write")],
+            Reach::At(world("a")),
+        );
+        let mut read = read_state(&v, &p, two_machines_in(), true);
+        std::sync::Arc::make_mut(&mut read.folded).vault = rooted_by_the_owner(&p).into();
+        let req = request(&p, "scribe", "notes.write", ActInput::default());
+        let j = judged(&read, &req).expect("the agent holds the power");
+        assert_eq!(
+            j.power.agent,
+            AgentReach::Acts,
+            "this machine is in: the default reaches it"
+        );
+        assert!(
+            matches!(j.wait, Waits::Go(_)),
+            "its write goes with no holder tap: {:?}",
+            j.wait
+        );
+        // A machine the vault does not hold is no machine of the default.
+        let mut read = read_state(&v, &p, MachinePart::default(), true);
+        std::sync::Arc::make_mut(&mut read.folded).vault = rooted_by_the_owner(&p).into();
+        let j = judged(&read, &req).expect("the agent holds the power");
+        assert_eq!(j.power.agent, AgentReach::Proposes);
     }
 
     #[test]

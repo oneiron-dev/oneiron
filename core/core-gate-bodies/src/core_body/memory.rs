@@ -1109,11 +1109,40 @@ fn served_to_the_caller(row: Row) -> Row {
 /// the stored name in its place. A row that is not an entity keyed by its id, and an entity body that does not read
 /// as this build's one form of it, are served as stored.
 fn served_with_current_text(cx: &ActContext, view: &dyn View, key: &RowKey, row: Row) -> Row {
-    served_to_the_caller(with_current_text(cx, view, key, row))
+    served_to_the_caller(with_current_text_cached(cx, view, key, row, None))
 }
 
-/// [`served_with_current_text`] before the readers are dropped.
-fn with_current_text(cx: &ActContext, view: &dyn View, key: &RowKey, row: Row) -> Row {
+/// Panic-safe RAII guard for `view.weighs(true)` / `view.weighs(false)` so weighing is enabled BEFORE scanning
+/// `TABLE_DOCUMENT` and always balanced on early return or panic (M-7). `View::weighs` nests by depth (returning the
+/// prior active flag), so pairing `weighs(true)` on enter with `weighs(false)` on `Drop` restores the exact outer
+/// weighing state even when nested.
+struct WeighGuard<'a> {
+    view: &'a dyn View,
+    _prev: bool,
+}
+
+impl<'a> WeighGuard<'a> {
+    fn enter(view: &'a dyn View) -> Self {
+        let prev = view.weighs(true);
+        Self { view, _prev: prev }
+    }
+}
+
+impl Drop for WeighGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.view.weighs(false);
+    }
+}
+
+/// [`served_with_current_text`] before the readers are dropped, with optional per-call entity version caching and
+/// empty-document short-circuiting so `memory.search` avoids redundant CRDT document folds (H-6, M-7).
+fn with_current_text_cached(
+    cx: &ActContext,
+    view: &dyn View,
+    key: &RowKey,
+    row: Row,
+    cache: Option<&mut std::collections::BTreeMap<Vec<u8>, Option<core_rows::document::Version>>>,
+) -> Row {
     if key.table != core_rows::memory::TABLE_ENTITY {
         return row;
     }
@@ -1123,17 +1152,32 @@ fn with_current_text(cx: &ActContext, view: &dyn View, key: &RowKey, row: Row) -
     let Some(mut body) = core_memory::stored::read_whole::<EntityBody>(&row.body) else {
         return row;
     };
-    // The document's rows are scanned once for the judgement and the fold, and recorded as read: a watch of this
-    // answer wakes on a new operation of the document, which has a key of its own. They are only weighed (objective
-    // 52): the caller is handed the entity row, not the text, so this read is no use of the document.
-    let once = core_memory::text_ops::scanned_once(view, entity);
-    let head = core_rows::document::DocumentId::head(entity);
-    view.weighs(true);
-    let current = core_memory::read_document_at(&once, &cx.scope, head, None)
-        .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
-        .map(|read| read.version)
-        .filter(|version| !version.heads.is_empty());
-    view.weighs(false);
+    let current = if let Some(cached) = cache.as_ref().and_then(|c| c.get(&key.key)) {
+        cached.clone()
+    } else {
+        // Enter weighing BEFORE scanning `TABLE_DOCUMENT` so neither the prefix scan nor the fold updates `last_use`,
+        // while still registering the prefix in `ReadDeps` for subscription wakeup. Inside a nested mixed-scope act,
+        // `NarrowedView::core_rows_seen_by_every_reader` (H-6) restricts `view` to rows every audience member sees.
+        let _weigh = WeighGuard::enter(view);
+        let once = core_memory::text_ops::scanned_once(view, entity);
+        let computed = if once
+            .scan(&core_memory::shapes::TABLE_DOCUMENT, &key.key)
+            .is_empty()
+        {
+            None
+        } else {
+            let head = core_rows::document::DocumentId::head(entity);
+            core_memory::read_document_at(&once, &cx.scope, head, None)
+                .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
+                .map(|read| read.version)
+                .filter(|version| !version.heads.is_empty())
+        };
+        drop(_weigh);
+        if let Some(cache) = cache {
+            cache.insert(key.key.clone(), computed.clone());
+        }
+        computed
+    };
     if current == body.text_version {
         return row;
     }
@@ -1582,10 +1626,22 @@ pub fn search_by_meaning(
     };
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
-        .map(|f| SearchHit {
-            row: served_with_current_text(cx, view, &f.hit.row, f.row),
-            key: f.hit.row,
-            score: f.hit.score,
+        .map({
+            let mut text_versions = std::collections::BTreeMap::new();
+            move |f| {
+                let row = served_to_the_caller(with_current_text_cached(
+                    cx,
+                    view,
+                    &f.hit.row,
+                    f.row,
+                    Some(&mut text_versions),
+                ));
+                SearchHit {
+                    row,
+                    key: f.hit.row,
+                    score: f.hit.score,
+                }
+            }
         })
         .collect();
     Ok(read_answer(&hits))
@@ -3082,7 +3138,7 @@ mod tests {
 
         // Build bench with both core and pack_decl in tables.
         let mut b = Bench::of(&core);
-        b.tables = core_pack::put_together(&core, &[pack_decl]).unwrap();
+        b.tables = crate::core_body::part_a::testing::put_together(&core, &[pack_decl]).unwrap();
 
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);

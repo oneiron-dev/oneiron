@@ -584,6 +584,9 @@ pub mod powers {
     /// Write a check-in mode row: "Tighten your own row: the actor itself" (ARCH-0082 `#changing`);
     /// which rows a writer may change is Check-in's.
     pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
+    /// Withdraw an ask (`checkin.withdraw`): an Owner any ask, anybody else only an ask they made
+    /// themselves; that rule is Check-in's (`checkin.not_own_ask`).
+    pub const WITHDRAW: Name = Name::new("checkin.withdraw");
     /// Erase the whole vault (the Erase row, C).
     pub const VAULT_ERASE: Name = Name::new("vault.erase");
     /// Erase a secret (the Erase row, C).
@@ -606,7 +609,7 @@ pub mod powers {
     /// Every power of the second pass, in one list.
     pub const OF_VERBS: &[Name] = &[
         START_PROJECT, GIVE_OWN_DATA, ENROL_KEY, REMOVE_KEY, SET_RECOVERY_ROOT, START_WAY_BACK, CANCEL_WAY_BACK, ANSWER,
-        WRITE_MODE_ROW, VAULT_ERASE, SECRET_ERASE, WRITE_OFF, MOVE_ISSUER,
+        WRITE_MODE_ROW, WITHDRAW, VAULT_ERASE, SECRET_ERASE, WRITE_OFF, MOVE_ISSUER,
     ];
 
     /// The 17 open core act powers shipped to `deputy` and `admin` in the core default role rows.

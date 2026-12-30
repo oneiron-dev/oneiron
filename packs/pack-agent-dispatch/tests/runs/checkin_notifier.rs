@@ -27,9 +27,10 @@ struct AgentsProject {
 }
 
 impl AgentsProject {
-    /// A vault as made with NO mode rows, `dispatch` and `tasks` installed, and a project of
-    /// agents only: `lead` (named on this machine, project lead, Member) and `builder` (unnamed on
-    /// this machine, so its writes hold for the lead).
+    /// A vault as made with NO mode rows, `dispatch` and `tasks` installed, whose agents act only
+    /// where a machine is named for them, and a project of agents only: `lead` (named on this
+    /// machine, project lead, Member) and `builder` (unnamed on this machine, so its writes hold
+    /// for the lead).
     fn open(build: Build) -> AgentsProject {
         let build = build
             .with_pack(declaration(), body())
@@ -41,6 +42,7 @@ impl AgentsProject {
         }
         let world = Id::of(Purpose::new("dispatch.tests.notifier"), &[b"world"]);
         let project = vault.start_project("agents-only", world);
+        vault.agents_act_only_where_named();
         let lead = vault.let_in_agent("lead", Some(project));
         vault.name_agent(lead.person);
         vault.give(

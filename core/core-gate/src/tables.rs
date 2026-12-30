@@ -579,6 +579,8 @@ pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::Supplied
     rules.push((CORE, keys::DISCLOSURE_PROFILE, disclosure_profile));
     rules.push((CORE, keys::CONTRIBUTOR_BASIS, contributor_basis));
     rules.push((CORE, keys::WAKE_STRANGER_MODE, wake_stranger_mode));
+    // Machine's keys stand in the core's declaration, so the rules Machine supplies for them are handed in as the core's.
+    rules.extend(core_machine::settings::supplied_rules(CORE));
     rules
 }
 
@@ -2473,6 +2475,37 @@ pub(crate) mod tests {
         let draft = core_rows::store::Draft::of(core_setting::default_row_key(&key), core_setting::KIND_DEFAULT, core_setting::store_place(&core_setting::SettingPlace::Vault), &row);
         apply(&mut w, Batch::new().put(draft));
         assert_eq!(in_force(&store), Value::Map(BTreeMap::new()), "no role holds a power");
+    }
+
+    /// Machine's `machine.agent_reach_default` stands in the core's tables with the rule Machine supplies, handed in as
+    /// the core's: its default is in force at the vault, and a set of any word but its two is refused.
+    #[test]
+    fn the_agent_reach_default_takes_its_two_words_alone_in_the_cores_tables() {
+        let (store, mut w) = Store::open_in_memory();
+        let tables =
+            build_tables(&core(), &[], &store.snapshot()).expect("the tables of the core alone");
+        let (keys, key) = (&tables.keys, core_machine::KEY_AGENT_REACH_DEFAULT);
+        assert!(keys.supplied(&key).is_some(), "Machine's rule is handed in");
+        apply(&mut w, core_setting::first_commit(keys));
+        let at_vault = core_setting::ReadAt::vault();
+        let in_force = core_setting::value_in_force(&store.snapshot(), keys, &key, &at_vault)
+            .expect("the key reads");
+        assert_eq!(
+            in_force.value,
+            Value::Text("any_admitted_machine".into()),
+            "the accepted default is in force"
+        );
+        let set = |word: &str| {
+            core_setting::set(
+                &store.snapshot(),
+                keys,
+                &key,
+                core_setting::SettingPlace::Vault,
+                Value::Text(word.into()),
+            )
+        };
+        refused(set("everywhere"), core_machine::words::AGENT_REACH_DEFAULT_UNKNOWN);
+        set("named_only").expect("one of the two words");
     }
 
     /// J3: the core's declaration as `open` builds it holds every word and purpose of every Gate

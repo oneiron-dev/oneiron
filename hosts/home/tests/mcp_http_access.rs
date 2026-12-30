@@ -109,6 +109,7 @@ fn anonymous_has_no_seat() {
 fn bearer_resolves_only_its_current_scope() {
     let home = Home::with(&["notes"]);
     let elsewhere = world();
+    let nowhere = world();
     let cedar = home.note("observation", "Cedar", &"cedar ".repeat(400), &[]);
     let mut books = Books {
         seats: vec![],
@@ -147,7 +148,8 @@ fn bearer_resolves_only_its_current_scope() {
         call("notes_create", json!({ "args": words }))
     };
 
-    // Each acts by its own Grant alone, whatever the body says of a key, and only at the place of its seat.
+    // Each acts by its own Grant alone, whatever the body says of a key, and only within the seat's bound place
+    // (a contained sub-place where its key holds a Grant is admitted; another world is never admitted).
     let mut as_bob = fresh("alice");
     as_bob["arguments"]["as"] = json!({"key": home.file("bob")});
     let (status, refused) = send(&mut books, "read", alice, "tools/call", as_bob);
@@ -159,8 +161,50 @@ fn bearer_resolves_only_its_current_scope() {
     let (_, made) = send(&mut books, "write", bob, "tools/call", fresh("bob"));
     assert_eq!(made["result"]["isError"], false, "{made}");
     let mut away = fresh("bob");
-    away["arguments"]["place"] = elsewhere;
+    // C-1 bound-place containment: another world (e.g. Owner Home / Other World) is NEVER admitted, even when the
+    // seat's key holds a Grant there, and yields 403 (eliminating the cross-world grant-existence oracle, H-5).
+    away["arguments"]["place"] = elsewhere.clone();
     assert_eq!(send(&mut books, "write", bob, "tools/call", away).0, 403);
+    let mut alice_away = fresh("alice");
+    alice_away["arguments"]["place"] = elsewhere;
+    assert_eq!(
+        send(&mut books, "read", alice, "tools/call", alice_away).0,
+        403
+    );
+    // Narrowing inside the seat's bound place is admitted when the key holds a Grant there, and cached within TTL.
+    let mut inside = home.place.clone();
+    inside["facet"] = json!({"One": nowhere["world"].clone()});
+    let mut sub_call = fresh("bob");
+    sub_call["arguments"]["place"] = inside;
+    let (status, made_sub) = send(&mut books, "write", bob, "tools/call", sub_call.clone());
+    assert_eq!(status, 200, "{made_sub}");
+    assert_eq!(made_sub["result"]["isError"], false, "{made_sub}");
+    let (status, again) = send(&mut books, "write", bob, "tools/call", sub_call);
+    assert_eq!(
+        (status, &again["result"]["isError"]),
+        (200, &json!(false)),
+        "{again}"
+    );
+    // Malformed place objects (unknown extra keys) and ungranted places are denied 403 before touching the Gate.
+    let mut malformed = home.place.clone();
+    malformed["extra"] = json!(true);
+    let mut bad_place = fresh("bob");
+    bad_place["arguments"]["place"] = malformed;
+    assert_eq!(
+        send(&mut books, "write", bob, "tools/call", bad_place).0,
+        403
+    );
+    let mut nothing_there = fresh("bob");
+    nothing_there["arguments"]["place"] = nowhere.clone();
+    assert_eq!(
+        send(&mut books, "write", bob, "tools/call", nothing_there).0,
+        403
+    );
+    let nothing_read = call("notes_list", json!({"args": {}, "place": nowhere}));
+    assert_eq!(
+        send(&mut books, "read", alice, "tools/call", nothing_read).0,
+        403
+    );
     assert_eq!(
         send(
             &mut books,
