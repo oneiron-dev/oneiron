@@ -165,7 +165,7 @@ pub(super) fn rank(
         .filter(|&id| excluded.insert(id))
         .collect();
     let k = (limit + seeds.len() + 1).min(keys.len());
-    let hits = if [
+    let (hits, arm_capped) = if [
         arms::PHYSICS_TRIBAND,
         arms::PHYSICS_SLEEP,
         arms::PHYSICS_SEEDED,
@@ -174,9 +174,12 @@ pub(super) fn rank(
     .contains(name)
     {
         let seconds: Vec<_> = times.iter().map(|at| at.0 as f64 / 1000.0).collect();
-        triband::search(name, asked, &texts, &seconds, &seeds, k, check)?
+        (
+            triband::search(name, asked, &texts, &seconds, &seeds, k, check)?,
+            false,
+        )
     } else {
-        spinor::search(name, asked, &texts, &seeds, k, check)?
+        spinor::search(name, asked, &texts, None, &seeds, k, check)?
     };
     check()?;
     let mut rows: Vec<_> = hits
@@ -188,7 +191,7 @@ pub(super) fn rank(
         })
         .collect();
     rows.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
-    let stopped_at_limit = capped || rows.len() > limit;
+    let stopped_at_limit = capped || arm_capped || rows.len() > limit;
     rows.truncate(limit);
     Ok(ArmRows {
         rows,

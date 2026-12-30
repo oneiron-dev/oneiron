@@ -2,7 +2,7 @@
 //! can leave a rounding residual or stale IDF after an erase.
 mod encode;
 mod lemma;
-mod ridge;
+pub(crate) mod ridge;
 use crate::arms;
 use crate::corpus::{Check, Hits, Work, option};
 use crate::math::{axpy_f64, ordered_scores, splitmix64};
@@ -34,14 +34,12 @@ fn raw_idf(texts: &[String], check: Check<'_>) -> Work<BTreeMap<String, f64>> {
         .collect())
 }
 
-pub(crate) fn search(
-    name: &Name,
+fn prepare(
     asked: &ArmAsked,
     texts: &[String],
-    seeds: &[usize],
-    k: usize,
+    ridge: bool,
     check: Check<'_>,
-) -> Work<Hits> {
+) -> Work<(PhysicsEmbedder, BTreeMap<String, f64>)> {
     let dim = option(
         asked,
         "dim",
@@ -52,39 +50,90 @@ pub(crate) fn search(
     .next_power_of_two();
     let rank = option(asked, "bg_rank", 12, 4, 24);
     let idf = raw_idf(texts, check)?;
-    let ridge = *name == arms::PHYS_RIDGE;
     let room = PhysicsEmbedder::build(texts, &idf, dim, rank, ridge, check)?;
-    let q = &asked.question;
     check()?;
+    Ok((room, idf))
+}
+
+fn parameter(asked: &ArmAsked, key: &str, default: f64, min: f64, max: f64) -> f64 {
+    asked
+        .with
+        .get(key)
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|x| x.is_finite())
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+/// The flag records an internal candidate cut, independent of the caller's row limit.
+pub(crate) fn search(
+    name: &Name,
+    asked: &ArmAsked,
+    texts: &[String],
+    ids: Option<&[&str]>,
+    seeds: &[usize],
+    k: usize,
+    check: Check<'_>,
+) -> Work<(Hits, bool)> {
+    let ridge = *name == arms::PHYS_RIDGE;
+    let (room, idf) = prepare(asked, texts, ridge, check)?;
+    let q = &asked.question;
     if ridge {
-        return room.search_phys_ridge(q, &idf, k, check);
+        return Ok((room.search_phys_ridge(q, &idf, k, check)?, false));
+    }
+    if *name == arms::LOCAL_RIDGE_QPROJ || *name == arms::CAUSAL_CHOL_RIDGE {
+        let local = room.local_query(asked, &idf, ids, k, check)?;
+        return if *name == arms::LOCAL_RIDGE_QPROJ {
+            local.project(asked, k, check)
+        } else {
+            local.causal(asked, k, check)
+        };
     }
     if *name == arms::PHYS_EMBED {
-        return Ok(room.search_phys_embed(q, &idf, k).0);
+        let query = room.embed_query(q, &idf);
+        let (hits, _, _) = room.search_phys_embed_with_query(&query, ids, k, check)?;
+        return Ok((hits, false));
     }
     if *name == arms::PHYS_EMBED_SLATER {
-        let lam = asked
-            .with
-            .get("pauli_lam")
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|x| x.is_finite())
-            .unwrap_or(0.55)
-            .clamp(0.0, 2.0);
-        return Ok(room.search_phys_embed_slater(q, &idf, k, lam));
+        let lam = parameter(asked, "pauli_lam", 0.55, 0.0, 2.0);
+        return Ok((room.search_phys_embed_slater(q, &idf, k, lam), false));
     }
     let lemmas = LemmaSpanIndex::build(texts, check)?;
     check()?;
     if *name == arms::PHYS_MAXSIM {
         let windows = PhysMaxSimIndex::build(texts, &idf, &lemmas.lemma_idf, &room, check)?;
         check()?;
-        return Ok(windows.search(q, &idf, &lemmas.lemma_idf, &room, k));
+        return Ok((windows.search(q, &idf, &lemmas.lemma_idf, &room, k), false));
     }
     let anchors = if seeds.is_empty() {
         room.search_phys_embed(q, &idf, 8).0
     } else {
         seeds.iter().map(|&id| (id, 1.0)).collect()
     };
-    Ok(run_phys_prf_round2(q, &anchors, &room, &lemmas, &idf, k))
+    Ok((
+        run_phys_prf_round2(q, &anchors, &room, &lemmas, &idf, k),
+        false,
+    ))
+}
+
+pub(crate) fn search_with_local_ridges(
+    asked: &ArmAsked,
+    texts: &[String],
+    ids: &[&str],
+    rows: usize,
+    check: Check<'_>,
+) -> Work<(Hits, Hits, Hits)> {
+    let (room, idf) = prepare(asked, texts, false, check)?;
+    room.search_phys_embed_with_local_ridges(asked, &idf, ids, rows, check)
+}
+
+// Gate rows are already in RowKey order. Library rows retain their original
+// accumulation order, so break score ties by their external IDs instead.
+fn by_id(ids: Option<&[&str]>, i: usize, j: usize) -> std::cmp::Ordering {
+    match ids {
+        Some(ids) => ids[i].cmp(ids[j]).then_with(|| i.cmp(&j)),
+        None => i.cmp(&j),
+    }
 }
 
 struct EmbedQueryOutput {
@@ -228,8 +277,24 @@ impl PhysicsEmbedder {
         rows: usize,
     ) -> (Vec<(usize, f32)>, f64) {
         let q = self.embed_query(question, idf_map);
+        let (hits, gauge, _) = self
+            .search_phys_embed_with_query(&q, None, rows, &|| Ok(()))
+            .expect("no deadline");
+        (hits, gauge)
+    }
+
+    fn search_phys_embed_with_query(
+        &self,
+        q: &EmbedQueryOutput,
+        ids: Option<&[&str]>,
+        rows: usize,
+        check: Check<'_>,
+    ) -> Work<(Hits, f64, usize)> {
         let mut scores: Vec<(usize, f64)> = Vec::with_capacity(self.n_active);
         for (i, dv) in self.whitened_vecs.iter().enumerate() {
+            if i % 32 == 0 {
+                check()?;
+            }
             if dv.is_empty() {
                 continue;
             }
@@ -238,7 +303,16 @@ impl PhysicsEmbedder {
                 scores.push((i, dot));
             }
         }
-        scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        // A partition merge compares f32 scores. Apply that order before
+        // truncation as well, so no equal-score ID is lost at the cutoff.
+        scores.sort_unstable_by(|a, b| {
+            let order = if ids.is_some() {
+                (b.1 as f32).total_cmp(&(a.1 as f32))
+            } else {
+                b.1.total_cmp(&a.1)
+            };
+            order.then_with(|| by_id(ids, a.0, b.0))
+        });
 
         // Calibrated `h_pgate_norm`: combines whitened peak cone height + peak-to-bulk sharpness!
         let h_pgate_norm = if scores.len() >= 10 {
@@ -256,9 +330,10 @@ impl PhysicsEmbedder {
             0.0
         };
 
+        let total = scores.len();
         scores.truncate(rows);
         let out = scores.into_iter().map(|(k, s)| (k, s as f32)).collect();
-        (out, h_pgate_norm)
+        Ok((out, h_pgate_norm, total))
     }
 
     /// ARM: `recall_physics.arm.phys_embed_slater` — Slater-Pauli Orthogonalized Selection in `S^{D-1}`!

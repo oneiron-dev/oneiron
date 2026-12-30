@@ -9,6 +9,13 @@ Under `recall_physics.arm.`:
 
 - `phys_embed` compares four-band spinors whitened in this room. `phys_embed_slater`
   penalizes redundant hits. `phys_ridge` uses two Ridge solves (0.18 and 0.90).
+- `local_ridge_qproj` fits the question to the first 16 `phys_embed` hits,
+  adds the normalized positive projection to the question and rescores the
+  first 128 hits. Set `lam` (default 1.0) and `eta` (0–2, default 0.35).
+- `causal_chol_ridge` uses a forward Cholesky solve on the first 48 hits.
+  Each hit discounts overlap with earlier hits; later hits cannot lower the
+  first score. Set `lam` (default 0.50) and `beta` (0–1, default 0.55).
+  Both local ridges take `lam` in 0.05–10 and use only hit-sized systems.
 - `phys_maxsim` compares overlapping passages with an extra lemma band.
 - `phys_prf_r2` expands the question with visible seeds and rare shared lemmas.
   Without visible seeds it starts with its own `phys_embed` hits.

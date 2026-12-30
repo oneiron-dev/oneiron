@@ -159,8 +159,7 @@ fn erase_restores_a_fresh_vault_including_whitening_and_ridge() {
     let (mut a, visitor_a) = public_room();
     let (mut b, visitor_b) = public_room();
     let key = put(&mut b, 12, Q, home(), level::PUBLIC);
-    let verbs = [PHYS_EMBED, PHYS_RIDGE, PHYS_MAXSIM, PHYSICS_TRIBAND];
-    for name in verbs.clone() {
+    for name in ALL {
         assert!(
             bits(&mut b, visitor_b, name, &query())
                 .iter()
@@ -168,7 +167,7 @@ fn erase_restores_a_fresh_vault_including_whitening_and_ridge() {
         );
     }
     b.erase(&key, home());
-    for name in verbs {
+    for name in ALL {
         let expected = bits(&mut a, visitor_a, name.clone(), &query());
         assert_eq!(
             bits(&mut b, visitor_b, name.clone(), &query()),
@@ -180,6 +179,15 @@ fn erase_restores_a_fresh_vault_including_whitening_and_ridge() {
 
 #[test]
 fn written_plan_reads_three_arms_and_follows_two_seeded_legs() {
+    check_plan([PHYS_EMBED, PHYS_MAXSIM, PHYSICS_TRIBAND]);
+}
+
+#[test]
+fn written_plan_reads_phys_embed_and_both_local_ridges() {
+    check_plan([PHYS_EMBED, LOCAL_RIDGE_QPROJ, CAUSAL_CHOL_RIDGE]);
+}
+
+fn check_plan(reads: [Name; 3]) {
     use pack_recall_ranking as recall;
     let mut v = Vault::open(
         Build::default()
@@ -196,7 +204,7 @@ fn written_plan_reads_three_arms_and_follows_two_seeded_legs() {
         home(),
         level::PUBLIC,
     );
-    let first = [PHYS_EMBED, PHYS_MAXSIM, PHYSICS_TRIBAND].map(Leg::from);
+    let first = reads.clone().map(Leg::from);
     let second = [PHYSICS_SEEDED, PHYS_PRF_R2].map(|read| Leg {
         seeds: vec![anchor.clone()],
         ..Leg::from(read)
@@ -237,6 +245,10 @@ fn written_plan_reads_three_arms_and_follows_two_seeded_legs() {
     let ran = reply.plan.unwrap();
     assert!(ran.not_run.is_empty(), "{ran:?}");
     assert_eq!(ran.legs.len(), 5);
+    for (leg, read) in ran.legs.iter().zip(reads) {
+        assert_eq!(leg.leg, read.as_str());
+        assert!(leg.hits > 0, "{ran:?}");
+    }
     for leg in &ran.legs[3..] {
         assert_eq!((leg.round, leg.hits), (2, 1), "{ran:?}");
     }
@@ -323,4 +335,33 @@ fn kinds_places_clocks_seeds_and_both_limits_narrow_the_answer() {
     let cut = get(&ask);
     assert_eq!(cut.rows.len(), 1);
     assert!(cut.stopped_at_limit);
+}
+
+#[test]
+fn visible_seeds_never_return_and_local_ridges_report_cuts() {
+    let mut v = vault();
+    let seed = put(&mut v, 1, Q, home(), level::PUBLIC);
+    let other = put(&mut v, 2, Q, home(), level::PUBLIC);
+    let mut asked = query();
+    asked.inside = vec![home()];
+    asked.kinds = vec![RECORD];
+    asked.rows = Some(1);
+    asked.seeds = vec![seed.clone(), seed];
+    for name in ALL {
+        let rest: ArmRows = v.owner_at(name.clone(), &asked, home());
+        assert_eq!(rest.rows.len(), 1, "{name}");
+        assert_eq!(rest.rows[0].key, other, "{name}");
+        assert!(!rest.stopped_at_limit, "{name}");
+    }
+    asked.seeds.clear();
+    for name in [LOCAL_RIDGE_QPROJ, CAUSAL_CHOL_RIDGE] {
+        let limited: ArmRows = v.owner_at(name.clone(), &asked, home());
+        assert!(limited.stopped_at_limit);
+        let mut capped = asked.clone();
+        capped.rows = None;
+        capped.with.insert("max_corpus".into(), "1".into());
+        let cut: ArmRows = v.owner_at(name, &capped, home());
+        assert_eq!(cut.rows.len(), 1);
+        assert!(cut.stopped_at_limit);
+    }
 }

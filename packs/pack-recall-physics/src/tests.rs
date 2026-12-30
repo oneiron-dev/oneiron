@@ -18,12 +18,12 @@ fn declaration_pin() {
 }
 
 #[test]
-fn declaration_and_forms_cover_the_nine_sighted_reads() {
+fn declaration_and_forms_cover_the_eleven_sighted_reads() {
     let d = declaration();
     core_pack::validate(&d).unwrap();
     assert_eq!(body().pin(), d.pin());
     assert_eq!(d.files, vec![FileDecl::of("PACK.md", PACK_TEXT)]);
-    assert_eq!(d.verbs.len(), 9);
+    assert_eq!(d.verbs.len(), 11);
     for v in &d.verbs {
         assert!(v.name.as_str().starts_with("recall_physics.arm."));
         assert_eq!((&v.input, &v.output), (&names::ARM_ASKED, &names::ARM_ROWS));
@@ -157,9 +157,9 @@ fn only_visible_seeds_steer_the_packing_and_never_return() {
     assert_ne!(scores(plain), scores(seeded));
 }
 
-#[test]
-fn partition_sight_and_exact_erase_match_a_clean_room_bit_for_bit() {
-    let q = "Kyoto ceramic burr grinder espresso calibration";
+const GRINDER: &str = "Kyoto ceramic burr grinder espresso calibration";
+
+fn partition_room() -> (ViewerSight, Vec<RowAccessMeta>, PartitionedPhysicsVault) {
     let base = RowAccessMeta {
         id: "mill".into(),
         place_id: 7,
@@ -168,7 +168,7 @@ fn partition_sight_and_exact_erase_match_a_clean_room_bit_for_bit() {
         readers: vec![],
         writer_class: 0,
         timestamp: 0,
-        text: q.into(),
+        text: GRINDER.into(),
     };
     let mut rows = vec![base.clone()];
     for i in 1..10 {
@@ -208,6 +208,14 @@ fn partition_sight_and_exact_erase_match_a_clean_room_bit_for_bit() {
         reader_id: 42,
         allowed_writer_mask: 1,
     };
+    (viewer, rows, clean)
+}
+
+#[test]
+fn partition_sight_and_exact_erase_match_a_clean_room_bit_for_bit() {
+    let (viewer, mut rows, clean) = partition_room();
+    let base = rows[0].clone();
+    let q = GRINDER;
     let bits = |vault: &PartitionedPhysicsVault| {
         vault
             .search_for_viewer(&viewer, q, 20)
@@ -247,4 +255,113 @@ fn expired_work_does_not_proceed_to_scoring() {
     let docs = [(key(0), (Moment(0), "cedar".to_owned()))].into();
     let result = corpus::rank(&PHYS_RIDGE, &asked, docs, false, &|| Err(corpus::Expired));
     assert!(result.is_err());
+}
+
+#[test]
+fn local_ridge_qproj_r7_denoises_manifold_and_is_deterministic() {
+    let q = "Kyoto ceramic espresso press Kyoto";
+    let docs = ["Kyoto ceramic espresso press"; 3];
+    let before = rank(PHYS_EMBED, q, &docs, &[]);
+    let projected = || rank(LOCAL_RIDGE_QPROJ, q, &docs, &[1]);
+    let hits = projected();
+    assert_eq!(hits.rows.len(), 2);
+    assert_eq!(hits.rows[0].key, key(0));
+    assert_eq!(hits.rows[1].key, key(2));
+    assert!(hits.rows[0].score > before.rows[0].score);
+    let bits = |found: ArmRows| {
+        found
+            .rows
+            .into_iter()
+            .map(|r| {
+                assert!(r.score.is_finite() && r.score > 0.0);
+                (r.key, r.score.to_bits())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bits(hits), bits(projected()));
+}
+
+#[test]
+fn causal_chol_ridge_r8_zero_drag_rank1_and_deflates_duplicates() {
+    use spinor::ridge::run_causal_cholesky_ridge_with_qw;
+    // The first vector is deliberately not unit length. The third is a
+    // separate facet, with a smaller raw dot product than the near-copy.
+    let z: [&[f64]; 3] = [&[1.01, 0.0], &[0.999, -0.01], &[0.0, 1.0]];
+    let q = [0.8, 0.6];
+    let b = z.map(|zi| math::dot_f64(zi, &q));
+    assert!(b[0] > b[1] && b[1] > b[2]);
+    let score = |beta| run_causal_cholesky_ridge_with_qw(&z, &q, 0.50, beta, &|| Ok(())).unwrap();
+    // At beta=1 the unrounded score is y[0] * chol[0] alone.
+    assert!((score(1.0)[0] - b[0]).abs() < 1e-12);
+    let s = score(0.55);
+    assert!((s[0] - b[0]).abs() < 1e-12);
+    assert!(s[0] > s[2] && s[2] > s[1] && s[1] > 0.0);
+}
+
+fn score_bits(hits: Vec<(String, f32)>) -> Vec<(String, u32)> {
+    hits.into_iter()
+        .map(|(id, score)| (id, score.to_bits()))
+        .collect()
+}
+
+#[test]
+fn single_scan_phys_embed_with_local_ridges_matches_standalone_bit_for_bit() {
+    let (viewer, rows, _) = partition_room();
+    let repeated: Vec<_> = (0..130)
+        .rev()
+        .map(|i| RowAccessMeta {
+            id: format!("row-{i:03}"),
+            ..rows[0].clone()
+        })
+        .collect();
+    let vault = PartitionedPhysicsVault::build(&repeated, 64, 4);
+    for k in [3, 130] {
+        let (base, r7, r8) =
+            vault.search_phys_embed_with_local_ridges_for_viewer(&viewer, GRINDER, k);
+        assert_eq!((base.len(), r7.len(), r8.len()), (k, k.min(128), k.min(48)));
+        assert_eq!(base[0].0, "row-000");
+        assert_eq!(r8[0].0, "row-000");
+        assert_eq!(
+            score_bits(base),
+            score_bits(vault.search_for_viewer(&viewer, GRINDER, k))
+        );
+        assert_eq!(
+            score_bits(r7),
+            score_bits(vault.search_local_ridge_qproj_for_viewer(&viewer, GRINDER, k))
+        );
+        assert_eq!(
+            score_bits(r8),
+            score_bits(vault.search_causal_chol_ridge_for_viewer(&viewer, GRINDER, k))
+        );
+    }
+}
+
+#[test]
+fn local_ridges_o1_erase_parity_and_ft109_zero_leakage() {
+    let (viewer, mut rows, clean) = partition_room();
+    let bits = |vault: &PartitionedPhysicsVault| {
+        let (_, r7, r8) =
+            vault.search_phys_embed_with_local_ridges_for_viewer(&viewer, GRINDER, 20);
+        [score_bits(r7), score_bits(r8)]
+    };
+    let expected = bits(&clean);
+    assert!(expected.iter().all(|hits| !hits.is_empty()));
+    assert_eq!(
+        expected,
+        bits(&PartitionedPhysicsVault::build(&rows, 128, 8))
+    );
+    rows.insert(
+        1,
+        RowAccessMeta {
+            id: "temporary".into(),
+            ..rows[0].clone()
+        },
+    );
+    let mut changed = PartitionedPhysicsVault::build(&rows, 128, 8);
+    for hits in bits(&changed) {
+        assert!(hits.iter().any(|(id, _)| id == "temporary"));
+    }
+    assert!(changed.erase_exact("temporary"));
+    assert!(!changed.erase_exact("temporary"));
+    assert_eq!(expected, bits(&changed));
 }

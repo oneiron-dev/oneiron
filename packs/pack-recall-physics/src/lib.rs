@@ -35,7 +35,9 @@ pub mod arms {
     pub const PHYSICS_SLEEP: Name = Name::new("recall_physics.arm.physics_sleep");
     pub const PHYSICS_SEEDED: Name = Name::new("recall_physics.arm.physics_seeded");
     pub const PHYSICS_FAST: Name = Name::new("recall_physics.arm.physics_fast");
-    pub const ALL: [Name; 9] = [
+    pub const LOCAL_RIDGE_QPROJ: Name = Name::new("recall_physics.arm.local_ridge_qproj");
+    pub const CAUSAL_CHOL_RIDGE: Name = Name::new("recall_physics.arm.causal_chol_ridge");
+    pub const ALL: [Name; 11] = [
         PHYS_EMBED,
         PHYS_EMBED_SLATER,
         PHYS_MAXSIM,
@@ -45,6 +47,8 @@ pub mod arms {
         PHYSICS_SLEEP,
         PHYSICS_SEEDED,
         PHYSICS_FAST,
+        LOCAL_RIDGE_QPROJ,
+        CAUSAL_CHOL_RIDGE,
     ];
 }
 
