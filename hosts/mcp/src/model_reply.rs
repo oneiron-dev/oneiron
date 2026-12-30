@@ -18,6 +18,10 @@ use serde_json::{Value, json};
 /// `args` is the verb's own.
 pub(super) const VIEW_FIELD: &str = "view";
 
+pub(super) const VIEW_HELP: &str = "IDs in replies are the vault's short IDs (like pr12): pass \
+    them back as they are. \"view\": \"whole\" beside args gives full IDs in that one reply; \
+    --reply-view whole gives them to the session.";
+
 /// How a reply shows the vault's IDs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum View {
@@ -49,16 +53,24 @@ impl View {
     pub(super) fn schema() -> Value {
         json!({
             "type": "string",
-            "enum": [View::Model.word(), View::Whole.word()],
-            "description": "the IDs in this reply (optional): model short (pr12), whole full",
+            "enum": [View::Model.word(), FULL_VIEWS[0], FULL_VIEWS[1]],
+            "description": VIEW_HELP,
         })
     }
 
-    /// The view of one call in a session of this view: the one the call names. A value that names none is no choice,
-    /// and refuses nothing.
-    pub(super) fn of_call(self, named: Option<&Value>) -> View {
-        let named = named.and_then(Value::as_str).and_then(View::named);
-        named.unwrap_or(self)
+    /// Only an omitted or null view inherits the session's choice.
+    pub(super) fn of_call(self, named: Option<&Value>) -> Result<View, crate::Failed> {
+        let Some(value) = named.filter(|value| !value.is_null()) else {
+            return Ok(self);
+        };
+        value.as_str().and_then(View::named).ok_or_else(|| {
+            let model = View::Model.word();
+            let [whole, full] = FULL_VIEWS;
+            (
+                -32602,
+                format!("`{VIEW_FIELD}` must be {model}, {whole} or {full}"),
+            )
+        })
     }
 
     /// What the params of a call say of the view: nothing for full IDs, so such a call is told as it always was.

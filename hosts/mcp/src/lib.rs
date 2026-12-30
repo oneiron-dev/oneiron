@@ -103,7 +103,7 @@ use host_node::hook::{
     AS_VAR, DOOR_SESSION, HOST_ENDED, MAP_TOOL, MCP_FULL_VAR, PLACE_VAR, REPLY_VIEW_VAR,
     SESSION_VAR, START_MAP,
 };
-use model_reply::{VIEW_FIELD, View};
+use model_reply::{VIEW_FIELD, VIEW_HELP, View};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -1307,13 +1307,27 @@ struct CallParams {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct CallArguments {
+    /// Only the `call` tool accepts this beside the envelope.
+    verb: Option<String>,
     args: Option<Box<RawValue>>,
     place: Option<Box<RawValue>>,
     /// The caller's own name for the call (row hole-write-retry-once): see [`CALL_FIELD`].
     call: Option<Value>,
     /// The view of this reply alone: see [`VIEW_FIELD`].
+    #[serde(default, deserialize_with = "checked_view")]
     view: Option<Value>,
+}
+
+/// Forms and tasks also read the envelope before dispatch and can ask the door about it.
+/// Keep the caller's word for a form retry, but only if it names a view.
+fn checked_view<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+    let named = Option::<Value>::deserialize(input)?;
+    View::default()
+        .of_call(named.as_ref())
+        .map_err(|(_, why)| <D::Error as serde::de::Error>::custom(why))?;
+    Ok(named)
 }
 
 /// The field of a tool's arguments that names the call (row hole-write-retry-once; M2-12 of the batch read of M2;
@@ -1977,26 +1991,29 @@ impl Server {
         call: &CallParams,
     ) -> Result<(Value, Option<CallMeta>), Failed> {
         let target = projection::target(&call.name).unwrap_or(&call.name);
+        // Read the arguments before any lookup: even resolving a flat name asks the door.
+        let (mut verb, mut arguments) = if target == projection::CALL_TOOL {
+            projection::dispatch(call)?
+        } else {
+            (target.to_owned(), self.verb_arguments(call)?)
+        };
+        let view = replies.view.of_call(arguments.view.as_ref())?;
         let listed = if target.contains('.') {
             None
         } else {
-            Some(self.verbs()?)
-        };
-        let (verb, mut arguments) = match listed.as_deref() {
-            None => (target.to_owned(), self.verb_arguments(call)?),
-            Some(list) if target == projection::CALL_TOOL => {
-                projection::dispatch(list, replies, call)?
-            }
-            Some(list) => {
+            let list = self.verbs()?;
+            if target == projection::CALL_TOOL {
+                projection::require_call(&list, replies)?;
+            } else {
                 // Look among every verb in force, granted or not: the Gate judges the call.
-                let verb = names_of(list).remove(target).ok_or_else(|| {
+                verb = names_of(&list).remove(target).ok_or_else(|| {
                     (
                         -32602,
                         format!("no tool {target} among the verbs in force at the door"),
                     )
                 })?;
-                (verb, self.verb_arguments(call)?)
             }
+            Some(list)
         };
         // Row hole-mcp-no-args-empty-object: a verb whose input form takes nothing takes its args left out, null or {}
         // alike; the door is told none, which every form without fields reads (its bytes are none). Args left out are told
@@ -2025,7 +2042,6 @@ impl Server {
         {
             tail.push_str(&format!(",\"place\":{place}"));
         }
-        let view = replies.view.of_call(arguments.view.as_ref());
         tail.push_str(view.asked());
         let args_raw = arguments.args.as_deref().map(|a| args_text(a.get()));
         if let Some(args) = &args_raw {
@@ -2181,7 +2197,7 @@ fn call_shape(params: &str) -> Result<(), String> {
         .map_err(|e| format!("the params of tools/call do not read: {e}"))?;
     let Some(fields) = value.as_object() else {
         return Err(format!(
-            "the params of tools/call are a {}: they are an object {{\"name\": <a tool's name>, \"arguments\": {{\"args\": ..., \"place\": ...}}}}",
+            "the params of tools/call are a {}: they are an object {{\"name\": <a tool's name>, \"arguments\": {{\"args\": ..., \"place\": ..., \"view\": \"whole\"}}}}. {VIEW_HELP}",
             kind(&value)
         ));
     };
@@ -2198,7 +2214,7 @@ fn call_shape(params: &str) -> Result<(), String> {
             Ok(())
         }
         Some(other) => Err(format!(
-            "the field params.arguments is a {}: the arguments are an object {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}}",
+            "the field params.arguments is a {}: the arguments are an object {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"view\": \"whole\"}}. {VIEW_HELP}",
             kind(other)
         )),
     }
@@ -2232,22 +2248,54 @@ fn strip_untrusted_as(raw: String) -> String {
     Value::Object(fields).to_string()
 }
 
+/// A verb's own fields beside the envelope would be silently skipped by deserialization.
+fn check_envelope(tool: &str, fields: &serde_json::Map<String, Value>) -> Result<(), Failed> {
+    let dispatch = tool == projection::CALL_TOOL;
+    let mut stray: Vec<_> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !SURFACE_KEYS.contains(key) && !(dispatch && *key == "verb"))
+        .collect();
+    if stray.is_empty() {
+        return Ok(());
+    }
+    stray.sort_unstable();
+    let stray = stray.join(", ");
+    let (problem, shape) = if dispatch {
+        (
+            format!("the arguments of call hold {stray}"),
+            r#"{"verb": "...", "args": {...}, "view": "whole"}"#,
+        )
+    } else {
+        let beside: Vec<_> = SURFACE_KEYS
+            .into_iter()
+            .filter(|key| fields.contains_key(*key))
+            .collect();
+        (
+            format!("the arguments hold {stray} beside {}", beside.join(", ")),
+            r#"{"args": {...}, "view": "whole"}"#,
+        )
+    };
+    Err((
+        -32602,
+        format!("{problem}: a verb's own fields go inside args: {shape}"),
+    ))
+}
+
 /// Parse `tools/call` arguments after text unwrapping, untrusted-`as` stripping and projection.
-/// Any JSON object containing none of [`SURFACE_KEYS`] (`args`, `place`, `call`, `view`) is taken directly
-/// as the verb's `args` input at the server's default place with no `call` idempotency name, in the
-/// session's view; an object containing any surface key parses as [`CallArguments`] unchanged.
+/// An object with no [`SURFACE_KEYS`] is the verb's input verbatim. With even one, it must be
+/// an envelope, with the verb's own fields inside `args`.
 fn parse_call_arguments(tool: &str, text: String) -> Result<CallArguments, Failed> {
     let bad = |e: serde_json::Error| (-32602, format!("the arguments of {tool} do not read: {e}"));
     let value: Value = serde_json::from_str(&text).map_err(bad)?;
-    if let Value::Object(fields) = &value
-        && !SURFACE_KEYS.iter().any(|key| fields.contains_key(*key))
-    {
-        return Ok(CallArguments {
-            args: Some(RawValue::from_string(text).map_err(bad)?),
-            place: None,
-            call: None,
-            view: None,
-        });
+    if let Value::Object(fields) = &value {
+        if !SURFACE_KEYS.iter().any(|key| fields.contains_key(*key)) {
+            return Ok(CallArguments {
+                args: Some(RawValue::from_string(text).map_err(bad)?),
+                ..CallArguments::default()
+            });
+        }
+        check_envelope(tool, fields)?;
     }
     serde_json::from_str(&text).map_err(bad)
 }
@@ -2482,10 +2530,10 @@ fn ordinary_tools() -> String {
     format!(
         "The vault's door. Each tool is a verb of the vault, called as the person whose \
             key this server holds; its arguments are {{\"args\": <the verb's input form as \
-            JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; \
-            a write sent again under the same call name with the same args makes no second \
-            write and answers with the first answer. Every refusal is the Gate's, in its \
-            own words."
+            JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>, \
+            \"view\": <the reply view>}}; a write sent again under the same call name with \
+            the same args makes no second write and answers with the first answer. \
+            A refusal by the Gate comes in its own words. {VIEW_HELP}"
     )
 }
 
@@ -2766,11 +2814,178 @@ fn error(id: Value, (code, message): Failed) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
+#[test]
+fn mcp_reply_view_docs_invalid_view_and_mixed_args_refused() {
+    use proofs_host::native::StandInDoor;
+
+    // Echo door params so even a successful call shows which view and args reached the door.
+    let serving = |code_mode: bool| {
+        let door = StandInDoor::new(move |_, params| {
+            let output = if params["verb"] == LIST_VERBS {
+                json!([
+                    {"name": "talk.read.room", "granted": true},
+                    {"name": "codemode.execute", "granted": code_mode},
+                    {"name": "codemode.resume", "granted": code_mode}
+                ])
+            } else {
+                params.clone()
+            };
+            json!({"result": {"answer": "done", "output": output}})
+        });
+        let server = Server {
+            door: door.door.clone(),
+            ..tests::server()
+        };
+        (door, server)
+    };
+    let (door, server) = serving(false);
+    let (_code_door, code) = serving(true);
+    let session = Replies::new(0);
+    let scoped = Replies::new(0).with_exposed_tools(["talk"]);
+    let schema = View::schema();
+    assert_eq!(schema["enum"], json!(["model", "whole", "full"]));
+    for text in [
+        schema["description"].as_str().unwrap().to_owned(),
+        ordinary_tools(),
+        call_shape("[]").unwrap_err(),
+        call_shape(r#"{"name":"talk_read_room","arguments":true}"#).unwrap_err(),
+        server.setup(&scoped),
+        server.setup(&session),
+        code.setup(&session),
+    ] {
+        for part in [
+            "short IDs",
+            "pass them back",
+            r#""view": "whole""#,
+            "--reply-view whole",
+        ] {
+            assert!(text.contains(part), "missing {part} in {text}");
+        }
+    }
+    door.heard(); // Discard the setup reads before counting calls.
+
+    let ask = |s: &Server, replies: &Replies, params: Value| -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
+        serde_json::from_str(&s.answer_within(replies, &request.to_string()).unwrap()).unwrap()
+    };
+    let call = |s: &Server, replies: &Replies, name: &str, arguments: Value| {
+        ask(s, replies, json!({"name": name, "arguments": arguments}))
+    };
+    // A client that can fill a form must not trigger a listing for a bad view either.
+    let form = json!({
+        "name": "tasks.create",
+        "arguments": {"args": {}, "view": "verbose"},
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
+        }
+    });
+    let reply = ask(&server, &session, form);
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    assert!(door.heard().is_empty());
+
+    let refused = |name: &str, args: Value, expected: &[&str]| {
+        let reply = call(&server, &session, name, args);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        for &word in expected {
+            assert!(message.contains(word), "missing {word} in {message}");
+        }
+        assert!(door.heard().is_empty(), "{name} reached the door");
+    };
+    let choices = &["view", "model", "whole", "full"];
+    for bad in [
+        json!("verbose"),
+        json!(""),
+        json!(123),
+        json!(true),
+        json!([]),
+        json!({}),
+    ] {
+        refused("talk_read_room", json!({"view": bad}), choices);
+    }
+    refused(
+        "call",
+        json!({"verb": "talk.read.room", "view": false}),
+        choices,
+    );
+    refused(
+        "execute",
+        json!({"code": "talk.read.room()", "view": 1}),
+        choices,
+    );
+    refused(
+        "talk_read_room",
+        json!({"rows": 5, "room": "r1", "view": "whole"}),
+        &["room, rows", "view", "inside args", r#""args":"#],
+    );
+    refused(
+        "notes_brief_view",
+        json!({"note": "n1", "place": {"World": "01"}}),
+        &["note", "place", "inside args"],
+    );
+    refused(
+        "call",
+        json!({"verb": "talk.read.room", "room": "r1", "view": "whole"}),
+        &["room", r#""verb":"#, r#""args":"#, r#""view": "whole""#],
+    );
+    refused(
+        "talk_read_room",
+        json!({"args": {}, "call": "retry", "room": "r1"}),
+        &["room", "beside args, call"],
+    );
+    refused(
+        "call",
+        json!({"verb": "talk.read.room", "rows": 5, "room": "r1"}),
+        &["room, rows", "inside args"],
+    );
+
+    let whole = Replies::new(0).with_view(View::Whole);
+    for (replies, args, model) in [
+        (&whole, json!({}), false),
+        (&whole, json!({"view": null}), false),
+        (&whole, json!({"view": "model"}), true),
+        (&session, json!({"view": "whole"}), false),
+        (&session, json!({"view": "full"}), false),
+    ] {
+        let reply = call(&server, replies, "talk_read_room", args);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let sent = &reply["result"]["structuredContent"]["output"];
+        assert_eq!(sent["id_view"] == "model", model, "{reply}");
+    }
+    let wrapped = json!({"verb": "talk.read.room", "args": {"room": "r1"}, "view": "whole"});
+    let reply = call(&server, &session, "call", wrapped);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let sent = &reply["result"]["structuredContent"]["output"];
+    assert_eq!(sent["verb"], "talk.read.room");
+    assert_eq!(sent["args"], json!({"room": "r1"}));
+    assert!(sent.get("id_view").is_none());
+    for (tool, args, field, expected) in [
+        (
+            "execute",
+            json!({"code": "finish(1)", "view": "whole"}),
+            "code",
+            "finish(1)",
+        ),
+        (
+            "resume",
+            json!({"run_ref": "r1", "view": "full"}),
+            "run",
+            "r1",
+        ),
+    ] {
+        let reply = call(&code, &session, tool, args);
+        let sent = &reply["result"]["structuredContent"]["output"];
+        assert_eq!(sent["args"][field], expected, "{reply}");
+        assert!(sent.get("id_view").is_none());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn server() -> Server {
+    pub(super) fn server() -> Server {
         Server {
             door: PathBuf::from("/nonexistent/door"),
             key: None,

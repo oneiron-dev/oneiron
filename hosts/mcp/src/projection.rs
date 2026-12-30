@@ -6,8 +6,8 @@
 //! `help`, never an empty list.
 use super::{
     CALL_SAYS, CallArguments, CallParams, Failed, Forms, MAX_EXPOSED_TOOLS, Replies, Server,
-    VIEW_FIELD, View, arguments_text, input_schema, not_here_says, refused_result,
-    strip_untrusted_as, tools_of,
+    VIEW_FIELD, VIEW_HELP, View, arguments_text, check_envelope, input_schema, not_here_says,
+    refused_result, tools_of,
 };
 use host_node::code_mode_guide;
 use host_node::code_mode_help::{self, Asked, Granted, Help};
@@ -159,22 +159,28 @@ fn call_tool() -> Value {
     })
 }
 
-/// Resolve only the envelope. The original args, place, call name and view follow the same
-/// path as a direct call; the Gate, not this listing, decides whether to admit it.
-pub(super) fn dispatch(
-    list: &[Value],
-    replies: &Replies,
-    call: &CallParams,
-) -> Result<(String, CallArguments), Failed> {
+/// Check the surface only after the envelope and view read: even the listing goes to the door.
+pub(super) fn require_call(list: &[Value], replies: &Replies) -> Result<(), Failed> {
     if !matches!(surface(list, replies), Surface::Call) {
         return Err((-32602, "no tool call in this projection".into()));
     }
+    Ok(())
+}
+
+/// Resolve only the envelope. The original args, place, call name and view follow the same
+/// path as a direct call; the Gate decides whether to admit it.
+pub(super) fn dispatch(call: &CallParams) -> Result<(String, CallArguments), Failed> {
     let raw = call.arguments.as_deref().map_or("{}", |raw| raw.get());
-    let text = strip_untrusted_as(arguments_text(raw));
+    let text = arguments_text(raw);
     let bad = |e: serde_json::Error| (-32602, format!("the arguments of call do not read: {e}"));
     let fields: Value = serde_json::from_str(&text).map_err(bad)?;
-    let verb = fields["verb"]
-        .as_str()
+    if let Some(fields) = fields.as_object() {
+        check_envelope(CALL_TOOL, fields)?;
+    }
+    let mut arguments: CallArguments = serde_json::from_str(&text).map_err(bad)?;
+    let verb = arguments
+        .verb
+        .take()
         .filter(|name| name.contains('.') && host_node::forms::form_name(name).is_some())
         .ok_or_else(|| {
             (
@@ -182,7 +188,7 @@ pub(super) fn dispatch(
                 "call requires a dotted verb name in verb".to_owned(),
             )
         })?;
-    Ok((verb.to_owned(), serde_json::from_str(&text).map_err(bad)?))
+    Ok((verb, arguments))
 }
 
 fn help_tool(intro: &str) -> Value {
@@ -272,6 +278,8 @@ pub(super) fn arguments(server: &Server, tool: &str, raw: String) -> Result<Stri
     if tool == "execute"
         && let Some(fields) = args.as_object_mut()
     {
+        // Inferring imports can ask the door for a listing before the ordinary call path.
+        View::default().of_call(view.as_ref())?;
         fill(server, fields)?;
     }
     Ok(json!({"args":args, "place":place, "call":call, VIEW_FIELD:view}).to_string())
@@ -618,13 +626,12 @@ impl Server {
                     verb your Grant gives a program."
             }
             Surface::Call => format!(
-                "The vault's door. {CODE_MODE_OFF} Use help to list or search your granted verbs."
+                "The vault's door. {CODE_MODE_OFF} Use help to list or search your granted verbs. {VIEW_HELP}"
             ),
-            Surface::CodeMode => {
+            Surface::CodeMode => format!(
                 "The vault's door. Code Mode tools take their input fields directly, with optional \
-                place, call and view. Calls use your key and remain subject to the Gate."
-                    .into()
-            }
+                place, call and view. Calls use your key and remain subject to the Gate. {VIEW_HELP}"
+            ),
         };
         if help.seat.holds("talk.turn.post") && help.seat.holds("notes.create") {
             setup += &super::lead_instructions();
