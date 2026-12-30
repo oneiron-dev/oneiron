@@ -546,7 +546,10 @@ pub(super) fn forbid_hold_with_secret(gate: &Gate, judged: &Judged) -> Result<()
     }
     if judged.verb.name.as_str() == VERB_IMPORT_SESSION {
         let Ok(args) = postcard::from_bytes::<SessionAsked>(&judged.input.args) else {
-            return Ok(());
+            return Err(Refusal::new(
+            super::words::VALUE_NEVER_HELD,
+            "import.session arguments could not be read and are never retained in a held row",
+        ));
         };
         if args.snapshot.is_some() || !locate_spans(&args.bytes).is_empty() {
             return Err(Refusal::new(
@@ -568,6 +571,28 @@ pub(super) fn forbid_hold_with_secret(gate: &Gate, judged: &Judged) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn encode_session_asked_for_test(bytes: Vec<u8>) -> Vec<u8> {
+    let args = SessionAsked {
+        harness: "test".into(),
+        native: "sess-1".into(),
+        parent: None,
+        bytes,
+        room: None,
+        turn: None,
+        snapshot: None,
+        offset: None,
+        total: None,
+        project: None,
+        task: None,
+        task_type_revision: None,
+        attempt: None,
+        actor: None,
+        call: None,
+    };
+    postcard::to_allocvec(&args).expect("SessionAsked encodes")
 }
 
 /// Retires consumed upload keys after a commit lands.

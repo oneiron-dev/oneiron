@@ -12,10 +12,13 @@ use std::collections::BTreeMap;
 
 /// Segment breaks for raw-byte assignment scanning: text breaks plus NUL (the C/binary string
 /// terminator in compiled programs).
-const RAW_SEGMENT_BREAKS: [char; 7] = ['\0', '\n', '\r', ',', ';', '{', '}'];
+const RAW_SEGMENT_BREAKS: [char; 10] = ['\0', '\n', '\r', ',', ';', '{', '}', '&', '[', ']'];
 
 fn is_raw_segment_break_byte(byte: u8) -> bool {
-    matches!(byte, b'\0' | b'\n' | b'\r' | b',' | b';' | b'{' | b'}')
+    matches!(
+        byte,
+        b'\0' | b'\n' | b'\r' | b',' | b';' | b'{' | b'}' | b'&' | b'[' | b']'
+    )
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -37,7 +40,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn is_base64_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
 }
 
 fn is_armored_byte(byte: u8) -> bool {
@@ -314,7 +317,9 @@ fn assignment_spans_in_window(
                 };
                 let full_seg = std::str::from_utf8(&bytes[seg_abs_start..full_end])
                     .expect("raw assignment segment is valid UTF-8");
-                if let Some((rel_start, rel_end)) = assignment::assignment_span_in_segment(full_seg)
+                if !assignment::is_secret_handle_segment(bytes, seg_abs_start, full_end)
+                    && let Some((rel_start, rel_end)) =
+                        assignment::assignment_span_in_segment(full_seg)
                 {
                     out.push(Found {
                         start: seg_abs_start + rel_start,
@@ -704,5 +709,127 @@ mod tests {
                 "case {case}"
             );
         }
+    }
+
+    #[test]
+    fn scan_raw_and_session_evidence_catch_urlsafe_b64_query_breaks_and_invalid_utf8() {
+        use crate::session_evidence::locate_spans;
+
+        // 1. URL-safe base64 (`-`, `_`) inside PEM private key blocks.
+        let urlsafe_pem = format!(
+            "-----{} RSA PRIVATE KEY-----\nMIIBVQ-IBAD_ANBgkqhkiG9w0BAQEFAASCAT8wggE7==\n-----END RSA PRIVATE KEY-----",
+            "BEGIN"
+        );
+        let pem_hits = find_bytes(urlsafe_pem.as_bytes());
+        assert_eq!(pem_hits.len(), 1, "URL-safe base64 PEM block must be found");
+        assert_eq!(pem_hits[0].pattern, PRIVATE_KEY_BLOCK);
+        assert_eq!((pem_hits[0].start, pem_hits[0].end), (0, urlsafe_pem.len()));
+
+        // Legitimate control: URL-safe base64 PUBLIC KEY block is not a private key.
+        let public_pem = format!(
+            "-----{} PUBLIC KEY-----\nMIIBVQ-IBAD_ANBgkqhkiG9w0==\n-----END PUBLIC KEY-----",
+            "BEGIN"
+        );
+        assert!(
+            find_bytes(public_pem.as_bytes()).is_empty(),
+            "public key PEM must not match"
+        );
+
+        // 2. Expanded segment breaks (`&`, `[`, `]`) in both text and raw-byte assignment scans.
+        let val = synth_assign_value('Q');
+        for sample in [
+            format!("page=1&api_key={val}&sort=asc"),
+            format!("[token={val}]"),
+            format!(r#"["password={val}"]"#),
+        ] {
+            let text_hits = find(&sample);
+            assert_eq!(
+                text_hits.len(),
+                1,
+                "text scan must catch secret in {sample}"
+            );
+            assert_eq!(text_hits[0].pattern, SENSITIVE_ASSIGNMENT);
+            assert_eq!(&sample[text_hits[0].start..text_hits[0].end], val);
+
+            let raw_hits = find_bytes(sample.as_bytes());
+            assert_eq!(raw_hits.len(), 1, "raw scan must catch secret in {sample}");
+            assert_eq!(raw_hits[0].pattern, SENSITIVE_ASSIGNMENT);
+            assert_eq!(&sample[raw_hits[0].start..raw_hits[0].end], val);
+        }
+
+        // Legitimate controls: secret handle `[secret:<12 hex>]` and placeholder query values.
+        let handle_text = format!(
+            "password: [secret:{}]",
+            "ab".repeat(2) + &"12".repeat(3) + "ab"
+        );
+        for clean in [
+            handle_text.as_str(),
+            "page=1&token=example-token-1234&sort=asc",
+            "[note=hello-world-42]",
+        ] {
+            assert!(find(clean).is_empty(), "clean text must not match: {clean}");
+            assert!(
+                find_bytes(clean.as_bytes()).is_empty(),
+                "clean raw bytes must not match: {clean}"
+            );
+        }
+
+        // 3. Invalid UTF-8 in `session_evidence::locate_spans` invokes `find_bytes(raw)` so
+        // secrets straddling or accompanied by invalid UTF-8 are caught.
+        let phrase = phrase_of(&[0x42; 16]);
+        let mut straddled_phrase = Vec::new();
+        for (idx, word) in phrase.split_whitespace().enumerate() {
+            if idx > 0 {
+                straddled_phrase.push(0xff);
+            }
+            straddled_phrase.extend_from_slice(word.as_bytes());
+        }
+        let phrase_spans = locate_spans(&straddled_phrase);
+        assert_eq!(
+            phrase_spans.len(),
+            1,
+            "recovery phrase separated by invalid UTF-8 bytes must be caught"
+        );
+        assert_eq!(
+            (phrase_spans[0].start, phrase_spans[0].end),
+            (0, straddled_phrase.len())
+        );
+
+        let mut pem_with_invalid = Vec::new();
+        pem_with_invalid.push(0xff);
+        pem_with_invalid.extend_from_slice(urlsafe_pem.as_bytes());
+        pem_with_invalid.push(0xfe);
+        let pem_spans = locate_spans(&pem_with_invalid);
+        assert_eq!(
+            pem_spans.len(),
+            1,
+            "URL-safe base64 PEM alongside invalid UTF-8 must be caught"
+        );
+        assert_eq!(
+            (pem_spans[0].start, pem_spans[0].end),
+            (1, 1 + urlsafe_pem.len())
+        );
+
+        let mut nul_assign_with_invalid = b"bin\x00api_key=".to_vec();
+        let val_start = nul_assign_with_invalid.len();
+        nul_assign_with_invalid.extend_from_slice(val.as_bytes());
+        let val_end = nul_assign_with_invalid.len();
+        nul_assign_with_invalid.push(0xff);
+        let assign_spans = locate_spans(&nul_assign_with_invalid);
+        assert_eq!(
+            assign_spans.len(),
+            1,
+            "NUL-delimited assignment alongside invalid UTF-8 must be caught"
+        );
+        assert_eq!(
+            (assign_spans[0].start, assign_spans[0].end),
+            (val_start, val_end)
+        );
+
+        // Legitimate control: non-UTF-8 binary payload without secrets yields no spans.
+        assert!(
+            locate_spans(b"plain\xffbinary\xfeheader\x00payload=ok").is_empty(),
+            "clean non-UTF-8 payload must produce no secret spans"
+        );
     }
 }
