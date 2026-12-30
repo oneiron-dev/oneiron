@@ -381,10 +381,11 @@ fn opened_root_of(snapshot: &Snapshot, key: &RowKey) -> Option<RowKey> {
 /// serving peer. Every row included MUST have been served by `out.served` OR pass
 /// `judged.view(&read).get(&k)` (full `NarrowedView` authorization for this caller!).
 fn row_admitted_by_carriage(carriage: &Carriage, key: &RowKey, place: &Place) -> bool {
-    let is_content = core_memory::shapes::is_content_table(&key.table)
+    let is_content_or_mark = core_replica::is_content(&key.table)
         || key.table.is_under(&core_rows::memory::MEMORY)
-        || core_rows::conversation::KEPT_TABLES.contains(&key.table);
-    if *place == core_vault::log::log_place() && !is_content {
+        || core_rows::conversation::KEPT_TABLES.contains(&key.table)
+        || key.table == core_replica::TABLE_DELETE_MARK;
+    if *place == core_vault::log::log_place() && !is_content_or_mark {
         return true;
     }
     // Marks (`TABLE_MARK`, `TABLE_DELETE_MARK`) must also pass `carriage.admits(place)`,
@@ -1612,27 +1613,40 @@ mod tests {
         let carriage = core_replica::Carriage::at(&[project_a]);
         let log = core_vault::log::log_place();
 
-        // Content and memory side rows at `log_place()` must NEVER bypass carriage checks.
+        // Content, pack-owned content, memory side rows, and delete marks at `log_place()` must
+        // NEVER bypass carriage checks.
         for table in [
             core_memory::shapes::TABLE_RECORD,
             core_rows::memory::TABLE_ENTITY,
             core_rows::conversation::TABLE_TURN,
             core_memory::shapes::TABLE_MARK,
             Name::new("memory.lineage"),
+            Name::new("notes.note"),
+            Name::new("talk.room"),
+            Name::new("artifacts.file"),
+            core_replica::TABLE_DELETE_MARK,
         ] {
             let key = RowKey::new(table.clone(), b"row".to_vec());
             assert!(
                 !row_admitted_by_carriage(&carriage, &key, &log),
-                "content/memory table {table} at log_place() must be rejected by project carriage"
+                "content/memory/mark table {table} at log_place() must be rejected by project carriage"
             );
         }
 
         // Non-content authority-log rows at `log_place()` remain admitted.
-        assert!(row_admitted_by_carriage(
-            &carriage,
-            &RowKey::new(Name::new("grant.grant"), b"g".to_vec()),
-            &log
-        ));
+        for table in [
+            Name::new("grant.grant"),
+            core_vault::log::TABLE_ACT,
+            Name::new("people.person"),
+            Name::new("setting.value"),
+            Name::new("machine.machine"),
+        ] {
+            let key = RowKey::new(table.clone(), b"g".to_vec());
+            assert!(
+                row_admitted_by_carriage(&carriage, &key, &log),
+                "non-content authority table {table} at log_place() must remain admitted"
+            );
+        }
 
         // Marks at sibling project B or world-wide in the same world must be blocked.
         for table in [

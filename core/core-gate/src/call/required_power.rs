@@ -2097,6 +2097,7 @@ mod tests {
         let deputy = invite_and_accept(&mut gate, "Deputy", 1_010);
         let vault_deputy = invite_and_accept(&mut gate, "VaultDeputy", 1_015);
         let worker = invite_and_accept(&mut gate, "Worker", 1_020);
+        let parent_deputy = invite_and_accept(&mut gate, "ParentDeputy", 1_025);
 
         let purpose = Purpose::new("test.required_power.vault_reach");
         let world_id = Id::of(purpose, &[b"world"]);
@@ -2154,6 +2155,21 @@ mod tests {
             .unwrap()
             .branch_power()
             .clone();
+        let resume_decl_power = gate
+            .verbs
+            .get(&RESUME)
+            .expect("core verb")
+            .entry
+            .decl
+            .power
+            .clone();
+        let resume_branch_power = read0
+            .folded
+            .act_power_descriptor(&read0.tables, &RESUME)
+            .expect("act power descriptor")
+            .branch_power()
+            .clone();
+        let parent_deputy_powers = BTreeSet::from([resume_decl_power, resume_branch_power]);
         drop(read0);
 
         // Give Deputy every act power and ordinary power ONLY at `Reach::At(sub_place)`.
@@ -2215,6 +2231,36 @@ mod tests {
             .unwrap(),
             1_043,
         );
+        // Give ParentDeputy `grant.resume` powers ONLY at `Reach::At(parent_place)`.
+        let _ = owner_call(
+            &mut gate,
+            "give-parent-deputy",
+            GIVE,
+            postcard::to_allocvec(&Give::new(
+                Holder::person(parent_deputy),
+                None,
+                parent_deputy_powers,
+                Reach::At(parent_place),
+                GrantKind::Ordinary,
+            ))
+            .unwrap(),
+            1_044,
+        );
+        // Give Worker a grant at `parent_place`.
+        let _ = owner_call(
+            &mut gate,
+            "give-worker-parent",
+            GIVE,
+            postcard::to_allocvec(&Give::new(
+                Holder::person(worker),
+                None,
+                BTreeSet::from([powers::READ]),
+                Reach::At(parent_place),
+                GrantKind::Ordinary,
+            ))
+            .unwrap(),
+            1_045,
+        );
 
         let worker_grants = gate.folded.grant.standing_of(&Holder::person(worker));
         let other_grant = worker_grants
@@ -2226,6 +2272,11 @@ mod tests {
             .iter()
             .find(|g| g.reach == Reach::At(sub_place))
             .expect("worker sub grant")
+            .id;
+        let parent_grant = worker_grants
+            .iter()
+            .find(|g| g.reach == Reach::At(parent_place))
+            .expect("worker parent grant")
             .id;
 
         // Install project link records after all `gate.call` setup commits so `parent_chain_of`
@@ -2244,7 +2295,7 @@ mod tests {
                 seats: Seats {
                     lead: Some(owner),
                     board: Vec::new(),
-                    members: vec![deputy, vault_deputy, worker],
+                    members: vec![deputy, vault_deputy, parent_deputy, worker],
                     parents,
                 },
                 goal: None,
@@ -2265,7 +2316,7 @@ mod tests {
         }
         let stamp = Stamp {
             who: owner.0,
-            when: Moment(1_045),
+            when: Moment(1_046),
             basis: Id::of(purpose, &[b"proj-stamp"]),
             machine: gate.machine,
         };
@@ -2286,28 +2337,42 @@ mod tests {
             strength: Strength::Key,
             owner_grade: false,
         });
+        let parent_deputy_actor = ProvedActor::Person(Proved {
+            person: parent_deputy,
+            kind: ProofKind::OneMachine,
+            strength: Strength::Key,
+            owner_grade: false,
+        });
 
+        let judge_for_at = |gate: &Gate,
+                            read: &ReadState,
+                            actor: &ProvedActor,
+                            input_place: Place,
+                            verb: &Name,
+                            args: Vec<u8>| {
+            let decl = gate.verbs.get(verb).unwrap().entry.decl.clone();
+            let frame_place =
+                matches!(decl.place, core_pack_api::PlaceFrom::Input).then_some(input_place);
+            let mut f = flight_for(gate, verb, actor.clone());
+            f.place = input_place;
+            f.input = ActInput {
+                place: frame_place,
+                args: args.clone(),
+                ..ActInput::default()
+            }
+            .encode();
+            let input_read = InputRead {
+                place: input_place,
+                audience: Vec::new(),
+                money: None,
+                args,
+                recipients: Vec::new(),
+            };
+            judge_power_for_flight(gate, read, &f, &decl, &input_read, None)
+        };
         let judge_for_at_sub =
             |gate: &Gate, read: &ReadState, actor: &ProvedActor, verb: &Name, args: Vec<u8>| {
-                let decl = gate.verbs.get(verb).unwrap().entry.decl.clone();
-                let frame_place =
-                    matches!(decl.place, core_pack_api::PlaceFrom::Input).then_some(sub_place);
-                let mut f = flight_for(gate, verb, actor.clone());
-                f.place = sub_place;
-                f.input = ActInput {
-                    place: frame_place,
-                    args: args.clone(),
-                    ..ActInput::default()
-                }
-                .encode();
-                let input_read = InputRead {
-                    place: sub_place,
-                    audience: Vec::new(),
-                    money: None,
-                    args,
-                    recipients: Vec::new(),
-                };
-                judge_power_for_flight(gate, read, &f, &decl, &input_read, None)
+                judge_for_at(gate, read, actor, sub_place, verb, args)
             };
         let judge_at_sub = |gate: &Gate, read: &ReadState, verb: &Name, args: Vec<u8>| {
             judge_for_at_sub(gate, read, &deputy_actor, verb, args)
@@ -2489,6 +2554,98 @@ mod tests {
                     "machine.set_name with Reach::Vault grant expected Power, got Refused({r:?})"
                 )
             }
+        }
+
+        // 5. Cross-place `Reach::At(p)` (`p != input.place`) must recompute `effective_chain`
+        //    for `p` instead of reusing `input.place`'s chain (`required_power.rs:182`).
+        let sub_chain = judge::parent_chain_of(&read, &sub_place).expect("sub_place chain");
+        let parent_chain =
+            judge::parent_chain_of(&read, &parent_place).expect("parent_place chain");
+        let other_chain = judge::parent_chain_of(&read, &other_place).expect("other_place chain");
+        assert_ne!(
+            sub_chain, parent_chain,
+            "sub_place chain must include parent_proj and differ from parent_place chain"
+        );
+        assert_ne!(
+            sub_chain, other_chain,
+            "sub_place chain must differ from unrelated other_place chain"
+        );
+
+        // Negative security case: `parent_deputy` (granted `grant.resume` ONLY at `parent_place`)
+        // invoking `grant.resume(other_grant)` with `input.place = sub_place` MUST get
+        // `Shortfall(Reach::At(other_place))`, proving `effective_chain` did NOT reuse
+        // `sub_place`'s parent chain containing `parent_place`.
+        match judge_for_at(
+            &gate,
+            &read,
+            &parent_deputy_actor,
+            sub_place,
+            &RESUME,
+            postcard::to_allocvec(&other_grant).unwrap(),
+        ) {
+            JudgePowerOutcome::Shortfall(sf) => assert_eq!(
+                sf.reach,
+                Reach::At(other_place),
+                "grant.resume(other_grant) by parent_deputy from sub_place must require Reach::At(other_place)"
+            ),
+            JudgePowerOutcome::Power(p) => panic!(
+                "grant.resume(other_grant) by parent_deputy from sub_place expected Shortfall, got Power(reach={:?}, chain={:?})",
+                p.reach, p.chain
+            ),
+            JudgePowerOutcome::Refused(r) => panic!(
+                "grant.resume(other_grant) by parent_deputy from sub_place expected Shortfall, got Refused({r:?})"
+            ),
+        }
+
+        // Positive cross-place recomputation case (sub -> parent): `parent_deputy` invoking
+        // `grant.resume(parent_grant)` with `input.place = sub_place` succeeds with
+        // `parent_place`'s recomputed chain, differing from `sub_place`'s chain.
+        match judge_for_at(
+            &gate,
+            &read,
+            &parent_deputy_actor,
+            sub_place,
+            &RESUME,
+            postcard::to_allocvec(&parent_grant).unwrap(),
+        ) {
+            JudgePowerOutcome::Power(p) => {
+                assert!(p.grant_basis.is_granted());
+                assert_eq!(p.reach, Reach::At(parent_place));
+                assert_eq!(p.chain, parent_chain);
+                assert_ne!(p.chain, sub_chain);
+            }
+            JudgePowerOutcome::Shortfall(sf) => panic!(
+                "grant.resume(parent_grant) by parent_deputy from sub_place expected Power, got Shortfall({sf:?})"
+            ),
+            JudgePowerOutcome::Refused(r) => panic!(
+                "grant.resume(parent_grant) by parent_deputy from sub_place expected Power, got Refused({r:?})"
+            ),
+        }
+
+        // Positive cross-place recomputation case (other -> sub): `parent_deputy` invoking
+        // `grant.resume(same_grant)` (at `sub_place`) with `input.place = other_place` succeeds
+        // with `sub_place`'s recomputed chain, proving `parent_place` inheritance is resolved from
+        // `sub_place`'s chain rather than `other_place`'s empty chain.
+        match judge_for_at(
+            &gate,
+            &read,
+            &parent_deputy_actor,
+            other_place,
+            &RESUME,
+            postcard::to_allocvec(&same_grant).unwrap(),
+        ) {
+            JudgePowerOutcome::Power(p) => {
+                assert!(p.grant_basis.is_granted());
+                assert_eq!(p.reach, Reach::At(sub_place));
+                assert_eq!(p.chain, sub_chain);
+                assert_ne!(p.chain, other_chain);
+            }
+            JudgePowerOutcome::Shortfall(sf) => panic!(
+                "grant.resume(same_grant) by parent_deputy from other_place expected Power, got Shortfall({sf:?})"
+            ),
+            JudgePowerOutcome::Refused(r) => panic!(
+                "grant.resume(same_grant) by parent_deputy from other_place expected Power, got Refused({r:?})"
+            ),
         }
     }
 }
