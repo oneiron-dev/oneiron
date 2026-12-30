@@ -23,12 +23,88 @@ pub use core_decls::secret::Destination;
 mod release_prefix;
 pub use release_prefix::ReleasePrefix;
 
+/// True when `name` is a syntactically plain DNS hostname (no scheme, path, query, fragment,
+/// userinfo, whitespace, control byte, or empty label).
+fn is_plain_hostname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+enum ParsedHost {
+    Dns(String),
+    Ip(std::net::IpAddr),
+}
+
+/// Parses a destination host authority (`host`, `host:port`, `ipv4`, `ipv4:port`, `[ipv6]`, or
+/// `[ipv6]:port`), rejecting malformed labels, userinfo, queries, fragments, invalid ports, or
+/// unbracketed IPv6 literals.
+fn parse_destination_host(raw: &str) -> Option<(ParsedHost, Option<u16>)> {
+    let end = if raw.starts_with('[') {
+        raw.find(']')? + 1
+    } else {
+        raw.find(':').unwrap_or(raw.len())
+    };
+    let (host, rest) = raw.split_at(end);
+    let port = match rest.strip_prefix(':') {
+        Some(port_str) => {
+            let port: u16 = port_str.parse().ok()?;
+            if port == 0 || port_str != port.to_string() {
+                return None;
+            }
+            Some(port)
+        }
+        None if rest.is_empty() => None,
+        None => return None,
+    };
+    if let Some(inner) = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        let ip: std::net::Ipv6Addr = inner.parse().ok()?;
+        return Some((ParsedHost::Ip(std::net::IpAddr::V6(ip)), port));
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return Some((ParsedHost::Ip(std::net::IpAddr::V4(ip)), port));
+    }
+    let dns = host
+        .strip_suffix('.')
+        .unwrap_or(host)
+        .to_ascii_lowercase();
+    is_plain_hostname(&dns).then_some((ParsedHost::Dns(dns), port))
+}
+
 /// True when a request to `host` goes where `destination` says: the host itself, or one of its subdomains when the
 /// destination keeps the subdomain match (ARCH-0069 `#door-reads-model`). The value is `core-decls`'; the rule is here.
 pub fn destination_admits(destination: &Destination, host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    let own = destination.host.to_ascii_lowercase();
-    host == own || (destination.subdomains && host.len() > own.len() + 1 && host.ends_with(&own) && host.as_bytes()[host.len() - own.len() - 1] == b'.')
+    let (Some((host, host_port)), Some((own, own_port))) = (
+        parse_destination_host(host),
+        parse_destination_host(&destination.host),
+    ) else {
+        return false;
+    };
+    if host_port != own_port {
+        return false;
+    }
+    match (host, own) {
+        (ParsedHost::Ip(h), ParsedHost::Ip(o)) => h == o,
+        (ParsedHost::Dns(h), ParsedHost::Dns(o)) => {
+            h == o
+                || (destination.subdomains
+                    && h.len() > o.len() + 1
+                    && h.ends_with(&o)
+                    && h.as_bytes()[h.len() - o.len() - 1] == b'.')
+        }
+        _ => false,
+    }
 }
 
 /// The binding a use must name: the account at the outside service, the destination, and the
@@ -172,7 +248,8 @@ pub fn plain_path(path: &str) -> bool {
     let route = path.split('?').next().unwrap_or("");
     let Some(rest) = route.strip_prefix('/') else { return false };
     !path.contains('#')
-        && route.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'%' && b != b'\\')
+        && path.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        && route.bytes().all(|b| b != b'%' && b != b'\\')
         && (rest.is_empty() || rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
 }
 
@@ -599,7 +676,15 @@ pub fn mark_held(value: &[u8]) -> Option<&'static str> {
 /// would leave are judged once by [`holds_a_value`]: on a match they are wiped and the answer is refused whole.
 pub(crate) fn released(keystore: Option<&Keystore>, values: &[&[u8]], answer: &[u8]) -> Result<Vec<u8>, Refusal> {
     let (mut b64, mut forms) = forms_of_all(values);
-    let mut out = if forms.is_empty() { answer.to_vec() } else { with_forms_stripped(answer, &forms, &b64) };
+    let mut out = if forms.is_empty() {
+        if keystore.is_some_and(Keystore::knows_a_value) {
+            strip_nested(answer).unwrap_or_else(|| answer.to_vec())
+        } else {
+            answer.to_vec()
+        }
+    } else {
+        with_forms_stripped(answer, &forms, &b64)
+    };
     if let Some(keystore) = keystore {
         let masked = keystore.with_known_masked(&out);
         wipe_vec(&mut out);
@@ -1567,6 +1652,183 @@ mod tests {
                 // At most the two edge characters on each side of the value's bytes remain of them.
                 assert!(stripped.len() <= encoded.len() - (value.len() * 4 / 3) + STRIPPED.len() + 8, "offset {}", before.len());
             }
+        }
+    }
+
+    #[test]
+    fn broker_strips_nested_when_forms_empty_and_validates_host_and_query() {
+        use crate::SecretValue;
+        use crate::custody::{PutAsk, PutBy, put};
+        use core_base::fingerprint::Purpose;
+        use core_rows::scope::{Moment, Place};
+
+        let p = Purpose::new("test.broker.t3_nested_host_query");
+        let owner = Id::of(p, &[b"owner"]);
+        let account = Id::of(p, &[b"account"]);
+        let place = Place::whole_world(Id::of(p, &[b"world"]));
+        let secret = b"sk-nested-empty-forms-0123456789";
+
+        let mut ks = Keystore::in_memory();
+        let ask = PutAsk {
+            place,
+            bindings: vec![Binding {
+                account,
+                destination: Destination {
+                    host: "api.example.com".into(),
+                    subdomains: false,
+                },
+                purpose: Name::new("mail.message.send"),
+            }],
+            placement: Placement::BearerHeader,
+            paid: false,
+            by: PutBy::Owner(owner),
+            now: Moment(10),
+        };
+        put(&mut ks, SecretValue::new(secret.to_vec()), ask).expect("put secret");
+
+        // Build > NESTED_DEPTH percent-encoded and mixed JSON+percent runs hiding the secret:
+        // with forms.is_empty(), strip_nested must still run when keystore.knows_a_value().
+        let mut deep_percent: Vec<u8> = secret
+            .iter()
+            .flat_map(|b| format!("%{b:02x}").into_bytes())
+            .collect();
+        for _ in 0..6 {
+            deep_percent = percent_encoded(&deep_percent, b"0123456789ABCDEF");
+        }
+        let mut deep_json_percent: Vec<u8> = secret
+            .iter()
+            .flat_map(|b| format!("\\u00{b:02x}").into_bytes())
+            .collect();
+        for _ in 0..4 {
+            deep_json_percent = percent_encoded(&deep_json_percent, b"0123456789ABCDEF");
+            deep_json_percent = json_escaped(&deep_json_percent, true);
+        }
+
+        for (label, encoded) in [
+            ("deep_percent", &deep_percent),
+            ("deep_json_percent", &deep_json_percent),
+        ] {
+            let answer = [&b"before "[..], encoded.as_slice(), b" after"].concat();
+            let expected = [&b"before "[..], STRIPPED, b" after"].concat();
+
+            // broker::released with empty forms strips the nested run.
+            let got = released(Some(&ks), &[], &answer).expect(label);
+            assert_eq!(got, expected, "released ({label})");
+
+            // ReleasePrefix::marked directly with empty forms strips the nested run.
+            let prefix = ReleasePrefix::new(&ks, None, &[]);
+            assert_eq!(prefix.marked(&answer), expected, "marked ({label})");
+
+            // ReleasePrefix streaming across arbitrary chunks strips the nested run.
+            let mut stream = ReleasePrefix::new(&ks, None, &[]);
+            let mut out = Vec::new();
+            for chunk in answer.chunks(7) {
+                out.extend_from_slice(&stream.feed(chunk).expect(label));
+            }
+            out.extend_from_slice(&stream.finish().expect(label));
+            assert!(out.starts_with(b"before "), "stream prefix ({label})");
+            assert!(out.ends_with(b" after"), "stream suffix ({label})");
+            assert!(
+                out.windows(STRIPPED.len()).any(|w| w == STRIPPED),
+                "stream redacted ({label})"
+            );
+            assert!(
+                !out.windows(secret.len()).any(|w| w == secret),
+                "stream secret leaked ({label})"
+            );
+            assert!(
+                !out.contains(&b'%') && !out.contains(&b'\\'),
+                "stream escape leaked ({label})"
+            );
+        }
+
+        // Shallow 1-layer percent and JSON encodings of the keystore secret with empty forms are
+        // withheld by the final check in both released and ReleasePrefix.
+        let one_percent: Vec<u8> = secret
+            .iter()
+            .flat_map(|b| format!("%{b:02x}").into_bytes())
+            .collect();
+        let one_json: Vec<u8> = secret
+            .iter()
+            .flat_map(|b| format!("\\u00{b:02x}").into_bytes())
+            .collect();
+        for (label, encoded) in [("one_percent", &one_percent), ("one_json", &one_json)] {
+            let err = released(Some(&ks), &[], encoded).expect_err(label);
+            assert_eq!(err.word, words::ANSWER_WITHHELD, "released ({label})");
+            let mut stream = ReleasePrefix::new(&ks, None, &[]);
+            let res = stream
+                .feed(encoded)
+                .and_then(|_| stream.finish());
+            assert_eq!(
+                res.expect_err(label).word,
+                words::ANSWER_WITHHELD,
+                "ReleasePrefix ({label})"
+            );
+        }
+
+        // An empty keystore (knows_a_value() == false) leaves nested runs untouched.
+        let empty_ks = Keystore::in_memory();
+        assert_eq!(
+            released(Some(&empty_ks), &[], &deep_percent).expect("empty keystore"),
+            deep_percent
+        );
+
+        // destination_admits rejects malformed hostnames and empty hosts while preserving valid
+        // host, subdomain, and explicit authority port/IPv6 matches.
+        let wide = Destination {
+            host: "googleapis.com".into(),
+            subdomains: true,
+        };
+        assert!(destination_admits(&wide, "gmail.googleapis.com"));
+        assert!(destination_admits(&wide, "gmail.googleapis.com."));
+        for bad in [
+            "attacker.example?.googleapis.com",
+            "",
+            ".",
+            ".googleapis.com",
+            "a..googleapis.com",
+            "-bad.googleapis.com",
+            "bad-.googleapis.com",
+            "user@googleapis.com",
+            "attacker.example/googleapis.com",
+            "attacker.example#googleapis.com",
+            "gmail.googleapis.com:443",
+            "gmail.googleapis.com\r\n",
+        ] {
+            assert!(!destination_admits(&wide, bad), "must reject {bad:?}");
+        }
+        let empty_dest = Destination {
+            host: String::new(),
+            subdomains: true,
+        };
+        assert!(!destination_admits(&empty_dest, "googleapis.com"));
+
+        let with_port = Destination {
+            host: "box.example:9443".into(),
+            subdomains: false,
+        };
+        assert!(destination_admits(&with_port, "box.example:9443"));
+        assert!(!destination_admits(&with_port, "box.example:443"));
+        assert!(!destination_admits(&with_port, "box.example"));
+        let v6_port = Destination {
+            host: "[::1]:8080".into(),
+            subdomains: false,
+        };
+        assert!(destination_admits(&v6_port, "[::1]:8080"));
+        assert!(!destination_admits(&v6_port, "[::1]:9090"));
+
+        // plain_path rejects CR/LF and other control/non-visible bytes in query strings while
+        // still accepting valid percent-encoded query strings.
+        assert!(plain_path("/v1/items?a=1&b=hello%20world"));
+        for bad_path in [
+            "/v1/items?a=1\r\nX-Injected: yes",
+            "/v1/items?a=1\r",
+            "/v1/items?a=1\n",
+            "/v1/items?a=1\0",
+            "/v1/items?a=1 2",
+            "/v1/items?a=1\x7f",
+        ] {
+            assert!(!plain_path(bad_path), "must reject {bad_path:?}");
         }
     }
 }

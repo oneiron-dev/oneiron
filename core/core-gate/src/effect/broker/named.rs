@@ -34,8 +34,8 @@ use core_pack_api::{Access, FarAnswer, RequestFrame};
 use core_rows::store::{RowKey, View};
 use core_secret::CustodyRecord;
 use core_secret::broker::{
-    Binding, PlacedRequest, Placement, RequestClass, RequestShape, RequestTable, StreamStrip,
-    UseAsk, admit_use, place, plain_path,
+    Binding, PlacedRequest, Placement, RequestClass, RequestShape, RequestTable, UseAsk, admit_use,
+    place, plain_path,
 };
 use core_secret::custody::{CustodyReceipt, TABLE_CUSTODY, read_custody_record};
 use core_setting::{ReadAt, SettingPlace, SlotStanding, Source, Value, value_in_force};
@@ -104,15 +104,23 @@ pub struct Started {
     pub(in crate::effect) permit: Option<crate::effect::SendPermit>,
     job: Box<dyn Job>,
     placed: Option<PlacedRequest>,
-    /// Strips the placed login from the body as it passes, also where an edge between two chunks
-    /// cuts it.
-    strip: Option<StreamStrip>,
+    /// Cumulative raw body bytes received so far, fed to `ReleasePrefix` across arbitrary chunk
+    /// boundaries and wiped on drop / withhold.
+    raw: Vec<u8>,
+    /// Cumulative safe body bytes emitted so far; any rewrite of already-emitted bytes withholds.
+    sent: Vec<u8>,
     /// Secret withheld the rest of the answer: no byte more is handed.
     withheld: bool,
     /// Last HTTP status observed on this named response head.
     pub(crate) last_status: Option<u16>,
     /// The broker's receipt of the use of the login, when the request names one.
     pub used: Option<CustodyReceipt>,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.wipe_wire();
+    }
 }
 
 /// Checks one named request before anything is started (`intent.request`: its named frame, and
@@ -169,12 +177,12 @@ pub(crate) fn start_checked_frame(
     super::check_port(port)?;
     let start = |wire: &[u8]| port.start_named(&endpoint, leaving.sent_under, wire);
     let job = handed(&leaving, Some(frame.request), placed.as_ref(), start)?;
-    let strip = placed.as_ref().map(StreamStrip::of);
     Ok(Started {
         permit: crate::effect::SendPermit::current(),
         job,
         placed,
-        strip,
+        raw: Vec::new(),
+        sent: Vec::new(),
         withheld: false,
         last_status: None,
         used,
@@ -225,23 +233,37 @@ pub(super) fn reject_named_on_legacy(request: &[u8]) -> Result<(), Refusal> {
 /// keystore knows, and the inner request holds none.
 #[inline(never)]
 pub(super) fn clean_if_named(gate: &Gate, request: &[u8]) -> Result<(), Refusal> {
-    let known = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, None, bytes) != bytes;
+    let known = |bytes: &[u8]| super::known_in_gate(gate, bytes);
+    let carries = || {
+        Err(Refusal::new(
+            words::REQUEST_CARRIES_LOGIN,
+            "the request's bytes hold a value the keystore knows; a request names a kept login by its handle and the broker places it at the send",
+        ))
+    };
     if core_pack_api::outside::duplex::Frame::has_tag(request) {
         let duplex = core_pack_api::outside::duplex::Frame::read(request)?;
         own_headers(&duplex.named.request.headers)?;
-        if [
+        let meta = [
             duplex.named.name.as_bytes(),
             duplex.named.quote.model.as_bytes(),
             duplex.session.codec.as_str().as_bytes(),
             duplex.session.state.as_slice(),
-        ]
-        .into_iter()
-        .any(known)
-        {
-            return Err(Refusal::new(
-                words::REQUEST_CARRIES_LOGIN,
-                "the request's bytes hold a value the keystore knows; a request names a kept login by its handle and the broker places it at the send",
-            ));
+        ];
+        if meta.iter().copied().any(known) {
+            return carries();
+        }
+        let mut joined = Vec::with_capacity(
+            meta.iter().map(|m| m.len()).sum::<usize>() + duplex.named.request.body.len(),
+        );
+        for m in meta {
+            joined.extend_from_slice(m);
+        }
+        joined.extend_from_slice(&duplex.named.request.body);
+        let split_hit = known(&joined);
+        joined.fill(0);
+        std::hint::black_box(joined.as_mut_slice());
+        if split_hit {
+            return carries();
         }
         return clean_request(gate, &duplex.named.request.encode());
     }
@@ -249,14 +271,21 @@ pub(super) fn clean_if_named(gate: &Gate, request: &[u8]) -> Result<(), Refusal>
         return Ok(());
     };
     own_headers(&frame.request.headers)?;
-    if [frame.name.as_bytes(), frame.quote.model.as_bytes()]
-        .into_iter()
-        .any(known)
-    {
-        return Err(Refusal::new(
-            words::REQUEST_CARRIES_LOGIN,
-            "the request's bytes hold a value the keystore knows; a request names a kept login by its handle and the broker places it at the send",
-        ));
+    let meta = [frame.name.as_bytes(), frame.quote.model.as_bytes()];
+    if meta.iter().copied().any(known) {
+        return carries();
+    }
+    let mut joined =
+        Vec::with_capacity(meta.iter().map(|m| m.len()).sum::<usize>() + frame.request.body.len());
+    for m in meta {
+        joined.extend_from_slice(m);
+    }
+    joined.extend_from_slice(&frame.request.body);
+    let split_hit = known(&joined);
+    joined.fill(0);
+    std::hint::black_box(joined.as_mut_slice());
+    if split_hit {
+        return carries();
     }
     clean_request(gate, &frame.request.encode())
 }
@@ -267,8 +296,75 @@ impl Started {
     /// the body stripped as it passes, the port's own sentence released as an answer is. Where
     /// Secret withholds the answer, no byte more is handed and the send ends as one whose outcome
     /// nobody can tell: no whole answer reached the reader.
+    pub(crate) fn placed(&self) -> Option<&PlacedRequest> {
+        self.placed.as_ref()
+    }
+
     pub(crate) fn had_error(&self) -> bool {
         self.withheld || self.last_status.is_some_and(|status| status >= 400)
+    }
+
+    fn wipe_wire(&mut self) {
+        for buf in [&mut self.raw, &mut self.sent] {
+            buf.fill(0);
+            std::hint::black_box(buf.as_mut_slice());
+            buf.clear();
+        }
+    }
+
+    fn push_raw(&mut self, chunk: &[u8]) {
+        if self.raw.capacity() - self.raw.len() < chunk.len() {
+            let mut grown = Vec::with_capacity(
+                (self.raw.len() + chunk.len()).max(self.raw.capacity().saturating_mul(2)),
+            );
+            grown.extend_from_slice(&self.raw);
+            self.raw.fill(0);
+            std::hint::black_box(self.raw.as_mut_slice());
+            self.raw = grown;
+        }
+        self.raw.extend_from_slice(chunk);
+    }
+
+    fn feed_wire(&mut self, gate: &Gate, chunk: &[u8], end: bool) -> Vec<Event> {
+        if self.withheld {
+            return Vec::new();
+        }
+        self.push_raw(chunk);
+        let mut prefix = gate.renewed.prefix(&gate.keystore, self.placed.as_ref());
+        let Ok(mut safe) = prefix.feed(&self.raw) else {
+            self.withheld = true;
+            self.wipe_wire();
+            return Vec::new();
+        };
+        if end {
+            match prefix.finish() {
+                Ok(tail) => safe.extend_from_slice(&tail),
+                Err(_) => {
+                    self.withheld = true;
+                    self.wipe_wire();
+                    return Vec::new();
+                }
+            }
+        }
+        if safe.starts_with(&self.sent) {
+            let from = self.sent.len();
+            let delta = safe[from..].to_vec();
+            self.sent = safe;
+            if end {
+                self.wipe_wire();
+            }
+            if delta.is_empty() {
+                Vec::new()
+            } else {
+                vec![Event::Chunk(delta)]
+            }
+        } else if !end && self.sent.starts_with(&safe) {
+            Vec::new()
+        } else {
+            self.withheld = true;
+            self.wipe_wire();
+            Vec::new()
+        }
     }
 
     pub fn drain(&mut self, gate: &Gate) -> Vec<Event> {
@@ -294,37 +390,16 @@ impl Started {
                 let headers = released_headers(gate, self.placed.as_ref(), &head);
                 vec![Event::Head { status, headers }]
             }
-            Event::Chunk(chunk) => {
-                let fed = match self.strip.as_mut() {
-                    Some(strip) => {
-                        let out = strip.feed(&chunk);
-                        self.withheld |= strip.withheld();
-                        out
-                    }
-                    None => chunk,
-                };
-                self.passed(gate, &fed)
-            }
+            Event::Chunk(chunk) => self.feed_wire(gate, &chunk, false),
             Event::End(end) => {
-                let rest = self.strip.take().map_or(Ok(Vec::new()), StreamStrip::end);
-                self.withheld |= rest.is_err();
-                let mut events = self.passed(gate, &rest.unwrap_or_default());
+                let mut events = if matches!(end, End::Answered) {
+                    self.feed_wire(gate, &[], true)
+                } else {
+                    self.wipe_wire();
+                    Vec::new()
+                };
                 events.push(Event::End(self.ended(gate, end)));
                 events
-            }
-        }
-    }
-
-    /// Bytes of the body as they may be handed on: none once Secret withheld the answer.
-    fn passed(&mut self, gate: &Gate, bytes: &[u8]) -> Vec<Event> {
-        if self.withheld || bytes.is_empty() {
-            return Vec::new();
-        }
-        match released(gate, self.placed.as_ref(), bytes) {
-            Ok(bytes) => vec![Event::Chunk(bytes)],
-            Err(_) => {
-                self.withheld = true;
-                Vec::new()
             }
         }
     }

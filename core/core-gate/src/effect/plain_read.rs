@@ -87,9 +87,12 @@ impl Entry {
             Some((address, bits)) => (address, Some(bits)),
             None => (text, None),
         };
-        match (address.parse(), bits) {
+        match (address.parse::<IpAddr>(), bits) {
             (Ok(address), bits) => {
-                let (_, width) = bits_of(address);
+                let width = match address {
+                    IpAddr::V4(_) => 32,
+                    IpAddr::V6(_) => 128,
+                };
                 let bits = bits.map_or(Some(width), |bits| bits.parse().ok())?;
                 (bits <= width).then_some(Entry::Network { address, bits })
             }
@@ -110,24 +113,74 @@ impl Entry {
         let Entry::Network { address, bits } = self else {
             return false;
         };
-        let ((net, width), (asked, its_width)) = (bits_of(*address), bits_of(asked));
-        let head = |all: u128| all.checked_shr(width - bits).unwrap_or(0);
-        width == its_width && head(net) == head(asked)
+        let bits = *bits;
+        match (*address, asked) {
+            (IpAddr::V4(net), IpAddr::V4(asked_v4)) => {
+                prefix_matches(u32::from(net).into(), u32::from(asked_v4).into(), 32, bits)
+            }
+            (IpAddr::V6(net), IpAddr::V6(asked_v6)) => {
+                prefix_matches(u128::from(net), u128::from(asked_v6), 128, bits)
+                    || (bits == 128
+                        && embedded_v4s(net)
+                            .iter()
+                            .any(|n| embedded_v4s(asked_v6).iter().any(|a| a == n)))
+            }
+            (IpAddr::V4(net), IpAddr::V6(asked_v6)) => embedded_v4s(asked_v6)
+                .into_iter()
+                .any(|v4| prefix_matches(u32::from(net).into(), u32::from(v4).into(), 32, bits)),
+            (IpAddr::V6(net), IpAddr::V4(asked_v4)) => {
+                bits == 128 && embedded_v4s(net).contains(&asked_v4)
+            }
+        }
     }
 }
 
-/// An address as a number, and how many bits it has. An IPv6 address that carries an IPv4 address
-/// (IPv4-mapped, `::ffff:0:0/96`, or NAT64, `64:ff9b::/96`) is that IPv4 address: a connection to
-/// it ends there.
-fn bits_of(address: IpAddr) -> (u128, u32) {
-    let bits = match address {
-        IpAddr::V4(v4) => return (u32::from(v4).into(), 32),
-        IpAddr::V6(v6) => u128::from(v6),
-    };
-    match bits >> 32 {
-        0xffff | 0x0064_ff9b_0000_0000_0000_0000 => (bits & 0xffff_ffff, 32),
-        _ => (bits, 128),
+fn prefix_matches(net: u128, asked: u128, width: u32, bits: u32) -> bool {
+    if bits == 0 {
+        return true;
     }
+    let shift = width - bits;
+    (net >> shift) == (asked >> shift)
+}
+
+/// Embedded IPv4 addresses carried inside IPv6 transition prefixes:
+/// - `::ffff:0:0/96` (IPv4-mapped, RFC 4291)
+/// - `::ffff:0:0:0/96` (IPv4-translated / SIIT, RFC 2765)
+/// - `64:ff9b::/96` (Well-Known NAT64, RFC 6052)
+/// - `64:ff9b:1::/48` (Local-Use NAT64, RFC 8215 — low 32 bits and RFC 6052 `/48` offset)
+/// - `2002::/16` (6to4, RFC 3056)
+/// - `::/96` excluding `::` and `::1` (deprecated IPv4-compatible, RFC 4291)
+/// - `2001:0000::/32` (Teredo, RFC 4380 — server and inverted client IPv4)
+fn embedded_v4s(v6: Ipv6Addr) -> Vec<Ipv4Addr> {
+    let bits = u128::from(v6);
+    let mut out = Vec::new();
+    let top96 = bits >> 32;
+    if matches!(
+        top96,
+        0xffff | 0xffff_0000 | 0x0064_ff9b_0000_0000_0000_0000
+    ) {
+        out.push(Ipv4Addr::from((bits & 0xffff_ffff) as u32));
+    } else if (bits >> 80) == 0x0064_ff9b_0001 {
+        out.push(Ipv4Addr::from((bits & 0xffff_ffff) as u32));
+        let mid = ((bits >> 48) & 0xffff_ffff) as u32;
+        if mid != 0 {
+            out.push(Ipv4Addr::from(mid));
+        }
+        if ((bits >> 56) & 0xff) == 0 {
+            let rfc48 = ((((bits >> 64) & 0xffff) << 16) | ((bits >> 40) & 0xffff)) as u32;
+            if rfc48 != 0 && rfc48 != mid {
+                out.push(Ipv4Addr::from(rfc48));
+            }
+        }
+    } else if (bits >> 112) == 0x2002 {
+        out.push(Ipv4Addr::from(((bits >> 80) & 0xffff_ffff) as u32));
+    } else if top96 == 0 && (bits & 0xffff_ffff) > 1 {
+        out.push(Ipv4Addr::from((bits & 0xffff_ffff) as u32));
+    } else if (bits >> 96) == 0x2001_0000 {
+        out.push(Ipv4Addr::from(((bits >> 64) & 0xffff_ffff) as u32));
+        out.push(Ipv4Addr::from(!(bits as u32)));
+    }
+    out
 }
 
 /// A host's name as it is compared and resolved: in lower case, without its last dot. `None`: a
@@ -301,5 +354,104 @@ pub(super) fn at_the_door(
     match read.floor.holds(&read.host) {
         true => Err(read.refused("is in")),
         false => Ok(Some(read)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floor_of(entries: &[&str]) -> Floor {
+        let key = Name::new("pages.floor");
+        let value = Value::List(
+            entries
+                .iter()
+                .map(|entry| Value::Text((*entry).to_string()))
+                .collect(),
+        );
+        Floor::read(&key, &value).expect("floor reads")
+    }
+
+    #[test]
+    fn plain_read_accepts_ipv6_mapped_cidrs_and_blocks_transition_prefixes() {
+        // Entry::read validates IPv6 CIDRs against 128-bit width, accepting ::ffff:0:0/96 and
+        // 64:ff9b::/96 (and rejecting out-of-range prefix lengths).
+        assert!(Entry::read("::ffff:0:0/96").is_some());
+        assert!(Entry::read("64:ff9b::/96").is_some());
+        assert!(Entry::read("::ffff:0:0/128").is_some());
+        assert!(Entry::read("::ffff:0:0/129").is_none());
+        assert!(Entry::read("127.0.0.0/33").is_none());
+
+        let mapped_floor = floor_of(&["::ffff:0:0/96", "64:ff9b::/96"]);
+        for blocked in [
+            "::ffff:127.0.0.1",
+            "::ffff:93.184.216.34",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::93.184.216.34",
+        ] {
+            assert!(
+                mapped_floor.holds(blocked),
+                "mapped/NAT64 floor must hold {blocked}"
+            );
+        }
+        assert!(
+            !mapped_floor.holds("2606:2800:220:1:248:1893:25c8:1946"),
+            "global IPv6 outside mapped/NAT64 prefixes stays allowed"
+        );
+
+        // IPv4 private-range floors must block every IPv6 transition prefix embedding those IPv4s.
+        let v4_floor = floor_of(&["127.0.0.0/8", "10.0.0.0/8", "169.254.0.0/16"]);
+        for blocked in [
+            // IPv4-mapped (::ffff:0:0/96)
+            "::ffff:127.0.0.1",
+            // IPv4-translated / SIIT (::ffff:0:0:0/96)
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:169.254.169.254",
+            // Well-Known NAT64 (64:ff9b::/96)
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::10.0.0.1",
+            // Local-Use NAT64 (64:ff9b:1::/48 — low 32 bits, contiguous mid, and RFC 6052 /48)
+            "64:ff9b:1::127.0.0.1",
+            "64:ff9b:1:7f00:0001::",
+            "64:ff9b:1:a9fe:00a9:fe00::",
+            // 6to4 (2002::/16)
+            "2002:7f00:0001::1",
+            "2002:a9fe:a9fe::1",
+            // Deprecated IPv4-compatible (::/96 excluding :: and ::1)
+            "::127.0.0.1",
+            "::10.0.0.1",
+            // Teredo (2001:0000::/32 — server IPv4 and bitwise-inverted client IPv4)
+            "2001:0:7f00:0001::",
+            "2001:0:5db8:d822::80ff:fffe",
+        ] {
+            assert!(
+                v4_floor.holds(blocked),
+                "IPv4 private floor must block transition address {blocked}"
+            );
+        }
+
+        // Public IPv4s inside transition prefixes are not falsely held by private IPv4 floors.
+        for allowed in [
+            "::ffff:93.184.216.34",
+            "::ffff:0:93.184.216.34",
+            "64:ff9b::93.184.216.34",
+            "2002:5db8:d822::1",
+            "::93.184.216.34",
+            "2001:0:5db8:d822::a247:27dd",
+        ] {
+            assert!(
+                !v4_floor.holds(allowed),
+                "public transition address {allowed} should not match private IPv4 floor"
+            );
+        }
+
+        // :: and ::1 are excluded from ::/96 IPv4-compatible extraction so 0.0.0.0/8 does not
+        // misclassify them, while ::0.0.0.2 is extracted as 0.0.0.2.
+        assert!(embedded_v4s(Ipv6Addr::UNSPECIFIED).is_empty());
+        assert!(embedded_v4s(Ipv6Addr::LOCALHOST).is_empty());
+        let zero_floor = floor_of(&["0.0.0.0/8"]);
+        assert!(!zero_floor.holds("::"));
+        assert!(!zero_floor.holds("::1"));
+        assert!(zero_floor.holds("::0.0.0.2"));
     }
 }

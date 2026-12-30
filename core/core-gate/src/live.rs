@@ -177,8 +177,19 @@ fn installed_reader(
 /// Check the same source marks as an awaited send, even if the caller still has
 /// its grant. Access is sampled again after callbacks, not just before the drain.
 pub fn pump(gate: &Gate, stream: &mut Stream, access: &dyn Fn() -> bool) -> Option<Outcome> {
+    pump_with_placed(gate, stream, None, access)
+}
+
+/// [`pump`] carrying the active send's [`PlacedRequest`] so streamed SSE deltas, previews, and
+/// reconstructed answers are stripped and checked against the placed login without cloning it.
+pub fn pump_with_placed(
+    gate: &Gate,
+    stream: &mut Stream,
+    placed: Option<&PlacedRequest>,
+    access: &dyn Fn() -> bool,
+) -> Option<Outcome> {
     let active = stream.0.as_mut()?;
-    let outcome = match active.advance(gate, access) {
+    let outcome = match active.advance(gate, placed, access) {
         Ok(done) => done?,
         Err(()) => {
             active.reply.preview.discard();
@@ -190,10 +201,15 @@ pub fn pump(gate: &Gate, stream: &mut Stream, access: &dyn Fn() -> bool) -> Opti
 }
 
 impl Active {
-    fn advance(&mut self, gate: &Gate, access: &dyn Fn() -> bool) -> Result<Option<Outcome>, ()> {
+    fn advance(
+        &mut self,
+        gate: &Gate,
+        placed: Option<&PlacedRequest>,
+        access: &dyn Fn() -> bool,
+    ) -> Result<Option<Outcome>, ()> {
         let checks = Checks {
             gate,
-            placed: self.placed.as_ref(),
+            placed: placed.or(self.placed.as_ref()),
             access,
         };
         checks.allowed()?;

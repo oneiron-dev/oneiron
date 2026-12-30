@@ -4,7 +4,7 @@
 
 use super::{
     NESTED_DEPTH, PlacedRequest, Span, answer_withheld, between_characters, blank, blanks_left_out,
-    decoded_mapped, forms_of_all, holds_a_value, json_escape_at, some_decoding,
+    decoded_mapped, forms_of_all, holds_a_value, json_escape_at, some_decoding, strip_nested,
     with_forms_stripped,
 };
 use crate::Keystore;
@@ -329,9 +329,13 @@ impl<'k> ReleasePrefix<'k> {
 
     /// The marks of the one release written in `bytes`: every form of the values handed in plain,
     /// then every value the keystore knows, as `broker::released` writes them.
-    fn marked(&self, bytes: &[u8]) -> Vec<u8> {
+    pub(super) fn marked(&self, bytes: &[u8]) -> Vec<u8> {
         let mut out = if self.forms.is_empty() {
-            bytes.to_vec()
+            if self.keystore.knows_a_value() {
+                strip_nested(bytes).unwrap_or_else(|| bytes.to_vec())
+            } else {
+                bytes.to_vec()
+            }
         } else {
             with_forms_stripped(bytes, &self.forms, &self.b64)
         };

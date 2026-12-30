@@ -306,15 +306,38 @@ fn sorted(gate: &Gate, verb: &Name, request: &[u8], may_pay: bool) -> Result<boo
     }
 }
 
-/// The header a bearer login is placed in: a request's own headers do not name it.
-const LOGIN_HEADER: &str = "authorization";
+/// The headers a bearer or proxy login is placed in: a request's own headers do not name them.
+const LOGIN_HEADERS: [&str; 2] = ["authorization", "proxy-authorization"];
+
+fn is_header_token(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// True when `bytes` holds any value the keystore or active short-lived renewal cache knows
+/// (failing closed if Secret withholds the bytes).
+pub(super) fn known_in_gate(gate: &Gate, bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    match gate.renewed.released(&gate.keystore, None, bytes) {
+        Ok(mut out) => {
+            let changed = out != bytes;
+            wipe(&mut out);
+            changed
+        }
+        Err(_) => true,
+    }
+}
 
 /// At the door a body hands a request in, before it is journalled or sent: the request carries no login of its
 /// own. Its own headers do not name the header a login is placed in, and none of its bytes is a value the keystore
-/// knows: a login reaches a request by its handle (`LoginUse`), placed by the broker at the send.
+/// or renewal cache knows: a login reaches a request by its handle (`LoginUse`), placed at send.
 pub(crate) fn clean_request(gate: &Gate, request: &[u8]) -> Result<(), Refusal> {
     let carries = |what: &str| Err(Refusal::new(words::REQUEST_CARRIES_LOGIN, format!("{what}; a request names a kept login by its handle and the broker places it at the send")));
-    let known = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, None, bytes) != bytes;
+    let known = |bytes: &[u8]| known_in_gate(gate, bytes);
     let Some(frame) = RequestFrame::read(request) else {
         if known(request) {
             return carries("the request's bytes hold a value the keystore knows");
@@ -324,12 +347,62 @@ pub(crate) fn clean_request(gate: &Gate, request: &[u8]) -> Result<(), Refusal> 
     // The request's look-up is journalled and sent with it: its headers, query and path are held to the same rule.
     let asked = frame.look_up.as_ref();
     let (headers, query) = (frame.headers.iter().chain(asked.iter().flat_map(|l| &l.headers)), frame.query.iter().chain(asked.iter().flat_map(|l| &l.query)));
-    if headers.clone().any(|(name, _)| name.eq_ignore_ascii_case(LOGIN_HEADER)) {
-        return carries("the request's own headers name the header a login is placed in");
+    for (name, value) in headers.clone() {
+        if !is_header_token(name) || value.chars().any(char::is_control) {
+            return carries("the request's own headers carry a non-token name or control byte");
+        }
+        if LOGIN_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
+            return carries("the request's own headers name the header a login is placed in");
+        }
     }
-    let texts = headers.chain(query).flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]);
-    if texts.chain([frame.host.as_bytes(), frame.path.as_bytes(), frame.body.as_slice(), asked.map_or(&[][..], |l| l.path.as_bytes())]).any(known) {
+    let parts: Vec<&[u8]> = headers
+        .clone()
+        .chain(query.clone())
+        .flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()])
+        .chain([
+            frame.method.as_bytes(),
+            frame.host.as_bytes(),
+            frame.path.as_bytes(),
+            frame.body.as_slice(),
+            asked.map_or(&[][..], |l| l.method.as_bytes()),
+            asked.map_or(&[][..], |l| l.path.as_bytes()),
+        ])
+        .collect();
+    if parts.iter().copied().any(known) {
         return carries("the request's bytes hold a value the keystore knows");
+    }
+    // Check across concatenated fields so splitting a secret across adjacent fields is caught.
+    let total: usize = parts.iter().map(|p| p.len()).sum();
+    let mut joined = Vec::with_capacity(total);
+    for p in &parts {
+        joined.extend_from_slice(p);
+    }
+    let split_hit = known(&joined);
+    wipe(&mut joined);
+    if split_hit {
+        return carries("the request's combined bytes hold a value the keystore knows");
+    }
+    // Also check concatenated values (headers, query, body) so splitting a secret across two
+    // header or query values (separated by another field name in `parts`) is caught.
+    if !frame.headers.is_empty()
+        || !frame.query.is_empty()
+        || asked.is_some_and(|l| !l.headers.is_empty() || !l.query.is_empty())
+    {
+        let val_parts: Vec<&[u8]> = headers
+            .chain(query)
+            .map(|(_, value)| value.as_bytes())
+            .chain([frame.body.as_slice()])
+            .collect();
+        let val_total: usize = val_parts.iter().map(|p| p.len()).sum();
+        let mut val_joined = Vec::with_capacity(val_total);
+        for p in &val_parts {
+            val_joined.extend_from_slice(p);
+        }
+        let val_hit = known(&val_joined);
+        wipe(&mut val_joined);
+        if val_hit {
+            return carries("the request's combined bytes hold a value the keystore knows");
+        }
     }
     Ok(())
 }
@@ -878,5 +951,896 @@ mod embedder_login_tests {
             )
             .unwrap_err();
         assert!(!revoked.why.contains(secret_text));
+    }
+}
+
+#[cfg(test)]
+mod t3_broker_tests {
+    use super::*;
+    use crate::ReadState;
+    use crate::effect::rows::intents_of_act;
+    use crate::host::named::{
+        End, Event as NamedEvent, Facts, Issued, Issuer, IssuerFacts, Job, Verified,
+    };
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::tick::TickBudget;
+    use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+    use core_base::fingerprint::Purpose;
+    use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
+    use core_machine::MachineId;
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::decls::secret::{RequestClass, RequestShape};
+    use core_pack_api::decls::setting::{SettingPlace, SlotValue};
+    use core_pack_api::outside::duplex::{Fallback, Frame as DuplexFrame, Session};
+    use core_pack_api::outside::named::{
+        Endpoint, Finished, Frame as NamedFrame, Outcome, Piece, Quote, Reader, Reported,
+    };
+    use core_pack_api::{
+        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+        HookOutcome, HookPoint, LoginUse, Pin, PortAnswer, PortCall, PortDecl, PortOperation,
+        Reach, Undo, VerbDecl, Version,
+    };
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::{Batch, Draft, Expected, KindDecl, Shape};
+    use core_secret::broker::{Destination, Placement, STRIPPED, percent_encoded, place_renewed};
+    use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, take_back};
+    use core_secret::{Keystore, SecretValue};
+    use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    const PACK: Name = Name::new("t3lab");
+    const BUDGET: Name = Name::new("budget");
+    const LIMITS: Name = Name::new("budget.limits");
+    const READ_LIMITS: Name = Name::new("budget.limits.read");
+    const SERVE: Name = Name::new("t3lab.serve");
+    const WIRE_PORT: Name = Name::new("t3lab.wire");
+    const WIRE_SEND: Name = Name::new("t3lab.wire.send");
+    const SERVERS: Name = Name::new("t3lab.servers");
+    const CODEC: Name = Name::new("t3lab.codec");
+    const FORM: Name = Name::new("t3lab.form");
+    const UNIT: Name = Name::new("t3lab.credits");
+    const SUFFIX: &str = "/chat";
+    const URL: &str = "https://t3lab.example:9443/v1";
+    const HOST: &str = "t3lab.example:9443";
+    const LOGIN: &str = "sk-t3named-0123456789abcdefABCDEF";
+    const RENEWED: &str = "oauth-t3-short-lived-token-987654";
+    const PLACED_ONLY: &str = "placed-only-live-token-5544332211";
+
+    fn id(label: &str) -> Id {
+        Id::of(
+            Purpose::new("test.broker.t3_named_stream"),
+            &[label.as_bytes()],
+        )
+    }
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn budget_decl() -> Declaration {
+        let mut d = Declaration::new(BUDGET, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(LIMITS, LIMITS, Shape::Table)];
+        d.verbs = vec![VerbDecl::read(READ_LIMITS, FORM, FORM)];
+        d.grant_asked.powers.insert(READ_LIMITS);
+        d
+    }
+
+    fn decl() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        let effect = Name::new("t3lab.work");
+        d.effects = vec![EffectDecl {
+            name: effect.clone(),
+            guarded: false,
+        }];
+        d.keys = vec![
+            KeyDecl::new(
+                SERVERS,
+                Value::Map(BTreeMap::new()),
+                Value::Map(BTreeMap::new()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        ];
+        d.ports_offered = vec![
+            PortDecl::new(WIRE_PORT, FORM, FORM)
+                .with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM).awaited()),
+        ];
+        d.requests.shapes = vec![RequestShape::at_the_host_a_setting_names(
+            &SERVERS,
+            "POST",
+            SUFFIX,
+            RequestClass::Send,
+        )];
+        d.verbs = vec![
+            VerbDecl::write(SERVE, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[effect])
+                .calling(WIRE_PORT, WIRE_SEND),
+        ];
+        d.grant_asked.powers.insert(SERVE);
+        d
+    }
+
+    struct AllowIssuer;
+
+    impl Issuer for AllowIssuer {
+        fn reads(&self) -> Name {
+            READ_LIMITS
+        }
+        fn issue(
+            &self,
+            _: &Verified,
+            facts: &Facts,
+            context: &IssuerFacts,
+        ) -> Result<Issued, Refusal> {
+            Ok(Issued {
+                scope: context.place,
+                amount: context.amount,
+                unit: Unit::new(context.line.class, context.line.unit.clone()),
+                evidence: postcard::to_allocvec(&(facts.sent_under, context.amount)).unwrap(),
+            })
+        }
+    }
+
+    struct EchoReader {
+        leak_placed_only: bool,
+        buf: Vec<u8>,
+    }
+
+    impl Reader for EchoReader {
+        fn head(&mut self, _: u16, _: &[(String, String)]) -> Result<Vec<Piece>, Refusal> {
+            Ok(Vec::new())
+        }
+        fn body(&mut self, chunk: &[u8]) -> Result<Vec<Piece>, Refusal> {
+            self.buf.extend_from_slice(chunk);
+            Ok(Vec::new())
+        }
+        fn end(self: Box<Self>) -> Result<(Vec<Piece>, Finished), Refusal> {
+            let answer = if self.leak_placed_only {
+                format!("reconstructed:{PLACED_ONLY}").into_bytes()
+            } else {
+                self.buf
+            };
+            Ok((
+                Vec::new(),
+                Finished {
+                    answer,
+                    reported: Reported::default(),
+                },
+            ))
+        }
+    }
+
+    struct LabBody(Name);
+
+    impl CompiledBody for LabBody {
+        fn pin(&self) -> Pin {
+            if self.0 == BUDGET {
+                budget_decl().pin()
+            } else {
+                decl().pin()
+            }
+        }
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if *name == READ_LIMITS {
+                return Ok(Answer::default());
+            }
+            assert_eq!(*name, SERVE);
+            let act: ActInput = postcard::from_bytes(input).expect("act input");
+            let entry_name = String::from_utf8(act.args).expect("entry name");
+            let entry_val = cx
+                .settings
+                .get(&SERVERS)
+                .and_then(Value::as_map)
+                .and_then(|m| m.get(&entry_name))
+                .expect("server entry");
+            let ep = Endpoint::parse(entry_val)?;
+            let login = ep.login.zip(ep.account).map(|(login, account)| LoginUse {
+                login,
+                account,
+                destination: Destination {
+                    host: ep.host.clone(),
+                    subdomains: false,
+                },
+            });
+            let frame = NamedFrame {
+                key: SERVERS,
+                name: entry_name,
+                digest: ep.digest,
+                transport: ep.transport,
+                request: RequestFrame {
+                    host: ep.host.clone(),
+                    method: "POST".into(),
+                    path: ep.path(SUFFIX)?,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: br#"{"prompt":"hi"}"#.to_vec(),
+                    login,
+                    ..RequestFrame::default()
+                },
+                quote: Quote {
+                    model: "t3-model".into(),
+                    context_tokens: 1,
+                    max_output_tokens: 1,
+                },
+            };
+            let call = PortCall::new(WIRE_PORT, WIRE_SEND);
+            match core.call_port(&call, &frame.encode(), None) {
+                PortAnswer::Held(held) => Ok(Answer {
+                    waits_on: Some(held),
+                    ..Answer::default()
+                }),
+                other => panic!("expected Held, got {other:?}"),
+            }
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+        fn named_reader(&self, frame: &NamedFrame) -> Option<Box<dyn Reader>> {
+            Some(Box::new(EchoReader {
+                leak_placed_only: frame.quote.model == "leak-placed-only",
+                buf: Vec::new(),
+            }))
+        }
+    }
+
+    struct ScriptJob(VecDeque<Vec<NamedEvent>>);
+
+    impl Job for ScriptJob {
+        fn drain(&mut self) -> Vec<NamedEvent> {
+            self.0.pop_front().unwrap_or_default()
+        }
+    }
+
+    struct TestPort {
+        line: Arc<OnceLock<LineId>>,
+        next_batches: Mutex<VecDeque<Vec<NamedEvent>>>,
+        look_up_answer: Mutex<Option<Finished>>,
+    }
+
+    impl OutsidePort for TestPort {
+        fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+            SendOutcome::Unknown
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+        fn start_named(&self, _: &Endpoint, _: Id, _: &[u8]) -> Result<Box<dyn Job>, Refusal> {
+            let batches = std::mem::take(&mut *self.next_batches.lock().unwrap());
+            Ok(Box::new(ScriptJob(batches)))
+        }
+        fn look_up_named(&self, _: Id, _: Id) -> Option<Finished> {
+            self.look_up_answer.lock().unwrap().clone()
+        }
+        fn meters_operation(&self, operation: Option<&Name>) -> bool {
+            operation == Some(&WIRE_SEND)
+        }
+        fn meter_quote(
+            &self,
+            read: &ReadState,
+            call: CallId,
+            person: Id,
+            _: Place,
+            _: Option<&Name>,
+            bytes: &[u8],
+            _: Moment,
+        ) -> Result<crate::meter::Quote, Refusal> {
+            let named = NamedFrame::read(bytes)?;
+            let line = *self.line.get().expect("credit line set");
+            let row = core_line::read_line(&read.snapshot, &line).expect("line row exists");
+            let key = crate::effect::IntentKey { call, number: 0 };
+            Ok(crate::meter::Quote {
+                request: IssuerRequest {
+                    issuer: row.issuer,
+                    generation: row.generation,
+                    hold: HoldRequest {
+                        line,
+                        amount: 0,
+                        unit: row.unit,
+                        held_for: HeldFor::Act(call.0),
+                    },
+                },
+                effect: key.sent_under(),
+                client: row.issuer,
+                person,
+                provider: named.name,
+                account: "local".into(),
+                parents: Vec::new(),
+                mode: crate::meter::Mode::Measured,
+                quantum_ms: 1,
+                units: 1,
+                restrictions: Vec::new(),
+            })
+        }
+    }
+
+    fn drain_until_end(started: &mut named::Started, gate: &Gate) -> Vec<NamedEvent> {
+        let mut drained = Vec::new();
+        for _ in 0..512 {
+            drained.extend(started.drain(gate));
+            if matches!(drained.last(), Some(NamedEvent::End(_))) {
+                break;
+            }
+        }
+        drained
+    }
+
+    #[test]
+    fn named_stream_release_prefix_and_clean_request_block_split_and_renewed_secrets() {
+        let line = Arc::new(OnceLock::new());
+        let port = Arc::new(TestPort {
+            line: Arc::clone(&line),
+            next_batches: Mutex::new(VecDeque::new()),
+            look_up_answer: Mutex::new(None),
+        });
+        let mut ports = Ports::default();
+        ports.outside.insert(WIRE_PORT, port.clone());
+        ports.named_issuer = Some(Arc::new(AllowIssuer));
+        let pack_decl = decl();
+        let bud_decl = budget_decl();
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![pack_decl.clone(), bud_decl.clone()],
+            bodies: vec![Arc::new(LabBody(PACK)), Arc::new(LabBody(BUDGET))],
+            ports,
+            start: Start::NoRootYet,
+            first_person: "Owner".into(),
+            times: at(1_000),
+        })
+        .expect("open gate");
+
+        let mut clock = 1_010u64;
+        let mut seq = 0u64;
+        let call_verb =
+            |gate: &mut Gate, clock: &mut u64, seq: &mut u64, verb: Name, args: Vec<u8>| {
+                *clock += 10;
+                *seq += 1;
+                let req = CallReq {
+                    call: CallId::of(&[verb.as_str().as_bytes(), &seq.to_be_bytes()]),
+                    verb,
+                    input: ActInput {
+                        args,
+                        ..ActInput::default()
+                    }
+                    .encode(),
+                    presented: core_people::Presented::OneMachine,
+                    for_whom: None,
+                    place: core_vault::log::log_place(),
+                };
+                gate.call(req, at(*clock))
+            };
+
+        for encoded in [pack_decl.encode(), bud_decl.encode()] {
+            assert!(matches!(
+                call_verb(
+                    &mut gate,
+                    &mut clock,
+                    &mut seq,
+                    Name::new("pack.install"),
+                    encoded,
+                ),
+                CallAnswer::Done { .. }
+            ));
+            clock += 10;
+            let _ = gate.tick(at(clock), TickBudget::default());
+        }
+
+        let owner = gate.first_person().expect("owner").0;
+        let account = id("account");
+        let place = core_vault::log::log_place();
+
+        let spec = LineSpec {
+            payer: owner,
+            unit: Unit::new(UnitClass::Credit, UNIT),
+            place,
+            issuer: Some(MachineId(gate.machine())),
+        };
+        let opened_out = match call_verb(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("line.open"),
+            postcard::to_allocvec(&spec).unwrap(),
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("expected Done for line.open, got {other:?}"),
+        };
+        let opened: LineId = postcard::from_bytes(&opened_out).expect("line id");
+        line.set(opened).expect("line set once");
+
+        // Keep LOGIN bound to HOST for SERVE.
+        let kept = core_secret::custody::put(
+            &mut gate.keystore,
+            SecretValue::from_text(LOGIN),
+            PutAsk {
+                place,
+                bindings: vec![Binding {
+                    account,
+                    destination: Destination {
+                        host: HOST.into(),
+                        subdomains: false,
+                    },
+                    purpose: SERVE,
+                }],
+                placement: Placement::BearerHeader,
+                paid: false,
+                by: PutBy::Owner(owner),
+                now: Moment(clock),
+            },
+        )
+        .expect("put login");
+        let login_id = kept.record.id.0;
+        let custody_key = RowKey::by_id(TABLE_CUSTODY, login_id);
+        let put_batch = Batch::new()
+            .expect(custody_key.clone(), Expected::Absent)
+            .put(Draft::of(
+                custody_key.clone(),
+                KIND_CUSTODY_RECORD,
+                place,
+                &kept.record,
+            ));
+        clock += 10;
+        let put_commit =
+            crate::tick::CoreCommit::new(&gate, Name::new("gate.test.t3_put"), b"put")
+                .batch(put_batch);
+        crate::tick::land(&mut gate, put_commit, at(clock)).expect("land custody");
+
+        // Cache a short-lived renewed OAuth token in gate.renewed.
+        gate.renewed
+            .keep((id("oauth-login"), 1), RENEWED.as_bytes(), None);
+
+        // Write vault server entries: one authenticated, one unauthenticated.
+        let authed_entry = Value::Map(BTreeMap::from([
+            ("url".into(), Value::Text(URL.into())),
+            ("transport".into(), Value::Text("sse".into())),
+            ("login".into(), Value::Text(login_id.to_hex())),
+            ("account".into(), Value::Text(account.to_hex())),
+        ]));
+        let plain_entry = Value::Map(BTreeMap::from([
+            ("url".into(), Value::Text(URL.into())),
+            ("transport".into(), Value::Text("sse".into())),
+        ]));
+        let slot = SlotValue {
+            key: SERVERS,
+            place: SettingPlace::Vault,
+            value: Value::Map(BTreeMap::from([
+                ("authed".into(), authed_entry),
+                ("plain".into(), plain_entry),
+            ])),
+        };
+        assert!(matches!(
+            call_verb(
+                &mut gate,
+                &mut clock,
+                &mut seq,
+                Name::new("setting.set"),
+                postcard::to_allocvec(&slot).unwrap()
+            ),
+            CallAnswer::Done { .. }
+        ));
+
+        // Park both an authenticated and an unauthenticated named intent.
+        let authed_call =
+            match call_verb(&mut gate, &mut clock, &mut seq, SERVE, b"authed".to_vec()) {
+                CallAnswer::Held { receipt, .. } => receipt.call,
+                other => panic!("expected Held for authed, got {other:?}"),
+            };
+        let plain_call =
+            match call_verb(&mut gate, &mut clock, &mut seq, SERVE, b"plain".to_vec()) {
+                CallAnswer::Held { receipt, .. } => receipt.call,
+                other => panic!("expected Held for plain, got {other:?}"),
+            };
+        let authed_row = intents_of_act(&gate.store.snapshot(), &authed_call)
+            .unwrap()
+            .pop()
+            .expect("authed intent row");
+        let plain_row = intents_of_act(&gate.store.snapshot(), &plain_call)
+            .unwrap()
+            .pop()
+            .expect("plain intent row");
+
+        // 1. Named streaming via ReleasePrefix strips chunk-split placed login & renewed token.
+        let checked =
+            named::check_named(&gate, &gate.store.snapshot(), &authed_row).expect("check");
+        let stream_payload = format!("data: first={LOGIN} second={RENEWED} done\n");
+        let mut batches = VecDeque::new();
+        batches.push_back(vec![NamedEvent::Head {
+            status: 200,
+            headers: vec![
+                ("content-type".into(), "text/event-stream".into()),
+                ("location".into(), format!("https://{HOST}/r?k={LOGIN}")),
+            ],
+        }]);
+        for piece in stream_payload.as_bytes().chunks(5) {
+            batches.push_back(vec![NamedEvent::Chunk(piece.to_vec())]);
+        }
+        batches.push_back(vec![NamedEvent::End(End::Answered)]);
+        *port.next_batches.lock().unwrap() = batches;
+
+        let mut started = named::start_checked(
+            &gate,
+            &gate.store.snapshot(),
+            &authed_row,
+            &checked,
+            port.as_ref(),
+        )
+        .expect("start authed");
+        let drained = drain_until_end(&mut started, &gate);
+        let streamed_body: Vec<u8> = drained
+            .iter()
+            .filter_map(|e| match e {
+                NamedEvent::Chunk(c) => Some(c.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        assert!(contains(&streamed_body, b"data: first="));
+        assert!(contains(&streamed_body, STRIPPED));
+        assert!(!contains(&streamed_body, LOGIN.as_bytes()));
+        assert!(!contains(&streamed_body, RENEWED.as_bytes()));
+        assert_eq!(drained.last(), Some(&NamedEvent::End(End::Answered)));
+        assert!(!started.had_error());
+
+        // 2. Unauthenticated named stream with chunk-split percent-encoded keystore secret is
+        // withheld by ReleasePrefix (End::Unknown, had_error() == true).
+        let plain_checked =
+            named::check_named(&gate, &gate.store.snapshot(), &plain_row).expect("check plain");
+        let pct_login: Vec<u8> = LOGIN
+            .as_bytes()
+            .iter()
+            .flat_map(|b| format!("%{b:02x}").into_bytes())
+            .collect();
+        let mut plain_batches = VecDeque::new();
+        plain_batches.push_back(vec![NamedEvent::Head {
+            status: 200,
+            headers: vec![("content-type".into(), "text/event-stream".into())],
+        }]);
+        for piece in [&b"ok "[..], pct_login.as_slice(), b" end"]
+            .concat()
+            .chunks(4)
+        {
+            plain_batches.push_back(vec![NamedEvent::Chunk(piece.to_vec())]);
+        }
+        plain_batches.push_back(vec![NamedEvent::End(End::Answered)]);
+        *port.next_batches.lock().unwrap() = plain_batches;
+
+        let mut plain_started = named::start_checked(
+            &gate,
+            &gate.store.snapshot(),
+            &plain_row,
+            &plain_checked,
+            port.as_ref(),
+        )
+        .expect("start plain");
+        let plain_drained = drain_until_end(&mut plain_started, &gate);
+        let plain_body: Vec<u8> = plain_drained
+            .iter()
+            .filter_map(|e| match e {
+                NamedEvent::Chunk(c) => Some(c.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        assert!(!contains(&plain_body, &pct_login));
+        assert_eq!(plain_drained.last(), Some(&NamedEvent::End(End::Unknown)));
+        assert!(plain_started.had_error());
+
+        // 3. live::pump_with_placed threads PlacedRequest into live.rs even when live::start had
+        // placed = None, blocking a token present only in PlacedRequest.
+        let renewed_record = core_secret::custody::put(
+            &mut gate.keystore,
+            SecretValue::from_text("refresh-only-value-0001"),
+            PutAsk {
+                place,
+                bindings: vec![Binding {
+                    account,
+                    destination: Destination {
+                        host: HOST.into(),
+                        subdomains: false,
+                    },
+                    purpose: SERVE,
+                }],
+                placement: Placement::BearerRenewed {
+                    issuer: Destination {
+                        host: "issuer.example".into(),
+                        subdomains: false,
+                    },
+                    path: "/token".into(),
+                },
+                paid: false,
+                by: PutBy::Owner(owner),
+                now: Moment(clock),
+            },
+        )
+        .expect("put refresh")
+        .record;
+        let use_it = admit_use(
+            &renewed_record,
+            UseAsk {
+                granted: Some(Binding {
+                    account,
+                    destination: Destination {
+                        host: HOST.into(),
+                        subdomains: false,
+                    },
+                    purpose: SERVE,
+                }),
+                request: BrokerRequest {
+                    host: HOST.into(),
+                    method: "POST".into(),
+                    path: "/v1/chat".into(),
+                },
+                hold: None,
+            },
+            &RequestTable::default(),
+        )
+        .expect("admit");
+        let placed_only = place_renewed(
+            &gate.keystore,
+            &renewed_record,
+            use_it,
+            PLACED_ONLY.as_bytes(),
+        )
+        .expect("place_renewed");
+        let mut leak_frame = NamedFrame::read(&authed_row.request).expect("named frame");
+        leak_frame.quote.model = "leak-placed-only".into();
+        let live_events = VecDeque::from([vec![
+            NamedEvent::Head {
+                status: 200,
+                headers: vec![],
+            },
+            NamedEvent::Chunk(b"trigger".to_vec()),
+            NamedEvent::End(End::Answered),
+        ]]);
+        let mut stream = crate::live::start(
+            &gate,
+            authed_row.key,
+            &leak_frame,
+            Box::new(ScriptJob(live_events)),
+            None,
+        )
+        .expect("live::start");
+        let outcome =
+            crate::live::pump_with_placed(&gate, &mut stream, Some(&placed_only), &|| true);
+        assert_eq!(
+            outcome,
+            Some(Outcome::Unknown),
+            "pump_with_placed must withhold a secret carried only in PlacedRequest"
+        );
+
+        // 4. recover_named strips placed logins (including percent-encoded forms of the placed
+        // login) and fails closed if verification fails after revocation.
+        let pct_upper = percent_encoded(LOGIN.as_bytes(), b"0123456789ABCDEF");
+        *port.look_up_answer.lock().unwrap() = Some(Finished {
+            answer: [
+                &b"recovered "[..],
+                LOGIN.as_bytes(),
+                b" ",
+                pct_upper.as_slice(),
+            ]
+            .concat(),
+            reported: Reported::default(),
+        });
+        clock += 10;
+        let recovered = gate
+            .recover_named(&authed_row, at(clock))
+            .expect("recover_named strips placed login");
+        assert!(recovered.answer.starts_with(b"recovered "));
+        assert!(contains(&recovered.answer, STRIPPED));
+        assert!(!contains(&recovered.answer, LOGIN.as_bytes()));
+        assert!(!contains(&recovered.answer, &pct_upper));
+
+        // Revoke the login: recover_named must now fail closed (None) even on a benign answer.
+        let closed = take_back(&kept.record, &[], owner).expect("take_back");
+        let revoke_batch = Batch::new().put(Draft::of(
+            custody_key,
+            KIND_CUSTODY_RECORD,
+            place,
+            &closed.record,
+        ));
+        clock += 10;
+        let revoke_commit =
+            crate::tick::CoreCommit::new(&gate, Name::new("gate.test.t3_revoke"), b"rev")
+                .batch(revoke_batch);
+        crate::tick::land(&mut gate, revoke_commit, at(clock)).expect("land revoke");
+        *port.look_up_answer.lock().unwrap() = Some(Finished {
+            answer: b"benign recovered answer".to_vec(),
+            reported: Reported::default(),
+        });
+        clock += 10;
+        assert!(
+            gate.recover_named(&authed_row, at(clock)).is_none(),
+            "recover_named must fail closed when verify_named_frame fails"
+        );
+
+        // 5. clean_request & clean_if_named block gate.renewed tokens, frame.method secrets,
+        // proxy-authorization / non-token / CRLF headers, and cross-field split secrets.
+        let req_frame = |method: &str,
+                         host: &str,
+                         path: &str,
+                         headers: Vec<(String, String)>,
+                         query: Vec<(String, String)>,
+                         body: &[u8]| {
+            RequestFrame {
+                host: host.into(),
+                method: method.into(),
+                path: path.into(),
+                headers,
+                query,
+                body: body.to_vec(),
+                ..RequestFrame::default()
+            }
+        };
+        let (r_a, r_b) = RENEWED.split_at(RENEWED.len() / 2);
+        let (l_a, l_b) = LOGIN.split_at(LOGIN.len() / 2);
+
+        let blocked_plain = [
+            (
+                "renewed in body",
+                req_frame("POST", HOST, "/p", vec![], vec![], RENEWED.as_bytes()),
+            ),
+            (
+                "renewed in method",
+                req_frame(RENEWED, HOST, "/p", vec![], vec![], b""),
+            ),
+            (
+                "keystore secret in method",
+                req_frame(LOGIN, HOST, "/p", vec![], vec![], b""),
+            ),
+            (
+                "proxy-authorization header",
+                req_frame(
+                    "POST",
+                    HOST,
+                    "/p",
+                    vec![("Proxy-Authorization".into(), "Basic abc".into())],
+                    vec![],
+                    b"ok",
+                ),
+            ),
+            (
+                "non-token header name",
+                req_frame(
+                    "POST",
+                    HOST,
+                    "/p",
+                    vec![("bad header".into(), "val".into())],
+                    vec![],
+                    b"ok",
+                ),
+            ),
+            (
+                "CRLF in header value",
+                req_frame(
+                    "POST",
+                    HOST,
+                    "/p",
+                    vec![("x-note".into(), "ok\r\nX-Evil: 1".into())],
+                    vec![],
+                    b"ok",
+                ),
+            ),
+            (
+                "split secret across path and body",
+                req_frame(
+                    "POST",
+                    HOST,
+                    &format!("/{l_a}"),
+                    vec![],
+                    vec![],
+                    l_b.as_bytes(),
+                ),
+            ),
+            (
+                "split renewed token across two header values",
+                req_frame(
+                    "POST",
+                    HOST,
+                    "/p",
+                    vec![("x-a".into(), r_a.into()), ("x-b".into(), r_b.into())],
+                    vec![],
+                    b"ok",
+                ),
+            ),
+        ];
+        for (why, frame) in blocked_plain {
+            assert_eq!(
+                clean_request(&gate, &frame.encode()).expect_err(why).word,
+                words::REQUEST_CARRIES_LOGIN,
+                "clean_request must reject {why}"
+            );
+        }
+        clean_request(
+            &gate,
+            &req_frame(
+                "POST",
+                HOST,
+                "/p",
+                vec![("content-type".into(), "application/json".into())],
+                vec![("k".into(), "v".into())],
+                b"hello",
+            )
+            .encode(),
+        )
+        .expect("clean plain request passes");
+
+        // Named & duplex frames through clean_if_named.
+        let base_named = NamedFrame::read(&plain_row.request).expect("plain named frame");
+        let mut named_renewed = base_named.clone();
+        named_renewed.quote.model = RENEWED.into();
+        let mut named_split = base_named.clone();
+        named_split.quote.model = r_a.into();
+        named_split.request.body = r_b.as_bytes().to_vec();
+        let mut named_proxy = base_named.clone();
+        named_proxy
+            .request
+            .headers
+            .push(("Proxy-Authorization".into(), "Basic x".into()));
+        let mut named_crlf = base_named.clone();
+        named_crlf
+            .request
+            .headers
+            .push(("x-test".into(), "a\r\nb".into()));
+        for (why, f) in [
+            ("named renewed in model", named_renewed),
+            ("named split across model and body", named_split),
+            ("named proxy-authorization", named_proxy),
+            ("named CRLF header", named_crlf),
+        ] {
+            assert_eq!(
+                clean_request(&gate, &f.encode()).expect_err(why).word,
+                words::REQUEST_CARRIES_LOGIN,
+                "clean_if_named must reject {why}"
+            );
+        }
+
+        let mut duplex_named = base_named.clone();
+        duplex_named.request.body = l_b.as_bytes().to_vec();
+        let duplex_split = DuplexFrame::new(
+            duplex_named,
+            Session {
+                codec: CODEC,
+                predecessor: None,
+                fallback: Fallback::None,
+                max_steps: 4,
+                max_message_bytes: 4096,
+                state: l_a.as_bytes().to_vec(),
+            },
+        )
+        .expect("duplex frame")
+        .encode()
+        .expect("encode duplex");
+        assert_eq!(
+            clean_request(&gate, &duplex_split)
+                .expect_err("duplex split across session.state and body")
+                .word,
+            words::REQUEST_CARRIES_LOGIN
+        );
+
+        clean_request(&gate, &base_named.encode()).expect("clean named frame passes");
     }
 }

@@ -1039,7 +1039,11 @@ impl Gate {
         }
         Ok(lost)
     }
-    fn recover_named(&self, row: &IntentRow, times: Times) -> Option<Finished> {
+    pub(in crate::effect) fn recover_named(
+        &self,
+        row: &IntentRow,
+        times: Times,
+    ) -> Option<Finished> {
         let view = self.store.snapshot();
         let epoch = crate::effect::check_sender(self, &view, row).ok()?;
         let port = self.ports.outside.get(&row.port)?;
@@ -1063,7 +1067,29 @@ impl Gate {
             permit.finish(crate::effect::ReservationEnd::StartedUnknown);
             return None;
         }
-        let Some(released) = broker::released(self, None, &done.answer).ok() else {
+        let frame = if core_pack_api::outside::duplex::Frame::has_tag(&row.request) {
+            core_pack_api::outside::duplex::Frame::read(&row.request)
+                .ok()
+                .map(|d| d.named)
+        } else {
+            Frame::read(&row.request).ok()
+        };
+        let Some(frame) = frame else {
+            permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+            return None;
+        };
+        let placed = if frame.request.login.is_some() {
+            match broker::named::verify_named_frame(self, &view, row, frame) {
+                Ok((_, Some((placed, _)))) => Some(placed),
+                _ => {
+                    permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let Some(released) = broker::released(self, placed.as_ref(), &done.answer).ok() else {
             permit.finish(crate::effect::ReservationEnd::StartedUnknown);
             return None;
         };
@@ -1138,7 +1164,12 @@ impl Gate {
                 let events = pending.started.drain(self);
                 *pending.released.0.lock().unwrap() = events;
             }
-            if let Some(outcome) = live::pump(self, &mut pending.stream, &allowed) {
+            if let Some(outcome) = live::pump_with_placed(
+                self,
+                &mut pending.stream,
+                pending.started.placed(),
+                &allowed,
+            ) {
                 if let Some(permit) = &pending.started.permit {
                     use crate::effect::ReservationEnd;
                     permit.finish(match &outcome {
