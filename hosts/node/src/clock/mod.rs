@@ -1647,6 +1647,15 @@ fn listen_for_stop() -> ClockResult<()> {
     Ok(())
 }
 
+// A house turn needs the Linux runner. Check before serving opens the wake store.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn check_clock_profile(os: &str, native: bool) -> ClockResult<()> {
+    match (os, native) {
+        ("linux", _) | ("macos", true) => Ok(()),
+        _ => Err(Unavailable),
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn foreground(path: &Path) -> ClockResult<()> {
     #[cfg(target_os = "linux")]
@@ -1658,6 +1667,7 @@ fn foreground(path: &Path) -> ClockResult<()> {
     }
     listen_for_stop()?;
     let profile = read_profile(path)?;
+    check_clock_profile(env::consts::OS, profile.native.is_some())?;
     valid(profile.native.is_none())?;
     profile.serve(path)
 }
@@ -1673,6 +1683,7 @@ fn foreground_native(path: &Path, mut host: native::NativeHost<'_>) -> ClockResu
     listen_for_stop()?;
     let _stop_guard = native::HostStopGuard::push(host.stop.clone());
     let profile = read_profile(path)?;
+    check_clock_profile(env::consts::OS, profile.native.is_some())?;
     valid(profile.native.is_some() && profile.entries.as_deref().is_some_and(|e| !e.is_empty()))?;
     profile.serve_with(path, Some(&mut host))
 }
@@ -1711,6 +1722,13 @@ pub fn main_with_native(args: &[&str], host: Option<native::NativeHost<'_>>) -> 
     };
     eprintln!("{word}");
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+#[test]
+fn macos_house_clock_profile_refused_before_taking_wake() {
+    assert_eq!(check_clock_profile("macos", false), Err(Unavailable));
+    assert_eq!(check_clock_profile("macos", true), Ok(()));
 }
 
 #[cfg(test)]

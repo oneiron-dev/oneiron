@@ -410,7 +410,31 @@ fn tree_progress(root: u32) -> Option<Progress> {
 struct ProcessProgressSample {
     progress: Progress,
     expected_threads: u64,
+    // Includes ordinary waits: only a proved block can contribute to a wedge.
     runnable: u64,
+}
+
+#[cfg(target_os = "macos")]
+use libc as mach;
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod mach {
+    // <mach/thread_info.h> run states are absent from libc on the Linux test host.
+    pub const TH_STATE_RUNNING: i32 = 1;
+    pub const TH_STATE_STOPPED: i32 = 2;
+    pub const TH_STATE_WAITING: i32 = 3;
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ProcessProgressSample {
+    fn count_macos_thread(&mut self, state: i32) -> Option<()> {
+        match state {
+            mach::TH_STATE_STOPPED => self.progress.blocked += 1,
+            mach::TH_STATE_RUNNING | mach::TH_STATE_WAITING => self.runnable += 1,
+            _ => return None,
+        }
+        Some(())
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -449,6 +473,7 @@ fn macos_threads(pid: i32, count: i32) -> Option<Vec<u64>> {
     let capacity = count.checked_add(1)?;
     let bytes = capacity.checked_mul(width)?;
     let mut ids = vec![0u64; usize::try_from(capacity).ok()?];
+    #[allow(unsafe_code)]
     // SAFETY: ids has room for `bytes` bytes of aligned thread handles.
     let n =
         unsafe { libc::proc_pidinfo(pid, PROC_PIDLISTTHREADS, 0, ids.as_mut_ptr().cast(), bytes) };
@@ -465,6 +490,7 @@ fn macos_threads(pid: i32, count: i32) -> Option<Vec<u64>> {
 
 #[cfg(target_os = "macos")]
 fn macos_process_sample(pid: i32) -> Option<ProcessProgressSample> {
+    #[allow(unsafe_code)]
     // SAFETY: both structures contain only integer fields. Each call receives the
     // matching flavor and writable storage; accept only a full, successful read.
     let (task, usage) = unsafe {
@@ -480,7 +506,7 @@ fn macos_process_sample(pid: i32) -> Option<ProcessProgressSample> {
         }
         (task, usage)
     };
-    let mut progress = Progress {
+    let progress = Progress {
         cpu_ticks: task.pti_total_user.checked_add(task.pti_total_system)?,
         io_bytes: usage
             .ri_diskio_bytesread
@@ -491,12 +517,18 @@ fn macos_process_sample(pid: i32) -> Option<ProcessProgressSample> {
         workers: usage.ri_proc_start_abstime ^ pid as u64,
         blocked: 0,
     };
-    let expected_threads = u64::try_from(task.pti_threadnum).ok()?;
-    let mut runnable = 0;
+    let mut sample = ProcessProgressSample {
+        progress,
+        expected_threads: u64::try_from(task.pti_threadnum).ok()?,
+        runnable: 0,
+    };
     for tid in macos_threads(pid, task.pti_threadnum)? {
-        // SAFETY: proc_threadinfo contains only integers and the buffer is its exact size.
+        #[allow(unsafe_code)]
+        // SAFETY: all fields of proc_threadinfo are integers or arrays of integers.
         let mut thread: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
         let size = size_of::<libc::proc_threadinfo>() as i32;
+        #[allow(unsafe_code)]
+        // SAFETY: thread is writable for size bytes; only a full read is used.
         let n = unsafe {
             libc::proc_pidinfo(
                 pid,
@@ -509,18 +541,10 @@ fn macos_process_sample(pid: i32) -> Option<ProcessProgressSample> {
         if n != size {
             return None;
         }
-        progress.workers = progress.workers.checked_add(tid)?;
-        match thread.pth_run_state {
-            libc::TH_STATE_WAITING | libc::TH_STATE_STOPPED => progress.blocked += 1,
-            libc::TH_STATE_RUNNING => runnable += 1,
-            _ => return None,
-        }
+        sample.progress.workers = sample.progress.workers.checked_add(tid)?;
+        sample.count_macos_thread(thread.pth_run_state)?;
     }
-    Some(ProcessProgressSample {
-        progress,
-        expected_threads,
-        runnable,
-    })
+    Some(sample)
 }
 
 #[cfg(target_os = "macos")]
@@ -536,8 +560,9 @@ fn tree_progress(root: u32) -> Option<Progress> {
         samples.push(macos_process_sample(pid)?);
         loop {
             let bytes = i32::try_from(std::mem::size_of_val(children.as_slice())).ok()?;
-            // SAFETY: __error points to this thread's errno. The buffer size is in
-            // bytes, but libproc returns a PID count, possibly zero even on error.
+            #[allow(unsafe_code)]
+            // SAFETY: __error points to this thread's errno and children is writable
+            // for `bytes` bytes. libproc returns a PID count, possibly zero even on error.
             let n = unsafe {
                 *libc::__error() = 0;
                 let n = libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), bytes);
@@ -1746,6 +1771,19 @@ pub(super) mod tests {
                 assert_eq!(actual.1.unwrap(), width);
                 assert!(env.contains(&format!("{key}={width}")));
             }
+        }
+    }
+
+    #[test]
+    fn macos_thread_state_waiting_is_not_counted_as_blocked() {
+        for (state, blocked) in [(mach::TH_STATE_WAITING, 0), (mach::TH_STATE_STOPPED, 1)] {
+            let mut sample = ProcessProgressSample {
+                progress: Progress::default(),
+                expected_threads: 1,
+                runnable: 0,
+            };
+            sample.count_macos_thread(state).unwrap();
+            assert_eq!(fold_tree_progress(&[sample]).unwrap().blocked, blocked);
         }
     }
 
