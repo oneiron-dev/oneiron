@@ -14,6 +14,8 @@
 pub(crate) mod claim;
 mod hear;
 mod offer;
+mod roster;
+mod task;
 mod threads;
 mod turn;
 pub(crate) mod who;
@@ -73,16 +75,31 @@ impl RoomBody {
         self.setting(cx, key).as_int().filter(|value| *value >= 0).unwrap_or(default) as u64
     }
 
-    /// The posture in force at the act's place, met with the agent's own value where this act may read it: the
-    /// stricter of each half stands. A person's value this act may not read leaves the place's value.
+    fn read_posture(mode: Value, bar: Value) -> Posture {
+        Posture {
+            mode: mode
+                .as_name()
+                .and_then(|n| PostureMode::from_setting(n.as_str()))
+                .unwrap_or_default(),
+            bar: bar
+                .as_name()
+                .and_then(|n| PostureBar::from_setting(n.as_str()))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn posture_here(&self, cx: &ActContext) -> Posture {
+        Self::read_posture(
+            self.setting(cx, &keys::POSTURE),
+            self.setting(cx, &keys::BAR),
+        )
+    }
+
+    /// A person's value this act may not read leaves the place's value.
     fn posture(&self, cx: &ActContext, core: &dyn CoreCalls, agent: Id) -> Posture {
-        let read = |mode: &Value, bar: &Value| Posture {
-            mode: mode.as_name().and_then(|name| PostureMode::from_setting(name.as_str())).unwrap_or_default(),
-            bar: bar.as_name().and_then(|name| PostureBar::from_setting(name.as_str())).unwrap_or_default(),
-        };
-        let here = read(&self.setting(cx, &keys::POSTURE), &self.setting(cx, &keys::BAR));
         let own = |key: &Name| core.setting_of_person(key, agent).unwrap_or(Value::Absent);
-        here.stricter(read(&own(&keys::POSTURE), &own(&keys::BAR)))
+        self.posture_here(cx)
+            .stricter(Self::read_posture(own(&keys::POSTURE), own(&keys::BAR)))
     }
 }
 
@@ -115,7 +132,7 @@ impl CompiledBody for RoomBody {
         } else if name == &verbs::OFFER_AGE {
             offer::age(self, cx, view, core, input)
         } else if name == &verbs::WHO {
-            who::who(self, cx, view, self.args(name, cx, input)?)
+            who::read(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::THREADS {
             threads::threads(self, cx, core, self.args(name, cx, input)?)
         } else if name == &verbs::HEARD {

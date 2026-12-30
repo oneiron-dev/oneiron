@@ -1688,6 +1688,319 @@ fn attention(
 }
 
 #[test]
+fn room_claim_and_who_seal_when_once_for_answer_turn_posts() {
+    let mut scene = Scene::open();
+    scene.vault.never_ask_for_reversible_work();
+    scene
+        .vault
+        .put_setting(keys::CLAIM_BEFORE_SPEAKING, Value::Bool(true));
+    let next = speaking_agent(&mut scene.vault, "next speaker");
+    let room = scene.room;
+    scene.vault.add_to_room(home(), room, next.person);
+    let mut question = scene.to_the_agent(None);
+    question.addressed.push(Addressed::Person(next.person.0));
+    let first = scene.post(question.clone());
+    question.head = Some(first);
+    let second = scene.post(question);
+    scene.claim(first).expect("named on the first turn");
+    scene.claim(second).expect("named on the second turn");
+    let holder = scene.agent.person.0;
+    let awaited = |turn| AwaitedSeen {
+        turn,
+        holder: Some(holder),
+    };
+    let turns = [second, first];
+    assert_eq!(
+        scene.who(None, &turns).awaiting,
+        [awaited(second), awaited(first)]
+    );
+
+    let mut answer = in_thread(room, None, Some(second));
+    answer.once_for = Some(OnceFor {
+        turn: first,
+        scope: OnceScope::Author,
+    });
+    write_as(&mut scene.vault, &scene.agent, TURN_POST, &said(answer)).expect("claimed slot");
+    // The reader did not have to include the reply in the list of questions.
+    assert_eq!(scene.who(None, &turns).awaiting, [awaited(second)]);
+
+    let member = RoomMember { room, who: holder };
+    let _: () = placed_done(&mut scene.vault, None, REMOVE_FROM_ROOM, &member, home());
+    let claim = |id| ClaimArgs {
+        room,
+        thread: None,
+        turn: turn_row_key(room, id),
+        agent: next.person.0,
+    };
+    let sealed = write_as(&mut scene.vault, &next, verbs::CLAIM, &claim(first));
+    assert_eq!(
+        sealed.expect_err("the answer sealed the line").word,
+        words::LINE_HELD
+    );
+    write_as(&mut scene.vault, &next, verbs::CLAIM, &claim(second))
+        .expect("the departed agent's unanswered claim is released");
+}
+
+#[test]
+fn room_who_reads_participants_from_the_roster_and_follows_message_answers() {
+    let mut scene = Scene::open();
+    let question: Posted = owner(
+        &mut scene.vault,
+        TURN_POST,
+        &said(TurnPlacing {
+            addressed: vec![Addressed::Person(scene.agent.person.0)],
+            ..in_thread(scene.room, None, None)
+        }),
+    );
+    let key = Some(scene.agent.key);
+    let turns = [question.turn];
+    let before = scene.who(key, &turns);
+    assert_eq!(before.awaiting.len(), 1);
+    let mut expected = [scene.agent.person.0, scene.vault.owner_person().0];
+    expected.sort();
+    assert_eq!(before.taking_part.as_deref(), Some(&expected[..]));
+    assert_eq!(before.host, None, "standing alone gives no host duty");
+    let mut answer = in_thread(scene.room, None, Some(question.turn));
+    answer.answers = Some(question.messages[0]);
+    scene.post(answer);
+    assert!(scene.who(key, &turns).awaiting.is_empty());
+}
+
+fn assign_work(vault: &mut Vault, place: Place, origin: Id, speaker: &LetIn) -> Id {
+    use pack_tasks::forms::{CreateArgs, Created};
+    let create = CreateArgs {
+        assignee: Some(speaker.person.0),
+        origin: Some(origin),
+        ..CreateArgs::line("inspect the pump")
+    };
+    let made: Created = vault.owner(pack_tasks::verbs::CREATE, &create, place);
+    made.task
+}
+
+#[test]
+fn answering_a_named_head_does_not_scan_the_rooms_history() {
+    use core_pack_api::rows::conversation::TABLE_MESSAGE;
+    use pack_room_participation::HOOK_GUARD_SPEECH;
+
+    struct NoHistoryScan(Rows);
+    impl View for NoHistoryScan {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.0.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            assert_ne!(table, &TABLE_TURN);
+            assert_ne!(table, &TABLE_MESSAGE);
+            self.0.scan(table, prefix)
+        }
+
+        fn seq(&self) -> u64 {
+            self.0.seq()
+        }
+    }
+
+    let mut scene = Scene::open();
+    let question = said(scene.to_the_agent(None));
+    let head: Posted = owner(&mut scene.vault, TURN_POST, &question);
+    let rows = Rows(scene.vault.rows_and_reopen().into_iter().collect());
+    let mut cx = call_of_a_person(home(), 1, Default::default());
+    cx.actor = Holder::person(scene.agent.person);
+    cx.for_whom = cx.actor;
+    let mut reply = in_thread(scene.room, None, Some(head.turn));
+    reply.answers = Some(head.messages[0]);
+    let point = HookPoint {
+        verb: TURN_POST,
+        phase: core_pack_api::Phase::Before,
+        args: at(&said(reply), home()).encode(),
+        result: None,
+    };
+    let outcomes = body()
+        .hook(&HOOK_GUARD_SPEECH, &cx, &NoHistoryScan(rows), &point)
+        .expect("the head names this agent");
+    assert_eq!(outcomes, [HookOutcome::Continue]);
+}
+
+#[test]
+fn room_guard_speech_refuses_uninvited_agent_without_grounds_when_claim_off() {
+    use pack_tasks::forms::{Moved, NoteArgs};
+    let mut vault = room_wake_vault();
+    vault.put_setting(keys::CLAIM_BEFORE_SPEAKING, Value::Bool(false));
+    let agent = speaking_agent(&mut vault, "standing, not invited");
+    let named = speaking_agent(&mut vault, "addressed");
+    let room = vault.make_room(home(), &[agent.person, named.person]);
+    let root = post_at(&mut vault, None, None, home(), in_thread(room, None, None));
+    let reply = said(in_thread(room, Some(root), Some(root)));
+    let refused = |vault: &mut Vault| {
+        let denied = write_as(vault, &agent, TURN_POST, &reply)
+            .expect_err("membership and the thread id are not an invitation");
+        assert!(
+            denied.why.contains(words::NOT_IN_THREAD.as_str()),
+            "{denied:?}"
+        );
+    };
+    refused(&mut vault);
+
+    // Close before the assignee writes: no prior participation can mask a stale assignment.
+    let task = assign_work(&mut vault, home(), root, &agent);
+    let failure = NoteArgs::new(task, "pump unavailable");
+    let _: Moved = vault.owner(pack_tasks::verbs::FAIL, &failure, home());
+    let (_, refused_ticks) = vault.ticks_and_refusals(8);
+    assert!(refused_ticks.is_empty(), "{refused_ticks:?}");
+    assert!(
+        stored_wakes(&mut vault).is_empty(),
+        "task writes never wake speakers"
+    );
+    refused(&mut vault);
+
+    let mut question = in_thread(room, None, Some(root));
+    question.addressed.push(Addressed::Person(named.person.0));
+    let next = post_at(&mut vault, None, None, home(), question);
+    assign_work(&mut vault, home(), next, &agent);
+    refused(&mut vault); // An open task of another thread is not a ground here.
+    let direct = in_thread(room, Some(next), Some(next));
+    let prior = post_at(&mut vault, Some(named.key), None, home(), direct);
+    let follow = said(in_thread(room, Some(next), Some(prior)));
+    write_as(&mut vault, &agent, TURN_POST, &follow).expect("open task of this thread");
+}
+
+#[test]
+fn room_who_names_the_standing_leader_of_the_home_project() {
+    let mut scene = Scene::open();
+    let room = scene.room;
+    let lead = scene.agent.person.0;
+    let query = ScopeRosterQuery {
+        of: room,
+        within: Window::ALWAYS,
+        labels: false,
+    };
+    let roster: Option<ScopeRoster> = scene.vault.owner(READ_ROSTER, &query, home());
+    let project = id("project with a home room");
+    let place = Place {
+        project: Axis::One(project),
+        ..home()
+    };
+    let cx = call_of_a_person(place, 1, Default::default());
+    let steps = Steps::default();
+    let room_body = Steered::new(body(), steps.clone());
+    let alone = BodyAlone::new(&room_body, cx, Rows::default(), []);
+    let next = steps.clone();
+    steps.next(READ_ROSTER, move |_| {
+        let seats = next.clone();
+        next.next(Name::new("project.read"), move |_| {
+            seats.next(Name::new("project.read_seats"), move |_| {
+                let roles = (Some(lead), Vec::<Id>::new(), vec![lead], Vec::<Id>::new());
+                Ok(Answer {
+                    output: encode(&Some(roles)),
+                    ..Answer::default()
+                })
+            });
+            let project = (
+                project,
+                None::<String>,
+                None::<(String, Option<String>)>,
+                Some(lead),
+                room,
+                0u8,
+            );
+            Ok(Answer {
+                output: encode(&Some(project)),
+                ..Answer::default()
+            })
+        });
+        Ok(Answer {
+            output: encode(&roster),
+            ..Answer::default()
+        })
+    });
+    let args = WhoArgs {
+        room,
+        thread: None,
+        turns: vec![],
+    };
+    let answer = alone.call(&verbs::WHO, encode(&args)).expect("room.who");
+    assert_eq!(decode::<Who>(&answer.output).host, Some(lead));
+}
+
+#[test]
+fn an_active_claim_can_ground_a_reply_after_the_task_ends() {
+    use pack_tasks::forms::{Moved, NoteArgs};
+    let mut scene = Scene::open();
+    scene.vault.never_ask_for_reversible_work();
+    let root = scene.post(in_thread(scene.room, None, None));
+    let task = assign_work(&mut scene.vault, home(), root, &scene.agent);
+    scene.claim(root).expect("task holder claims the line");
+    let failure = NoteArgs::new(task, "pump unavailable");
+    let _: Moved = scene.vault.owner(pack_tasks::verbs::FAIL, &failure, home());
+    let mut reply = in_thread(scene.room, Some(root), Some(root));
+    reply.once_for = Some(OnceFor {
+        turn: root,
+        scope: OnceScope::All,
+    });
+    write_as(&mut scene.vault, &scene.agent, TURN_POST, &said(reply)).expect("holds the line");
+}
+
+#[test]
+fn giving_back_a_self_taken_task_removes_the_task_ground() {
+    use pack_tasks::forms::{CreateArgs, Created, NoteArgs, TaskRef};
+    use pack_tasks::verbs::{CREATE, GIVE_BACK, TAKE};
+    let mut vault = room_wake_vault();
+    let agent = speaking_agent(&mut vault, "taker");
+    vault.give(
+        Holder::person(agent.person),
+        None,
+        &[TAKE, GIVE_BACK],
+        Reach::At(home()),
+    );
+    let room = vault.make_room(home(), &[agent.person]);
+    let root = post_at(&mut vault, None, None, home(), in_thread(room, None, None));
+    let args = CreateArgs {
+        origin: Some(root),
+        open_to_take: Some(true),
+        ..CreateArgs::line("inspect the pump")
+    };
+    let made: Created = vault.owner(CREATE, &args, home());
+    let take = TaskRef { task: made.task };
+    let answer = vault.call_as(&agent.key, TAKE, &take, home());
+    vault.done_or_confirmed(answer, &TAKE);
+    let back = NoteArgs::new(made.task, "no time");
+    let answer = vault.call_as(&agent.key, GIVE_BACK, &back, home());
+    vault.done_or_confirmed(answer, &GIVE_BACK);
+    let reply = said(in_thread(room, Some(root), Some(root)));
+    let denied = write_as(&mut vault, &agent, TURN_POST, &reply).expect_err("returned the task");
+    assert!(denied.why.contains(words::NOT_IN_THREAD.as_str()));
+    let answer = vault.call_as(&agent.key, TAKE, &take, home());
+    vault.done_or_confirmed(answer, &TAKE);
+    write_as(&mut vault, &agent, TURN_POST, &reply).expect("a new take stands");
+}
+
+#[test]
+fn an_accepted_offer_admits_the_agent_in_its_thread() {
+    use pack_room_participation::forms::{CardRef, OfferAnswerArgs};
+    let mut scene = Scene::open();
+    scene.vault.never_ask_for_reversible_work();
+    let room = scene.room;
+    let root = scene.post(in_thread(room, None, None));
+    scene.card(room, root).expect("the agent offers to join");
+    let reply = said(in_thread(room, Some(root), Some(root)));
+    let denied = write_as(&mut scene.vault, &scene.agent, TURN_POST, &reply)
+        .expect_err("posting a card is not enough");
+    assert!(denied.why.contains(words::NOT_IN_THREAD.as_str()));
+    let yes = OfferAnswerArgs {
+        card: CardRef {
+            room,
+            thread: Some(root),
+            agent: scene.agent.person.0,
+        },
+        epoch: 1,
+        yes: true,
+        with_history: false,
+    };
+    let answer = crate::answer_of(&mut scene.vault, verbs::OFFER_ANSWER, &yes);
+    scene.vault.done_or_confirmed(answer, &verbs::OFFER_ANSWER);
+    write_as(&mut scene.vault, &scene.agent, TURN_POST, &reply).expect("accepted card");
+}
+
+#[test]
 fn owner_thread_reply_without_mention_wakes_prior_agent_and_shows_in_board_section_until_reply() {
     let steps = Steps::default();
     let mut vault = room_wake_with(Steered::new(pack_talk::body(), steps.clone()));
@@ -1695,9 +2008,13 @@ fn owner_thread_reply_without_mention_wakes_prior_agent_and_shows_in_board_secti
     let place = home();
     let room = vault.make_room(place, &[a.person]);
     let root = post_at(&mut vault, None, None, place, in_thread(room, None, None));
+    let work = assign_work(&mut vault, place, root, &a);
     vault.ticks(8);
     let reply = |head| in_thread(room, Some(root), Some(head));
     let prior = post_at(&mut vault, Some(a.key), None, place, reply(root));
+    // The last reply must now stand on participation alone, not the initial task.
+    let end = pack_tasks::forms::NoteArgs::new(work, "pump unavailable");
+    let _: pack_tasks::forms::Moved = vault.owner(pack_tasks::verbs::FAIL, &end, place);
     vault.ticks(8);
     assert!(stored_wakes(&mut vault).is_empty());
 
@@ -1730,12 +2047,14 @@ fn owner_thread_reply_addressing_only_agent_b_does_not_wake_agent_a() {
     let a = speaking_agent(&mut vault, "Agent A");
     let b = agent(&mut vault, "Agent B");
     let room = vault.make_room(home(), &[a.person, b.person]);
+    let start = post_at(&mut vault, None, None, home(), in_thread(room, None, None));
+    assign_work(&mut vault, home(), start, &a);
     let root = post_at(
         &mut vault,
         Some(a.key),
         None,
         home(),
-        in_thread(room, None, None),
+        in_thread(room, None, Some(start)),
     );
     vault.ticks(8);
     let mut reply = in_thread(room, Some(root), Some(root));
@@ -1753,13 +2072,16 @@ fn agent_thread_reply_without_mention_does_not_wake_other_agents() {
     let a = speaking_agent(&mut vault, "Agent A");
     let b = speaking_agent(&mut vault, "Agent B");
     let room = vault.make_room(home(), &[a.person, b.person]);
+    let start = post_at(&mut vault, None, None, home(), in_thread(room, None, None));
+    assign_work(&mut vault, home(), start, &a);
     let root = post_at(
         &mut vault,
         Some(a.key),
         None,
         home(),
-        in_thread(room, None, None),
+        in_thread(room, None, Some(start)),
     );
+    assign_work(&mut vault, home(), root, &b);
     vault.ticks(8);
     let reply = in_thread(room, Some(root), Some(root));
     let latest = post_at(&mut vault, Some(b.key), None, home(), reply);
@@ -1786,7 +2108,9 @@ fn private_thread_reply_wakes_only_thread_members_and_hides_from_non_members() {
     let place = rel_place("trunk");
     let private = rel_place("thread");
     let room = vault.make_room(place, &[member.person, outside.person]);
-    let trunk = in_thread(room, None, None);
+    let start = post_at(&mut vault, None, None, place, in_thread(room, None, None));
+    assign_work(&mut vault, place, start, &outside);
+    let trunk = in_thread(room, None, Some(start));
     let root = post_at(&mut vault, Some(outside.key), None, place, trunk);
     vault.ticks(8);
     let thread = placed_done(&mut vault, None, START_THREAD, &room, private);
@@ -1800,7 +2124,9 @@ fn private_thread_reply_wakes_only_thread_members_and_hides_from_non_members() {
         &ADD_TO_THREAD,
     );
     let reply = |head| in_thread(room, Some(root), Some(head));
-    let prior = post_at(&mut vault, Some(member.key), None, private, reply(root));
+    let question = post_at(&mut vault, None, None, private, reply(root));
+    assign_work(&mut vault, private, root, &member);
+    let prior = post_at(&mut vault, Some(member.key), None, private, reply(question));
     vault.ticks(8);
     let latest = post_at(&mut vault, None, None, private, reply(prior));
     vault.ticks(8);

@@ -52,7 +52,15 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     // The entry that hears is the core's alone; the hook only continues or skips.
     let heard = d.verbs.iter().find(|verb| verb.name == verbs::HEARD).expect("declared");
     assert_eq!(heard.callers, Callers::CoreOnly);
-    assert_eq!(d.hears, vec![core_pack_api::rows::conversation::TABLE_TURN]);
+    assert_eq!(
+        d.hears,
+        vec![
+            core_pack_api::rows::conversation::TABLE_TURN,
+            pack_tasks::kinds::FACT,
+            pack_tasks::kinds::RESULT,
+            pack_tasks::kinds::REPORT,
+        ]
+    );
     let hook = d.hooks.iter().find(|hook| hook.name == HOOK_GUARD_SPEECH).expect("declared");
     assert_eq!(hook.outcomes, vec![core_pack_api::OutcomeKind::Continue, core_pack_api::OutcomeKind::Skip]);
     // What it asks for itself: `scope.read_roster` alone of Scope's powers (no roster write), and no power of Grant's, People's, or `talk`'s writes.

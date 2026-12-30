@@ -78,6 +78,12 @@ pub(crate) fn state_of(stored: &OfferStored, engagement: &Engagement) -> CardSta
     state(stored.ended, engagement.answers.iter().map(|answer| answer.yes))
 }
 
+/// Only the current epoch of the card for this room, thread and actor can admit a post.
+pub(super) fn accepted(cx: &ActContext, view: &dyn View, card: &CardRef) -> bool {
+    open_card(cx, view, card, None)
+        .is_ok_and(|(_, _, _, state)| matches!(state, CardState::Joined | CardState::JoinedWithANo))
+}
+
 /// The counts `room.who` shows: yes, no, votes for, votes against.
 pub(crate) fn counts(engagement: &Engagement) -> (u32, u32, u32, u32) {
     let yes = engagement.answers.iter().filter(|answer| answer.yes).count() as u32;

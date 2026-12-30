@@ -3,7 +3,9 @@
 //! row for each claim and release, and rows written on two machines meet as a set with nothing written at the
 //! meeting. Each row is written FROM the turn it is about: the turn's readers read it and the turn's erase takes it.
 
-use super::turn::stamped_turn;
+use super::roster;
+use super::turn::{RoomTurns, StampedTurn, stamped_turn};
+use crate::speech_grounds::{AnsweredTurn, HolderNow, claim_holder_released};
 use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, within_ceiling, write_context};
 use crate::claim_line::{ClaimMove, Line, LineRow, ReleaseMove, addressed_admits, claim_move, holds_a_task_on_some_page, read_line, release_move, slot_scope};
 use crate::forms::{
@@ -56,11 +58,53 @@ pub(crate) fn line_rows(view: &dyn View, place: Option<&Place>, turn: &Id) -> Re
 }
 
 /// The line the stored rows settle to.
-pub(crate) fn line_of(rows: &[ClaimStored]) -> Result<Line<Id>, Refusal> {
+pub(super) fn line_of(
+    rows: &[ClaimStored],
+    answered_by: &BTreeSet<Id>,
+) -> Result<Line<Id>, Refusal> {
     let rows: Vec<LineRow<Id>> = rows.iter().map(as_line_row).collect();
-    // NEED[G50]: who answered the slot is read from `talk`'s turns that carry `once_for` of this turn; nothing reads
-    // them for it yet, so no answer seals a claim.
-    read_line(&rows, &BTreeSet::new()).map_err(|_| over_bound("the line of that turn holds more claims than one settling takes"))
+    read_line(&rows, answered_by)
+        .map_err(|_| over_bound("the line of that turn holds more claims than one settling takes"))
+}
+
+/// An answer seals its holder's claim even if the holder has since left. For an
+/// unsealed line ask Scope at the turn, never at a room named only by the claimant.
+/// A caller's nested roster read inherits the act's place, so a broader act cannot
+/// establish that a holder left the audience of a private turn.
+fn released(core: &dyn CoreCalls, place: &Place, holder: Id, turn: &StampedTurn) -> bool {
+    let Some(roster) = roster::read(core, turn.room) else {
+        return false;
+    };
+    let Some(member) = roster.member(&holder) else {
+        return false;
+    };
+    let class = |id| roster::class(&roster, id);
+    let now = HolderNow {
+        class: class(holder),
+        in_private_audience: roster.private_thread.then_some(member.in_now),
+        stands_there: member.in_now,
+        speaks_as_persona: member.in_now && member.agent,
+    };
+    let mut answered = AnsweredTurn {
+        in_this_room: true,
+        speaker: class(turn.author),
+        named: turn
+            .addressed_to
+            .iter()
+            .map(|&id| (id, class(id)))
+            .collect(),
+        task_holders: BTreeSet::new(),
+        claim_holder: Some(holder),
+    };
+    if member.in_now && member.agent && !turn.addressed_to.contains(&holder) {
+        let origins = BTreeSet::from([turn.thread.unwrap_or(turn.id)]);
+        let Some(holders) = roster::task_holders(core, &origins) else {
+            return false;
+        };
+        answered.task_holders = holders;
+    }
+    let leader = roster::leader(core, place, &roster);
+    claim_holder_released(&holder, now, &answered, leader.as_ref())
 }
 
 fn as_line_row(stored: &ClaimStored) -> LineRow<Id> {
@@ -130,11 +174,25 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
     }
     let rows = line_rows(view, Some(&cx.place), &turn).map_err(naming_the_key)?;
     let claimed = |scope: OnceScope, generation: u64| Claimed { once_for: OnceFor { turn, scope }, generation };
-    // NEED[ROSTER], NEED[G89]: a holder that lost its place on the roster or in the audience, or whose try ended,
-    // has released the line (`speech_grounds::claim_holder_released`); until the roster's read and the close hook
-    // of a try are there, only a row that frees the line frees it.
-    let holder_released = false;
-    match claim_move(&line_of(&rows).map_err(naming_the_key)?, &agent, holder_released) {
+    let answered_by = stands
+        .as_ref()
+        .filter(|_| !rows.is_empty())
+        .and_then(|post| {
+            RoomTurns::read(view, &cx.place, post.room, None)
+                .answerers
+                .remove(&turn)
+        })
+        .unwrap_or_default();
+    let line = line_of(&rows, &answered_by).map_err(naming_the_key)?;
+    let holder_released = match (&line, &stands) {
+        (Line::Held { holder, .. }, Some(post))
+            if *holder != agent && !answered_by.contains(holder) && turn_row.place == cx.place =>
+        {
+            released(core, &turn_row.place, *holder, post)
+        }
+        _ => false,
+    };
+    match claim_move(&line, &agent, holder_released) {
         ClaimMove::Take { generation } => {
             let scope = slot_scope(addressed, &agent);
             let batch = put_claim(body, cx, view, core, &args.turn, &ClaimStored { turn, agent, generation, frees: false, at: cx.at, scope })?;

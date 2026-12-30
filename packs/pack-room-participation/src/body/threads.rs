@@ -180,7 +180,7 @@ fn people(core: &dyn CoreCalls, room: Id, tasks: &[OriginTask]) -> Result<BTreeS
 
 /// Another pack's read, or the core's, at this act's place and inside its caller's own limits. A refusal is passed on as
 /// it is: it names the power that is missing, and no state is told of a thread whose tasks could not be read.
-fn inner_read<A: Serialize, T: DeserializeOwned>(
+pub(super) fn inner_read<A: Serialize, T: DeserializeOwned>(
     core: &dyn CoreCalls,
     verb: &Name,
     args: &A,

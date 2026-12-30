@@ -3,10 +3,11 @@
 //! asks `dispatch.wake` for each; it writes no row. The hook only refuses more: it gives nothing.
 
 use super::claim::{line_of, line_rows};
-use super::turn::{StampedTurn, stamped_turn_heard};
-use super::{RoomBody, encode, over_bound};
-use crate::claim_line::{PostOnALine, PostRead, SkipFor, guard_agent_post};
-use crate::forms::{Cause, TurnPlacing, WakeArgs, Wakes};
+use super::turn::{PostedTurn, RoomTurns, StampedTurn, any_turn, post_target, posted_turn, turn_at};
+use super::{RoomBody, encode, offer, over_bound, task};
+use crate::claim_line::{Line, PostOnALine, PostRead, SkipFor, guard_agent_post};
+use crate::forms::{CardRef, Cause, TurnPlacing, WakeArgs, Wakes};
+use crate::speech_grounds::{self, ActorClass, AnsweredTurn, SpeechFacts};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
 use crate::wake_rule::{UnnamedWake, WakeCause};
 use crate::{keys, leans_on, receipts, words};
@@ -117,13 +118,12 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     for change in &heard.changes {
         // A turn is written once: only a new row wakes. An archive or an erase of a turn wakes nobody, and this
         // pack keeps no row of its own about a turn that it would have to drop here (a claim goes with its turn).
-        if change.how != HeardHow::Written {
+        if change.kind != TABLE_TURN || change.how != HeardHow::Written {
             continue;
         }
         let Some(row) = view.get(&change.key) else { continue };
-        let Some((turn, end, participants)) = stamped_turn_heard(&change.key, &row) else {
-            continue;
-        };
+        let Some(post) = posted_turn(&change.key, &row) else { continue };
+        let PostedTurn { turn, end, participants, .. } = post;
         stands_at.insert(turn.id, (change.key.clone(), row.place, turn.room, turn.thread));
         let room = match room_values(cx, core, &row, &turn, end, participants)? {
             RosterRead::Values(room) => room,
@@ -176,49 +176,225 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     Ok(Answer { output: encode(&told), ends_in: Some(word), ..Answer::default() })
 }
 
-/// The hook `room.guard_speech`, before `talk.turn.post` and `talk.stream.begin`, for agents (the Gate runs it for
-/// no human's post): a post goes on only from the holder of the line of the turn it answers, with `once_for` in
-/// the scope of its claim. It fails CLOSED: with `room.claim_before_speaking` on, a post that carries no
-/// `once_for`, whose arguments do not decode, or whose line is over its ceiling is skipped, never let through.
-pub(crate) fn guard_speech(body: &RoomBody, cx: &ActContext, view: &dyn View, point: &HookPoint) -> HookOutcome {
-    // NEED[G34]: the proved actor of the post is the agent. An act whose actor is no person names no agent to guard
-    // (a seat's act under another pack's holder); the Gate hands this hook an agent's own act only.
+/// Settle the line even when a claim is optional: its holder has a ground that a
+/// released claimant does not. The slot check still applies to every `once_for`.
+fn post_line<'a>(
+    cx: &'a ActContext,
+    view: &dyn View,
+    placing: &TurnPlacing,
+    target: Option<Id>,
+    required: bool,
+) -> (PostRead<'a, Id>, Option<Id>) {
+    let Some(turn) = target else {
+        return (PostRead::NoOnceFor, None);
+    };
+    let agent = &cx.actor.id;
+    let read = line_rows(view, Some(&cx.place), &turn).and_then(|rows| {
+        // Sealing can change which agent holds the line only if claims compete.
+        // The scope below depends on the actor's own live generations, not the seal.
+        let mut claimants = rows.iter().filter(|r| !r.frees).map(|r| r.agent);
+        let competing = claimants.next().is_some_and(|a| claimants.any(|b| b != a));
+        let answered_by = if competing {
+            RoomTurns::read(view, &cx.place, placing.room, None)
+                .answerers
+                .remove(&turn)
+                .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        line_of(&rows, &answered_by).map(|line| (rows, line))
+    });
+    let Ok((rows, line)) = read else {
+        return (PostRead::LineOverCeiling, None);
+    };
+    let holder = match line {
+        Line::Held { holder, .. } => Some(holder),
+        Line::Free { .. } => None,
+    };
+    let Some(slot) = placing.once_for else {
+        return (PostRead::NoOnceFor, holder);
+    };
+    let freed: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row.frees && row.agent == *agent)
+        .map(|row| row.generation)
+        .collect();
+    let claimed_scope = rows
+        .iter()
+        .filter(|row| !row.frees && row.agent == *agent)
+        .filter(|row| !freed.contains(&row.generation))
+        .max_by_key(|row| row.generation)
+        .map(|row| row.scope);
+    let post = PostOnALine {
+        agent,
+        scope: slot.scope,
+        claimed_scope,
+        claim_before_speaking: required,
+    };
+    (PostRead::OnALine(line, post), holder)
+}
+
+fn in_thread(turn: &StampedTurn, thread: Option<Id>) -> bool {
+    turn.thread == thread || (turn.thread.is_none() && thread == Some(turn.id))
+}
+
+/// Only stamped history counts, not the agent's own proposed addressees. A before
+/// hook has no CoreCalls: no project seat, host or companion is inferred here.
+fn may_speak(
+    body: &RoomBody,
+    cx: &ActContext,
+    view: &dyn View,
+    placing: &TurnPlacing,
+    target: Option<Id>,
+    holder: Option<Id>,
+) -> bool {
+    let agent = cx.actor.id;
+    let thread = placing.thread;
+    let card = CardRef {
+        room: placing.room,
+        thread,
+        agent,
+    };
+    let answered = target
+        .and_then(|id| turn_at(view, &cx.place, placing.room, id))
+        .filter(|turn| in_thread(turn, thread));
+    let takes_part = answered
+        .as_ref()
+        .is_some_and(|turn| holder == Some(agent) || turn.author == agent);
+    let mut answer = answered.as_ref().map(|turn| AnsweredTurn {
+        in_this_room: true,
+        speaker: ActorClass::Neither,
+        named: turn
+            .addressed_to
+            .iter()
+            .map(|&id| (id, ActorClass::Neither))
+            .collect(),
+        task_holders: BTreeSet::new(),
+        claim_holder: holder,
+    });
+    let offer_accepted = offer::accepted(cx, view, &card);
+    let posture = body.posture_here(cx);
+    let admits = |answers: Option<&AnsweredTurn<Id>>, takes_part| {
+        let facts = SpeechFacts {
+            offer_accepted,
+            answers,
+            home_project_leader: None,
+            posture,
+            hosts_room: false,
+            takes_part,
+        };
+        speech_grounds::ground_to_speak(&agent, &facts).is_some()
+    };
+    if admits(answer.as_ref(), takes_part) {
+        return true;
+    }
+    // Check the other named turns by key before looking for an older invitation.
+    if posture.may_chime() {
+        let participated = |turn: &StampedTurn| {
+            in_thread(turn, thread) && (turn.author == agent || turn.addressed_to.contains(&agent))
+        };
+        let mut nearby = placing
+            .head
+            .into_iter()
+            .chain(thread)
+            .filter(|id| Some(*id) != target);
+        if nearby.any(|id| {
+            turn_at(view, &cx.place, placing.room, id)
+                .as_ref()
+                .is_some_and(participated)
+        }) || any_turn(view, &cx.place, placing.room, participated)
+        {
+            return admits(answer.as_ref(), true);
+        }
+    }
+    // Only an assignment from this turn's thread counts.
+    let (Some(turn), Some(facts)) = (answered, answer.as_mut()) else {
+        return false;
+    };
+    if task::holds(view, &cx.place, turn.thread.unwrap_or(turn.id), agent) {
+        facts.task_holders.insert(agent);
+        return admits(Some(facts), takes_part);
+    }
+    false
+}
+
+/// `room.guard_speech`, before `talk.turn.post` and `talk.stream.begin`. The Gate
+/// selects Agent alone; human posts, including the Owner's, never run this hook.
+pub(crate) fn guard_speech(
+    body: &RoomBody,
+    cx: &ActContext,
+    view: &dyn View,
+    point: &HookPoint,
+) -> HookOutcome {
     if cx.actor.kind != HolderKind::Person {
         return HookOutcome::Continue;
     }
-    let agent = cx.actor.id;
-    let claim_before_speaking = body.setting(cx, &keys::CLAIM_BEFORE_SPEAKING).as_bool().unwrap_or(true);
-    let args = postcard::from_bytes::<ActInput>(&point.args).map(|frame| frame.args).unwrap_or_else(|_| point.args.clone());
-    // NEED[ROSTER]: "the agent may not speak there" (ROOM-I2: it is named, holds a task, or may chime and is the
-    // host or takes part; `speech_grounds::ground_to_speak`) is judged from the roster's read and skips with
-    // `room.not_in_thread`; until it is there this hook guards the line and the slot's scope only.
-    let rows;
+    let required = body
+        .setting(cx, &keys::CLAIM_BEFORE_SPEAKING)
+        .as_bool()
+        .unwrap_or(true);
+    let args = postcard::from_bytes::<ActInput>(&point.args)
+        .map(|frame| frame.args)
+        .unwrap_or_else(|_| point.args.clone());
     // Both verbs' arguments begin with the whole placing.
-    let read = match postcard::take_from_bytes::<TurnPlacing>(&args).map(|(placing, _)| placing.once_for) {
-        Err(_) => PostRead::Unreadable,
-        Ok(None) => PostRead::NoOnceFor,
-        Ok(Some(once_for)) => match line_rows(view, None, &once_for.turn).and_then(|read| line_of(&read).map(|line| (read, line))) {
-            Err(_) => PostRead::LineOverCeiling,
-            Ok((read, line)) => {
-                rows = read;
-                // The agent's live claim (no row frees its generation; the highest where two machines left two): one
-                // pass for the generations it freed, one for its claims, never a pass inside a pass.
-                let freed: std::collections::BTreeSet<u64> = rows.iter().filter(|row| row.frees && row.agent == agent).map(|row| row.generation).collect();
-                let claimed_scope = rows.iter().filter(|row| !row.frees && row.agent == agent && !freed.contains(&row.generation)).max_by_key(|row| row.generation).map(|row| row.scope);
-                PostRead::OnALine(line, PostOnALine { agent: &agent, scope: once_for.scope, claimed_scope, claim_before_speaking })
-            }
-        },
+    let Ok((placing, _)) = postcard::take_from_bytes::<TurnPlacing>(&args) else {
+        return skip(view, SkipFor::Unreadable);
     };
-    let lets_through = format!("the key {} lets a post through", keys::CLAIM_BEFORE_SPEAKING);
-    let reason = match guard_agent_post(&read, claim_before_speaking) {
-        None => return HookOutcome::Continue,
-        Some(SkipFor::SlotScope) => format!("{}: the post's once_for is not in the scope of the slot its claim answered with", words::SLOT_SCOPE),
-        Some(SkipFor::NoOnceFor) => format!("{}: the post lacks once_for in the scope of its slot; call room.claim and post with the once_for it answers ({lets_through})", words::SLOT_SCOPE),
-        Some(SkipFor::Unreadable) => format!("{}: the post's arguments do not read as the head of a post ({lets_through})", words::INPUT_UNREADABLE),
-        Some(SkipFor::LineOverCeiling) => format!("{}: the line of the turn it answers holds more rows than one read takes (4096) ({lets_through})", words::OVER_BOUND),
-        Some(SkipFor::LineHeld(None)) => format!("{}: the agent does not hold the line of the turn it answers; call room.claim first ({lets_through})", words::LINE_HELD),
-        Some(SkipFor::LineHeld(Some(holder))) if super::shown(view, holder) => format!("{}: the line of the turn it answers is held by {}", words::LINE_HELD, holder.to_hex()),
-        Some(SkipFor::LineHeld(Some(_))) => format!("{}: the line of the turn it answers is held by an agent this act is not shown", words::LINE_HELD),
+    if required && placing.once_for.is_none() {
+        return skip(view, SkipFor::NoOnceFor);
+    }
+    let target = post_target(view, &cx.place, &placing);
+    let (read, holder) = post_line(cx, view, &placing, target, required);
+    if let Some(reason) = guard_agent_post(&read, required) {
+        return skip(view, reason);
+    }
+    if may_speak(body, cx, view, &placing, target, holder) {
+        HookOutcome::Continue
+    } else {
+        HookOutcome::Skip {
+            reason: format!(
+                "{}: the agent has no ground to speak in this thread",
+                words::NOT_IN_THREAD
+            ),
+        }
+    }
+}
+
+fn skip(view: &dyn View, why: SkipFor<Id>) -> HookOutcome {
+    let lets_through = format!(
+        "the key {} lets a post through",
+        keys::CLAIM_BEFORE_SPEAKING
+    );
+    let reason = match why {
+        SkipFor::SlotScope => format!(
+            "{}: the post's once_for is not in the scope of the slot its claim answered with",
+            words::SLOT_SCOPE
+        ),
+        SkipFor::NoOnceFor => format!(
+            "{}: the post lacks once_for in the scope of its slot; call room.claim and post with the once_for it answers ({lets_through})",
+            words::SLOT_SCOPE
+        ),
+        SkipFor::Unreadable => format!(
+            "{}: the post's arguments do not read as the head of a post ({lets_through})",
+            words::INPUT_UNREADABLE
+        ),
+        SkipFor::LineOverCeiling => format!(
+            "{}: the line of the turn it answers holds more rows than one read takes (4096) ({lets_through})",
+            words::OVER_BOUND
+        ),
+        SkipFor::LineHeld(None) => format!(
+            "{}: the agent does not hold the line of the turn it answers; call room.claim first ({lets_through})",
+            words::LINE_HELD
+        ),
+        SkipFor::LineHeld(Some(holder)) if super::shown(view, holder) => format!(
+            "{}: the line of the turn it answers is held by {}",
+            words::LINE_HELD,
+            holder.to_hex()
+        ),
+        SkipFor::LineHeld(Some(_)) => format!(
+            "{}: the line of the turn it answers is held by an agent this act is not shown",
+            words::LINE_HELD
+        ),
     };
     HookOutcome::Skip { reason }
 }

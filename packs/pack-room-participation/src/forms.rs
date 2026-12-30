@@ -267,7 +267,7 @@ pub struct CardSeen {
 }
 
 /// The answer of `room.who`, through the caller's own view: a row the caller is not shown is in none of the lists.
-/// `host` and `taking_part` are `None` until the core's scoped roster read is there (NEED[ROSTER]).
+/// `host` and `taking_part` are `None` when this caller cannot read the roster.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Who {
     pub host: Option<Id>,

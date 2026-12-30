@@ -3,11 +3,15 @@
 //! or changed field stops the build; the four bodies that read a turn (`hear`, `claim`, `who`, `offer`) read it here.
 
 use super::id_of_key;
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::conversation::{TABLE_TURN, TurnBody};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::conversation::{
+    ConversationId, MessageId, TABLE_MESSAGE, TABLE_TURN, TurnBody, TurnId, message_key, turn_key,
+};
 use core_pack_api::rows::form::decode;
-use core_pack_api::rows::store::{Row, RowKey};
-use forms_talk::TurnKept;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Row, RowKey, View};
+use forms_talk::{End, TurnKept, TurnPlacing};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The stamped fields of a turn that this pack reads. Its text is not among them (ROOM-I1).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,13 +29,19 @@ pub struct StampedTurn {
 /// The turn whose row stands at `key`. `None` for a row of another kind, and for a turn that keeps no fields in the
 /// form of a posted one (an imported session's turn keeps its source's own words about it, and addresses nobody).
 pub fn stamped_turn(key: &RowKey, row: &Row) -> Option<StampedTurn> {
-    stamped_turn_heard(key, row).map(|(turn, ..)| turn)
+    posted_turn(key, row).map(|post| post.turn)
 }
 
-pub(crate) fn stamped_turn_heard(
-    key: &RowKey,
-    row: &Row,
-) -> Option<(StampedTurn, forms_talk::End, Vec<Id>)> {
+pub(super) struct PostedTurn {
+    pub turn: StampedTurn,
+    pub at: Moment,
+    pub once_for: Option<Id>,
+    pub answers: Option<Id>,
+    pub end: End,
+    pub participants: Vec<Id>,
+}
+
+pub(super) fn posted_turn(key: &RowKey, row: &Row) -> Option<PostedTurn> {
     if row.kind != TABLE_TURN {
         return None;
     }
@@ -44,5 +54,145 @@ pub(crate) fn stamped_turn_heard(
         author: body.author,
         addressed_to: kept.addressed_to,
     };
-    Some((turn, kept.end, kept.thread_participants))
+    Some(PostedTurn {
+        turn,
+        at: body.at,
+        once_for: kept.once_for.map(|slot| slot.turn),
+        answers: kept.answers,
+        end: kept.end,
+        participants: kept.thread_participants,
+    })
+}
+
+// NAMES[talk]: kept_forms::conversation_of.
+fn conversation(room: Id) -> ConversationId {
+    ConversationId(Id::of(
+        Purpose::new("talk.conversation"),
+        &[&room.to_stored()],
+    ))
+}
+
+fn visible_post(key: &RowKey, row: &Row, place: &Place, room: Id) -> Option<PostedTurn> {
+    if !row.place.is_inside(place) {
+        return None;
+    }
+    posted_turn(key, row).filter(|post| post.turn.room == room)
+}
+
+pub(super) fn turn_at(view: &dyn View, place: &Place, room: Id, id: Id) -> Option<StampedTurn> {
+    let key = turn_key(conversation(room), TurnId(id));
+    visible_post(&key, &view.get(&key)?, place, room).map(|post| post.turn)
+}
+
+/// A post usually names its turn directly, or answers a message of its head.
+/// Only a message elsewhere needs the room's message-to-turn lookup.
+pub(super) fn post_target(view: &dyn View, place: &Place, placing: &TurnPlacing) -> Option<Id> {
+    if let Some(slot) = placing.once_for {
+        return Some(slot.turn);
+    }
+    let Some(id) = placing.answers else {
+        return placing.head.or(placing.thread);
+    };
+    let room = placing.room;
+    if turn_at(view, place, room, id).is_some() {
+        return Some(id);
+    }
+    for turn in placing.head.into_iter().chain(placing.thread) {
+        let key = message_key(conversation(room), TurnId(turn), MessageId(id));
+        if let Some(row) = view.get(&key)
+            && row.kind == TABLE_MESSAGE
+            && row.place.is_inside(place)
+            && row.field_in_form::<TurnId>("turn").ok() == Some(TurnId(turn))
+        {
+            return Some(turn);
+        }
+    }
+    Some(RoomTurns::read(view, place, room, Some(id)).target(id))
+}
+
+/// For a participation witness, stop at the first match. A page is not a limit
+/// on history: an agent named only on the last page still takes part.
+pub(super) fn any_turn(
+    view: &dyn View,
+    place: &Place,
+    room: Id,
+    matches: impl Fn(&StampedTurn) -> bool,
+) -> bool {
+    let mut from = conversation(room).0.to_stored().to_vec();
+    let end = from.iter().rposition(|&b| b != u8::MAX).map(|i| {
+        let mut past = from[..=i].to_vec();
+        past[i] += 1;
+        past
+    });
+    let mut limit = 1;
+    loop {
+        let page = view.scan_range(&TABLE_TURN, &from, end.as_deref(), limit);
+        let full = page.len() == limit;
+        for (key, row) in page {
+            let key = RowKey::new(TABLE_TURN, key);
+            if visible_post(&key, &row, place, room).is_some_and(|post| matches(&post.turn)) {
+                return true;
+            }
+            from = key.key;
+        }
+        if !full {
+            return false;
+        }
+        from.push(0);
+        limit = (limit * 2).min(64);
+    }
+}
+
+/// Visible posts of one room, including answers not in the reader's list of recent turns.
+/// `once_for` names a turn. `answers` can name a message: follow its key to its turn.
+#[derive(Default)]
+pub(super) struct RoomTurns {
+    pub posts: BTreeMap<Id, PostedTurn>,
+    pub answerers: BTreeMap<Id, BTreeSet<Id>>,
+    messages: BTreeMap<Id, Id>,
+}
+
+impl RoomTurns {
+    pub fn target(&self, id: Id) -> Id {
+        self.messages.get(&id).copied().unwrap_or(id)
+    }
+
+    pub fn read(view: &dyn View, place: &Place, room: Id, pending_answer: Option<Id>) -> Self {
+        let prefix = conversation(room).0.to_stored();
+        let mut seen = Self::default();
+        for (key, row) in view.scan(&TABLE_TURN, &prefix) {
+            let key = RowKey::new(TABLE_TURN, key);
+            if let Some(post) = visible_post(&key, &row, place, room) {
+                seen.posts.insert(post.turn.id, post);
+            }
+        }
+        let links = seen
+            .posts
+            .values()
+            .filter_map(|p| p.answers)
+            .chain(pending_answer);
+        let messages: BTreeSet<_> = links.filter(|id| !seen.posts.contains_key(id)).collect();
+        if !messages.is_empty() {
+            for (key, row) in view.scan(&TABLE_MESSAGE, &prefix) {
+                if row.kind == TABLE_MESSAGE
+                    && row.place.is_inside(place)
+                    && let Some(message) = id_of_key(&RowKey::new(TABLE_MESSAGE, key))
+                    && messages.contains(&message)
+                    && let Ok(TurnId(turn)) = row.field_in_form("turn")
+                {
+                    seen.messages.insert(message, turn);
+                }
+            }
+        }
+        for post in seen.posts.values() {
+            let answer = post.answers.map(|id| seen.target(id));
+            for target in post.once_for.into_iter().chain(answer) {
+                seen.answerers
+                    .entry(target)
+                    .or_default()
+                    .insert(post.turn.author);
+            }
+        }
+        seen
+    }
 }

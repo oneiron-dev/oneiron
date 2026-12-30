@@ -28,6 +28,11 @@ pub const PERSON: Name = Name::new("people.person");
 /// The text for models that says what the pack is for, and what its own Grant reads.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
+// Only the task rows needed by the before hook.
+pub(crate) const TASK_FACT: Name = Name::new("tasks.fact");
+pub(crate) const TASK_RESULT: Name = Name::new("tasks.result");
+pub(crate) const TASK_REPORT: Name = Name::new("tasks.report");
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -36,8 +41,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    // The entry that hears `memory.turn`, and the age of one card: armed at the post and again by each engagement.
-    d.hears = vec![TABLE_TURN];
+    // Only turns wake agents. The before hook reads assignments, closing results and
+    // reports returning self-taken tasks; it cannot call tasks.by_origin.
+    d.hears = vec![TABLE_TURN, TASK_FACT, TASK_RESULT, TASK_REPORT];
     d.jobs = vec![
         JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD),
         JobDecl::new(verbs::OFFER_AGE, When::PerArming).at_its_subject().under_power(verbs::OFFER_AGE),
