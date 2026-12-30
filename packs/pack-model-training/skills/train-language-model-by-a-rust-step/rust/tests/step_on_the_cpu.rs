@@ -1016,6 +1016,79 @@ fn the_cpu_reference_step_lowers_the_loss_on_the_tiny_settings() {
 }
 
 #[test]
+fn rust_step_resumes_from_checkpoint_matching_continuous_run() {
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("rust-step-resume-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let data = recipe().join("../train-language-model/data");
+    let settings = root.join("settings.json");
+    let mut spec = tiny().used;
+    spec["model"]["width"] = json!(12);
+    spec["model"]["context"] = json!(8);
+    spec["schedule"]["warmup"] = json!(1);
+    spec["steps"] = json!(7);
+    spec["checkpoints"]["every"] = json!(2);
+    fs::write(&settings, spec.to_string()).unwrap();
+    let run = |folder: &str, steps: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rust-step"))
+            .arg(data.join("training.pins.json"))
+            .arg(data.join("training"))
+            .arg(&settings)
+            .arg(root.join(folder))
+            .arg(root.join(folder).join("out"))
+            .args(["--reference", "--loss-after", "--steps", steps])
+            .output()
+            .unwrap()
+    };
+    let train = |folder, steps| {
+        let out = run(folder, steps);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let dir = root.join(folder).join("out");
+        let report = fs::read(dir.join("report.json")).unwrap();
+        let weights = fs::read(dir.join("model.safetensors")).unwrap();
+        (serde_json::from_slice::<Value>(&report).unwrap(), weights)
+    };
+    let (whole, expected) = train("whole", "7");
+    let (prefix, _) = train("split", "4");
+    assert_eq!(prefix["timer"]["steps"], 4);
+    let (resumed, actual) = train("split", "7");
+    assert_eq!(resumed["from_step"], 4);
+    assert_eq!(resumed["timer"]["steps"], 3);
+    assert_eq!(resumed["settings"]["steps"], 7);
+    assert_eq!(resumed["training_loss"], whole["training_loss"]);
+    assert_eq!(resumed["loss_after"], whole["loss_after"]);
+    assert!(
+        actual == expected,
+        "the final weights must be bit-for-bit equal"
+    );
+    let (finished, unchanged) = train("split", "7");
+    assert_eq!(finished["from_step"], 7);
+    assert_eq!(finished["timer"]["steps"], 0);
+    assert!(unchanged == expected);
+
+    // Neither a different run nor a corrupt latest checkpoint may silently
+    // roll back to the earlier intact one.
+    spec["seed"] = json!(59);
+    fs::write(&settings, spec.to_string()).unwrap();
+    assert!(!run("split", "7").status.success());
+    spec["seed"] = json!(tiny().seed);
+    fs::write(&settings, spec.to_string()).unwrap();
+    let latest = root.join("split/step-00000007.checkpoint");
+    let mut broken = fs::read(&latest).unwrap();
+    broken[0] ^= 1;
+    fs::write(latest, broken).unwrap();
+    assert!(!run("split", "7").status.success());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_result_is_written_in_row_threes_form() {
     let settings = tiny();
     let sizes = settings.sizes(256);

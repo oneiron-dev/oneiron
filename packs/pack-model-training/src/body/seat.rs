@@ -9,21 +9,24 @@ use super::{
     Continuation, TrainBody, beside_run, decode, done, nested, nested_at, refuse, score_beside,
 };
 use crate::forms::{
-    BindArgs, Binding, PinSeatArgs, RunOutcome, RunRow, RunState, Score, Seat, SeatOutcome,
+    BindArgs, Binding, PinSeatArgs, RunOutcome, RunRef as TakeArgs, RunRow, RunState, RunsOn,
+    Score, Seat, SeatOutcome,
 };
-use crate::{kinds, models, pure, seat_keys, verbs, words};
+use crate::{gpu, keys, kinds, models, pure, seat_keys, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::{
     SeatSlotChange, SeatSlotDone, SeatSlotPrevious, SeatSlotWrite, SettingPlace, Slot,
-    SlotRevision, VERB_READ_SLOT, VERB_SEAT_SLOT, Value,
+    SlotRevision, VERB_READ_SLOT, VERB_SEAT_SLOT, Value, ValueInForce,
 };
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, HeardChanges, InnerCall};
+use forms_gpu::{OrderState, OrderStateRow};
 use forms_model_call::{Bind, CallKind, Model, Offer, OffersAsked, OffersShown, PaidBy, Prices};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 
 /// The core's word for a change whose signer keeps their key elsewhere.
 const NO_KEY_HERE: Name = Name::new("gate.no_key_here");
@@ -171,13 +174,34 @@ fn as_scored(view: &dyn View, run: Id) -> RunState {
     pure::settle_binding(false, passed)
 }
 
+/// A question's head is seated under the role the judge maps it to. Like a
+/// directly named head or drafter, it changes only that role's signed entry.
+fn role_for(core: &dyn CoreCalls, seat: &Seat) -> Result<String, Stop> {
+    let role = match seat {
+        Seat::Role { role } => role.clone(),
+        Seat::Question { question } => {
+            let heads: ValueInForce =
+                ask(core, &Name::new("setting.read"), &seat_keys::JUDGE_HEAD)?;
+            match heads.value.as_map().and_then(|map| map.get(question)) {
+                Some(Value::Text(role)) => role.clone(),
+                Some(Value::Name(role)) => role.to_string(),
+                _ => {
+                    return stop(
+                        words::SEAT_UNFIT,
+                        "judge.head names no role for this question",
+                    );
+                }
+            }
+        }
+    };
+    if !pure::name_shaped(&role) {
+        return stop(words::SEAT_UNFIT, "a seat needs a named role");
+    }
+    Ok(role)
+}
+
 /// Whether the caller's choice may take the run's seat.
 fn may_take_the_seat(view: &dyn View, body: &RunRow, bind: &BindArgs) -> Result<(), Refusal> {
-    let on_the_wire = matches!(&body.seat, Seat::Role { role } if role == seat_keys::DECISION_ROLE);
-    if !on_the_wire {
-        let why = format!("no seat but {} is bound yet", seat_keys::DECISION_ROLE);
-        return refuse(words::SEAT_UNFIT, why);
-    }
     if body.checkpoint != Some(bind.checkpoint) {
         return refuse(words::NOT_THIS_RESULT, "the run holds no such result");
     }
@@ -200,13 +224,28 @@ fn may_take_the_seat(view: &dyn View, body: &RunRow, bind: &BindArgs) -> Result<
 }
 
 /// Holds when the role's route, as it is for this caller here, begins with the result.
-fn reaches_the_result(core: &dyn CoreCalls, binding: &Binding) -> Result<(), Stop> {
+fn reaches_the_result(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    binding: &Binding,
+) -> Result<(), Stop> {
     let (role, offer) = (&binding.role, &binding.offer);
     let asked = OffersAsked {
         bind: Bind::Role(role.clone()),
         kind: CallKind::Score,
     };
-    let route: OffersShown = ask(core, &models::OFFERS, &asked)?;
+    let read = || ask::<OffersShown>(core, &models::OFFERS, &asked);
+    let route = if role == "drafter" {
+        super::in_time(
+            cx,
+            core,
+            keys::DRAFTER_READY_DEADLINE_SECS,
+            words::NOT_SERVED,
+            read,
+        )??
+    } else {
+        read()?
+    };
     if route.able.first().is_some_and(|able| able.offer == *offer) {
         return Ok(());
     }
@@ -256,7 +295,18 @@ fn listing(checkpoint: Id) -> (Model, Offer) {
     (model, offer)
 }
 
-/// `train.heard`: lists in the catalogue, at its run's place, each result that was given a score. It is the pack's own
+/// The notice key is the order's stored id followed by a single separator.
+fn terminal(key: &[u8], row: &Row) -> Option<Id> {
+    let state = row.read_in_form::<OrderStateRow>().ok()?;
+    match state.state {
+        OrderState::Done | OrderState::GivenUp { .. } | OrderState::Cancelled => {
+            Id::from_stored(key.strip_suffix(b"/")?)
+        }
+        OrderState::Open { .. } | OrderState::Placed { .. } => None,
+    }
+}
+
+/// `train.heard`: takes terminal orders and lists in the catalogue, at its run's place, each result that was given a score. It is the pack's own
 /// act, so whoever binds the result needs no power over the catalogue. A put that is refused, as where no model pack
 /// is installed, is passed over: a bind then finds that nothing serves the result, and its next test lists it.
 pub(super) fn heard(
@@ -264,10 +314,20 @@ pub(super) fn heard(
     core: &dyn CoreCalls,
     input: &[u8],
 ) -> Result<Answer, Refusal> {
+    let mut ended = BTreeMap::new();
     for change in HeardChanges::read(input)?.changes {
-        let Some(row) = view.get(&change.key) else {
+        let Some(row) = view.get(&change.key).filter(|row| row.kind == change.kind) else {
             continue;
         };
+        if change.kind == gpu::ORDER_TERMINAL {
+            if let Some(order) = terminal(&change.key.key, &row) {
+                ended.insert(order, row.place);
+            }
+            continue;
+        }
+        if change.kind != kinds::SCORE {
+            continue;
+        }
         let Ok(score) = row.read_in_form::<Score>() else {
             continue;
         };
@@ -277,6 +337,31 @@ pub(super) fn heard(
         }
         if let InnerCall::Held(held) = nested_at(core, &models::OFFER_PUT, at, &offer) {
             return Ok(Answer::waiting_on(held));
+        }
+    }
+    // One scan for the whole stretch, and none for nonterminal changes.
+    if !ended.is_empty() {
+        for (key, row) in view.scan(&kinds::TABLE_RUN, &[]) {
+            if row.kind != kinds::RUN {
+                continue;
+            }
+            let Ok(body) = row.read_in_form::<RunRow>() else {
+                continue;
+            };
+            let RunState::Ordered { order } = body.state else {
+                continue;
+            };
+            if body.runs_on != RunsOn::Here || ended.get(&order) != Some(&row.place) {
+                continue;
+            }
+            let Some(run) = Id::from_stored(&key) else {
+                continue;
+            };
+            if let InnerCall::Held(held) =
+                nested_at(core, &verbs::TAKE, Some(row.place), &TakeArgs { run })
+            {
+                return Ok(Answer::waiting_on(held));
+            }
         }
     }
     done(&(), Batch::new())
@@ -304,12 +389,18 @@ impl TrainBody {
         let run = bind.run;
         let (row, mut body) = at_its_place(cx, view, run)?;
         may_take_the_seat(view, &body, bind)?;
-        let (slot, role) = (slot_at(&cx.place)?, seat_keys::DECISION_ROLE);
-        let seat = SeatNow::read(core, slot, role)?;
-        let stands = |binding: &Binding| {
-            binding.undone.is_none() && binding.slot == slot && seat.names_alone(&binding.offer)
-        };
-        let binding = match binding_beside(view, run).filter(stands) {
+        let slot = slot_at(&cx.place)?;
+        let role = role_for(core, &body.seat)?;
+        let previous = binding_beside(view, run).filter(|binding| binding.undone.is_none());
+        if previous
+            .as_ref()
+            .is_some_and(|binding| binding.role != role)
+        {
+            return stop(words::SEAT_UNFIT, "unbind before changing the head's role");
+        }
+        let seat = SeatNow::read(core, slot, &role)?;
+        let stands = |binding: &Binding| binding.slot == slot && seat.names_alone(&binding.offer);
+        let binding = match previous.filter(stands) {
             Some(binding) if body.state == RunState::Bound => {
                 return stands_as(run, RunState::Bound, binding);
             }
@@ -321,7 +412,7 @@ impl TrainBody {
             None => {
                 let binding = Binding {
                     slot,
-                    role: role.to_string(),
+                    role,
                     offer: pure::offer_of(bind.checkpoint),
                     previous: seat.held,
                     revision: seat.heads,
@@ -344,7 +435,7 @@ impl TrainBody {
                 }
             }
         };
-        if let Err(stop) = reaches_the_result(core, &binding) {
+        if let Err(stop) = reaches_the_result(cx, core, &binding) {
             let Stop::Refused(why) = stop else {
                 return Err(stop);
             };

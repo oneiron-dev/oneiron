@@ -318,13 +318,17 @@ impl Scene {
         let ended = self.vault.owner_answer(FINISH, &finish, log_place());
         done(ended, &FINISH);
         self.ticks();
-        if let RunState::Dispatching { .. } = self.reads(None, run).1.row.state {
-            self.cedar_does(verbs::GIVE_UP, &RunRef { run });
-        }
         let (_, seen) = self.reads(None, run);
-        assert_eq!(seen.row.state, RunState::Ordered { order });
-        let taken: RunOutcome = self.vault.owner(verbs::TAKE, &RunRef { run }, home());
-        assert_eq!(taken.state, RunState::KeptUnproved);
+        if let RunState::Dispatching { .. } = seen.row.state {
+            // Only Cedar's give-up links this run to its already finished order.
+            self.cedar_does(verbs::GIVE_UP, &RunRef { run });
+            let (_, seen) = self.reads(None, run);
+            assert_eq!(seen.row.state, RunState::Ordered { order });
+            let taken: RunOutcome = self.vault.owner(verbs::TAKE, &RunRef { run }, home());
+            assert_eq!(taken.state, RunState::KeptUnproved);
+        } else {
+            assert_eq!(seen.row.state, RunState::KeptUnproved);
+        }
         pins.to_vec()
     }
 

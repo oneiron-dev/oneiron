@@ -9,7 +9,7 @@ use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{
     AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
 };
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
@@ -99,7 +99,13 @@ fn declared_kinds() -> Vec<KindDecl> {
             };
             let kind = KindDecl { erased_with, ..KindDecl::new(name.clone(), name, Shape::Table) };
             // A steer is what a person or an agent told a running order; every other row is upkeep.
-            if kind.name == kinds::STEER { kind.both_stand() } else { kind }
+            if kind.name == kinds::STEER {
+                kind.both_stand()
+            } else if kind.name == kinds::ORDER_TERMINAL {
+                kind.read_by(ReaderRule::AnyoneInThePlace)
+            } else {
+                kind
+            }
         })
         .collect()
 }

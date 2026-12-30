@@ -44,6 +44,7 @@ struct Runs {
 
 impl Runs {
     fn new(v: &mut Vault, starter: LetIn) -> Runs {
+        harness::confirm_rights(v);
         let rows = (0..12).map(|i| harness::note(v, Some(starter.key), &format!("line {i}")));
         Runs {
             starter,
@@ -329,11 +330,12 @@ fn asking() -> (Vault, Runs, LetIn) {
     let mut v = Vault::open(
         Build::default()
             .with_pack(client.clone(), proofs_test_client::body())
+            .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
             .with_pack(declaration(), Tried(body()))
             .with_pack(shop.clone(), service)
             .with_pack(relay.clone(), relay_body),
     );
-    for pack in [client, declaration(), shop, relay] {
+    for pack in [client, pack_gpu_jobs::declaration(), declaration(), shop, relay] {
         v.install(&pack);
     }
     v.never_ask_for(classes::OUTBOUND_SEND);

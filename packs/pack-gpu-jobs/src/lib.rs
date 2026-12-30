@@ -66,6 +66,8 @@ pub mod kinds {
     pub const CANCEL: Name = Name::new("gpu.cancel");
     /// An order's state, keyed by the order's id; written by the placing side.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
+    /// The first terminal state of an order, written once for packs that hear its end.
+    pub const ORDER_TERMINAL: Name = Name::new("gpu.order_terminal");
     /// The caller's disposition of a waiting order, beside the order, never part of its pin.
     pub const STEER: Name = Name::new("gpu.order_steer");
     /// Where a waiting order stands in the line (`forms::OrderStands`), keyed by the order's id; written by the placing
@@ -120,6 +122,7 @@ pub mod kinds {
         OPEN,
         CANCEL,
         ORDER_STATE,
+        ORDER_TERMINAL,
         STEER,
         STANDS,
         PLACEMENT,
@@ -150,6 +153,7 @@ pub mod kinds {
         OPEN,
         CANCEL,
         ORDER_STATE,
+        ORDER_TERMINAL,
         STEER,
         STANDS,
         PLACEMENT,

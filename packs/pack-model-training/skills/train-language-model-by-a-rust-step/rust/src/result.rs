@@ -193,6 +193,79 @@ pub fn read_weights(layout: &Layout, data: &[u8]) -> Result<Vec<f32>, String> {
     Ok(parameters)
 }
 
+/// Only a complete, verified state can be handed to the stepper. A broken newest
+/// checkpoint is an error, not permission to silently roll the run back.
+pub struct Checkpoint {
+    pub step: usize,
+    pub loss: f64,
+    pub parameters: Vec<f32>,
+    pub first: Vec<f32>,
+    pub second: Vec<f32>,
+}
+
+fn checkpoints(folder: &Path) -> Result<Vec<usize>, Fault> {
+    let mut steps = Vec::new();
+    for name in checkpoints_in(folder)? {
+        let number = &name["step-".len()..name.len() - ".checkpoint".len()];
+        let step = number.parse::<usize>()?;
+        if step == 0 || name != format!("step-{step:08}.checkpoint") {
+            return Err(format!("invalid checkpoint name: {name}").into());
+        }
+        steps.push(step);
+    }
+    steps.sort_unstable();
+    Ok(steps)
+}
+
+pub fn latest(
+    folder: &Path,
+    run: &str,
+    elements: usize,
+    last: usize,
+) -> Result<Option<Checkpoint>, Fault> {
+    let Some(step) = checkpoints(folder)?.pop() else {
+        return Ok(None);
+    };
+    let path = folder.join(format!("step-{step:08}.checkpoint"));
+    let data = std::fs::read(&path)?;
+    let invalid = || format!("{}: corrupt or incompatible checkpoint", path.display());
+    let (body, checksum) = data.split_last_chunk::<32>().ok_or_else(invalid)?;
+    if Sha256::digest(body)[..] != checksum[..] {
+        return Err(invalid().into());
+    }
+    let (len, rest) = body.split_first_chunk::<8>().ok_or_else(invalid)?;
+    let len = usize::try_from(u64::from_le_bytes(*len))?;
+    let (header, parts) = rest.split_at_checked(len).ok_or_else(invalid)?;
+    let header: Value = serde_json::from_slice(header)?;
+    let loss = header["loss"].as_f64().ok_or_else(invalid)?;
+    if header["run"] != run
+        || header["step"].as_u64() != Some(step as u64)
+        || step > last
+        || header["elements"].as_u64() != Some(elements as u64)
+        || elements.checked_mul(12) != Some(parts.len())
+        || !loss.is_finite()
+    {
+        return Err(invalid().into());
+    }
+    let mut values = parts.chunks_exact(4).map(|word| {
+        let value = f32::from_le_bytes(word.try_into().expect("four bytes"));
+        value.is_finite().then_some(value).ok_or_else(invalid)
+    });
+    let mut part = || {
+        values
+            .by_ref()
+            .take(elements)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(Some(Checkpoint {
+        step,
+        loss,
+        parameters: part()?,
+        first: part()?,
+        second: part()?,
+    }))
+}
+
 /// One checkpoint of this recipe, written whole: a header (8 bytes of its length, then JSON: the run, the step, the
 /// loss, how many numbers each part holds), the parameters and the optimizer's two moments as F32, then the SHA-256
 /// of all that. The newest `keep` stay. It is this recipe's own form, not row 3's (`torch.save` bytes).
@@ -215,10 +288,8 @@ pub fn write_checkpoint(
     let digest = Sha256::digest(&data);
     data.extend_from_slice(&digest);
     write_whole(&folder.join(format!("step-{step:08}.checkpoint")), &data)?;
-    let mut kept = checkpoints_in(folder)?;
-    kept.sort();
-    for old in kept.iter().rev().skip(keep) {
-        std::fs::remove_file(folder.join(old))?;
+    for old in checkpoints(folder)?.iter().rev().skip(keep) {
+        std::fs::remove_file(folder.join(format!("step-{old:08}.checkpoint")))?;
     }
     Ok(())
 }

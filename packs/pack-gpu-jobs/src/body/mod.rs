@@ -28,12 +28,13 @@ pub(crate) use results::{call_fact, home_identity};
 pub(crate) use waits::{proved_starts, waits_of};
 
 use crate::declaration::declaration;
-use crate::forms::{AttemptRow, OrderRef, OrderStateRow, PlacementRow};
+use crate::forms::{AttemptRow, OrderRef, OrderState, OrderStateRow, PlacementRow};
 use crate::{fleet, jobs, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::rows::form;
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View, Want};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -284,6 +285,41 @@ fn read(name: &Name, call: &Call) -> Result<Answer, Refusal> {
     }
 }
 
+/// Only the first terminal state is shared. Look back at the private state, not
+/// the notice: the loops need no power to read another pack's hearing input.
+fn mirror_order_terminal(view: &dyn View, answer: &mut Answer) {
+    let terminal = |row: OrderStateRow| {
+        matches!(
+            row.state,
+            OrderState::Done | OrderState::GivenUp { .. } | OrderState::Cancelled
+        )
+    };
+    let mut notices = std::collections::BTreeMap::new();
+    for want in &answer.batch.wants {
+        let Want::Put(d) = want else { continue };
+        if d.key.table != kinds::ORDER_STATE {
+            continue;
+        }
+        // A bare order key ends at the slash. Serving also uses numbered subkeys.
+        let Some((order, [])) = parted(&d.key.key) else {
+            continue;
+        };
+        if notices.contains_key(&order) || !form::decode(&d.body).is_ok_and(terminal) {
+            continue;
+        }
+        let was_terminal = view
+            .get(&d.key)
+            .and_then(|row| row.read_in_form().ok())
+            .is_some_and(terminal);
+        if !was_terminal {
+            let key = RowKey::new(kinds::ORDER_TERMINAL, d.key.key.clone());
+            let notice = Draft::new(key, kinds::ORDER_TERMINAL, d.place, d.body.clone());
+            notices.insert(order, Want::Put(notice));
+        }
+    }
+    answer.batch.wants.extend(notices.into_values());
+}
+
 impl CompiledBody for GpuBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
@@ -293,10 +329,7 @@ impl CompiledBody for GpuBody {
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the GPU jobs pack has no entry {name}")))?;
         let call = Call { cx, view, core, input: read_input(verb, &cx.place, input)?, own: cx.is_own_act_of(&crate::PACK) };
         // First: some of the fleet's verbs are named under the order's.
-        if let Some(answered) = fleet::call(name, &call) {
-            return answered;
-        }
-        match name {
+        let mut answer = fleet::call(name, &call).unwrap_or_else(|| match name {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
             n if n.is_under(&kinds::ORDER) => order_verb(&call, name),
@@ -313,7 +346,9 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::UNKNOWN_BOX_LET_GO => renting::let_go_unknown(&call),
             n if n == &verbs::BOX_LET_GO => renting::let_go(&call),
             _ => read(name, &call),
-        }
+        })?;
+        mirror_order_terminal(view, &mut answer);
+        Ok(answer)
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

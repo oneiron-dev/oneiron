@@ -68,7 +68,7 @@ was proven in a box is under "The proofs".
 - `--card INDEX`: the card, 0 when it is left out.
 - `--reference`: the step on its CPU reference, with no card. For proofs only: its seconds are never a time to
   compare.
-- `--steps N`: that many steps in the place of the settings'.
+- `--steps N`: stop at step N, without rescaling the learning-rate schedule in the settings.
 - `--start DIR`: start from `DIR/model.safetensors` (row 3's form) in the place of weights made from the seed.
 - `--batches FILE`: the window starts of every step's batch (32 bits each, the low byte first), in the place of this
   recipe's own order.
@@ -229,8 +229,9 @@ not known refused. What this program does not build, it refuses in words, before
 
 A checkpoint is written every `every` steps and at the end, and the newest `keep` stay, as in row 3. Its form is
 this recipe's own: a header, the parameters and the optimizer's two moments as F32, then the SHA-256 of all of
-it; row 3's are `torch.save` bytes and are not read here. GOING ON WITH A STOPPED RUN IS NOT BUILT: a CHECKPOINTS
-folder that already holds checkpoints is refused, so give each run a folder of its own.
+it; row 3's are `torch.save` bytes and are not read here. To resume, give the same CHECKPOINTS folder, settings, pins and any
+`--batches` and `--start` inputs. The newest checkpoint must be intact and match the run. The report gives
+`from_step` as the number already completed; the timer counts only the new steps and tokens.
 
 ## The proofs
 

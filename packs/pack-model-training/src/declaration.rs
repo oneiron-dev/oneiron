@@ -54,10 +54,9 @@ pub fn declaration() -> Declaration {
     ];
     // A scored result is listed in the catalogue by an act of the pack's own, so that whoever may bind it needs no
     // power over the catalogue.
-    d.hears = vec![kinds::SCORE];
+    // An order's end wakes the waiting run without exposing the mutable order-state table.
+    d.hears = vec![kinds::SCORE, gpu::ORDER_TERMINAL];
     d.jobs = vec![JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
-    // NOT YET: hearing `gpu.order_state` too (the order's end wakes the take). An install refuses a heard kind that
-    // nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
     d.ports_offered = vec![compute_port(), evaluator_port(), cards_port()];
     d.words = Words {
         purposes: [

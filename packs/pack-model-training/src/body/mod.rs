@@ -28,10 +28,11 @@ use crate::forms::{
 };
 use crate::pure::{self, Side};
 use crate::set_layout::{self, Laid, Layout, Places, Split};
-use crate::{gpu as gpu_names, kinds, ports, verbs, words};
+use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
     MemoryCalls, NewRecord, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
 };
@@ -68,6 +69,31 @@ impl Default for TrainBody {
 
 pub(crate) fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal::new(word, why))
+}
+
+/// Time a single paired read or readiness check on the Gate's steady clock.
+/// With no limit there is no need for a clock at all.
+fn in_time<T>(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    key: Name,
+    word: Name,
+    read: impl FnOnce() -> T,
+) -> Result<T, Refusal> {
+    let Some(Value::Int(seconds)) = cx.settings.get(&key) else {
+        return Ok(read());
+    };
+    let late = || Refusal::new(word.clone(), format!("{key} exceeded"));
+    if *seconds <= 0 {
+        return Err(late());
+    }
+    let spent = || core.act_spent_micros().map_err(|_| late());
+    let start = spent()?;
+    let result = read();
+    if spent()?.saturating_sub(start) > (*seconds as u64).saturating_mul(1_000_000) {
+        return Err(late());
+    }
+    Ok(result)
 }
 
 fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
@@ -1102,6 +1128,14 @@ impl TrainBody {
     ) -> Result<Answer, Refusal> {
         let run = args.run();
         let (row, mut body) = self.run_row(cx, view, core, run)?;
+        // A local start cannot send data to a service. Check before pinning
+        // an outside start and again on every retry, including a held send.
+        if cx.settings.get(&keys::DATA_RIGHTS_CONFIRMED) != Some(&Value::Bool(true)) {
+            return refuse(
+                words::WRONG_STATE,
+                "train.data_rights_confirmed must be true before sending training data outside",
+            );
+        }
         match (&body.state, &body.runs_on) {
             (RunState::Prepared, _) => {
                 if let Some(wait) = self.pin_there(cx, view, core, &mut body, args)? {
@@ -1708,7 +1742,9 @@ impl CompiledBody for TrainBody {
             }
             return Err(Self::no_run());
         };
-        if body.started_by == cx.actor.id {
+        if body.started_by == cx.actor.id
+            || (name == &verbs::TAKE && cx.is_own_act_of(&crate::PACK))
+        {
             return Ok(PowerRequirement::ordinary());
         }
         Ok(PowerRequirement::act_power())

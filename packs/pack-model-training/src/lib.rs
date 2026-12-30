@@ -96,8 +96,7 @@ pub mod verbs {
     pub const PIN_TEST: Name = Name::new("train.pin_test");
     /// Reached from `train.bind` alone: commits what the seat held before the bind changes it, or that it is back.
     pub const PIN_SEAT: Name = Name::new("train.pin_seat");
-    /// The entry that hears: the core alone calls it, with the scores that were written. It lists a scored result in
-    /// the catalogue, where a bind points the seat.
+    /// The core calls this entry to take terminal GPU orders and list scored results in the catalogue.
     pub const HEARD: Name = Name::new("train.heard");
     /// Reached from `train.discard` alone: commits the state `Discarding` before the discard's first delete.
     pub const MARK_DISCARDING: Name = Name::new("train.mark_discarding");
@@ -137,7 +136,7 @@ pub mod keys {
     /// no deadline.
     pub const DRAFTER_READY_DEADLINE_SECS: Name = Name::new("train.drafter.ready_deadline_secs");
     /// RISKY. The confirmation for training data sent to a cloud ("I own the data this vault sends for training,
-    /// or hold the rights to it."). Nothing in this pack reads it: the cloud's own run admission does.
+    /// or hold the rights to it."). Checked before a start outside.
     pub const DATA_RIGHTS_CONFIRMED: Name = Name::new("train.data_rights_confirmed");
     /// The most names one record may hold. Not set: as many as a record can hold.
     pub const RECORD_NAMES_MAX: Name = Name::new("train.record.names_max");
@@ -201,8 +200,10 @@ pub mod gpu {
     pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
     /// A read or a cancel of an order id under which no order stands.
     pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
-    /// The kind of an order's state, heard to wake `train.take`.
+    /// The private state table of GPU orders.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
+    /// The notice of an order's end, heard to wake `train.take`.
+    pub const ORDER_TERMINAL: Name = Name::new("gpu.order_terminal");
     /// The end of an attempt whose program left by itself: with the exit 0 it succeeded.
     pub const EXITED: Name = Name::new("gpu.exited");
 }
@@ -230,9 +231,9 @@ pub mod seat_keys {
     use core_pack_api::base::register::Name;
     /// For each role the offers that serve it, in order: what a bind of a role's seat changes.
     pub const MODEL_ROLES: Name = Name::new("model.roles");
-    /// The role of the decision wire, the one seat a bind changes today.
+    /// The role of the decision wire.
     pub const DECISION_ROLE: &str = "judge.rung.decision_wire";
-    /// The head of a question's seat. Nothing here binds one yet.
+    /// The role for each question whose head can be bound.
     pub const JUDGE_HEAD: Name = Name::new("judge.head");
 }
 

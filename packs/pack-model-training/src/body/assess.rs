@@ -390,6 +390,7 @@ fn evaluate(
     versions: [(Served, &FilePin, &[u8]); 2],
     asked: &Asked,
     score_ids: [u32; 2],
+    cx: &ActContext,
 ) -> Result<Pair, Unscored> {
     let models = versions.map(|(version, file, bytes)| EvaluatorModel {
         handle: assessment::handle(version).into(),
@@ -404,7 +405,14 @@ fn evaluate(
     };
     let ask = postcard::to_allocvec(&ask).expect("an evaluator's ask encodes");
     let call = PortCall::new(ports::EVALUATOR, ports::EVALUATOR_RUN);
-    let heard = core.call_port(&call, &ask, None).answered();
+    let heard = super::in_time(
+        cx,
+        core,
+        keys::TRIAL_READ_BUDGET_SECS,
+        words::NOT_EVALUATED,
+        || core.call_port(&call, &ask, None).answered(),
+    )
+    .and_then(|heard| heard);
     let heard = heard.and_then(|heard| decode(&heard, "the evaluator's answer"));
     let EvaluatorHeard { frames } = heard.map_err(|Refusal { word, why, .. }| {
         let failure = TestFailure::Other { word };
@@ -412,6 +420,30 @@ fn evaluate(
     })?;
     let sent = versions.map(|(version, file, _)| (version, file.hash));
     assessment::heard(frames, sent, asked)
+}
+
+#[test]
+fn an_expired_trial_read_counts_as_missing_before_the_port_is_called() {
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, id};
+
+    let settings = [(keys::TRIAL_READ_BUDGET_SECS, Value::Int(0))];
+    let cx = call_of_a_person(Place::whole_world(id("trial")), 1, settings.into());
+    let body = crate::body();
+    let core = BodyAlone::new(&body, cx, Rows::default(), []);
+    let file = FilePin {
+        name: "model.gguf".into(),
+        hash: BlobHash::of(b"file"),
+        bytes: 4,
+    };
+    let versions = [Served::Candidate, Served::Incumbent].map(|v| (v, &file, b"file".as_slice()));
+    let asked = Asked {
+        probes: vec![],
+        probe_tokens: 1,
+        tasks: vec![],
+    };
+    let (why, _) = evaluate(&core, versions, &asked, [1, 2], &core.cx).unwrap_err();
+    assert_eq!(why.word(), words::NOT_EVALUATED);
+    assert!(core.ports.borrow().is_empty());
 }
 
 /// Both pairs as they were read, and the two versions judged on the held-out cases.
@@ -422,7 +454,7 @@ struct Read {
     incumbent: Judged,
 }
 
-fn read(core: &dyn CoreCalls, laid: &Laid) -> Result<Read, Unscored> {
+fn read(cx: &ActContext, core: &dyn CoreCalls, laid: &Laid) -> Result<Read, Unscored> {
     let pinned = &laid.pinned;
     let score_ids = [pinned.plan.no.token, pinned.plan.yes.token];
     let [reference, export, incumbent] = laid.files.each_ref().map(Vec::as_slice);
@@ -430,12 +462,12 @@ fn read(core: &dyn CoreCalls, laid: &Laid) -> Result<Read, Unscored> {
         (Served::Reference, &pinned.reference, reference),
         (Served::Export, &pinned.export, export),
     ];
-    let replay = evaluate(core, pair, &laid.replay, score_ids)?;
+    let replay = evaluate(core, pair, &laid.replay, score_ids, cx)?;
     let pair = [
         (Served::Candidate, &pinned.export, export),
         (Served::Incumbent, &pinned.incumbent_file, incumbent),
     ];
-    let trial = evaluate(core, pair, &laid.trial, score_ids)?;
+    let trial = evaluate(core, pair, &laid.trial, score_ids, cx)?;
     let judged = |version, read| {
         let rows = (&laid.training[..], &laid.held_out[..]);
         let judged = assessment::judged(version, read, rows, &laid.answers);
@@ -640,7 +672,7 @@ impl TrainBody {
         };
         let parts = body.sets.iter().map(|id| record_key(RecordId(*id)));
         let parts: Vec<RowKey> = parts.collect();
-        let read = read(core, &laid).and_then(|read| {
+        let read = read(cx, core, &laid).and_then(|read| {
             let (found, score) = found(&laid, &body, &read, standing)?;
             Ok((read, found, score))
         });

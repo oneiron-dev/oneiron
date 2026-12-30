@@ -74,7 +74,21 @@ impl TrainBody {
         core: &dyn CoreCalls,
         run: Id,
     ) -> Result<Answer, Refusal> {
-        let (row, mut body) = self.run_row(cx, view, core, run)?;
+        // Only the hearing can take on the pack's own authority. A call back
+        // from a different pack in that chain cannot choose a run for it.
+        let (row, mut body) = if cx.is_own_act_of(&crate::PACK) {
+            let (row, body) = Self::run_at(cx, view, run)?;
+            if core.calling_pack() != Some(crate::PACK)
+                || row.place != cx.place
+                || body.runs_on != RunsOn::Here
+                || !matches!(body.state, RunState::Ordered { .. })
+            {
+                return Err(Self::no_run());
+            }
+            (row, body)
+        } else {
+            self.run_row(cx, view, core, run)?
+        };
         let waits = matches!(body.state, RunState::Ticketed { .. });
         if waits && let Some(wait) = Self::follow_ticket(cx, view, core, run, &row, &mut body)? {
             return Ok(wait);

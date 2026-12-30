@@ -65,6 +65,12 @@ struct Scene {
 
 /// The scene, where an attempt whose machine is lost is tried once more.
 fn scene() -> Scene {
+    let mut scene = unconfirmed_scene();
+    crate::harness::confirm_rights(&mut scene.vault);
+    scene
+}
+
+fn unconfirmed_scene() -> Scene {
     let [scope, service, train] = [(); 3].map(|()| Steps::default());
     let (machine, trainer) = trainer_scope::filler();
     let (shop, trainshop) = connector::connector(connector::Faults::default());
@@ -484,6 +490,256 @@ fn what_a_service_reports_is_told_without_a_typed_word(scene: &mut Scene) {
     assert_eq!(evidence, expected);
     let holding = scene.vault.tables_holding(TYPED.as_bytes());
     assert!(holding.is_empty(), "{holding:?}");
+}
+
+/// No caller takes the result: the order's end must be enough, including
+/// when the vault is opened again before the next tick.
+#[test]
+fn gpu_order_state_terminal_fires_train_heard_and_triggers_take() {
+    let mut scene = unconfirmed_scene();
+    let (run, order) = scene.ordered();
+    let (sent, taken) = std::sync::mpsc::channel();
+    let train = scene.train.clone();
+    scene.train.next(verbs::HEARD, move |hearing| {
+        let kind = pack_gpu_jobs::kinds::ORDER_TERMINAL;
+        let key = RowKey::new(kind.clone(), [order.to_stored().as_slice(), b"/"].concat());
+        let notice = hearing.view.get(&key).expect("the order's terminal notice");
+        assert_eq!(notice.kind, kind);
+        assert_eq!(notice.place, home());
+        let end = notice.read_in_form::<pack_gpu_jobs::forms::OrderStateRow>().unwrap();
+        assert_eq!(end.state, OrderState::Done);
+        train.next(verbs::TAKE, move |take| {
+            let answer = take.answer()?;
+            sent.send(decode::<RunOutcome>(&answer.output)).unwrap();
+            Ok(answer)
+        });
+        hearing.answer()
+    });
+    let weights = b"the completed model";
+    scene.ends(order, 1, &[(MODEL, weights)], |_, _| {});
+    scene.ticks_until(order, |seen| seen.state.state == OrderState::Done);
+    scene.vault.reopen();
+    scene.vault.ticks(8);
+    let outcome = taken.try_recv().expect("train.heard called train.take");
+    assert_eq!(outcome.run, run);
+    assert_eq!(outcome.state, RunState::KeptUnproved);
+    let seen: RunSeen = scene.vault.owner(verbs::READ, &RunRef { run }, home());
+    assert_eq!(seen.row.state, RunState::KeptUnproved);
+    assert_eq!(seen.files, [pin_of(MODEL, weights)]);
+}
+
+/// A catalogue that serves the named role from the real signed slot. The
+/// question-to-role mapping belongs to the judge, not the training pack.
+fn seat_settings(vault: &mut Vault) -> Steps {
+    use core_pack_api::decls::setting::{CompareRule, KeyDecl};
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::{
+        BodyForm, Declaration, EffectDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version,
+    };
+    use pack_gpu_jobs::ports;
+    use pack_model_training::{models, seat_keys};
+
+    let empty = Value::Map(Default::default());
+    let map = |key| {
+        KeyDecl::new(
+            key,
+            empty.clone(),
+            empty.clone(),
+            CompareRule::NotComparable,
+        )
+    };
+    let mut judge = Declaration::new(Name::new("judge"), Version::new(0, 1, 0));
+    judge.keys.push(map(seat_keys::JUDGE_HEAD));
+    let mut model = Declaration::new(Name::new("model"), Version::new(0, 1, 0));
+    model.keys.push(map(seat_keys::MODEL_ROLES));
+    model.body = BodyForm::Compiled;
+    // GPU jobs references this port when the model pack is in the build.
+    let ask = Name::new("model.form.catalogue_for_lead_ask");
+    let reply = Name::new("model.form.catalogue_for_lead_answer");
+    let operation = PortOperation::new(
+        ports::MODEL_CATALOGUE_FOR_LEAD,
+        Reach::Inside,
+        ask.clone(),
+        reply.clone(),
+    );
+    model
+        .ports_offered
+        .push(PortDecl::new(ports::MODEL_CATALOGUE, ask, reply).with(operation));
+    model.verbs.push(VerbDecl::read(
+        models::OFFERS,
+        Name::new("model.form.offers_asked"),
+        Name::new("model.form.offers_shown"),
+    ));
+    // Training's grant also names the two catalogue writes made for a score.
+    let rows = Name::new("model.rows");
+    model.effects.push(EffectDecl {
+        name: rows.clone(),
+        guarded: false,
+    });
+    for (verb, input) in [
+        (models::MODEL_PUT, Name::new("model.form.model")),
+        (models::OFFER_PUT, Name::new("model.form.offer")),
+    ] {
+        model.verbs.push(VerbDecl::write(
+            verb,
+            input,
+            Name::new("model.form.rows_changed"),
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            std::slice::from_ref(&rows),
+        ));
+    }
+    let offers = Steps::default();
+    let (_, body) = proofs_host::calling_pack::calling(models::OFFERS);
+    let router = Steered::pinned(model.pin(), body, offers.clone());
+    vault.build = vault
+        .build
+        .clone()
+        .with_declaration(judge.clone())
+        .with_pack(model.clone(), router);
+    vault.reopen();
+    vault.install(&judge);
+    vault.install(&model);
+    let heads = [("question".into(), Value::Text("judge.rung.head".into()))];
+    vault.put_setting(seat_keys::JUDGE_HEAD, Value::Map(heads.into()));
+    offers
+}
+
+#[test]
+fn train_bind_supports_head_and_drafter_seats_and_enforces_data_rights() {
+    use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+    use core_pack_api::decls::setting::{SettingPlace, Slot, SlotRevision, VERB_READ_SLOT};
+    use forms_model_call::{Locality, OfferAble, OffersShown, PaidBy};
+    use pack_model_training::forms::{BindArgs, PrepareArgs, Prepared, RunRow, Seat, SeatOutcome};
+    use pack_model_training::{models, seat_keys};
+
+    let mut scene = unconfirmed_scene();
+    let v = &mut scene.vault;
+    let offers = seat_settings(v);
+    v.never_ask_for(OUTBOUND_SEND);
+    let role = |name: &str| Seat::Role {
+        role: name.to_owned(),
+    };
+    let head = "judge.rung.head";
+    let seats = [
+        (role(seat_keys::DECISION_ROLE), seat_keys::DECISION_ROLE),
+        (role(head), head),
+        (
+            Seat::Question {
+                question: "question".into(),
+            },
+            head,
+        ),
+        (role("drafter"), "drafter"),
+    ];
+    for (seat, expected) in seats {
+        let prepare = PrepareArgs {
+            seat,
+            rows: scene.rows.clone(),
+            held_out_permille: 300,
+        };
+        let Prepared { run, .. } = v.owner(verbs::PREPARE, &prepare, home());
+        let start = StartOutsideArgs {
+            run,
+            base: scene.base.clone(),
+            recipe: "lora-small".into(),
+            filler: connector::PACK,
+            probes: crate::take::probes(),
+            writes: crate::take::service_writes(),
+        };
+        if expected == seat_keys::DECISION_ROLE {
+            let stopped = v.owner_answer(verbs::START_OUTSIDE, &start, home());
+            assert_eq!(proofs_host::refused(stopped).word, words::WRONG_STATE);
+            let seen: RunSeen = v.owner(verbs::READ, &RunRef { run }, home());
+            assert_eq!(seen.row.state, RunState::Prepared);
+            crate::harness::confirm_rights(v);
+        }
+        let _: RunOutcome = v.owner(verbs::START_OUTSIDE, &start, home());
+        // Stand in for the evaluator only: score the files the real take kept.
+        scene.train.next(verbs::TAKE, |call| {
+            use core_pack_api::rows::store::Draft;
+            use pack_model_training::forms::Score;
+            let mut answer = call.answer()?;
+            let found = answer.batch.wants.iter_mut().find_map(|want| match want {
+                Want::Put(row) if row.kind == kinds::RUN => Some(row),
+                _ => None,
+            });
+            let row = found.expect("a run was taken");
+            let mut body: RunRow = form::decode(&row.body).unwrap();
+            assert_eq!(body.state, RunState::KeptUnproved);
+            let score = Score {
+                checkpoint: body.checkpoint.unwrap(),
+                held_out: body.held_out.hash,
+                cases: body.held_out.rows.into(),
+                result: vec![Measure {
+                    name: "accuracy".into(),
+                    value: 1.0,
+                }],
+                replaced: Vec::new(),
+                probes: 1,
+                probes_matched: 1,
+                passed: true,
+                harness: crate::take::probes().harness,
+            };
+            body.state = RunState::Scored { better: true };
+            row.body = form::encode(&body).unwrap();
+            let key = RowKey::new(
+                kinds::TABLE_RUN,
+                [row.key.key.as_slice(), b"/score"].concat(),
+            );
+            let scored = Draft::in_form(key, kinds::SCORE, row.place, &score).unwrap();
+            answer.batch.wants.push(Want::Put(scored));
+            Ok(answer)
+        });
+        let _: RunOutcome = v.owner(verbs::TAKE, &RunRef { run }, home());
+        let seen: RunSeen = v.owner(verbs::READ, &RunRef { run }, home());
+        let checkpoint = seen.row.checkpoint.unwrap();
+        offers.next(models::OFFERS, move |call| {
+            let roles = call.cx.settings[&seat_keys::MODEL_ROLES].as_map().unwrap();
+            let names = roles[expected].as_list().unwrap();
+            let offer = names[0].as_text().unwrap().to_owned();
+            let able = OfferAble {
+                model: offer.clone(),
+                offer,
+                provider: models::THIS_MACHINE.into(),
+                locality: Locality::OnDevice,
+                paid: PaidBy::Free,
+            };
+            let route = OffersShown {
+                role: expected.into(),
+                able: vec![able],
+                unable: vec![],
+            };
+            Ok(core_pack_api::Answer {
+                output: bytes(&route),
+                ..Default::default()
+            })
+        });
+        let bind = BindArgs {
+            run,
+            checkpoint,
+            against_the_score: false,
+        };
+        if expected == "drafter" {
+            let deadline = pack_model_training::keys::DRAFTER_READY_DEADLINE_SECS;
+            v.put_setting(deadline.clone(), Value::Int(0));
+            let late = v.owner_answer(verbs::BIND, &bind, home());
+            assert_eq!(proofs_host::refused(late).word, words::NOT_SERVED);
+            v.clear_setting(deadline);
+        }
+        let bound: SeatOutcome = v.owner(verbs::BIND, &bind, home());
+        assert_eq!(bound.state, RunState::Bound);
+        assert_eq!(bound.binding.role, expected);
+        let slot = Slot {
+            key: seat_keys::MODEL_ROLES,
+            place: SettingPlace::Vault,
+        };
+        let read: SlotRevision = v.owner(VERB_READ_SLOT, &slot, home());
+        let value = Value::List(vec![Value::Text(pure::offer_of(checkpoint))]);
+        assert_eq!(read.value.unwrap().as_map().unwrap()[expected], value);
+        let undone: SeatOutcome = v.owner(verbs::UNBIND, &RunRef { run }, home());
+        assert_eq!(undone.state, RunState::Unbound);
+    }
 }
 
 #[test]

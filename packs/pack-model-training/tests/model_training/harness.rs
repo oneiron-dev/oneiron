@@ -22,13 +22,15 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
-/// A rooted vault with both packs installed (the core's verb and one tick each; nothing by hand).
+/// A rooted vault with the notes, GPU jobs and training packs installed.
 pub fn open() -> Vault {
-    let build = Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_model_training::declaration(), pack_model_training::body());
-    let mut vault = Vault::open(build);
-    vault.install(&proofs_test_client::declaration());
-    vault.install(&pack_model_training::declaration());
-    vault
+    crate::gpu::open_with_gpu()
+}
+
+/// The Owner holds the rights for the rows sent to the test service.
+pub fn confirm_rights(vault: &mut Vault) {
+    use core_pack_api::decls::setting::Value;
+    vault.put_setting(pack_model_training::keys::DATA_RIGHTS_CONFIRMED, Value::Bool(true));
 }
 
 /// A note put by the Owner (`None`) or a person, at home: the key of its record.

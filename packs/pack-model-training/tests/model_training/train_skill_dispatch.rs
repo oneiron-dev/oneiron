@@ -230,13 +230,16 @@ fn a_service_is_sent_what_the_reopened_run_pinned() {
     let [notes_pack, skills_pack, training, service] = packs.clone();
     let build = Build::default()
         .with_pack(notes_pack, proofs_test_client::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
         .with_pack(skills_pack, pack_skills::body())
         .with_pack(training, pack_model_training::body())
         .with_pack(service, shop);
     let mut v = Vault::open(build);
+    v.install(&pack_gpu_jobs::declaration());
     for pack in &packs {
         v.install(pack);
     }
+    crate::harness::confirm_rights(&mut v);
     let owner = v.owner_person();
     let credit = Unit::new(UnitClass::Credit, CREDIT);
     let line = v.open_line_with_cap(owner, credit, home(), 100);

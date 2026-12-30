@@ -150,28 +150,22 @@ fn train(args: &[String]) -> Result<(), Fault> {
     let (settings_bytes, pins_bytes) = (read(&asked.settings)?, read(&asked.pins)?);
     let mut settings = Settings::read(&String::from_utf8_lossy(&settings_bytes))
         .map_err(|why| format!("{}: {why}", asked.settings.display()))?;
-    if let Some(steps) = asked.steps.filter(|steps| *steps > 0) {
-        settings.steps = steps;
-        settings.used["steps"] = json!(steps);
-    }
-    let run = data::sha256_hex(&[settings_bytes, pins_bytes].concat());
-    if !result::checkpoints_in(&asked.checkpoints)?.is_empty() {
-        return Err(format!(
-            "{}: holds checkpoints, and going on with a stopped run is not built in this recipe: give the run a \
-             folder of its own",
-            asked.checkpoints.display()
-        )
-        .into());
-    }
+    // --steps stops at a prefix. The learning-rate curve still belongs to the
+    // settings file, so even a stop after warmup keeps the same first steps.
+    let last = asked.steps.filter(|n| *n > 0).unwrap_or(settings.steps);
+    settings.used["steps"] = json!(last);
+    let mut run = data::sha256_hex(&[settings_bytes, pins_bytes].concat());
 
     // Before the timed span: the data, the batches of every step, the list of the step, the starting weights.
     let files = data::read_files(&asked.pins, &asked.data)?;
     let (parts, vocabulary) = data::tokens_of(settings.tokenizer, &files)?;
     let (tokens, starts) = data::windows(&parts, settings.context);
-    let batches = settings.steps + usize::from(asked.loss_after);
+    let batches = last + usize::from(asked.loss_after);
     let chosen = match &asked.batches {
         Some(path) => {
-            data::given_batches(&read(path)?, settings.batch, settings.context, tokens.len())
+            let bytes = read(path)?;
+            run.push_str(&format!(":batches:{}", data::sha256_hex(&bytes)));
+            data::given_batches(&bytes, settings.batch, settings.context, tokens.len())
                 .map_err(|why| format!("{}: {why}", path.display()))?
         }
         None => data::batches(&starts, settings.batch, settings.seed, 0, batches)?,
@@ -183,14 +177,20 @@ fn train(args: &[String]) -> Result<(), Fault> {
     }
     let sizes = settings.sizes(vocabulary);
     let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len()).with(&asked.remade);
-    let parameters = match &asked.start {
+    let start = match &asked.start {
         Some(folder) => {
             let path = folder.join("model.safetensors");
-            result::read_weights(&plan.layout, &read(&path)?)
-                .map_err(|why| format!("{}: {why}", path.display()))?
+            let bytes = read(&path)?;
+            run.push_str(&format!(":start:{}", data::sha256_hex(&bytes)));
+            Some(
+                result::read_weights(&plan.layout, &bytes)
+                    .map_err(|why| format!("{}: {why}", path.display()))?,
+            )
         }
-        None => plan.layout.starting(settings.seed),
+        None => None,
     };
+    let checkpoint = result::latest(&asked.checkpoints, &run, plan.layout.elements, last)?;
+    let from_step = checkpoint.as_ref().map_or(0, |state| state.step);
     // No kernel of the step takes shared memory; a remade form may hold a tile in it, and the line then names it.
     let shared = asked.remade.iter().find(|form| form.shared_memory());
     println!(
@@ -212,7 +212,9 @@ fn train(args: &[String]) -> Result<(), Fault> {
             &settings,
             &asked,
             &run,
-            &parameters,
+            start,
+            checkpoint,
+            last,
             &tokens,
             &chosen,
         )?;
@@ -223,14 +225,7 @@ fn train(args: &[String]) -> Result<(), Fault> {
         loads = said_loads(&modules);
         let mut on = OnCard::new(&card, &modules, &plan)?;
         let ran = steps(
-            &mut on,
-            &plan,
-            &settings,
-            &asked,
-            &run,
-            &parameters,
-            &tokens,
-            &chosen,
+            &mut on, &plan, &settings, &asked, &run, start, checkpoint, last, &tokens, &chosen,
         )?;
         (format!("a card {}", card.arch()), ran)
     };
@@ -255,13 +250,14 @@ fn train(args: &[String]) -> Result<(), Fault> {
         result::write_whole(&asked.out.join(name), bytes)?;
         pins.push(result::pin_of(name, bytes));
     }
-    let seen = settings.steps * settings.batch * settings.context;
+    let completed = last - from_step;
+    let seen = completed * settings.batch * settings.context;
     let report = json!({
         "program": concat!("rust-step ", env!("CARGO_PKG_VERSION")),
         "device": device,
         "settings": settings.used,
         "parameters": plan.layout.elements,
-        "from_step": 0,
+        "from_step": from_step,
         "training_loss": ran.loss,
         "loss_after": ran.after,
         "launches_a_step": plan.launches.len(),
@@ -270,7 +266,7 @@ fn train(args: &[String]) -> Result<(), Fault> {
         // The loop's own timer: from before its first step to after its last, the checkpoints' writing in it.
         "timer": {
             "seconds": ran.seconds,
-            "steps": settings.steps,
+            "steps": completed,
             "tokens": seen,
             "tokens_a_second": seen as f64 / ran.seconds,
         },
@@ -281,14 +277,13 @@ fn train(args: &[String]) -> Result<(), Fault> {
         result::json_text(&report).as_bytes(),
     )?;
     println!(
-        "steps 0 to {}, {:.2} s, {:.0} tokens a second, training loss {:.4}, rust step on {device}",
-        settings.steps,
+        "steps {from_step} to {last}, {:.2} s, {:.0} tokens a second, training loss {:.4}, rust step on {device}",
         ran.seconds,
         seen as f64 / ran.seconds,
         ran.loss
     );
     if let Some(after) = ran.after {
-        println!("loss after {} steps {after:.6}", settings.steps);
+        println!("loss after {last} steps {after:.6}");
     }
     Ok(())
 }
@@ -331,11 +326,22 @@ fn steps(
     settings: &Settings,
     asked: &Asked,
     run: &str,
-    parameters: &[f32],
+    start: Option<Vec<f32>>,
+    checkpoint: Option<result::Checkpoint>,
+    last: usize,
     tokens: &[u32],
     chosen: &[u32],
 ) -> Result<Ran, Fault> {
-    on.write_floats(plan.parameters, parameters)?;
+    let (start_step, mut loss) = if let Some(state) = checkpoint {
+        on.write_floats(plan.parameters, &state.parameters)?;
+        on.write_floats(plan.first, &state.first)?;
+        on.write_floats(plan.second, &state.second)?;
+        (state.step, state.loss)
+    } else {
+        let parameters = start.unwrap_or_else(|| plan.layout.starting(settings.seed));
+        on.write_floats(plan.parameters, &parameters)?;
+        (0, f64::NAN)
+    };
     on.write_words(plan.tokens, tokens)?;
     on.write_words(plan.starts, chosen)?;
     on.wait()?;
@@ -343,10 +349,9 @@ fn steps(
         |step: usize| plan.moment(step, settings.seed, step as u64, settings.numbers(step));
 
     let started = Instant::now();
-    let mut loss = f64::NAN;
-    for step in 0..settings.steps {
+    for step in start_step..last {
         run::step(on, plan, &moment(step))?;
-        if (step + 1) % settings.every == 0 || step + 1 == settings.steps {
+        if (step + 1) % settings.every == 0 || step + 1 == last {
             loss = run::loss(on, plan)?;
             let state = [
                 on.read_floats(plan.parameters)?,
@@ -367,7 +372,7 @@ fn steps(
     let seconds = started.elapsed().as_secs_f64();
 
     let after = if asked.loss_after {
-        run::forward(on, plan, &moment(settings.steps))?;
+        run::forward(on, plan, &moment(last))?;
         Some(run::loss(on, plan)?)
     } else {
         None

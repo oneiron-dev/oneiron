@@ -5,7 +5,9 @@ wrote them: by default a training part and a held-out part that share no item an
 what a line holds (`content`), the `order`, the `repeats`, and the `holdout`: rows named by their index, or none, for
 a training part alone. `train.start` places a work order with the
 `gpu` pack on the owner's own machines; `train.start.outside` sends the training part to a service on the owner's
-key (a send: it asks). `train.take` checks every returned file against its hash and the trainer's report of
+key (a send: it asks). An outside start also requires the Owner to set `train.data_rights_confirmed` to true;
+a local start sends no data to that service. When a GPU order ends, the pack calls `train.take` for the waiting run.
+`train.take` checks every returned file against its hash and the trainer's report of
 fixed probes, and keeps the result as "kept, unproved": nothing binds from it until `train.test` has replayed the probes
 and scored it. `train.result.file` reads a stretch (`from`, `len`) of one file of a taken result by its `name`,
 for the run's starter and the Owner, at the run's own place alone. With it comes what the run holds: the digest of the
@@ -182,7 +184,7 @@ line, with `x` and with `y` 0 or 1. The call chooses:
 - `campaign`: an id under which the outputs of several tests are found together.
 
 All of it is pinned with every held-out case before anything is scored: the run is `Testing` by the comparison's key. The
-host's evaluator then reads two pairs, both sides of a pair on the same texts: the checkpoint and its export on the
+host's evaluator then reads two pairs (each limited by `train.trial.read_budget_secs` when set), both sides of a pair on the same texts: the checkpoint and its export on the
 probes, then the result and the incumbent on the cases. The run ends `Scored` (`better` when the result won and its
 export held on every probe), `Overlap`, or `TestFailed` with a word, which says nothing for the result:
 `train.pin_mismatch` and `train.insufficient_memory` are the evaluator's refusals to load a version.
@@ -196,9 +198,11 @@ tested is the Owner's to discard, and all that its tests wrote goes with it.
 
 ## Bind a result, and take it back
 
-`train.bind` points the run's seat at its result: the role `judge.rung.decision_wire` in `model.roles`, at the run's
-project or for the whole vault, names the offer `train/<digest>` alone, the digest being the result's. No other seat is
-bound yet, nor a run inside a facet or a relationship (`train.seat_unfit`). The call names the `run` and the
+`train.bind` points the run's seat at its result: the named role (including `judge.rung.decision_wire`,
+`judge.rung.head` and drafter roles) in `model.roles`, at the run's project or for the whole vault, names the offer
+`train/<digest>` alone, the digest being the result's. For a question, `judge.head` must name its role. A question
+without a role or a run inside a facet or a relationship is refused (`train.seat_unfit`). For the role `drafter`,
+`train.drafter.ready_deadline_secs`, when set, limits the check that the result is ready. The call names the `run` and the
 `checkpoint`, the digest that `train.read` shows. A result that did not win is refused `train.not_better`, unless the
 call says `against_the_score`. `train.unbind` gives the role back exactly what it held: the same offers in the same
 order, or nothing of its own when it inherited them. When someone changed the role since the bind, their value stays.
