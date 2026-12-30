@@ -800,9 +800,14 @@ impl NarrowedView {
         self
     }
 
-    /// Only for Core lists whose entries can be omitted independently. The same
-    /// place, write time and band check precedes serving a scan or a point read.
-    /// This does not replace the audience bind or a body's own authority checks.
+    /// The view of a CORE verb's act whose body is given (by key or by scan) only the rows that EVERY reader of the act,
+    /// the caller and each reader it carries, may be shown by the row's own `readers` served-floor predicate AND at the
+    /// row's place, write time and band ([`Self::sees_reading`], the same rules Scope's audience check asks of every row
+    /// shown; H-6). A row it does not give is neither served nor
+    /// counted, so an act that carries an audience is never refused for a row its body was never handed. The Gate asks
+    /// it of a verb whose answer lists rows and only ever loses an entry by a row it is not given (job
+    /// engine-seat-upgrade-board-audience, 29 Dec 2026: `scope.read_rooms` read every room of the vault for a frame at
+    /// a project). It can NOT widen what any reader is shown.
     pub fn core_rows_seen_by_every_reader(mut self) -> NarrowedView {
         self.row_judgements.get_mut().clear();
         self.document_scans.get_mut().clear();

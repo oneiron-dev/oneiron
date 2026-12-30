@@ -661,7 +661,7 @@ struct HumanGuardedOutputRef<'a> {
 impl Serialize for HumanGuardedOutputRef<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut out = s.serialize_struct("HumanGuardedOutputRef", 13)?;
+        let mut out = s.serialize_struct("HumanGuardedOutputRef", 14)?;
         out.serialize_field("line", &self.line.line)?;
         out.serialize_field("taken", &self.line.taken)?;
         out.serialize_field("rows", &self.line.rows)?;
@@ -669,6 +669,7 @@ impl Serialize for HumanGuardedOutputRef<'_> {
         out.serialize_field("clock", &self.line.clock)?;
         out.serialize_field("watch_ids", &self.line.watch_ids)?;
         out.serialize_field("entry", &self.line.entry)?;
+        out.serialize_field("pings", &self.line.pings)?;
         out.serialize_field("binding", self.binding)?;
         out.serialize_field("revision", &self.revision)?;
         out.serialize_field("admitted", &self.admitted)?;
@@ -1045,5 +1046,36 @@ mod tests {
             let when_first_expires = (t0 + HOUR_MS).max(after_last_gap);
             prop_assert!(slot.allows_start(gap_s, per_hour, when_first_expires));
         }
+    }
+
+    #[test]
+    fn guarded_output_json_preserves_pings() {
+        let ping = forms::WakePing {
+            turn: tid(41),
+            author: tid(42),
+            owner: true,
+            at: core_pack_api::rows::scope::Moment(1_700_000_000_000),
+        };
+        let guarded = GuardedWake {
+            line: WakeLine {
+                line: "quiet".into(),
+                taken: false,
+                rows: 1,
+                takes: 0,
+                clock: None,
+                watch_ids: vec![],
+                entry: None,
+                pings: vec![ping],
+            },
+            binding: sample_binding(1),
+            revision: tid(77),
+            admitted: true,
+            active: None,
+            last_complete: None,
+            last_failure: None,
+        };
+        let json = serde_json::to_value(&WakeOutput::Guarded(guarded.clone())).unwrap();
+        let back: WakeOutput = serde_json::from_value(json).unwrap();
+        assert_eq!(back, WakeOutput::Guarded(guarded));
     }
 }

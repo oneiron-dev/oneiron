@@ -176,7 +176,7 @@ fn a_member_withdraws_its_own_waiting_ask_and_no_one_elses() {
     assert_eq!(by_bo.word, core_grant::words::MISSING_POWER);
     desk.lab.give_role(bo.holder(), roles::MEMBER);
     let by_bo = refused(desk.lab.call(&bo, WITHDRAW, &WithdrawArgs { ask, why }));
-    assert_eq!(by_bo.word, NOT_OWN_ASK);
+    assert_eq!(by_bo.word, NO_SUCH_ASK);
     assert_eq!(
         desk.state(ask),
         OwnAskSeen::Waits,

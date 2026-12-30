@@ -298,7 +298,9 @@ impl Meta {
             accept_after_ms: fields
                 .get("accept_after_ms")
                 .and_then(|number| number.parse().ok()),
-            short_name: fields.get("short_name").and_then(|raw| clean_stored_short_name(raw)),
+            short_name: fields
+                .get("short_name")
+                .and_then(|raw| clean_stored_short_name(raw)),
         })
     }
 }

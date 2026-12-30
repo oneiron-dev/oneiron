@@ -3698,8 +3698,11 @@ mod tests {
         };
         let alpha_decl = pack(ALPHA, KEY_ALPHA);
         let mut b = Bench::of(&core);
-        b.tables =
-            core_pack::put_together(&core, &[alpha_decl.clone(), pack(BETA, KEY_BETA)]).unwrap();
+        b.tables = crate::core_body::part_a::testing::put_together(
+            &core,
+            &[alpha_decl.clone(), pack(BETA, KEY_BETA)],
+        )
+        .unwrap();
         let added = core_setting::keys_new_in_build(&b.view(), &b.tables.keys).unwrap();
         b.apply(id("core"), added).unwrap();
 
