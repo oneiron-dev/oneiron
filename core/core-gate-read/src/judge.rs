@@ -2085,40 +2085,92 @@ pub fn setting_at_row(
 // (f) Scope: what a reader may see at this moment
 // ---------------------------------------------------------------------------------------------
 
-/// The sights the rooms give `holder`: a scan of every room row, each decoded and its log folded, kept beside the
-/// store by the holder until the rooms change (`View::kept_from`; row m3-hook-reads-flat-with-the-companies: every act
-/// read every room of the vault again, so a seat's reads grew with each seat attached anywhere).
-fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct RoomSights {
+    unnarrowed: Vec<Sight>,
+    narrowed: Vec<(Sight, Vec<Place>)>,
+}
+
+/// The sights the rooms give `holder`: a scan of every room and private-thread row so enclosing
+/// rooms exclude strictly narrower child rooms and private threads, kept beside the store by the
+/// holder until either rooms or threads change (`View::kept_from`; row
+/// m3-hook-reads-flat-with-the-companies: every act read every room of the vault again, so a
+/// seat's reads grew with each seat attached anywhere).
+fn room_sights_of(read: &ReadState, holder: &Id) -> RoomSights {
     let house_place = crate::folded::house_room_place();
     let is_house_agent =
         crate::folded::is_house_room_agent(&house_place, *holder, &read.folded.people);
     let what = [
-        b"gate.scope.room_sights/".as_slice(),
+        b"gate.scope.room_sights.v2/".as_slice(),
         &holder.to_stored(),
         &[u8::from(is_house_agent)],
     ]
     .concat();
-    let tables = [core_scope::TABLE_ROOM];
+    let tables = [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD];
     if let Some(kept) = read
         .snapshot
         .kept_from(&what, &tables)
-        .and_then(|bytes| postcard::from_bytes::<Vec<Sight>>(&bytes).ok())
+        .and_then(|bytes| postcard::from_bytes::<RoomSights>(&bytes).ok())
     {
         return kept;
     }
-    let sights: Vec<Sight> = read
+    let rooms: Vec<RoomRoster> = read
         .snapshot
         .scan(&core_scope::TABLE_ROOM, b"")
         .into_iter()
         .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok())
-        .flat_map(|room| {
-            room.sights_of_with_implicit(holder, is_house_agent && *room.place() == house_place)
-        })
         .collect();
-    if let Ok(bytes) = postcard::to_allocvec(&sights) {
+    let mut shielding_by_world: BTreeMap<Id, BTreeSet<Place>> = BTreeMap::new();
+    for room in &rooms {
+        let place = *room.place();
+        shielding_by_world
+            .entry(place.world)
+            .or_default()
+            .insert(place);
+    }
+    for (_, row) in read.snapshot.scan(&core_scope::TABLE_THREAD, b"") {
+        if let Ok(thread) = PrivateThread::from_bytes(&row.body) {
+            let place = *thread.place();
+            shielding_by_world
+                .entry(place.world)
+                .or_default()
+                .insert(place);
+        }
+    }
+    let mut out = RoomSights {
+        unnarrowed: Vec::new(),
+        narrowed: Vec::new(),
+    };
+    for room in &rooms {
+        let room_sights =
+            room.sights_of_with_implicit(holder, is_house_agent && *room.place() == house_place);
+        if room_sights.is_empty() {
+            continue;
+        }
+        let room_place = *room.place();
+        let mut excluded: Vec<Place> = shielding_by_world
+            .get(&room_place.world)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| *p != room_place && p.is_inside(&room_place))
+            .collect();
+        if excluded.len() > 1 {
+            let all = excluded.clone();
+            excluded.retain(|p| !all.iter().any(|wider| wider != p && p.is_inside(wider)));
+        }
+        if excluded.is_empty() {
+            out.unnarrowed.extend(room_sights);
+        } else {
+            for sight in room_sights {
+                out.narrowed.push((sight, excluded.clone()));
+            }
+        }
+    }
+    if let Ok(bytes) = postcard::to_allocvec(&out) {
         read.snapshot.keep_from(&what, &tables, &bytes);
     }
-    sights
+    out
 }
 
 /// The scope value of `holder` at the read state's authority moment (step 2, 4.1): from the
@@ -2440,7 +2492,8 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             }),
         }
     }
-    sights.extend(room_sights_of(read, &holder.id));
+    let room_sights = room_sights_of(read, &holder.id);
+    sights.extend(room_sights.unnarrowed);
     let threads = private_threads(&read.snapshot, &holder.id);
     sights.extend(core_scope::thread::sights_of_every_thread(
         &threads, &holder.id,
@@ -2463,14 +2516,23 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             }
         }
     }
-    sights.retain(|sight| {
-        let reach = Reach::At(sight.place);
-        let Ok(chain) = parent_chain_of(read, &sight.place) else {
+    let sight_not_suppressed = |place: &Place| {
+        let reach = Reach::At(*place);
+        let Ok(chain) = parent_chain_of(read, place) else {
             return false;
         };
         !core_grant::judge::suppressed_at(grant, *holder, &powers::READ, &reach, &chain, at, None)
             && !read_suppressed_below_reach(read, grant, holder, &reach, holder_is_owner, at)
-    });
+    };
+    sights.retain(|sight| sight_not_suppressed(&sight.place));
+    for (sight, excluded) in room_sights.narrowed {
+        if sight_not_suppressed(&sight.place)
+            && let Some(ng) =
+                crate::view::NarrowedGrantSight::new_room_sight(sight.place, sight.window, excluded)
+        {
+            narrowed_grants.push(ng);
+        }
+    }
     let base = reader_scope(holder.id, at, ProvedReader::Sights(&sights));
     crate::view::NarrowedReader::into_reader(base, narrowed_grants)
 }
@@ -3196,20 +3258,30 @@ fn destination_roster_with_people_at(
             }
         }
     }
-    for (_, row) in covering_room_rows(view, place) {
-        if let Ok(room) = RoomRoster::from_bytes(&row.body)
-            && place.is_inside(room.place())
-        {
-            let implicit = people
-                .map(|p| crate::folded::house_room_agents(room.place(), p))
-                .unwrap_or_default();
-            let room_roster = room.roster_with_implicit(&implicit);
-            match combined.as_mut() {
-                None => combined = Some(room_roster),
-                Some(existing) => {
-                    for member in room_roster.members {
-                        merge_roster_member(&mut existing.members, member, at);
-                    }
+    let rooms: Vec<RoomRoster> = covering_room_rows(view, place)
+        .into_iter()
+        .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok())
+        .filter(|room| place.is_inside(room.place()))
+        .collect();
+    for room in &rooms {
+        let shielded = threads
+            .iter()
+            .any(|t| t.place() != room.place() && t.place().is_inside(room.place()))
+            || rooms.iter().any(|inner| {
+                inner.place() != room.place() && inner.place().is_inside(room.place())
+            });
+        if shielded {
+            continue;
+        }
+        let implicit = people
+            .map(|p| crate::folded::house_room_agents(room.place(), p))
+            .unwrap_or_default();
+        let room_roster = room.roster_with_implicit(&implicit);
+        match combined.as_mut() {
+            None => combined = Some(room_roster),
+            Some(existing) => {
+                for member in room_roster.members {
+                    merge_roster_member(&mut existing.members, member, at);
                 }
             }
         }
@@ -17571,5 +17643,644 @@ mod tests {
             )),
             "suspended catalogue-fallback pack must collapse to ScopeValue::nothing"
         );
+    }
+
+    #[test]
+    fn judge_nested_child_room_and_private_thread_shield_enclosing_room_from_roster_and_scope() {
+        use core_grant::{Change as GrantChange, ChangeSet, Limit, LimitKind};
+        use core_rows::store::ReaderRule;
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        for indexed in [false, true] {
+            let mut core = core_declaration();
+            core.kinds.extend(core_project::kinds());
+            core.kinds.extend(core_grant::kinds());
+            for sk in core_scope::kinds() {
+                core.kinds
+                    .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+            }
+            core.keys.extend(core_grant::access::setting_keys());
+            let mut notes_decl = notes();
+            notes_decl.kinds.push(
+                KindDecl::new(n("notes.plain"), n("notes.plain"), Shape::Table)
+                    .read_by(ReaderRule::AnyoneInThePlace),
+            );
+            let tables =
+                Arc::new(put_together(&core, &[notes_decl]).expect("nested isolation test tables"));
+            let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+            let (store, mut write) = Store::open_in_memory();
+            write.set_kinds(&tables.kinds).expect("kinds set");
+            if indexed {
+                write.keep_index(ROOMS_BY_PLACE);
+                write.keep_index(THREADS_BY_PLACE);
+                write.keep_index(THREADS_BY_MEMBER);
+            }
+
+            let mut p = People::new(
+                &[
+                    "ann",
+                    "outer_only",
+                    "windowed",
+                    "inner_m",
+                    "thread_m",
+                    "dual_m",
+                ],
+                &[],
+            );
+            let ann_p = p.person("ann");
+            let outer_only_p = p.person("outer_only");
+            let windowed_p = p.person("windowed");
+            let inner_m_p = p.person("inner_m");
+            let thread_m_p = p.person("thread_m");
+            let dual_m_p = p.person("dual_m");
+            let owner_grant = p
+                .grants
+                .standing_of(&p.holder("ann"))
+                .into_iter()
+                .find(|g| g.role == Some(core_grant::roles::OWNER))
+                .expect("ann owner grant")
+                .id;
+
+            let w_a = world("a");
+            let r_inner_place = Place {
+                relationship: Axis::One(id("child")),
+                ..w_a
+            };
+            let t_inner_place = Place {
+                relationship: Axis::One(id("priv")),
+                ..w_a
+            };
+            let sub_outer = Place {
+                facet: Axis::One(id("sub-outer")),
+                ..w_a
+            };
+            let sub_child = Place {
+                facet: Axis::One(id("sub-child")),
+                ..r_inner_place
+            };
+            let new_child_place = Place {
+                relationship: Axis::One(id("new-child")),
+                ..w_a
+            };
+            let new_thread_place = Place {
+                relationship: Axis::One(id("new-priv")),
+                ..w_a
+            };
+
+            let stamp_base = Stamp {
+                who: ann_p.0,
+                when: Moment(10),
+                basis: id("nested-setup"),
+                machine: id("this machine"),
+            };
+            let mut apply = |b: Batch, tag: &str, when: u64| {
+                write
+                    .apply(Change::from_batch(
+                        b,
+                        &Stamp {
+                            when: Moment(when),
+                            basis: id(tag),
+                            ..stamp_base
+                        },
+                    ))
+                    .expect("apply batch");
+            };
+            apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+            let ann_actor = Actor {
+                who: ann_p.0,
+                kind: ActorKind::Human,
+            };
+
+            let r_outer_id = id("r-outer");
+            let r_outer = RoomRoster::make(
+                r_outer_id,
+                w_a,
+                RoomRoles::shipped(),
+                &ann_actor,
+                Moment(10),
+            )
+            .expect("make r_outer")
+            .roster
+            .add(&ann_actor, outer_only_p.0, History::Full, None, Moment(11))
+            .expect("add outer_only")
+            .roster
+            .add(&ann_actor, dual_m_p.0, History::Full, None, Moment(11))
+            .expect("add dual_m to r_outer")
+            .roster
+            .add(&ann_actor, windowed_p.0, History::FromNow, None, Moment(20))
+            .expect("add windowed FromNow")
+            .roster
+            .remove(&ann_actor, windowed_p.0, Moment(40))
+            .expect("remove windowed at 40")
+            .roster;
+
+            let r_inner_id = id("r-inner");
+            let r_inner = RoomRoster::make(
+                r_inner_id,
+                r_inner_place,
+                RoomRoles::shipped(),
+                &ann_actor,
+                Moment(10),
+            )
+            .expect("make r_inner")
+            .roster
+            .add(&ann_actor, inner_m_p.0, History::Full, None, Moment(11))
+            .expect("add inner_m")
+            .roster
+            .add(&ann_actor, dual_m_p.0, History::FromNow, None, Moment(50))
+            .expect("add dual_m to r_inner FromNow")
+            .roster;
+
+            let t_inner_id = id("t-inner");
+            let t_inner = PrivateThread::start(
+                t_inner_id,
+                r_outer_id,
+                t_inner_place,
+                &ann_actor,
+                Moment(10),
+            )
+            .expect("start t_inner")
+            .roster
+            .add(&ann_actor, thread_m_p.0, History::Full, Moment(11))
+            .expect("add thread_m")
+            .roster;
+
+            apply(
+                Batch::new()
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, r_outer_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        w_a,
+                        r_outer.to_bytes(),
+                    ))
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, r_inner_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        r_inner_place,
+                        r_inner.to_bytes(),
+                    ))
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_THREAD, t_inner_id),
+                        core_scope::KIND_THREAD_AUDIENCE,
+                        t_inner_place,
+                        t_inner.to_bytes(),
+                    )),
+                "put-nested-rosters",
+                12,
+            );
+
+            // Non-kept Memory records and plain pack rows across all places and windows.
+            let memo_kind = tables
+                .kinds
+                .get(&n("notes.memo"))
+                .expect("notes.memo declared")
+                .clone();
+            let mut put_non_kept = |place: Place, label: &str, when: u64| -> (RowKey, RowKey) {
+                let cx = WriteContext {
+                    writer: Writer {
+                        id: ann_p.0,
+                        class: WriterClass::Human,
+                    },
+                    at: Moment(when),
+                };
+                let (rid, batch) = core_memory::put_record(
+                    &store.snapshot(),
+                    &memo_kind,
+                    &cx,
+                    NewRecord {
+                        place,
+                        text: format!("memo-{label}"),
+                        fields: BTreeMap::new(),
+                        source: Source::UserStated,
+                        level: level::PRIVATE,
+                        written_from: Vec::new(),
+                        origin: label.as_bytes().to_vec(),
+                        occurred: None,
+                    },
+                )
+                .expect("put_record");
+                let plain_key = RowKey::by_id(n("notes.plain"), id(label));
+                apply(
+                    batch.put(Draft::new(
+                        plain_key.clone(),
+                        n("notes.plain"),
+                        place,
+                        label.as_bytes().to_vec(),
+                    )),
+                    label,
+                    when,
+                );
+                (
+                    RowKey::by_id(core_rows::memory::TABLE_RECORD, rid.0),
+                    plain_key,
+                )
+            };
+
+            let (rec_outer, plain_outer) = put_non_kept(w_a, "at-outer-30", 30);
+            let (rec_sub_outer_15, plain_sub_outer_15) =
+                put_non_kept(sub_outer, "at-sub-outer-15", 15);
+            let (rec_sub_outer_30, plain_sub_outer_30) =
+                put_non_kept(sub_outer, "at-sub-outer-30", 30);
+            let (rec_sub_outer_45, plain_sub_outer_45) =
+                put_non_kept(sub_outer, "at-sub-outer-45", 45);
+            let (rec_inner_30, plain_inner_30) = put_non_kept(r_inner_place, "at-inner-30", 30);
+            let (rec_inner_60, plain_inner_60) = put_non_kept(r_inner_place, "at-inner-60", 60);
+            let (rec_sub_child_30, plain_sub_child_30) =
+                put_non_kept(sub_child, "at-sub-child-30", 30);
+            let (rec_thread_30, plain_thread_30) = put_non_kept(t_inner_place, "at-thread-30", 30);
+            let (rec_new_child, plain_new_child) =
+                put_non_kept(new_child_place, "at-new-child-30", 30);
+            let (rec_new_thread, plain_new_thread) =
+                put_non_kept(new_thread_place, "at-new-thread-30", 30);
+
+            let people_part = p.people.clone();
+            let make_read = |grants: &GrantPart| {
+                let snapshot = store.snapshot();
+                let mut folded = Folded::empty();
+                folded.people = people_part.clone().into();
+                folded.grant = grants.clone().into();
+                folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+                folded.store_seq = snapshot.seq();
+                ReadState {
+                    snapshot,
+                    folded: Arc::new(folded),
+                    tables: tables.clone(),
+                    verbs: verbs.clone(),
+                    copy: CopyState {
+                        storage: id("copy"),
+                        joined: true,
+                    },
+                    machine: id("this machine"),
+                    times: at(),
+                }
+            };
+
+            let read0 = make_read(&p.grants);
+            let rt0 = read0.folded.role_value();
+
+            // 1. destination_roster shields enclosing R_outer at R_inner, sub_child, and T_inner,
+            //    while preserving R_outer at w_a and unrostered sub_outer.
+            let roster_inner = destination_roster_for_read(&read0, &r_inner_place);
+            assert!(
+                roster_inner.member(&outer_only_p.0).is_none(),
+                "indexed={indexed}: R_inner destination_roster must exclude outer_only"
+            );
+            assert!(
+                roster_inner.member(&inner_m_p.0).is_some(),
+                "indexed={indexed}: R_inner destination_roster must include inner_m"
+            );
+
+            let roster_sub_child = destination_roster_for_read(&read0, &sub_child);
+            assert!(
+                roster_sub_child.member(&outer_only_p.0).is_none(),
+                "indexed={indexed}: sub_child destination_roster must exclude outer_only"
+            );
+            assert!(
+                roster_sub_child.member(&inner_m_p.0).is_some(),
+                "indexed={indexed}: sub_child destination_roster must include inner_m"
+            );
+
+            let roster_thread = destination_roster_for_read(&read0, &t_inner_place);
+            assert!(
+                roster_thread.member(&outer_only_p.0).is_none(),
+                "indexed={indexed}: T_inner destination_roster must exclude outer_only"
+            );
+            assert!(
+                roster_thread.member(&thread_m_p.0).is_some(),
+                "indexed={indexed}: T_inner destination_roster must include thread_m"
+            );
+
+            let roster_sub_outer = destination_roster_for_read(&read0, &sub_outer);
+            assert!(
+                roster_sub_outer.member(&outer_only_p.0).is_some(),
+                "indexed={indexed}: unrostered sub_outer destination_roster must still include outer_only"
+            );
+            assert!(
+                destination_roster_for_read(&read0, &w_a)
+                    .member(&outer_only_p.0)
+                    .is_some(),
+                "indexed={indexed}: R_outer own place must still include outer_only"
+            );
+
+            // 2. scope_of(outer_only) (room membership only, zero Grants): admits w_a and
+            //    sub_outer, denies R_inner, sub_child, and T_inner both directly and via NarrowedView.
+            let outer_reader = scope_of(&read0, &p.holder("outer_only"), rt0);
+            assert!(outer_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &w_a,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(outer_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(!outer_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &r_inner_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(!outer_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_child,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(!outer_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &t_inner_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+
+            let outer_view =
+                NarrowedView::new(&read0, BodyOf::Pack(n("notes")), outer_reader, Vec::new());
+            assert!(outer_view.get(&rec_outer).is_some());
+            assert!(outer_view.get(&plain_outer).is_some());
+            assert!(outer_view.get(&rec_sub_outer_30).is_some());
+            assert!(outer_view.get(&plain_sub_outer_30).is_some());
+            assert!(outer_view.get(&rec_inner_30).is_none());
+            assert!(outer_view.get(&plain_inner_30).is_none());
+            assert!(outer_view.get(&rec_sub_child_30).is_none());
+            assert!(outer_view.get(&plain_sub_child_30).is_none());
+            assert!(outer_view.get(&rec_thread_30).is_none());
+            assert!(outer_view.get(&plain_thread_30).is_none());
+
+            // 3. scope_of(windowed) respects bounded [20, 40) window at sub_outer and denies
+            //    R_inner / sub_child / T_inner even inside the window.
+            let win_reader = scope_of(&read0, &p.holder("windowed"), rt0);
+            assert!(!win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(15),
+                level::PRIVATE
+            ));
+            assert!(win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(20),
+                level::PRIVATE
+            ));
+            assert!(win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(!win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(40),
+                level::PRIVATE
+            ));
+            assert!(!win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(45),
+                level::PRIVATE
+            ));
+            assert!(!win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &r_inner_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(!win_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &t_inner_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            let win_view =
+                NarrowedView::new(&read0, BodyOf::Pack(n("notes")), win_reader, Vec::new());
+            assert!(win_view.get(&rec_sub_outer_15).is_none());
+            assert!(win_view.get(&plain_sub_outer_15).is_none());
+            assert!(win_view.get(&rec_sub_outer_30).is_some());
+            assert!(win_view.get(&plain_sub_outer_30).is_some());
+            assert!(win_view.get(&rec_sub_outer_45).is_none());
+            assert!(win_view.get(&plain_sub_outer_45).is_none());
+            assert!(win_view.get(&rec_inner_30).is_none());
+            assert!(win_view.get(&plain_inner_30).is_none());
+            assert!(win_view.get(&rec_thread_30).is_none());
+            assert!(win_view.get(&plain_thread_30).is_none());
+
+            // 4. Member of BOTH R_outer (Full) and R_inner (FromNow at 50) gets R_inner's own
+            //    window inside R_inner, never widened by R_outer.
+            let dual_reader = scope_of(&read0, &p.holder("dual_m"), rt0);
+            assert!(dual_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &sub_outer,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(!dual_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &r_inner_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(dual_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &r_inner_place,
+                Moment(60),
+                level::PRIVATE
+            ));
+            let dual_view =
+                NarrowedView::new(&read0, BodyOf::Pack(n("notes")), dual_reader, Vec::new());
+            assert!(dual_view.get(&rec_sub_outer_30).is_some());
+            assert!(dual_view.get(&rec_inner_30).is_none());
+            assert!(dual_view.get(&plain_inner_30).is_none());
+            assert!(dual_view.get(&rec_inner_60).is_some());
+            assert!(dual_view.get(&plain_inner_60).is_some());
+
+            // 5. Cache invalidation: `outer_only`'s cached room sights currently admit both
+            //    unrostered `new_child_place` and `new_thread_place`.
+            let before_new_reader = scope_of(&read0, &p.holder("outer_only"), rt0);
+            assert!(before_new_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &new_child_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(before_new_reader.admits_at_in(
+                Some(&read0.snapshot),
+                &new_thread_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            let before_new_view = NarrowedView::new(
+                &read0,
+                BodyOf::Pack(n("notes")),
+                before_new_reader,
+                Vec::new(),
+            );
+            assert!(before_new_view.get(&rec_new_child).is_some());
+            assert!(before_new_view.get(&plain_new_child).is_some());
+            assert!(before_new_view.get(&rec_new_thread).is_some());
+            assert!(before_new_view.get(&plain_new_thread).is_some());
+
+            // Adding a new child room immediately invalidates cached room_sights_of.
+            let new_child_id = id("r-new-child");
+            let new_child = RoomRoster::make(
+                new_child_id,
+                new_child_place,
+                RoomRoles::shipped(),
+                &ann_actor,
+                Moment(65),
+            )
+            .expect("make new child room")
+            .roster
+            .add(&ann_actor, inner_m_p.0, History::Full, None, Moment(66))
+            .expect("add inner_m to new child")
+            .roster;
+            apply(
+                Batch::new().put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, new_child_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    new_child_place,
+                    new_child.to_bytes(),
+                )),
+                "put-new-child-room",
+                67,
+            );
+            let read1 = make_read(&p.grants);
+            let after_child_reader =
+                scope_of(&read1, &p.holder("outer_only"), read1.folded.role_value());
+            assert!(
+                !after_child_reader.admits_at_in(
+                    Some(&read1.snapshot),
+                    &new_child_place,
+                    Moment(30),
+                    level::PRIVATE
+                ),
+                "indexed={indexed}: adding a child room must invalidate cached room_sights_of"
+            );
+            assert!(after_child_reader.admits_at_in(
+                Some(&read1.snapshot),
+                &new_thread_place,
+                Moment(30),
+                level::PRIVATE
+            ));
+            assert!(
+                destination_roster_for_read(&read1, &new_child_place)
+                    .member(&outer_only_p.0)
+                    .is_none()
+            );
+            let after_child_view = NarrowedView::new(
+                &read1,
+                BodyOf::Pack(n("notes")),
+                after_child_reader,
+                Vec::new(),
+            );
+            assert!(after_child_view.get(&rec_new_child).is_none());
+            assert!(after_child_view.get(&plain_new_child).is_none());
+            assert!(after_child_view.get(&rec_new_thread).is_some());
+
+            // Adding a new private thread immediately invalidates cached room_sights_of too.
+            let new_thread_id = id("t-new-priv");
+            let new_thread = PrivateThread::start(
+                new_thread_id,
+                r_outer_id,
+                new_thread_place,
+                &ann_actor,
+                Moment(68),
+            )
+            .expect("start new private thread")
+            .roster
+            .add(&ann_actor, thread_m_p.0, History::Full, Moment(69))
+            .expect("add thread_m to new thread")
+            .roster;
+            apply(
+                Batch::new().put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_THREAD, new_thread_id),
+                    core_scope::KIND_THREAD_AUDIENCE,
+                    new_thread_place,
+                    new_thread.to_bytes(),
+                )),
+                "put-new-private-thread",
+                70,
+            );
+            let read2 = make_read(&p.grants);
+            let after_thread_reader =
+                scope_of(&read2, &p.holder("outer_only"), read2.folded.role_value());
+            assert!(
+                !after_thread_reader.admits_at_in(
+                    Some(&read2.snapshot),
+                    &new_thread_place,
+                    Moment(30),
+                    level::PRIVATE
+                ),
+                "indexed={indexed}: adding a private thread must invalidate cached room_sights_of"
+            );
+            assert!(
+                destination_roster_for_read(&read2, &new_thread_place)
+                    .member(&outer_only_p.0)
+                    .is_none()
+            );
+            let after_thread_view = NarrowedView::new(
+                &read2,
+                BodyOf::Pack(n("notes")),
+                after_thread_reader,
+                Vec::new(),
+            );
+            assert!(after_thread_view.get(&rec_new_thread).is_none());
+            assert!(after_thread_view.get(&plain_new_thread).is_none());
+            assert!(after_thread_view.get(&rec_sub_outer_30).is_some());
+
+            // 6. Grant Limit::Deny at world("a") suppresses outer_only's narrowed room sight
+            //    at both w_a and sub_outer.
+            let deny_cs = ChangeSet {
+                change_set_id: id("cs-deny-outer-only"),
+                authored_under: Some(owner_grant),
+                change: GrantChange::Block(Limit {
+                    subject: p.holder("outer_only"),
+                    reach: Reach::At(w_a),
+                    kind: LimitKind::Deny,
+                    expires: None,
+                }),
+            };
+            p.fold("ann", deny_cs.kind(), payload(&deny_cs))
+                .expect("issue Limit::Deny on outer_only at w_a");
+            let read_denied = make_read(&p.grants);
+            let denied_reader = scope_of(
+                &read_denied,
+                &p.holder("outer_only"),
+                read_denied.folded.role_value(),
+            );
+            assert!(
+                !denied_reader.admits_at_in(
+                    Some(&read_denied.snapshot),
+                    &w_a,
+                    Moment(30),
+                    level::PRIVATE
+                ),
+                "indexed={indexed}: Limit::Deny at w_a must suppress narrowed room sight at w_a"
+            );
+            assert!(
+                !denied_reader.admits_at_in(
+                    Some(&read_denied.snapshot),
+                    &sub_outer,
+                    Moment(30),
+                    level::PRIVATE
+                ),
+                "indexed={indexed}: Limit::Deny at w_a must suppress narrowed room sight at sub_outer"
+            );
+            let denied_view = NarrowedView::new(
+                &read_denied,
+                BodyOf::Pack(n("notes")),
+                denied_reader,
+                Vec::new(),
+            );
+            assert!(denied_view.get(&rec_outer).is_none());
+            assert!(denied_view.get(&plain_outer).is_none());
+            assert!(denied_view.get(&rec_sub_outer_30).is_none());
+            assert!(denied_view.get(&plain_sub_outer_30).is_none());
+        }
     }
 }

@@ -17,12 +17,25 @@ use core_scope::reader::{Proved, reader_scope};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// A positive reach with exceptions local to this Grant. Vault-wide removals
-/// are already rejected by Grant at the reach and cannot be stored here.
+fn default_window() -> Window {
+    Window::ALWAYS
+}
+
+fn default_exclude_project_descendants() -> bool {
+    true
+}
+
+/// A positive reach with local sub-place exceptions (a narrowed Grant or an enclosing room
+/// shielded by narrower child rooms/private threads). Vault-wide removals are already rejected
+/// by Grant at the reach and cannot be stored here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NarrowedGrantSight {
     reach: Reach,
     excluded: Vec<Place>,
+    #[serde(default = "default_window")]
+    window: Window,
+    #[serde(default = "default_exclude_project_descendants")]
+    exclude_project_descendants: bool,
 }
 
 impl NarrowedGrantSight {
@@ -34,7 +47,30 @@ impl NarrowedGrantSight {
         }
         excluded.sort_unstable();
         excluded.dedup();
-        Some(Self { reach, excluded })
+        Some(Self {
+            reach,
+            excluded,
+            window: Window::ALWAYS,
+            exclude_project_descendants: true,
+        })
+    }
+
+    pub(crate) fn new_room_sight(
+        place: Place,
+        window: Window,
+        mut excluded: Vec<Place>,
+    ) -> Option<Self> {
+        if excluded.is_empty() || place.is_inside_one_of(&excluded) {
+            return None;
+        }
+        excluded.sort_unstable();
+        excluded.dedup();
+        Some(Self {
+            reach: Reach::At(place),
+            excluded,
+            window,
+            exclude_project_descendants: false,
+        })
     }
 
     fn covers_place(&self, place: &Place) -> bool {
@@ -44,9 +80,16 @@ impl NarrowedGrantSight {
         }
     }
 
+    fn covers_place_at(&self, place: &Place, written: Moment) -> bool {
+        self.window.contains(written) && self.covers_place(place)
+    }
+
     fn excludes_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
         if place.is_inside_one_of(&self.excluded) {
             return true;
+        }
+        if !self.exclude_project_descendants {
+            return false;
         }
         // Descendants were frozen with this sight. Also walk only this project's
         // live parent links so a newly reparented child still fails closed without
@@ -84,6 +127,10 @@ impl NarrowedGrantSight {
 
     fn admits_place_in(&self, view: Option<&dyn View>, place: &Place) -> bool {
         self.covers_place(place) && !self.excludes_place_in(view, place)
+    }
+
+    fn admits_place_at_in(&self, view: Option<&dyn View>, place: &Place, written: Moment) -> bool {
+        self.window.contains(written) && self.admits_place_in(view, place)
     }
 
     /// A standalone sight can only express an entire subtree, not a point.
@@ -142,7 +189,7 @@ impl NarrowedReader {
                         if g.admits_subtree(None, &whole) {
                             sights.push(Sight {
                                 place: whole,
-                                window: Window::ALWAYS,
+                                window: g.window,
                                 floor: level::RESTRICTED,
                             });
                         }
@@ -152,7 +199,7 @@ impl NarrowedReader {
                     if g.admits_subtree(None, &place) {
                         sights.push(Sight {
                             place,
-                            window: Window::ALWAYS,
+                            window: g.window,
                             floor: level::RESTRICTED,
                         });
                     }
@@ -171,12 +218,14 @@ impl NarrowedReader {
         place: &Place,
     ) -> ScopeValue {
         let mut sights = self.value_over(&BTreeSet::from([place.world])).sights;
-        if self.grants.iter().any(|g| g.admits_subtree(view, place)) {
-            sights.push(Sight {
-                place: *place,
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            });
+        for g in &self.grants {
+            if g.admits_subtree(view, place) {
+                sights.push(Sight {
+                    place: *place,
+                    window: g.window,
+                    floor: level::RESTRICTED,
+                });
+            }
         }
         reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
     }
@@ -192,12 +241,12 @@ impl NarrowedReader {
             match g.reach {
                 Reach::Vault => sights.push(Sight {
                     place: Place::whole_world(act_place.world),
-                    window: Window::ALWAYS,
+                    window: g.window,
                     floor: level::RESTRICTED,
                 }),
                 Reach::At(reach_place) => sights.push(Sight {
                     place: reach_place,
-                    window: Window::ALWAYS,
+                    window: g.window,
                     floor: level::RESTRICTED,
                 }),
             }
@@ -214,12 +263,19 @@ impl NarrowedReader {
     ) -> bool {
         ScopeValueRules::admits(&self.base, place, written, level)
             || (level <= level::RESTRICTED
-                && self.grants.iter().any(|g| g.admits_place_in(view, place)))
+                && self
+                    .grants
+                    .iter()
+                    .any(|g| g.admits_place_at_in(view, place, written)))
     }
 
     fn admits_place_unexcluded_at(&self, place: &Place, written: Moment, level: u8) -> bool {
         ScopeValueRules::admits(&self.base, place, written, level)
-            || (level <= level::RESTRICTED && self.grants.iter().any(|g| g.covers_place(place)))
+            || (level <= level::RESTRICTED
+                && self
+                    .grants
+                    .iter()
+                    .any(|g| g.covers_place_at(place, written)))
     }
 
     /// True when `entity`, any edit/operation of its document, or any lineage source of them is
@@ -269,7 +325,10 @@ impl NarrowedReader {
             .iter()
             .any(|s| s.window == Window::ALWAYS && level <= s.floor && place.is_inside(&s.place))
             || (level <= level::RESTRICTED
-                && self.grants.iter().any(|g| g.admits_place_in(view, place)))
+                && self
+                    .grants
+                    .iter()
+                    .any(|g| g.window == Window::ALWAYS && g.admits_place_in(view, place)))
     }
 
     pub(crate) fn admits_whole_facet_in(
@@ -332,29 +391,37 @@ impl NarrowedReader {
         view: Option<&dyn View>,
         checks: &[(Place, Moment, u8)],
     ) -> ScopeValue {
-        let mut extra_places: Vec<Place> = Vec::new();
+        let mut extra_sights: Vec<(Place, Window)> = Vec::new();
         for &(place, written, level) in checks {
             if ScopeValueRules::admits(&self.base, &place, written, level) {
                 continue;
             }
-            if level <= level::RESTRICTED
-                && self.grants.iter().any(|g| g.admits_place_in(view, &place))
-            {
-                if !extra_places.contains(&place) {
-                    extra_places.push(place);
+            if level <= level::RESTRICTED {
+                let mut matched = false;
+                for g in &self.grants {
+                    if g.admits_place_at_in(view, &place, written) {
+                        matched = true;
+                        let entry = (place, g.window);
+                        if !extra_sights.contains(&entry) {
+                            extra_sights.push(entry);
+                        }
+                    }
+                }
+                if !matched {
+                    return ScopeValue::nothing(self.base.reader, self.base.at);
                 }
             } else {
                 return ScopeValue::nothing(self.base.reader, self.base.at);
             }
         }
-        if extra_places.is_empty() {
+        if extra_sights.is_empty() {
             return self.base.clone();
         }
         let mut sights = self.base.sights.clone();
-        for place in extra_places {
+        for (place, window) in extra_sights {
             sights.push(Sight {
                 place,
-                window: Window::ALWAYS,
+                window,
                 floor: level::RESTRICTED,
             });
         }
@@ -366,20 +433,27 @@ impl NarrowedReader {
         view: Option<&dyn View>,
         place: &Place,
     ) -> ScopeValue {
-        if self.base.sights.iter().any(|s| place.is_inside(&s.place)) {
-            return self.base.clone();
+        let matching_windows: Vec<Window> = self
+            .grants
+            .iter()
+            .filter(|g| g.admits_place_in(view, place))
+            .map(|g| g.window)
+            .collect();
+        if matching_windows.is_empty() {
+            if self.base.sights.iter().any(|s| place.is_inside(&s.place)) {
+                return self.base.clone();
+            }
+            return ScopeValue::nothing(self.base.reader, self.base.at);
         }
-        if self.grants.iter().any(|g| g.admits_place_in(view, place)) {
-            let mut sights = self.base.sights.clone();
+        let mut sights = self.base.sights.clone();
+        for window in matching_windows {
             sights.push(Sight {
                 place: *place,
-                window: Window::ALWAYS,
+                window,
                 floor: level::RESTRICTED,
             });
-            reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
-        } else {
-            ScopeValue::nothing(self.base.reader, self.base.at)
         }
+        reader_scope(self.base.reader, self.base.at, Proved::Sights(&sights))
     }
 
     pub(crate) fn scope_for_overlap_candidates(&self, place: &Place) -> ScopeValue {
@@ -388,7 +462,7 @@ impl NarrowedReader {
             if let Some(overlap) = g.overlap_with_place(None, place) {
                 sights.push(Sight {
                     place: overlap,
-                    window: Window::ALWAYS,
+                    window: g.window,
                     floor: level::RESTRICTED,
                 });
             }
@@ -900,7 +974,7 @@ impl Reader {
                     if let Some(sub) = g.overlap_with_place(view, overlap) {
                         sights.push(Sight {
                             place: sub,
-                            window: Window::ALWAYS,
+                            window: g.window,
                             floor: level::RESTRICTED,
                         });
                     }
@@ -999,5 +1073,211 @@ impl Reader {
                 self.value_over(&worlds)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+    use core_project::{InForce, ProjectState, Seats, Slice};
+    use core_rows::store::{Batch, Change, Draft, Stamp};
+    use core_store::Store;
+
+    const P: Purpose = Purpose::new("test.gate.narrowed_reader");
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    #[test]
+    fn narrowed_room_sight_preserves_window_and_ignores_project_dag_exclusions() {
+        let w_a = Place::whole_world(id("w-a"));
+        let sub_outer = Place {
+            facet: Axis::One(id("sub-outer")),
+            ..w_a
+        };
+        let proj_p1 = ProjectId(id("proj-p1"));
+        let proj_p2 = ProjectId(id("proj-p2"));
+        let p1_place = Place {
+            project: Axis::One(proj_p1.0),
+            ..w_a
+        };
+        let p2_place = Place {
+            project: Axis::One(proj_p2.0),
+            ..w_a
+        };
+
+        let bounded = Window {
+            from: Some(Moment(20)),
+            until: Some(Moment(40)),
+        };
+        assert!(NarrowedGrantSight::new_room_sight(w_a, bounded, vec![]).is_none());
+        assert!(NarrowedGrantSight::new_room_sight(w_a, bounded, vec![w_a]).is_none());
+
+        let room_sight =
+            NarrowedGrantSight::new_room_sight(w_a, bounded, vec![p1_place]).expect("room sight");
+        let base = ScopeValue::nothing(id("bob"), Moment(100));
+        let reader = NarrowedReader::into_reader(base.clone(), vec![room_sight.clone()]);
+        let Reader::Narrowed(ref nr) = reader else {
+            panic!("expected Reader::Narrowed");
+        };
+
+        // Never treated as a Vault Grant.
+        assert!(!nr.has_vault_grant());
+
+        // Window bounds enforced on admits_place_at_in, admits_whole_place_in, fail-closed,
+        // core context, checks, any-time, and overlap projections.
+        assert!(!nr.admits_place_at_in(None, &sub_outer, Moment(19), level::PUBLIC));
+        assert!(nr.admits_place_at_in(None, &sub_outer, Moment(20), level::PUBLIC));
+        assert!(nr.admits_place_at_in(None, &sub_outer, Moment(39), level::PUBLIC));
+        assert!(!nr.admits_place_at_in(None, &sub_outer, Moment(40), level::PUBLIC));
+        assert!(!nr.admits_place_at_in(None, &p1_place, Moment(30), level::PUBLIC));
+
+        assert!(!nr.admits_whole_place_in(None, &sub_outer, level::PUBLIC));
+        let always_room = NarrowedGrantSight::new_room_sight(w_a, Window::ALWAYS, vec![p1_place])
+            .expect("always room sight");
+        let Reader::Narrowed(ref nr_always) =
+            NarrowedReader::into_reader(base.clone(), vec![always_room])
+        else {
+            panic!("expected Reader::Narrowed");
+        };
+        assert!(nr_always.admits_whole_place_in(None, &sub_outer, level::PUBLIC));
+        assert!(!nr_always.admits_whole_place_in(None, &p1_place, level::PUBLIC));
+
+        assert!(
+            nr.value_for_place_fail_closed(None, &sub_outer)
+                .sights
+                .is_empty(),
+            "sub_outer overlaps excluded p1_place on the project axis so fail-closed must withhold its subtree"
+        );
+        let fc_p2 = nr.value_for_place_fail_closed(None, &p2_place);
+        assert_eq!(fc_p2.sights.len(), 1);
+        assert_eq!(fc_p2.sights[0].place, p2_place);
+        assert_eq!(fc_p2.sights[0].window, bounded);
+        assert!(nr.value_for_place_fail_closed(None, &w_a).sights.is_empty());
+        assert!(
+            nr.value_for_place_fail_closed(None, &p1_place)
+                .sights
+                .is_empty()
+        );
+
+        let core_ctx = nr.value_for_core_context(&sub_outer);
+        assert_eq!(core_ctx.sights.len(), 1);
+        assert_eq!(core_ctx.sights[0].window, bounded);
+
+        let ok_checks = nr.scope_for_checks(None, &[(sub_outer, Moment(30), level::PUBLIC)]);
+        assert_eq!(ok_checks.sights.len(), 1);
+        assert_eq!(ok_checks.sights[0].window, bounded);
+        assert!(
+            nr.scope_for_checks(None, &[(sub_outer, Moment(19), level::PUBLIC)])
+                .sights
+                .is_empty()
+        );
+        assert!(
+            nr.scope_for_checks(None, &[(sub_outer, Moment(40), level::PUBLIC)])
+                .sights
+                .is_empty()
+        );
+        assert!(
+            nr.scope_for_checks(None, &[(p1_place, Moment(30), level::PUBLIC)])
+                .sights
+                .is_empty()
+        );
+
+        let any_time = nr.scope_for_place_any_time(None, &sub_outer);
+        assert_eq!(any_time.sights.len(), 1);
+        assert_eq!(any_time.sights[0].window, bounded);
+        assert!(
+            nr.scope_for_place_any_time(None, &p1_place)
+                .sights
+                .is_empty()
+        );
+
+        let cand = nr.scope_for_overlap_candidates(&sub_outer);
+        assert_eq!(cand.sights.len(), 1);
+        assert_eq!(cand.sights[0].window, bounded);
+        let overlap = reader.scope_admitting_place_overlap(None, &sub_outer);
+        assert_eq!(overlap.sights.len(), 1);
+        assert_eq!(overlap.sights[0].window, bounded);
+        assert!(
+            reader
+                .scope_admitting_place_overlap(None, &p1_place)
+                .sights
+                .is_empty()
+        );
+
+        // Postcard roundtrip preserves both `window` and `exclude_project_descendants`.
+        let encoded = postcard::to_allocvec(&room_sight).expect("encode room sight");
+        let decoded: NarrowedGrantSight =
+            postcard::from_bytes(&encoded).expect("decode room sight");
+        assert_eq!(decoded, room_sight);
+
+        // Project DAG inheritance: Grant narrowing excludes DAG child `proj_p2` when parent
+        // `proj_p1` is excluded; room sight (`exclude_project_descendants == false`) does not.
+        let (store, mut write) = Store::open_in_memory();
+        let empty_digest = core_project::revision::folded_digest(&BTreeSet::new());
+        let make_in_force = |project: ProjectId, place: Place, parents: Vec<ProjectId>| InForce {
+            project,
+            state: ProjectState::Started,
+            head: None,
+            seats: Seats {
+                lead: None,
+                board: Vec::new(),
+                members: Vec::new(),
+                parents,
+            },
+            goal: None,
+            home_room: id("room"),
+            place,
+            slice: Slice::whole(),
+            fork: None,
+            folded: empty_digest,
+            quarantined: Vec::new(),
+            held_aside: Vec::new(),
+        };
+        let stamp = Stamp {
+            who: id("ann"),
+            when: Moment(10),
+            basis: id("dag-setup"),
+            machine: id("this machine"),
+        };
+        write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::of(
+                        core_project::read::in_force_key(proj_p1),
+                        core_project::KIND_IN_FORCE,
+                        p1_place,
+                        &make_in_force(proj_p1, p1_place, Vec::new()),
+                    ))
+                    .put(Draft::of(
+                        core_project::read::in_force_key(proj_p2),
+                        core_project::KIND_IN_FORCE,
+                        p2_place,
+                        &make_in_force(proj_p2, p2_place, vec![proj_p1]),
+                    )),
+                &stamp,
+            ))
+            .expect("projects land");
+        let snap = store.snapshot();
+
+        let grant_sight =
+            NarrowedGrantSight::new(Reach::At(w_a), vec![p1_place]).expect("grant sight");
+        let Reader::Narrowed(ref nr_grant) = NarrowedReader::into_reader(base, vec![grant_sight])
+        else {
+            panic!("expected Reader::Narrowed");
+        };
+        assert!(
+            !nr_grant.admits_place_at_in(Some(&snap), &p2_place, Moment(30), level::PUBLIC),
+            "Grant narrowing must still exclude project-DAG descendants"
+        );
+        assert!(
+            nr.admits_place_at_in(Some(&snap), &p2_place, Moment(30), level::PUBLIC),
+            "room sight must match strictly by Place::is_inside_one_of without project-DAG exclusion"
+        );
+        assert!(
+            !nr.admits_place_at_in(Some(&snap), &p1_place, Moment(30), level::PUBLIC),
+            "room sight still excludes p1_place itself"
+        );
     }
 }
