@@ -293,7 +293,7 @@ const pages = Object.freeze({
 // The fixed loader sends String(e), not e.stack. Measure the last line before
 // the program in that very AsyncFunction, including the loader's input line.
 // Send only a numeric position in its own script, in the component's format.
-const BEGIN: &str = "const __base = new Error(); try {\n";
+const BEGIN: &str = "const __base = new Error(); try {";
 const CATCH: &str = r#"
 } catch (e) {
     if (!(e instanceof Error) || e instanceof Held) throw e;
@@ -313,10 +313,14 @@ const CATCH: &str = r#"
     if (base) {
         frame.lastIndex = 0;
         const stack = site ? site.stack : e.stack;
+        // Skip Code Mode's generated callers, but report the line in the full
+        // script: original_location subtracts the preamble before source mapping.
+        const skip = site && typeof __codeModePreamble === "number" ? __codeModePreamble : 0;
         let m;
         while ((m = frame.exec(stack))) {
-            if (m[1] === base[1] && +m[2] > +base[2]) {
-                at = `${m[2] - base[2]}:${m[3]}`;
+            const line = m[2] - base[2];
+            if (m[1] === base[1] && line > skip) {
+                at = `${line}:${m[3]}`;
                 break;
             }
         }
@@ -340,10 +344,13 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
         Some((verb, args)) => {
             let js = compile_ts_to_js(source, "verb.ts")?;
             let name = serde_json::to_string(verb.as_str())?;
-            (
-                format!("{SDK}const verb = {name};\n{BEGIN}{js}{CATCH}"),
-                args,
-            )
+            // Keep the verb's `var` bindings out of the SDK's scope. Open the
+            // function on the base line so its first source line is still 1.
+            let code = format!(
+                "{SDK}const verb = {name};\n\
+                 {BEGIN} return await (async () => {{\n{js}\n}})();{CATCH}"
+            );
+            (code, args)
         }
         None => {
             // A host proving the raw component has no act. Keep that program
@@ -356,7 +363,7 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
                 source.to_owned()
             });
             if act || js.contains("pages") || js.contains("oneiron.") {
-                js = format!("{SDK}{BEGIN}{js}{CATCH}");
+                js = format!("{SDK}{BEGIN}\n{js}{CATCH}");
             }
             (js, input)
         }

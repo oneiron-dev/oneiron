@@ -121,3 +121,41 @@ fn pages_sdk_facade_forwards_verbs_through_gate_call_verb() {
         }
     );
 }
+
+#[test]
+fn verb_with_top_level_var_pages_parses_and_runs_cleanly() {
+    let fence = proofs_host::javascript::fence(core_machine::CODE_GUEST_BUDGET_DEFAULT as u64);
+    let load = |name, source: &[u8]| {
+        // The Gate's sandboxed_input frame: pack tag, verb name, arguments.
+        let input = postcard::to_allocvec(&(0xff_u8, Name::new(name), b"".as_slice())).unwrap();
+        fence.load(source, &input, &mut 0).unwrap()
+    };
+
+    // The loader takes output from finish, not the verb's return value.
+    let source = b"finish(verb); var pages = 42; return pages;";
+    let mut local = load("example.local", source);
+    assert_eq!(
+        local.step(None, &mut 0),
+        GuestStep::Done {
+            output: b"example.local".to_vec()
+        }
+    );
+
+    let mut sdk = load("example.sdk", b"finish(await pages.preview({}));");
+    assert_eq!(
+        sdk.step(None, &mut 0),
+        GuestStep::Import {
+            import: Name::new("artifacts.page.read"),
+            args: b"{}".to_vec()
+        }
+    );
+    let answer = ImportAnswer::Answered {
+        output: b"42".to_vec(),
+    };
+    assert_eq!(
+        sdk.step(Some(answer), &mut 0),
+        GuestStep::Done {
+            output: b"42".to_vec()
+        }
+    );
+}

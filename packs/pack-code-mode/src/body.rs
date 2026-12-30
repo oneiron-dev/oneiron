@@ -1001,9 +1001,13 @@ fn stage_guest(
                 Some(listed) => GuestHelp::Ready(help_answer(cx, core, listed)),
                 None => GuestHelp::Deferred,
             };
-            // The program can shadow both the caller's namespaces and the fence's input.
-            let mut runnable = format!("{HELP_JS}{prelude}\nawait (async () => {{\n");
-            preamble_lines = runnable.lines().count() as u32;
+            // `var` makes the count visible in the fence's catch block. The last
+            // preamble line opens the program's own scope, where it can shadow any binding.
+            let mut runnable = format!("{HELP_JS}{prelude}\n");
+            preamble_lines = runnable.lines().count() as u32 + 1;
+            runnable.push_str(&format!(
+                "var __codeModePreamble = {preamble_lines}; await (async () => {{\n"
+            ));
             runnable.push_str(&source);
             runnable.push_str("\n})();\n");
             if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {

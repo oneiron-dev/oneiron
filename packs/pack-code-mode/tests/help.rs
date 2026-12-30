@@ -479,3 +479,15 @@ fn a_trap_after_help_points_into_the_original_source_not_the_caller_surface() {
         assert!(said.contains("RangeError: outside (at line 4:"), "{said}");
     });
 }
+
+#[test]
+fn uncaught_refusal_through_caller_surface_preserves_user_line_and_column() {
+    live(PersonKind::Agent, |door| {
+        let code = "\nawait help(\"notes.archive\");";
+        let run = door.run(NOTES, "javascript", code);
+        assert_eq!(run["state"]["Failed"]["word"], "host.code_guest_trapped");
+        let said = text(&run);
+        assert!(said.starts_with("Denied: help.refused:"), "{said}");
+        assert!(said.ends_with(" (at line 2:7)"), "{said}");
+    });
+}
