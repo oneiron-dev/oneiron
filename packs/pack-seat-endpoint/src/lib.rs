@@ -12,6 +12,7 @@ pub mod forms;
 pub use body::{SeatEndpoint, body};
 pub use declaration::declaration;
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 pub const PACK: Name = Name::new("seatendpoint");
@@ -20,6 +21,11 @@ pub const PACK: Name = Name::new("seatendpoint");
 /// An Owner marks each endpoint's offer as an outside agent (`OfferRow.outside_agent`): then no walk of any role hands a
 /// call to it, and only the seat's attempt, which names the offer, reaches it.
 pub const ROLE: &str = "seat_endpoint";
+
+/// The forms of `seatendpoint.describe` and the three operations of `dispatch.seat`.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
 
 /// The verbs: one read of this pack's own, and one entry per operation of `dispatch.seat`.
 pub mod verbs {

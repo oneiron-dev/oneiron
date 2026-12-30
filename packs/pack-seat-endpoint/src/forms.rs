@@ -4,6 +4,7 @@
 //! (`forms-model-call`). `persona`'s kit has no such crate yet: it is spelt again below, field for field (postcard: fields
 //! in this order, variants numbered from 0 in this order), and a test compares it with that pack's own byte for byte.
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
@@ -103,4 +104,26 @@ pub struct Kit {
     pub kit: Id,
     pub parts: Vec<KitPart>,
     pub cut: Vec<KitCut>,
+}
+
+/// Every form the declaration names, once each.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<()>(names::NOTHING);
+    w.form::<EndpointsSeen>(names::ENDPOINTS_SEEN);
+    w.form::<()>(names::SEAT_NOTHING);
+    w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
+    w.form::<SeatRun>(names::SEAT_RUN);
+    w.form::<SeatEnded>(names::SEAT_ENDED);
+    w.form::<SeatNote>(names::SEAT_NOTE);
+    w.form::<SeatNoted>(names::SEAT_NOTED);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn seat_endpoint_form_walker_covers_every_declared_verb() {
+        let mut probe = core_pack_api::FormNames::default();
+        crate::forms(&mut probe);
+        probe.against(&crate::declaration()).unwrap();
+    }
 }

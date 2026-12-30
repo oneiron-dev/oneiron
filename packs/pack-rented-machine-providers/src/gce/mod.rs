@@ -10,11 +10,17 @@ pub mod declaration;
 pub mod forms;
 pub mod wire;
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it. gpu-jobs names it before the `/` of an entry of
 /// `gpu.rent.accounts`.
 pub const PACK: Name = Name::new("rented.gce");
+
+/// The forms of the GCE verbs and the compute port.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
 
 /// Its verbs. The four entries are called only by the core, as the filler of `gpu.rent`.
 pub mod verbs {

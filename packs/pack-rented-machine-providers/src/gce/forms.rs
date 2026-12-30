@@ -1,9 +1,11 @@
 //! The GCE pack's own forms: its account row, and the input and output of its account verbs.
 
+use crate::rent_port as rent;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::{FarAnswer, FormWalker, OutcomeTold, RequestFrame};
 use serde::{Deserialize, Serialize};
 
-/// The names of the forms its verbs declare.
+/// The names of the forms its verbs and compute port declare.
 pub mod names {
     use core_pack_api::base::register::Name;
     pub const NOTHING: Name = Name::new("rented.gce.form.nothing");
@@ -79,4 +81,34 @@ pub struct NotSwept {
 pub struct BoxesSeen {
     pub whole: bool,
     pub boxes: Vec<crate::rent_port::ReportedBox>,
+}
+
+/// Every form the declaration names, once each.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<rent::RentQuoteAsk>(rent::FORM_QUOTE_ASK);
+    w.form::<rent::RentTerms>(rent::FORM_TERMS);
+    w.form::<rent::RentUp>(rent::FORM_UP);
+    w.form::<rent::RentDown>(rent::FORM_DOWN);
+    w.form::<rent::RentLookUp>(rent::FORM_LOOK_UP);
+    w.form::<rent::RentState>(rent::FORM_STATE);
+    w.form::<OutcomeTold>(names::OUTCOME_TOLD);
+    w.form::<()>(names::NOTHING);
+    w.form::<ConnectArgs>(names::CONNECT_ARGS);
+    w.form::<AccountSeen>(names::ACCOUNT_SEEN);
+    w.form::<Vec<AccountSeen>>(names::ACCOUNTS);
+    w.form::<Id>(names::ACCOUNT_ASK);
+    w.form::<BoxesSeen>(names::BOXES_SEEN);
+    w.form::<Vec<NotSwept>>(names::NOT_SWEPT);
+    w.form::<RequestFrame>(names::REQUEST_FRAME);
+    w.form::<FarAnswer>(names::FAR_ANSWER);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rented_gce_form_walker_covers_every_declared_verb() {
+        let mut probe = core_pack_api::FormNames::default();
+        crate::gce::forms(&mut probe);
+        probe.against(&crate::gce::declaration()).unwrap();
+    }
 }

@@ -1,6 +1,7 @@
 //! The forms of the pack (postcard, fields in the order written). The forms of the port `dispatch.seat`, which this
 //! seat fills, are written once, in `forms-dispatch`; their path here is this module.
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -216,4 +217,36 @@ pub struct EndedTry {
     /// Only a child's end can be retired by the disappearance of its spawn wake.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub child: bool,
+}
+
+/// Every form the declaration names, once each.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<AttachArgs>(names::ATTACH_ARGS);
+    w.form::<Attached>(names::ATTACHED);
+    w.form::<AgentArgs>(names::AGENT_ARGS);
+    w.form::<Detached>(names::DETACHED);
+    w.form::<TakeArgs>(names::TAKE_ARGS);
+    w.form::<WakesTaken>(names::WAKES_TAKEN);
+    w.form::<AliveArgs>(names::ALIVE_ARGS);
+    w.form::<Alive>(names::ALIVE);
+    w.form::<AckArgs>(names::ACK_ARGS);
+    w.form::<Acked>(names::ACKED);
+    w.form::<ResultArgs>(names::RESULT_ARGS);
+    w.form::<ResultTaken>(names::RESULT_TAKEN);
+    w.form::<()>(names::SEAT_NOTHING);
+    w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
+    w.form::<SeatRun>(names::SEAT_RUN);
+    w.form::<SeatEnded>(names::SEAT_ENDED);
+    w.form::<SeatNote>(names::SEAT_NOTE);
+    w.form::<SeatNoted>(names::SEAT_NOTED);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn seat_attach_form_walker_covers_every_declared_verb() {
+        let mut probe = core_pack_api::FormNames::default();
+        crate::forms(&mut probe);
+        probe.against(&crate::declaration()).unwrap();
+    }
 }
