@@ -6132,8 +6132,38 @@ pub(crate) mod tests {
             owner_only_readers,
         );
 
-        // Plain rows for `enforce_served_viewer_read` defense-in-depth & `read_inside` rollback checks.
+        // Plain row with corrupt (`Held::Unreadable`) lineage for Layer-1 F-T1-08 check.
+        let rk_plain_corrupt_lin = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-corrupt-lin"]));
+        apply_and_refold(
+            &mut gate,
+            "v2-plain-corrupt-lin",
+            2_059,
+            Batch::new()
+                .put(Draft::new(
+                    rk_plain_corrupt_lin.clone(),
+                    VPLAIN,
+                    room_place,
+                    b"SECRET_CORRUPT_PLAIN_PAYLOAD".to_vec(),
+                ))
+                .put(Draft::new(
+                    lineage_key(&rk_plain_corrupt_lin),
+                    KIND_LINEAGE,
+                    room_place,
+                    b"corrupt-unproved-lineage".to_vec(),
+                )),
+        );
+
+        // Plain rows for `enforce_served_viewer_read` defense-in-depth & `read_inside` rollback.
         let rk_plain_unproved = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-unproved"]));
+        let rk_missing_src = RowKey::by_id(TABLE_RECORD, Id::of(P, &[b"v2-missing-src"]));
+        let lin_unproved = Lineage {
+            written_from: [rk_missing_src.clone()].into_iter().collect(),
+            sources: [(rk_missing_src, SourceMark::Unknown)]
+                .into_iter()
+                .collect(),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
         apply_and_refold(
             &mut gate,
             "v2-plain-unproved",
@@ -6149,7 +6179,7 @@ pub(crate) mod tests {
                     lineage_key(&rk_plain_unproved),
                     KIND_LINEAGE,
                     room_place,
-                    b"corrupt-unproved-lineage".to_vec(),
+                    postcard::to_allocvec(&lin_unproved).unwrap(),
                 )),
         );
         let rk_plain_tier_a_src = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-tier-a-src"]));
@@ -6191,7 +6221,8 @@ pub(crate) mod tests {
         ];
 
         // 1. Refusal exfiltration blocked on Tier A (RESTRICTED), SEALED, Tier-A-derived PRIVATE,
-        //    and `row.readers`-excluded RESTRICTED / PRIVATE rows.
+        //    `row.readers`-excluded RESTRICTED / PRIVATE rows, and corrupt-lineage
+        //    (`Held::Unreadable`) undeclared plain rows (Layer-1 F-T1-08).
         for (label, key, secret) in [
             ("RESTRICTED", &rk_fam_a, "SECRET_TIER_A_PAYLOAD"),
             ("SEALED", &rk_fam_sealed, "SECRET_SEALED_PAYLOAD"),
@@ -6209,6 +6240,11 @@ pub(crate) mod tests {
                 "row.readers-PRIVATE",
                 &rk_room_held_b,
                 "SECRET_HELD_PRIVATE",
+            ),
+            (
+                "plain-corrupt-lineage",
+                &rk_plain_corrupt_lin,
+                "SECRET_CORRUPT_PLAIN_PAYLOAD",
             ),
         ] {
             let ans = call_owner(

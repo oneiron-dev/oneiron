@@ -1374,8 +1374,42 @@ impl NarrowedView {
                     // that declares no rule is given to its pack's body unnarrowed, as before the rule.
                     key.table.is_under(pack)
                         && self.tables.kinds.get(&row.kind).is_some_and(|kind| {
-                            kind.readers.is_undeclared()
-                                || self.plain_row_admits_own(own, kind, key, row)
+                            if !kind.readers.is_undeclared() {
+                                return self.plain_row_admits_own(own, kind, key, row);
+                            }
+                            let base = self.base.borrow();
+                            if matches!(
+                                core_memory::word_band::mark_state(&*base, key),
+                                core_memory::word_band::MarkState::Redacted
+                                    | core_memory::word_band::MarkState::Unproved
+                            ) {
+                                return false;
+                            }
+                            let lineage = core_memory::lineage_held(&*base, key);
+                            if matches!(lineage, core_memory::Held::Unreadable) {
+                                return false;
+                            }
+                            let has_seal = matches!(
+                                &lineage,
+                                core_memory::Held::Lineage(lin) if lin.sealed.is_some()
+                            );
+                            let has_holders = core_memory::holders_of(&*base, key).is_some();
+                            let has_kept = core_memory::kept_readers::names_kept(key, &lineage);
+                            drop(base);
+                            if has_seal || has_holders || has_kept {
+                                let synthetic = core_rows::store::KindDecl::new(
+                                    kind.name.clone(),
+                                    kind.table.clone(),
+                                    kind.shape.clone(),
+                                )
+                                .read_by(if has_holders {
+                                    ReaderRule::Holders
+                                } else {
+                                    ReaderRule::AnyoneInThePlace
+                                });
+                                return self.plain_row_admits(&synthetic, key, row);
+                            }
+                            true
                         })
                 } else {
                     // A row of ANOTHER pack's plain table (the packs' needs C-2, CHID-N4): given only of a kind this
@@ -1649,6 +1683,9 @@ impl NarrowedView {
         active: &mut BTreeSet<RowKey>,
         proved: &mut BTreeSet<RowKey>,
     ) -> bool {
+        if row.readers.is_some() {
+            return false;
+        }
         match core_memory::word_band::mark_state(snap, key) {
             core_memory::word_band::MarkState::Redacted
             | core_memory::word_band::MarkState::Unproved => return false,
@@ -1678,8 +1715,9 @@ impl NarrowedView {
                     snap.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity_id.0.to_stored())
                 {
                     let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
-                    if core_memory::word_band::checked_document_entity(&edit_key, &edit_row)
-                        != Some(entity_id)
+                    if edit_row.readers.is_some()
+                        || core_memory::word_band::checked_document_entity(&edit_key, &edit_row)
+                            != Some(entity_id)
                     {
                         return false;
                     }
@@ -1764,10 +1802,17 @@ impl NarrowedView {
         {
             return false;
         }
-        let own_band = match core_memory::word_band::plain_band_of(snap, key, row) {
-            core_memory::word_band::PlainBand::Stamped(b) => b,
-            core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
-            core_memory::word_band::PlainBand::Unproved => return false,
+        let own_band = if *t == core_scope::TABLE_RELEASE {
+            match row.read::<core_scope::placement::ReleaseRecord>() {
+                Some(rec) => rec.target_band,
+                None => return false,
+            }
+        } else {
+            match core_memory::word_band::plain_band_of(snap, key, row) {
+                core_memory::word_band::PlainBand::Stamped(b) => b,
+                core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
+                core_memory::word_band::PlainBand::Unproved => return false,
+            }
         };
         if !core_memory::word_band::is_valid_band(own_band) || own_band >= level::RESTRICTED {
             return false;
@@ -2278,11 +2323,15 @@ impl NarrowedView {
         let now = {
             let base = self.base.borrow();
             let lineage = core_memory::lineage_held(&*base, row);
-            IndexRowNow {
+            let mut now = IndexRowNow {
                 reads_now: !matches!(lineage, core_memory::Held::Unreadable)
                     && !core_memory::is_held(&*base, row),
                 names_kept: core_memory::kept_readers::names_kept(row, &lineage),
+            };
+            if now.reads_now && base.get(row).is_some_and(|r| r.readers.is_some()) {
+                now.reads_now = false;
             }
+            now
         };
         self.index_rows_now.borrow_mut().insert(row.clone(), now);
         now
@@ -2767,28 +2816,88 @@ impl View for NarrowedView {
     /// and machines on the act's way, not a pack's own Grant): a core verb's write lands only where each of them is
     /// shown the row. `met_into_one` keeps the caller's name, so a holder and the writer of a sealed row stay named.
     fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
-        let row = self.base.borrow().get(key)?;
-        if !self.run_sight_admits_row(key, &row) {
-            return None;
-        }
-        let mut judges = self
-            .values_for_row(key, &row)
-            .into_iter()
+        let base = self.base.borrow();
+        let row = base.get(key)?;
+        let judges: Vec<ScopeValue> = self
+            .readers
+            .iter()
             .zip(&self.judges_writes)
             .filter(|(_, judges)| **judges)
-            .map(|(value, _)| value);
-        let caller = judges.next()?;
-        let others: Vec<ScopeValue> = judges.collect();
+            .map(|(reader, _)| reader.value_over(&self.worlds_of_row(reader, key, &row)))
+            .collect();
+        let (caller, others) = judges.split_first()?;
+        if !self.run_sight_admits_row(key, &row) {
+            return Some(ScopeValue::nothing(caller.reader, caller.at));
+        }
+        if !others.is_empty() {
+            let mut holders_list = Vec::new();
+            if let Some(h) = core_memory::holders_of(&*base, key) {
+                holders_list.push(h);
+            } else if self
+                .tables
+                .kinds
+                .get(&row.kind)
+                .is_some_and(|k| k.readers == ReaderRule::Holders)
+            {
+                holders_list.push(core_rows::memory::Holders { named: Vec::new() });
+            }
+            if let Some((entity, _)) = core_rows::memory::claim_of_key(key) {
+                let ekey = core_memory::entity_key(entity);
+                if let Some(h) = core_memory::holders_of(&*base, &ekey) {
+                    holders_list.push(h);
+                }
+            }
+            let lineage = core_memory::lineage_held(&*base, key);
+            if matches!(lineage, core_memory::Held::Unreadable) {
+                return Some(ScopeValue::nothing(caller.reader, caller.at));
+            }
+            if let core_memory::Held::Lineage(ref lin) = lineage {
+                for src in lin.sources.keys() {
+                    if let Some(h) = core_memory::holders_of(&*base, src) {
+                        holders_list.push(h);
+                    }
+                }
+            }
+            let names_kept = core_memory::kept_readers::names_kept(key, &lineage);
+            let sealed_by_lineage =
+                matches!(&lineage, core_memory::Held::Lineage(lin) if lin.sealed.is_some());
+            let stamped_sealed = viewer_row_level(&*base, key, &row) >= level::SEALED;
+            for other in others {
+                if !core_memory::readers_field_admits(&*base, other, &row) {
+                    return Some(ScopeValue::nothing(caller.reader, caller.at));
+                }
+                if !holders_list.is_empty()
+                    && !core_scope::reader::owner_access(other, &row.place, row.stamp.when)
+                    && !holders_list.iter().all(|h| h.names_person(other.reader))
+                {
+                    return Some(ScopeValue::nothing(caller.reader, caller.at));
+                }
+                if names_kept && !core_memory::kept_readers::roster_admits_row(&*base, other, key) {
+                    return Some(ScopeValue::nothing(caller.reader, caller.at));
+                }
+                if sealed_by_lineage
+                    && !core_scope::reader::owner_access(other, &row.place, row.stamp.when)
+                {
+                    return Some(ScopeValue::nothing(caller.reader, caller.at));
+                }
+                if stamped_sealed
+                    && !core_scope::reader::owner_access(other, &row.place, row.stamp.when)
+                    && other.reader != row.stamp.who
+                {
+                    return Some(ScopeValue::nothing(caller.reader, caller.at));
+                }
+            }
+        }
         let combined = if others.is_empty() {
-            caller
+            caller.clone()
         } else {
-            core_scope::reader::met_into_one(&caller, &others)
+            core_scope::reader::met_into_one(caller, others)
         };
         let Some(state) = self.run_sight.as_deref() else {
             return Some(combined);
         };
         let mut worlds = BTreeSet::from([row.place.world]);
-        add_source_worlds(&*self.base.borrow(), key, &mut worlds);
+        add_source_worlds(&*base, key, &mut worlds);
         Some(state.sight.narrow_scope(combined, &worlds))
     }
 
@@ -3236,9 +3345,25 @@ pub fn version_readable_by(
         );
     }
     // Plain table with undeclared reader rule (or kind unknown on this machine):
-    // still enforce any lineage seal, any holders list, and either reader scope or `judged_place`.
-    if let Some(lin) = core_memory::lineage_of(&overlay, row_key)
-        && lin.sealed.is_some()
+    // fail closed on redacted/unproved marks, unreadable or sealed lineage, kept-reader roster,
+    // any holders list, and check reader scope against the row's actual band (never hardcoding PUBLIC).
+    if matches!(
+        core_memory::word_band::mark_state(&overlay, row_key),
+        core_memory::word_band::MarkState::Redacted
+            | core_memory::word_band::MarkState::Unproved
+    ) {
+        return false;
+    }
+    let lineage = core_memory::lineage_held(&overlay, row_key);
+    match &lineage {
+        core_memory::Held::Unreadable => return false,
+        core_memory::Held::Lineage(lin) if lin.sealed.is_some() => return false,
+        _ => {}
+    }
+    if core_memory::kept_readers::names_kept(row_key, &lineage)
+        && !values
+            .iter()
+            .all(|v| core_memory::kept_readers::roster_admits_row(&overlay, v, row_key))
     {
         return false;
     }
@@ -3262,6 +3387,20 @@ pub fn version_readable_by(
             return false;
         }
     }
+    let band = match core_memory::word_band::plain_band_of(&overlay, row_key, version_row) {
+        core_memory::word_band::PlainBand::Stamped(b)
+            if core_memory::word_band::is_valid_band(b) =>
+        {
+            b
+        }
+        core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
+        _ => return false,
+    };
+    if band >= level::SEALED {
+        return values.iter().all(|v| {
+            core_scope::reader::owner_access(v, &version_row.place, version_row.stamp.when)
+        });
+    }
     if judged_place.is_some_and(|p| version_row.place.is_inside(&p)) {
         return true;
     }
@@ -3270,7 +3409,7 @@ pub fn version_readable_by(
             v,
             &version_row.place,
             version_row.stamp.when,
-            level::PUBLIC,
+            band,
         )
     })
 }
@@ -4657,6 +4796,679 @@ mod tests {
         assert!(view_meet.get(&rk_fam_b).is_none());
         assert!(view_meet.get(&rk_room_b).is_some());
     }
+
+    #[test]
+    fn narrowed_view_enforces_multi_holder_undeclared_plain_band_and_row_readers_isolation() {
+        use core_rows::conversation::{
+            ConversationBody, ConversationId, SessionId, TABLE_CONVERSATION, TABLE_TURN, TurnBody,
+            TurnId, Within, conversation_key, turn_key,
+        };
+        use core_rows::memory::{Holders, NewEntity};
+        use core_rows::readers::Readers;
+        use core_rows::scope::Axis;
+        use core_scope::disclosure::DisclosureProfile;
+        use core_scope::log::History;
+        use core_scope::placement::ReleaseRecord;
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_scope::{
+            Actor, ActorKind, KIND_RELEASE, KIND_ROOM_ROSTER, TABLE_RELEASE, TABLE_ROOM,
+        };
+
+        const PLAIN_UNDECL: Name = Name::new("notes.plain_undecl");
+        const PLAIN_TABLE: Name = Name::new("notes.plain");
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        core.kinds.push(KindDecl::new(KIND_RELEASE, TABLE_RELEASE, Shape::Table));
+        core.kinds.push(KindDecl::new(KIND_ROOM_ROSTER, TABLE_ROOM, Shape::Table));
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
+        note.indexed = Indexed {
+            words: true,
+            vector: false,
+            graph: false,
+        };
+        let page = KindDecl::new(
+            PAGE,
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity {
+                document: Some(core_rows::store::DocumentForm::Text),
+            },
+        );
+        let plain_undecl = KindDecl::new(PLAIN_UNDECL, PLAIN_TABLE, Shape::Table);
+        notes.kinds = vec![note, page, plain_undecl];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("test build puts together"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+
+        let w = world("sec-t1-world");
+        let other_w = world("sec-t1-other-world");
+        let room_place = Place {
+            relationship: Axis::One(id("sec-t1-room")),
+            ..w
+        };
+        let family_place = Place {
+            facet: Axis::One(id("sec-t1-family")),
+            ..w
+        };
+
+        let own = owner();
+        let alice = person("alice", &[w], level::PRIVATE);
+        let bob = person("bob", &[w], level::PRIVATE);
+        let carol = person("carol", &[w], level::PRIVATE);
+        let carol_sens = person("carol", &[w], level::SENSITIVE);
+        let pub_reader = person("pub", &[w], level::PUBLIC);
+        let guest_room = person("guest", &[room_place], level::PRIVATE);
+
+        let stamp_of = |who: &str, when: u64, tag: &str| Stamp {
+            who: id(who),
+            when: Moment(when),
+            basis: id(tag),
+            machine: id("this machine"),
+        };
+
+        // Room roster at room_place containing alice and carol (NOT bob).
+        let room_id = id("sec-t1-kept-room");
+        let alice_actor = Actor {
+            who: id("alice"),
+            kind: ActorKind::Human,
+        };
+        let roster = RoomRoster::make(
+            room_id,
+            room_place,
+            RoomRoles::shipped(),
+            &alice_actor,
+            Moment(10),
+        )
+        .expect("room make")
+        .roster
+        .add(&alice_actor, id("carol"), History::Full, None, Moment(12))
+        .expect("carol joins")
+        .roster;
+        let conv_id = ConversationId::of(&[b"sec-t1-conv"]);
+        let conv_key = conversation_key(conv_id);
+        let conv_body = ConversationBody {
+            person: id("alice"),
+            at: Moment(20),
+            level: level::PRIVATE,
+            within: Some(Within::Room(room_id)),
+            kept: Vec::new(),
+        };
+        let turn_k = turn_key(conv_id, TurnId::of(&[b"sec-t1-turn"]));
+        let turn_body = TurnBody {
+            conversation: conv_id,
+            session: SessionId::of(&[b"sec-t1-sess"]),
+            author: id("alice"),
+            at: Moment(30),
+            follows: None,
+            thread: None,
+            text: "room kept secret".into(),
+            level: level::PRIVATE,
+            kept: Vec::new(),
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::new(
+                        RowKey::by_id(TABLE_ROOM, room_id),
+                        KIND_ROOM_ROSTER,
+                        room_place,
+                        roster.to_bytes(),
+                    ))
+                    .put(
+                        Draft::in_form(conv_key, TABLE_CONVERSATION, room_place, &conv_body)
+                            .expect("conv draft"),
+                    )
+                    .put(
+                        Draft::in_form(turn_k.clone(), TABLE_TURN, room_place, &turn_body)
+                            .expect("turn draft"),
+                    ),
+                &stamp_of("alice", 30, "kept-setup"),
+            ))
+            .expect("kept setup applies");
+
+        // --- 1. Multi-holder callers_value enforcement (F-T1-05) ---
+        let rk_readers = put(&mut v, alice.clone(), w, level::PRIVATE, "readers note", "r1")
+            .expect("readers note");
+        let existing_r = v.store.snapshot().get(&rk_readers).expect("row");
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(
+                    Draft::new(
+                        rk_readers.clone(),
+                        existing_r.kind,
+                        existing_r.place,
+                        existing_r.body,
+                    )
+                        .with_readers(Some(Readers::named([id("alice"), id("carol")]))),
+                ),
+                &stamp_of("alice", 51, "set-readers"),
+            ))
+            .expect("set readers");
+
+        let rk_holders = put(&mut v, alice.clone(), w, level::PRIVATE, "holders note", "r2")
+            .expect("holders note");
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::of(
+                    core_memory::holders_key(&rk_holders),
+                    core_rows::memory::KIND_HOLDERS,
+                    w,
+                    &Holders {
+                        named: vec![
+                            core_rows::memory::Holder::Person(id("alice")),
+                            core_rows::memory::Holder::Person(id("carol")),
+                        ],
+                    },
+                )),
+                &stamp_of("alice", 52, "set-holders"),
+            ))
+            .expect("set holders");
+
+        let rk_sealed_lin = put(&mut v, own.clone(), w, level::PRIVATE, "sealed lineage note", "r3")
+            .expect("sealed lineage note");
+        let sealed_lin = core_memory::Lineage {
+            sealed: Some(core_memory::SealCause::SourceRedacted),
+            ..core_memory::Lineage::default()
+        };
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::of(
+                    core_memory::lineage_key(&rk_sealed_lin),
+                    core_rows::memory::KIND_LINEAGE,
+                    w,
+                    &sealed_lin,
+                )),
+                &stamp_of("owner", 53, "set-sealed-lin"),
+            ))
+            .expect("set sealed lin");
+
+        let rk_stamped_sealed =
+            put(&mut v, alice.clone(), w, level::SEALED, "alice sealed note", "r4")
+                .expect("alice sealed note");
+
+        let judge_view = |primary: Reader, secondary: Vec<Reader>| {
+            let judges = vec![true; 1 + secondary.len()];
+            NarrowedView::new(&read(&v), BodyOf::Core, primary, secondary)
+                .judging_writes_by(&judges)
+        };
+
+        // Secondary judge bob denied on readers-field, holders, lineage-sealed, stamped-sealed, and kept-turn.
+        let v_alice_bob = judge_view(alice.clone(), vec![bob.clone()]);
+        let v_owner_bob = judge_view(own.clone(), vec![bob.clone()]);
+        for (label, vw, key) in [
+            ("readers_field", &v_alice_bob, &rk_readers),
+            ("holders", &v_alice_bob, &rk_holders),
+            ("sealed_lineage_alice_bob", &v_alice_bob, &rk_sealed_lin),
+            ("sealed_lineage_owner_bob", &v_owner_bob, &rk_sealed_lin),
+            ("stamped_sealed_alice_bob", &v_alice_bob, &rk_stamped_sealed),
+            ("kept_turn_alice_bob", &v_alice_bob, &turn_k),
+        ] {
+            let sv = vw
+                .callers_value(key)
+                .unwrap_or_else(|| {
+                    panic!("{label}: callers_value must return Some(nothing), not None")
+                });
+            assert!(
+                sv.sights.is_empty(),
+                "{label}: unauthorized secondary judge bob must collapse callers_value to nothing: {sv:?}"
+            );
+        }
+
+        // Legitimate single- and multi-holder callers_value succeed.
+        let v_alice_carol = judge_view(alice.clone(), vec![carol.clone()]);
+        let v_alice_only = judge_view(alice.clone(), Vec::new());
+        let v_alice_owner = judge_view(alice.clone(), vec![own.clone()]);
+        let v_owner_only = judge_view(own.clone(), Vec::new());
+        for (label, vw, key) in [
+            ("readers_single", &v_alice_only, &rk_readers),
+            ("readers_multi", &v_alice_carol, &rk_readers),
+            ("holders_multi", &v_alice_carol, &rk_holders),
+            ("holders_with_owner", &v_alice_owner, &rk_holders),
+            ("sealed_lineage_owner", &v_owner_only, &rk_sealed_lin),
+            ("stamped_sealed_alice_owner", &v_alice_owner, &rk_stamped_sealed),
+            ("kept_turn_multi", &v_alice_carol, &turn_k),
+        ] {
+            let sv = vw.callers_value(key).unwrap_or_else(|| panic!("{label}: expected Some"));
+            assert!(
+                !sv.sights.is_empty(),
+                "{label}: legitimate holders must retain non-empty scope: {sv:?}"
+            );
+        }
+
+        // RunSight refusal on callers_value returns Some(ScopeValue::nothing), never None.
+        let v_run_sight = judge_view(alice.clone(), Vec::new()).with_run_sight(run_sight::RunSight {
+            places: Some(BTreeSet::from([other_w])),
+            frozen_readers: Vec::new(),
+            incarnation: id("inc-cut"),
+            case_sources: None,
+        });
+        let cut_sv = v_run_sight
+            .callers_value(&rk_readers)
+            .expect("run_sight refusal must return Some(nothing), not None");
+        assert!(cut_sv.sights.is_empty());
+
+        // --- 2. Undeclared own-pack plain tables & version_readable_by (F-T1-08) ---
+        let put_plain = |v: &mut Vault, tag: &str, place: Place| -> RowKey {
+            let k = RowKey::by_id(PLAIN_TABLE, id(tag));
+            v.write
+                .apply(Change::from_batch(
+                    Batch::new().put(Draft::new(
+                        k.clone(),
+                        PLAIN_UNDECL,
+                        place,
+                        b"plain-body".to_vec(),
+                    )),
+                    &stamp_of("alice", 60, tag),
+                ))
+                .expect("put plain");
+            k
+        };
+
+        let pk_clean = put_plain(&mut v, "plain-clean", w);
+        let pk_redacted = put_plain(&mut v, "plain-redacted", w);
+        let pk_bad_mark = put_plain(&mut v, "plain-bad-mark", w);
+        let pk_bad_lin = put_plain(&mut v, "plain-bad-lin", w);
+        let pk_sealed = put_plain(&mut v, "plain-sealed", w);
+        let pk_held = put_plain(&mut v, "plain-held", w);
+        let pk_kept = put_plain(&mut v, "plain-kept", room_place);
+
+        let mut kept_lin = core_memory::Lineage::default();
+        kept_lin.written_from.insert(turn_k.clone());
+        kept_lin.sources.insert(
+            turn_k.clone(),
+            SourceMark::Seen {
+                place: room_place,
+                written: Moment(30),
+                level: level::PRIVATE,
+            },
+        );
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(Draft::of(
+                        core_memory::mark_key_of(&pk_redacted),
+                        core_memory::shapes::KIND_REDACTION_MARK,
+                        w,
+                        &core_memory::Mark::Redacted { at: Moment(61) },
+                    ))
+                    .put(Draft::new(
+                        core_memory::mark_key_of(&pk_bad_mark),
+                        core_memory::shapes::KIND_REDACTION_MARK,
+                        w,
+                        vec![0xff; 5],
+                    ))
+                    .put(Draft::new(
+                        core_memory::lineage_key(&pk_bad_lin),
+                        core_rows::memory::KIND_LINEAGE,
+                        w,
+                        vec![0xff; 3],
+                    ))
+                    .put(Draft::of(
+                        core_memory::lineage_key(&pk_sealed),
+                        core_rows::memory::KIND_LINEAGE,
+                        w,
+                        &sealed_lin,
+                    ))
+                    .put(Draft::of(
+                        core_memory::holders_key(&pk_held),
+                        core_rows::memory::KIND_HOLDERS,
+                        w,
+                        &Holders::of_writer(id("alice")),
+                    ))
+                    .put(Draft::of(
+                        core_memory::lineage_key(&pk_kept),
+                        core_rows::memory::KIND_LINEAGE,
+                        room_place,
+                        &kept_lin,
+                    )),
+                &stamp_of("owner", 62, "plain-side-rows"),
+            ))
+            .expect("plain side rows");
+
+        let pack_alice = view(&v, alice.clone());
+        let pack_bob = view(&v, bob.clone());
+        let pack_carol_sens = view(&v, carol_sens.clone());
+        let pack_owner = view(&v, own.clone());
+
+        assert!(
+            pack_alice.get(&pk_clean).is_some(),
+            "clean own-pack undeclared row stays readable"
+        );
+        assert!(pack_alice.get(&pk_redacted).is_none(), "redacted undeclared plain row denied");
+        assert!(
+            pack_owner.get(&pk_redacted).is_none(),
+            "redacted undeclared plain row denied even to owner"
+        );
+        assert!(pack_alice.get(&pk_bad_mark).is_none(), "unproved mark denied");
+        assert!(pack_owner.get(&pk_bad_mark).is_none(), "unproved mark denied even to owner");
+        assert!(pack_alice.get(&pk_bad_lin).is_none(), "unreadable lineage denied");
+        assert!(pack_owner.get(&pk_bad_lin).is_none(), "unreadable lineage denied even to owner");
+        assert!(
+            pack_alice.get(&pk_sealed).is_none(),
+            "sealed undeclared plain row denied to non-owner"
+        );
+        assert!(
+            pack_owner.get(&pk_sealed).is_some(),
+            "owner opens source-redacted sealed plain row"
+        );
+        assert!(pack_alice.get(&pk_held).is_none(), "held undeclared plain row fails closed");
+        assert!(
+            pack_bob.get(&pk_kept).is_none(),
+            "off-roster reader denied kept-derived undeclared plain row"
+        );
+        assert!(
+            pack_carol_sens.get(&pk_kept).is_some(),
+            "rostered reader at band reads kept-derived undeclared plain row"
+        );
+
+        // Stamped word-band undeclared plain rows for version_readable_by.
+        let pk_wb_priv = RowKey::by_id(PLAIN_TABLE, id("plain-wb-priv"));
+        let mut wb_priv_batch =
+            Batch::new().put(Draft::new(pk_wb_priv.clone(), PLAIN_UNDECL, w, b"priv".to_vec()));
+        let wb_priv_stamp = stamp_of("owner", 63, "wb-priv");
+        core_memory::seal_word_band(
+            &v.store.snapshot(),
+            &mut wb_priv_batch,
+            &pk_wb_priv,
+            &wb_priv_stamp,
+            level::PRIVATE,
+        )
+        .expect("seal PRIVATE word band");
+        v.write
+            .apply(Change::from_batch(wb_priv_batch, &wb_priv_stamp))
+            .expect("apply wb-priv");
+
+        let pk_wb_sealed = RowKey::by_id(PLAIN_TABLE, id("plain-wb-sealed"));
+        let mut wb_sealed_batch =
+            Batch::new().put(Draft::new(pk_wb_sealed.clone(), PLAIN_UNDECL, w, b"sealed".to_vec()));
+        let wb_sealed_stamp = stamp_of("owner", 64, "wb-sealed");
+        core_memory::seal_word_band(
+            &v.store.snapshot(),
+            &mut wb_sealed_batch,
+            &pk_wb_sealed,
+            &wb_sealed_stamp,
+            level::SEALED,
+        )
+        .expect("seal SEALED word band");
+        v.write
+            .apply(Change::from_batch(wb_sealed_batch, &wb_sealed_stamp))
+            .expect("apply wb-sealed");
+
+        let snap = v.store.snapshot();
+        let vr = |readers: &[Reader], key: &RowKey, judged: Option<Place>| {
+            let row = snap.get(key).expect("row stands");
+            version_readable_by(&snap, &v.tables, readers, key, key, &row, judged)
+        };
+        assert!(
+            !vr(&[pub_reader.clone()], &pk_clean, None),
+            "unstamped undeclared plain version is UNSTAMPED (SENSITIVE), never PUBLIC"
+        );
+        assert!(
+            vr(&[carol_sens.clone()], &pk_clean, None),
+            "SENSITIVE reader reads unstamped undeclared plain version"
+        );
+        assert!(
+            !vr(&[pub_reader.clone()], &pk_wb_priv, None),
+            "PUBLIC reader denied PRIVATE-stamped undeclared plain version"
+        );
+        assert!(
+            vr(&[alice.clone()], &pk_wb_priv, None),
+            "PRIVATE reader reads PRIVATE-stamped undeclared plain version"
+        );
+        assert!(
+            !vr(&[alice.clone()], &pk_wb_sealed, Some(w)),
+            "SEALED-stamped undeclared plain version denied to non-owner even inside judged_place"
+        );
+        assert!(
+            vr(&[own.clone()], &pk_wb_sealed, Some(w)),
+            "Owner opens SEALED-stamped undeclared plain version"
+        );
+        for (label, key) in [
+            ("redacted", &pk_redacted),
+            ("bad_mark", &pk_bad_mark),
+            ("bad_lin", &pk_bad_lin),
+            ("sealed_lin", &pk_sealed),
+            ("held", &pk_held),
+        ] {
+            assert!(
+                !vr(&[own.clone()], key, Some(w)),
+                "version_readable_by must fail closed on {label}"
+            );
+        }
+        assert!(
+            !vr(&[bob.clone()], &pk_kept, Some(room_place)),
+            "version_readable_by denies off-roster reader on kept-derived undeclared plain row"
+        );
+
+        // --- 3. row.readers Tier-B & shared-index isolation + TABLE_RELEASE target_band (F-T1-09) ---
+        let rk_idx_readers = put(
+            &mut v,
+            own.clone(),
+            w,
+            level::PRIVATE,
+            "quartz readers indexed",
+            "idx-r",
+        )
+        .expect("idx readers");
+        let rk_idx_plain = put(
+            &mut v,
+            own.clone(),
+            w,
+            level::PRIVATE,
+            "quartz plain indexed",
+            "idx-p",
+        )
+        .expect("idx plain");
+        let posting = |key: &RowKey| {
+            ix::posting_key(&ix::term_id("quartz"), &ix::encode_row_key(key))
+        };
+        assert!(
+            view(&v, own.clone()).get(&posting(&rk_idx_readers)).is_some(),
+            "posting stands before row.readers is set"
+        );
+        let idx_row = v.store.snapshot().get(&rk_idx_readers).expect("idx row");
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(
+                    Draft::new(rk_idx_readers.clone(), idx_row.kind, idx_row.place, idx_row.body)
+                        .with_readers(Some(Readers::named([id("owner"), id("alice")]))),
+                ),
+                &stamp_of("owner", 70, "idx-add-readers"),
+            ))
+            .expect("rewrite with readers");
+        let after_idx = view(&v, own.clone());
+        assert_eq!(
+            after_idx.get(&posting(&rk_idx_readers)),
+            None,
+            "row with row.readers must have no shared index posting given, even to owner"
+        );
+        assert!(
+            after_idx.get(&posting(&rk_idx_plain)).is_some(),
+            "control row without row.readers stays indexed"
+        );
+        assert_eq!(
+            search(&after_idx, "quartz")
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect::<Vec<_>>(),
+            vec![rk_idx_plain]
+        );
+
+        // Tier-B isolation under OwnerPresentTierB with proved Owner + room-only guest.
+        let rk_fam_plain = put(
+            &mut v,
+            own.clone(),
+            family_place,
+            level::PRIVATE,
+            "family tier b control",
+            "tb-ctrl",
+        )
+        .expect("fam plain");
+        let rk_fam_readers = put(
+            &mut v,
+            own.clone(),
+            family_place,
+            level::PRIVATE,
+            "family readers tier a",
+            "tb-rdr",
+        )
+        .expect("fam readers");
+        let fam_r = v.store.snapshot().get(&rk_fam_readers).expect("fam r");
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(
+                    Draft::new(rk_fam_readers.clone(), fam_r.kind, fam_r.place, fam_r.body)
+                        .with_readers(Some(Readers::named([id("owner"), id("guest")]))),
+                ),
+                &stamp_of("owner", 71, "fam-set-readers"),
+            ))
+            .expect("fam set readers");
+
+        // Document entity at family_place whose entity row has readers == None, but a document edit
+        // row carries row.readers.is_some() -> excluded from Tier B.
+        let page_kind = v.tables.kinds.get(&PAGE).expect("page kind").clone();
+        let wcx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(72),
+        };
+        let (doc_entity, doc_batch) = core_memory::put_entity_with_document(
+            &v.store.snapshot(),
+            &|_: &RowKey| true,
+            &page_kind,
+            &wcx,
+            NewEntity {
+                origin: b"sec-t1-doc".to_vec(),
+                place: family_place,
+                label: "tier b doc".into(),
+                fields: BTreeMap::new(),
+                level: level::PRIVATE,
+                document: Some("initial text".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("doc entity");
+        v.write
+            .apply(Change::from_batch(doc_batch, &stamp_of("owner", 72, "doc-init")))
+            .expect("apply doc");
+        let doc_ekey = core_memory::entity_key(doc_entity);
+        let doc_edits = v
+            .store
+            .snapshot()
+            .scan(&core_memory::shapes::TABLE_DOCUMENT, &doc_entity.0.to_stored());
+        assert!(!doc_edits.is_empty(), "document edit row exists");
+        let (edit_k, edit_row) = doc_edits[0].clone();
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(
+                    Draft::new(
+                        RowKey::new(core_memory::shapes::TABLE_DOCUMENT, edit_k),
+                        edit_row.kind,
+                        edit_row.place,
+                        edit_row.body,
+                    )
+                    .with_readers(Some(Readers::named([id("owner"), id("guest")]))),
+                ),
+                &stamp_of("owner", 73, "doc-edit-readers"),
+            ))
+            .expect("rewrite doc edit with readers");
+
+        // TABLE_RELEASE rows: target_band PRIVATE (Tier B ok), RESTRICTED/SEALED/corrupt (refused).
+        let make_release = |tag: &str, band: u8| -> (RowKey, Draft) {
+            let did = id(tag);
+            let key = RowKey::by_id(TABLE_RELEASE, did);
+            let rec = ReleaseRecord {
+                derivative_id: did,
+                content_hash: id("ch"),
+                bound_digest: id("bd"),
+                sink: family_place,
+                target_band: band,
+                sources: Vec::new(),
+                disclosure_profile: DisclosureProfile::OwnerPresentTierB,
+                presence_notice: false,
+            };
+            (key.clone(), Draft::of(key, KIND_RELEASE, family_place, &rec))
+        };
+        let (rel_priv_k, rel_priv_d) = make_release("rel-priv", level::PRIVATE);
+        let (rel_rest_k, rel_rest_d) = make_release("rel-rest", level::RESTRICTED);
+        let (rel_seal_k, rel_seal_d) = make_release("rel-seal", level::SEALED);
+        let rel_bad_k = RowKey::by_id(TABLE_RELEASE, id("rel-bad"));
+        let rel_bad_d = Draft::new(rel_bad_k.clone(), KIND_RELEASE, family_place, vec![0xff; 3]);
+        v.write
+            .apply(Change::from_batch(
+                Batch::new()
+                    .put(rel_priv_d)
+                    .put(rel_rest_d)
+                    .put(rel_seal_d)
+                    .put(rel_bad_d),
+                &stamp_of("owner", 74, "releases"),
+            ))
+            .expect("apply releases");
+
+        let vd_proved = ViewerDisclosure {
+            profile: DisclosureProfile::OwnerPresentTierB,
+            holders: vec![own.clone()],
+            proved_audience: vec![own.clone(), guest_room.clone()],
+            narrowing_audience: Vec::new(),
+            at: Moment(100),
+            scope_of: own.id(),
+        };
+        let tb_view = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(NOTES),
+            own.clone(),
+            vec![own.clone(), guest_room],
+        )
+        .with_viewer_disclosure(vd_proved);
+
+        assert!(
+            tb_view.get(&rk_fam_plain).is_some(),
+            "control row without row.readers still passes Tier B under OwnerPresentTierB"
+        );
+        assert!(
+            tb_view.get(&rk_fam_readers).is_none(),
+            "row with row.readers.is_some() is excluded from Tier B"
+        );
+        let doc_erow = v.store.snapshot().get(&doc_ekey).expect("doc entity row");
+        assert!(
+            !tb_view.row_is_proved_tier_b(&doc_ekey, &doc_erow),
+            "entity with a row.readers document edit is excluded from Tier B"
+        );
+        assert!(
+            tb_view.get(&doc_ekey).is_none(),
+            "entity with a row.readers document edit is not served via Tier B"
+        );
+
+        let snap_final = v.store.snapshot();
+        assert!(
+            tb_view.row_is_proved_tier_b(&rel_priv_k, &snap_final.get(&rel_priv_k).unwrap()),
+            "TABLE_RELEASE with target_band PRIVATE passes Tier B"
+        );
+        assert!(
+            !tb_view.row_is_proved_tier_b(&rel_rest_k, &snap_final.get(&rel_rest_k).unwrap()),
+            "TABLE_RELEASE with target_band RESTRICTED fails Tier B"
+        );
+        assert!(
+            !tb_view.row_is_proved_tier_b(&rel_seal_k, &snap_final.get(&rel_seal_k).unwrap()),
+            "TABLE_RELEASE with target_band SEALED fails Tier B"
+        );
+        assert!(
+            !tb_view.row_is_proved_tier_b(&rel_bad_k, &snap_final.get(&rel_bad_k).unwrap()),
+            "TABLE_RELEASE with corrupt body fails closed in Tier B"
+        );
+    }
+
 
     #[test]
     fn nested_weighs_returns_prior_active_state_and_preserves_outer_depth() {

@@ -118,8 +118,9 @@ pub fn field_admits_clamped(
     level: u8,
     on_roster: &dyn Fn(Id, Id, Moment) -> bool,
 ) -> DisclosureVerdict {
-    let mut verdict = clamp.admits_row(surface, tier, &at.place, at.written, level);
-    if verdict.admitted && !field_admits(clamp.scope(tier), person, field, at, on_roster) {
+    let effective = if field.is_some() { Tier::A } else { tier };
+    let mut verdict = clamp.admits_row(surface, effective, &at.place, at.written, level);
+    if verdict.admitted && !field_admits(clamp.scope(Tier::A), person, field, at, on_roster) {
         verdict.admitted = false;
         verdict.presence_notice = false;
     }

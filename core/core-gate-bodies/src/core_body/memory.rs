@@ -1167,10 +1167,16 @@ fn with_current_text_cached(
             None
         } else {
             let head = core_rows::document::DocumentId::head(entity);
-            core_memory::read_document_at(&once, &cx.scope, head, None)
-                .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
-                .map(|read| read.version)
-                .filter(|version| !version.heads.is_empty())
+            if secondary_read_scope(cx).is_none_or(|other| {
+                core_memory::read_document_at(&once, &other, head, None).is_some()
+            }) {
+                core_memory::read_document_at(&once, &cx.scope, head, None)
+                    .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
+                    .map(|read| read.version)
+                    .filter(|version| !version.heads.is_empty())
+            } else {
+                None
+            }
         };
         drop(_weigh);
         if let Some(cache) = cache {
@@ -1446,6 +1452,31 @@ fn set_edge_weight(
     Ok(answer(&a.key, batch))
 }
 
+fn secondary_read_scope(cx: &ActContext) -> Option<core_rows::scope::ScopeValue> {
+    (cx.for_whom.id != cx.scope.reader).then(|| core_rows::scope::ScopeValue {
+        reader: cx.for_whom.id,
+        at: cx.scope.at,
+        sights: cx.scope.sights.clone(),
+    })
+}
+
+fn all_holders_admit_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
+    if let Some(other) = secondary_read_scope(cx)
+        && core_memory::read_row(view, &other, key).is_none()
+    {
+        return false;
+    }
+    if let Some(checked) = view.callers_value(key) {
+        if checked.sights.is_empty() {
+            return false;
+        }
+        if checked != cx.scope && core_memory::read_row(view, &checked, key).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
 fn read_row(
     cx: &ActContext,
     view: &dyn View,
@@ -1453,7 +1484,8 @@ fn read_row(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&read_row_decl(), cx, input)?;
-    let row = core_memory::read_row(view, &cx.scope, &key);
+    let row = core_memory::read_row(view, &cx.scope, &key)
+        .filter(|_| all_holders_admit_row(view, cx, &key));
     Ok(read_answer(&row.map(|row| {
         let version = row.version();
         SeenRow {
@@ -1472,12 +1504,11 @@ fn read_by_kind(
 ) -> Result<CoreAnswer, Refusal> {
     let a: KindSelection = args(&read_by_kind_decl(), cx, input)?;
     let kind = kind_decl(facts, &a.kind)?;
-    Ok(read_answer(&seen(core_memory::read_by_kind(
-        view,
-        &cx.scope,
-        kind,
-        a.limit as usize,
-    ))))
+    let rows: Vec<_> = core_memory::read_by_kind(view, &cx.scope, kind, a.limit as usize)
+        .into_iter()
+        .filter(|s| all_holders_admit_row(view, cx, &s.key))
+        .collect();
+    Ok(read_answer(&seen(rows)))
 }
 
 fn read_by_place(
@@ -1487,13 +1518,12 @@ fn read_by_place(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: TableSelection = args(&read_by_place_decl(), cx, input)?;
-    Ok(read_answer(&seen(core_memory::read_by_place(
-        view,
-        &cx.scope,
-        &a.table,
-        cx.place,
-        a.limit as usize,
-    ))))
+    let rows: Vec<_> =
+        core_memory::read_by_place(view, &cx.scope, &a.table, cx.place, a.limit as usize)
+            .into_iter()
+            .filter(|s| all_holders_admit_row(view, cx, &s.key))
+            .collect();
+    Ok(read_answer(&seen(rows)))
 }
 
 fn read_by_time(
@@ -1503,13 +1533,25 @@ fn read_by_time(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: TimeSelection = args(&read_by_time_decl(), cx, input)?;
-    Ok(read_answer(&seen(core_memory::read_by_time(
-        view,
-        &cx.scope,
-        &a.table,
-        a.written,
-        a.limit as usize,
-    ))))
+    let rows: Vec<_> =
+        core_memory::read_by_time(view, &cx.scope, &a.table, a.written, a.limit as usize)
+            .into_iter()
+            .filter(|s| all_holders_admit_row(view, cx, &s.key))
+            .collect();
+    Ok(read_answer(&seen(rows)))
+}
+
+fn all_holders_admit_document_edits(view: &dyn View, cx: &ActContext, entity: EntityId) -> bool {
+    let other = secondary_read_scope(cx);
+    view.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored())
+        .into_iter()
+        .all(|(_, edit)| {
+            edit.readers.is_none()
+                || (core_memory::readers_field_admits(view, &cx.scope, &edit)
+                    && other
+                        .as_ref()
+                        .is_none_or(|o| core_memory::readers_field_admits(view, o, &edit)))
+        })
 }
 
 fn read_document(
@@ -1519,9 +1561,17 @@ fn read_document(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let entity: EntityId = args(&read_document_decl(), cx, input)?;
-    Ok(read_answer(&core_memory::read_document(
-        view, &cx.scope, entity,
-    )))
+    let ekey = entity_key(entity);
+    let doc = if all_holders_admit_row(view, cx, &ekey)
+        && all_holders_admit_document_edits(view, cx, entity)
+        && secondary_read_scope(cx)
+            .is_none_or(|other| core_memory::read_document(view, &other, entity).is_some())
+    {
+        core_memory::read_document(view, &cx.scope, entity)
+    } else {
+        None
+    };
+    Ok(read_answer(&doc))
 }
 
 /// Need G37, the String door's limit: Memory's `read_document_at` through the reader's scope, with what the text
@@ -1548,7 +1598,16 @@ pub fn lookup_document(
     input: &[u8],
 ) -> Result<DocumentLookup, Refusal> {
     let args: DocumentReadForm = args(&read_document_at_decl(), cx, input)?;
-    let read = core_memory::read_document_at(view, &cx.scope, args.document, args.at.as_ref());
+    let ekey = entity_key(args.document.entity);
+    let read = if all_holders_admit_row(view, cx, &ekey)
+        && all_holders_admit_document_edits(view, cx, args.document.entity)
+        && secondary_read_scope(cx).is_none_or(|other| {
+            core_memory::read_document_at(view, &other, args.document, args.at.as_ref()).is_some()
+        }) {
+        core_memory::read_document_at(view, &cx.scope, args.document, args.at.as_ref())
+    } else {
+        None
+    };
     // A missing document and another reader's document give the same refusal.
     if read.is_none() && args.at.is_none() {
         return Err(Refusal::new(
@@ -1626,6 +1685,7 @@ pub fn search_by_meaning(
     };
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
+        .filter(|f| all_holders_admit_row(view, cx, &f.hit.row))
         .map({
             let mut text_versions = std::collections::BTreeMap::new();
             move |f| {

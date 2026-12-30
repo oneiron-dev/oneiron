@@ -470,8 +470,37 @@ fn peer_read_enforces_sc26_audience_binding_and_unproved_sources() {
             )),
     );
 
-    // Second plain pack row in World A with corrupted/unreadable lineage -> `Sources::Unproved`.
+    // Second plain pack row in World A with corrupted/unreadable lineage -> blocked at Layer 1
+    // (`NarrowedView` F-T1-08 returns `None` before any plaintext enters the pack body).
+    let corrupt_key = RowKey::new(KIND_PLAIN, b"corrupt-lineage-row".to_vec());
+    lab.plant(
+        Batch::new()
+            .put(Draft::of(
+                corrupt_key.clone(),
+                KIND_PLAIN,
+                world_a,
+                &"CORRUPT_PLAIN_SECRET".to_string(),
+            ))
+            .put(Draft::new(
+                lineage_key(&corrupt_key),
+                KIND_LINEAGE,
+                world_a,
+                vec![0xff, 0xfe, 0xfd],
+            )),
+    );
+
+    // Third plain pack row in World A with readable `Lineage` containing `SourceMark::Unknown` ->
+    // Layer 2 SC26 `serve_peer_read` sees `Sources::Unproved` and refuses with `SOURCE_UNPROVED`.
     let unproved_key = RowKey::new(KIND_PLAIN, b"unproved-row".to_vec());
+    let missing_src = RowKey::new(KIND_PLAIN, b"missing-src".to_vec());
+    let unproved_lineage = core_memory::Lineage {
+        written_from: [missing_src.clone()].into_iter().collect(),
+        sources: [(missing_src, core_memory::SourceMark::Unknown)]
+            .into_iter()
+            .collect(),
+        sealed: None,
+        kept_levels: BTreeMap::new(),
+    };
     lab.plant(
         Batch::new()
             .put(Draft::of(
@@ -480,11 +509,11 @@ fn peer_read_enforces_sc26_audience_binding_and_unproved_sources() {
                 world_a,
                 &"unproved words".to_string(),
             ))
-            .put(Draft::new(
+            .put(Draft::of(
                 lineage_key(&unproved_key),
                 KIND_LINEAGE,
                 world_a,
-                vec![0xff, 0xfe, 0xfd],
+                &unproved_lineage,
             )),
     );
 
@@ -529,6 +558,56 @@ fn peer_read_enforces_sc26_audience_binding_and_unproved_sources() {
                 );
             }
             other => panic!("expected Refused(AUDIENCE_WIDER), got {other:?}"),
+        }
+    }
+
+    // 2a-bis. Reading a corrupt-lineage (`Held::Unreadable`) plain row is blocked at Layer 1
+    // (`NarrowedView` F-T1-08): `serve_peer_read` returns `Done` with encoded `None` and ships
+    // zero `units`, zero `opened`, and zero plaintext.
+    for want_units in [false, true] {
+        let t = lab.next();
+        let input = ActInput {
+            args: encode(&corrupt_key),
+            ..ActInput::default()
+        }
+        .encode();
+        let req = peer_request_from(
+            &shallow,
+            OWNER,
+            &lab.gate,
+            VERB_READ_PLAIN_FOR,
+            input,
+            world_a,
+            want_units,
+            t.recording.0,
+        );
+        let resp = lab
+            .gate
+            .serve_peer_read(peer_id, req, t)
+            .expect("Layer-1 F-T1-08 blocks corrupt-lineage plain row as Done(None)");
+        assert!(
+            resp.units.is_empty() && resp.opened.is_empty(),
+            "corrupt-lineage peer read must ship zero units and zero opened"
+        );
+        match resp.outcome {
+            PeerReadOutcome::Done { output, served, .. } => {
+                let got: Option<Vec<u8>> = decode(&output);
+                assert!(
+                    got.is_none(),
+                    "want_units={want_units}: corrupt-lineage row must return None, got {got:?}"
+                );
+                assert!(
+                    served.is_empty(),
+                    "want_units={want_units}: corrupt-lineage plain row must not be served"
+                );
+                assert!(
+                    !output
+                        .windows(b"CORRUPT_PLAIN_SECRET".len())
+                        .any(|w| w == b"CORRUPT_PLAIN_SECRET"),
+                    "want_units={want_units}: zero plaintext may reach peer output"
+                );
+            }
+            other => panic!("expected Done(None) at Layer 1, got {other:?}"),
         }
     }
 
