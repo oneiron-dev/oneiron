@@ -1165,18 +1165,25 @@ fn with_current_text_cached(
             .is_empty()
         {
             None
-        } else {
+        } else if all_holders_admit_document_edits(&once, cx, entity)
+            && (once.callers_value(key).is_some()
+                || secondary_read_scope(cx).is_none_or(|other| {
+                    core_memory::read_document_at(
+                        &once,
+                        &other,
+                        core_rows::document::DocumentId::head(entity),
+                        None,
+                    )
+                    .is_some()
+                }))
+        {
             let head = core_rows::document::DocumentId::head(entity);
-            if secondary_read_scope(cx).is_none_or(|other| {
-                core_memory::read_document_at(&once, &other, head, None).is_some()
-            }) {
-                core_memory::read_document_at(&once, &cx.scope, head, None)
-                    .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
-                    .map(|read| read.version)
-                    .filter(|version| !version.heads.is_empty())
-            } else {
-                None
-            }
+            core_memory::read_document_at(&once, &cx.scope, head, None)
+                .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
+                .map(|read| read.version)
+                .filter(|version| !version.heads.is_empty())
+        } else {
+            None
         };
         drop(_weigh);
         if let Some(cache) = cache {
@@ -1461,20 +1468,49 @@ fn secondary_read_scope(cx: &ActContext) -> Option<core_rows::scope::ScopeValue>
 }
 
 fn all_holders_admit_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
-    if let Some(other) = secondary_read_scope(cx)
-        && core_memory::read_row(view, &other, key).is_none()
-    {
-        return false;
-    }
-    if let Some(checked) = view.callers_value(key) {
-        if checked.sights.is_empty() {
-            return false;
+    match view.callers_value(key) {
+        Some(checked) => {
+            !checked.sights.is_empty()
+                && (checked == cx.scope || core_memory::read_row(view, &checked, key).is_some())
         }
-        if checked != cx.scope && core_memory::read_row(view, &checked, key).is_none() {
-            return false;
+        None => secondary_read_scope(cx)
+            .is_none_or(|other| core_memory::read_row(view, &other, key).is_some()),
+    }
+}
+
+fn read_rows_all_holders(
+    view: &dyn View,
+    cx: &ActContext,
+    table: &Name,
+    filter: &core_memory::read::Filter,
+    limit: usize,
+) -> Vec<core_memory::read::Seen> {
+    if limit == 0 {
+        return core_memory::read::read_rows(view, &cx.scope, table, filter, 0)
+            .into_iter()
+            .filter(|s| all_holders_admit_row(view, cx, &s.key))
+            .collect();
+    }
+    let mut out = Vec::with_capacity(limit);
+    let mut cursor: Option<core_memory::read::Cursor> = None;
+    while out.len() < limit {
+        let need = limit - out.len();
+        let (page, next) =
+            core_memory::read::read_page(view, &cx.scope, table, filter, cursor.as_ref(), need);
+        for row in page {
+            if all_holders_admit_row(view, cx, &row.key) {
+                out.push(row);
+                if out.len() == limit {
+                    break;
+                }
+            }
+        }
+        cursor = next;
+        if cursor.is_none() || (out.len() < limit && view.past_deadline()) {
+            break;
         }
     }
-    true
+    out
 }
 
 fn read_row(
@@ -1504,10 +1540,11 @@ fn read_by_kind(
 ) -> Result<CoreAnswer, Refusal> {
     let a: KindSelection = args(&read_by_kind_decl(), cx, input)?;
     let kind = kind_decl(facts, &a.kind)?;
-    let rows: Vec<_> = core_memory::read_by_kind(view, &cx.scope, kind, a.limit as usize)
-        .into_iter()
-        .filter(|s| all_holders_admit_row(view, cx, &s.key))
-        .collect();
+    let filter = core_memory::read::Filter {
+        kinds: vec![kind.name.clone()],
+        ..core_memory::read::Filter::default()
+    };
+    let rows = read_rows_all_holders(view, cx, &kind.table, &filter, a.limit as usize);
     Ok(read_answer(&seen(rows)))
 }
 
@@ -1518,11 +1555,11 @@ fn read_by_place(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: TableSelection = args(&read_by_place_decl(), cx, input)?;
-    let rows: Vec<_> =
-        core_memory::read_by_place(view, &cx.scope, &a.table, cx.place, a.limit as usize)
-            .into_iter()
-            .filter(|s| all_holders_admit_row(view, cx, &s.key))
-            .collect();
+    let filter = core_memory::read::Filter {
+        inside: Some(cx.place),
+        ..core_memory::read::Filter::default()
+    };
+    let rows = read_rows_all_holders(view, cx, &a.table, &filter, a.limit as usize);
     Ok(read_answer(&seen(rows)))
 }
 
@@ -1533,24 +1570,34 @@ fn read_by_time(
     _facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: TimeSelection = args(&read_by_time_decl(), cx, input)?;
-    let rows: Vec<_> =
-        core_memory::read_by_time(view, &cx.scope, &a.table, a.written, a.limit as usize)
-            .into_iter()
-            .filter(|s| all_holders_admit_row(view, cx, &s.key))
-            .collect();
+    let filter = core_memory::read::Filter {
+        written: a.written,
+        ..core_memory::read::Filter::default()
+    };
+    let rows = read_rows_all_holders(view, cx, &a.table, &filter, a.limit as usize);
     Ok(read_answer(&seen(rows)))
 }
 
 fn all_holders_admit_document_edits(view: &dyn View, cx: &ActContext, entity: EntityId) -> bool {
-    let other = secondary_read_scope(cx);
     view.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored())
         .into_iter()
-        .all(|(_, edit)| {
-            edit.readers.is_none()
-                || (core_memory::readers_field_admits(view, &cx.scope, &edit)
-                    && other
-                        .as_ref()
-                        .is_none_or(|o| core_memory::readers_field_admits(view, o, &edit)))
+        .all(|(key_bytes, edit)| {
+            if edit.readers.is_some() && !core_memory::readers_field_admits(view, &cx.scope, &edit)
+            {
+                return false;
+            }
+            let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, key_bytes);
+            match view.callers_value(&edit_key) {
+                Some(checked) => {
+                    !checked.sights.is_empty()
+                        && (checked == cx.scope
+                            || edit.readers.is_none()
+                            || core_memory::readers_field_admits(view, &checked, &edit))
+                }
+                None => secondary_read_scope(cx).is_none_or(|other| {
+                    edit.readers.is_none() || core_memory::readers_field_admits(view, &other, &edit)
+                }),
+            }
         })
 }
 
@@ -1564,8 +1611,9 @@ fn read_document(
     let ekey = entity_key(entity);
     let doc = if all_holders_admit_row(view, cx, &ekey)
         && all_holders_admit_document_edits(view, cx, entity)
-        && secondary_read_scope(cx)
-            .is_none_or(|other| core_memory::read_document(view, &other, entity).is_some())
+        && (view.callers_value(&ekey).is_some()
+            || secondary_read_scope(cx)
+                .is_none_or(|other| core_memory::read_document(view, &other, entity).is_some()))
     {
         core_memory::read_document(view, &cx.scope, entity)
     } else {
@@ -1601,9 +1649,11 @@ pub fn lookup_document(
     let ekey = entity_key(args.document.entity);
     let read = if all_holders_admit_row(view, cx, &ekey)
         && all_holders_admit_document_edits(view, cx, args.document.entity)
-        && secondary_read_scope(cx).is_none_or(|other| {
-            core_memory::read_document_at(view, &other, args.document, args.at.as_ref()).is_some()
-        }) {
+        && (view.callers_value(&ekey).is_some()
+            || secondary_read_scope(cx).is_none_or(|other| {
+                core_memory::read_document_at(view, &other, args.document, args.at.as_ref())
+                    .is_some()
+            })) {
         core_memory::read_document_at(view, &cx.scope, args.document, args.at.as_ref())
     } else {
         None
@@ -1661,6 +1711,167 @@ fn search(
     search_by_meaning(cx, view, input, |_| None)
 }
 
+struct AllHoldersSearchView<'a> {
+    inner: &'a dyn View,
+    cx: &'a ActContext,
+}
+
+impl AllHoldersSearchView<'_> {
+    fn is_filtered_index_table(table: &Name) -> bool {
+        core_memory::index::INDEX_TABLES.contains(table)
+            && *table != core_memory::index::TABLE_COUNT
+            && *table != core_memory::index::TABLE_VECTOR_NODE
+    }
+
+    fn filters_table(table: &Name) -> bool {
+        Self::is_filtered_index_table(table) || core_memory::shapes::is_content_table(table)
+    }
+
+    fn admits(&self, key: &RowKey, row: &Row) -> bool {
+        if Self::is_filtered_index_table(&key.table) {
+            core_memory::index::entry_of(key, row)
+                .is_some_and(|of| all_holders_admit_row(self.inner, self.cx, &of.row))
+        } else if core_memory::shapes::is_content_table(&key.table) {
+            all_holders_admit_row(self.inner, self.cx, key)
+        } else {
+            true
+        }
+    }
+}
+
+impl View for AllHoldersSearchView<'_> {
+    fn find_words(
+        &self,
+        _query: &Query,
+        _scope: Option<&core_rows::scope::ScopeValue>,
+        _each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
+    ) -> Option<()> {
+        None
+    }
+
+    fn ahead(&self, keys: &[RowKey]) {
+        self.inner.ahead(keys);
+    }
+
+    fn past_deadline(&self) -> bool {
+        self.inner.past_deadline()
+    }
+
+    fn has_time_for(&self, looked: usize) -> bool {
+        self.inner.has_time_for(looked)
+    }
+
+    fn weighs(&self, begins: bool) -> bool {
+        self.inner.weighs(begins)
+    }
+
+    fn returns(&self, key: &RowKey) {
+        self.inner.returns(key);
+    }
+
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.inner.get(key).filter(|row| self.admits(key, row))
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let rows = self.inner.scan(table, prefix);
+        if !Self::filters_table(table) {
+            return rows;
+        }
+        rows.into_iter()
+            .filter_map(|(k, row)| {
+                let key = RowKey::new(table.clone(), k);
+                self.admits(&key, &row).then_some((key.key, row))
+            })
+            .collect()
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+
+    fn fault(&self) -> Option<Refusal> {
+        self.inner.fault()
+    }
+
+    fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
+        self.inner.callers_value(key)
+    }
+
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.inner.kind_of(kind)
+    }
+
+    fn kept(&self, _what: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn keep(&self, _what: &[u8], _sum: &[u8]) {}
+
+    fn indexed(
+        &self,
+        _index: &core_rows::store::RowIndex,
+        _key: &[u8],
+    ) -> Option<Vec<(Vec<u8>, Row)>> {
+        None
+    }
+
+    fn indexed_entries(
+        &self,
+        _index: &core_rows::store::RowIndex,
+        _from: (&[u8], &[u8]),
+        _to: Option<&[u8]>,
+        _limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
+        None
+    }
+
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        if !Self::filters_table(table) {
+            return self.inner.scan_range(table, from, to, limit);
+        }
+        let mut out = Vec::new();
+        let mut cursor = from.to_vec();
+        let mut window = limit;
+        while out.len() < limit {
+            let take = window.min(core_rows::store::ROWS_A_LOOK);
+            let rows = self.inner.scan_range(table, &cursor, to, take);
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            if last < &cursor {
+                break;
+            }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
+            for (k, row) in rows {
+                let key = RowKey::new(table.clone(), k);
+                if self.admits(&key, &row) {
+                    out.push((key.key, row));
+                    if out.len() == limit {
+                        break;
+                    }
+                }
+            }
+            if ended || (out.len() < limit && to.is_some_and(|hi| cursor.as_slice() >= hi)) {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        out
+    }
+}
+
 /// `memory.search`, given what embeds a question in the space of the bound embedder: words that come with no vector of
 /// the caller's are asked by their meaning too, and by themselves alone where it gives none.
 pub fn search_by_meaning(
@@ -1683,12 +1894,11 @@ pub fn search_by_meaning(
         limit: a.limit as usize,
         inside: a.inside,
     };
-    let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
-        .into_iter()
-        .filter(|f| all_holders_admit_row(view, cx, &f.hit.row))
-        .map({
-            let mut text_versions = std::collections::BTreeMap::new();
-            move |f| {
+    let map_hits = |found: Vec<core_memory::read::Found>| -> Vec<SearchHit> {
+        let mut text_versions = std::collections::BTreeMap::new();
+        found
+            .into_iter()
+            .map(|f| {
                 let row = served_to_the_caller(with_current_text_cached(
                     cx,
                     view,
@@ -1701,9 +1911,45 @@ pub fn search_by_meaning(
                     key: f.hit.row,
                     score: f.hit.score,
                 }
+            })
+            .collect()
+    };
+    if cx.for_whom != cx.actor {
+        let filtered = AllHoldersSearchView { inner: view, cx };
+        let hits = map_hits(core_memory::plain_search(&filtered, &cx.scope, &query));
+        return Ok(read_answer(&hits));
+    }
+    let mut withheld = false;
+    let mut text_versions = std::collections::BTreeMap::new();
+    let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
+        .into_iter()
+        .filter(|f| {
+            let admitted = all_holders_admit_row(view, cx, &f.hit.row);
+            if !admitted {
+                withheld = true;
+            }
+            admitted
+        })
+        .map(|f| {
+            let row = served_to_the_caller(with_current_text_cached(
+                cx,
+                view,
+                &f.hit.row,
+                f.row,
+                Some(&mut text_versions),
+            ));
+            SearchHit {
+                row,
+                key: f.hit.row,
+                score: f.hit.score,
             }
         })
         .collect();
+    if withheld {
+        let filtered = AllHoldersSearchView { inner: view, cx };
+        let hits = map_hits(core_memory::plain_search(&filtered, &cx.scope, &query));
+        return Ok(read_answer(&hits));
+    }
     Ok(read_answer(&hits))
 }
 
@@ -3522,6 +3768,211 @@ mod tests {
         assert_eq!(
             refused.unwrap_err().word,
             core_memory::words::SOURCE_NOT_SHOWN
+        );
+    }
+
+    #[test]
+    fn third_judging_holder_withholds_restricted_document_edit_across_document_and_row_reads() {
+        use core_rows::document::DocumentId;
+        use core_rows::scope::ScopeValue;
+
+        struct ThirdJudgeDocView<'a> {
+            inner: &'a dyn View,
+            scope: ScopeValue,
+            denied_edit: RowKey,
+            deny_edit: bool,
+        }
+
+        impl View for ThirdJudgeDocView<'_> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                self.inner.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan(table, prefix)
+            }
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                self.inner.scan_range(table, from, to, limit)
+            }
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
+                if self.deny_edit && *key == self.denied_edit {
+                    Some(ScopeValue::nothing(self.scope.reader, self.scope.at))
+                } else {
+                    Some(self.scope.clone())
+                }
+            }
+            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+                self.inner.kind_of(kind)
+            }
+            fn weighs(&self, begins: bool) -> bool {
+                self.inner.weighs(begins)
+            }
+            fn returns(&self, key: &RowKey) {
+                self.inner.returns(key);
+            }
+            fn ahead(&self, keys: &[RowKey]) {
+                self.inner.ahead(keys);
+            }
+            fn past_deadline(&self) -> bool {
+                self.inner.past_deadline()
+            }
+        }
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        b.owner(alice);
+        let new = PutEntityInput {
+            kind: KIND_NOTE,
+            origin: b"origin-third-judge-doc".to_vec(),
+            label: "clover open entity".into(),
+            fields: BTreeMap::new(),
+            level: 0,
+            written_from: Vec::new(),
+        };
+        let ekey: RowKey = output(&b.call(&PUT_ENTITY, alice, world(), &new).unwrap());
+        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-third-judge-doc"]);
+        assert_eq!(ekey, entity_key(entity));
+        let edit = DocumentEditForm::replace(
+            entity,
+            "clover secret edit text".into(),
+            None,
+            Source::UserStated,
+            Vec::new(),
+        );
+        b.call(&EDIT_DOCUMENT, alice, world(), &edit).unwrap();
+
+        let snap = b.view();
+        let edits = snap.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored());
+        assert_eq!(edits.len(), 1, "one document edit exists");
+        let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, edits[0].0.clone());
+
+        let find_verb = |name: &Name| {
+            verbs()
+                .into_iter()
+                .find(|v| &v.decl.name == name)
+                .expect("memory verb exists")
+        };
+        let (doc_frame, cx_doc) = b.framed(
+            &find_verb(&READ_DOCUMENT),
+            alice,
+            world(),
+            postcard::to_allocvec(&entity).unwrap(),
+        );
+        assert_eq!(cx_doc.for_whom, cx_doc.actor);
+        let asked = DocumentAt {
+            document: DocumentId::head(entity),
+            at: None,
+        };
+        let (at_frame, cx_at) = b.framed(
+            &find_verb(&READ_DOCUMENT_AT),
+            alice,
+            world(),
+            postcard::to_allocvec(&asked).unwrap(),
+        );
+        let (row_frame, cx_row) = b.framed(
+            &find_verb(&READ_ROW),
+            alice,
+            world(),
+            postcard::to_allocvec(&ekey).unwrap(),
+        );
+        let query = SearchQuery {
+            words: Some("clover".into()),
+            vector: None,
+            tables: vec![core_rows::memory::TABLE_ENTITY],
+            limit: 10,
+            inside: Vec::new(),
+        };
+        let (search_frame, cx_search) = b.framed(
+            &find_verb(&SEARCH),
+            alice,
+            world(),
+            postcard::to_allocvec(&query).unwrap(),
+        );
+        let facts = b.facts();
+
+        // Baseline: when all 3 judges admit both the entity and the edit, reads succeed.
+        let allowed_view = ThirdJudgeDocView {
+            inner: &snap,
+            scope: cx_doc.scope.clone(),
+            denied_edit: edit_key.clone(),
+            deny_edit: false,
+        };
+        let allowed_doc: Option<String> =
+            output(&read_document(&cx_doc, &allowed_view, &doc_frame, &facts).unwrap());
+        assert_eq!(allowed_doc.as_deref(), Some("clover secret edit text"));
+        assert!(lookup_document(&cx_at, &allowed_view, &at_frame).is_ok());
+        let allowed_row: Option<SeenRow> =
+            output(&read_row(&cx_row, &allowed_view, &row_frame, &facts).unwrap());
+        assert!(
+            allowed_row
+                .expect("entity shown")
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version
+                .is_some()
+        );
+        let allowed_hits: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_search, &allowed_view, &search_frame, |_| None).unwrap());
+        let allowed_hit = allowed_hits
+            .into_iter()
+            .find(|h| h.key == ekey)
+            .expect("entity found in search");
+        assert!(
+            allowed_hit
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version
+                .is_some()
+        );
+
+        // Restricted: 3rd judge admits open entity `ekey` but denies `edit_key` while `cx.for_whom == cx.actor`.
+        let denied_view = ThirdJudgeDocView {
+            inner: &snap,
+            scope: cx_doc.scope.clone(),
+            denied_edit: edit_key,
+            deny_edit: true,
+        };
+        let doc_text: Option<String> =
+            output(&read_document(&cx_doc, &denied_view, &doc_frame, &facts).unwrap());
+        assert_eq!(
+            doc_text, None,
+            "3rd judging holder denied on edit_key must withhold read_document"
+        );
+        let err = lookup_document(&cx_at, &denied_view, &at_frame)
+            .err()
+            .expect("3rd judging holder denied on edit_key must refuse lookup_document");
+        assert_eq!(err.word, core_memory::words::NOT_SHOWN);
+        let seen_row: Option<SeenRow> =
+            output(&read_row(&cx_row, &denied_view, &row_frame, &facts).unwrap());
+        let row_body: EntityBody = seen_row
+            .expect("open entity row itself remains readable")
+            .row
+            .read()
+            .expect("entity body");
+        assert_eq!(
+            row_body.text_version, None,
+            "3rd judging holder denied on edit_key must withhold EntityBody::text_version in read_row"
+        );
+        let search_hits: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_search, &denied_view, &search_frame, |_| None).unwrap());
+        let hit = search_hits
+            .into_iter()
+            .find(|h| h.key == ekey)
+            .expect("open entity remains searchable");
+        let hit_body: EntityBody = hit.row.read().expect("entity body");
+        assert_eq!(
+            hit_body.text_version, None,
+            "3rd judging holder denied on edit_key must withhold EntityBody::text_version in search_by_meaning"
         );
     }
 }

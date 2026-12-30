@@ -1535,4 +1535,1528 @@ mod tests {
         )
         .expect("enforce_served_viewer_read admits row.readers naming all holders");
     }
+
+    const MH_PURPOSE: Purpose = Purpose::new("test.gate.view_read.multi_holder_fixes");
+    const MH_PACK: Name = Name::new("mhfix");
+    const MH_NOTE_KIND: Name = Name::new("mhfix.note");
+    const MH_PAGE_KIND: Name = Name::new("mhfix.page");
+
+    struct NoteSpec<'a> {
+        who: Id,
+        origin: Vec<u8>,
+        text: &'a str,
+        band: u8,
+        when: u64,
+        written_from: Vec<RowKey>,
+        readers: Option<Readers>,
+        holders: Option<Holders>,
+    }
+
+    struct DocSpec<'a> {
+        who: Id,
+        tag: &'a str,
+        label: &'a str,
+        text: &'a str,
+        when: u64,
+        entity_readers: Option<Readers>,
+        edit_readers: Option<Readers>,
+    }
+
+    struct MultiHolderFixture {
+        _dir: tempfile::TempDir,
+        gate: Gate,
+        owner_key: core_secret::KeyHandle,
+        owner_id: Id,
+        room_place: Place,
+        room_id: Id,
+        note_kind: KindDecl,
+        page_kind: KindDecl,
+        seq: u64,
+    }
+
+    impl MultiHolderFixture {
+        fn new() -> Self {
+            let mut decl = Declaration::new(MH_PACK, Version::new(1, 0, 0));
+            decl.body = BodyForm::Compiled;
+            let mut note_decl = KindDecl::new(MH_NOTE_KIND, TABLE_RECORD, Shape::Record);
+            note_decl.indexed = Indexed {
+                words: true,
+                vector: false,
+                graph: false,
+            };
+            let mut page_decl = KindDecl::new(
+                MH_PAGE_KIND,
+                core_rows::memory::TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(core_rows::store::DocumentForm::Text),
+                },
+            );
+            page_decl.indexed = Indexed {
+                words: true,
+                vector: false,
+                graph: false,
+            };
+            decl.kinds = vec![note_decl, page_decl];
+
+            struct EmptyBody(Pin);
+            impl CompiledBody for EmptyBody {
+                fn pin(&self) -> Pin {
+                    self.0.clone()
+                }
+                fn call(
+                    &self,
+                    _: &Name,
+                    _: &ActContext,
+                    _: &dyn View,
+                    _: &[u8],
+                    _: &dyn CoreCalls,
+                ) -> Result<Answer, Refusal> {
+                    Ok(Answer::default())
+                }
+                fn hook(
+                    &self,
+                    _: &Name,
+                    _: &ActContext,
+                    _: &dyn View,
+                    _: &HookPoint,
+                ) -> Result<Vec<HookOutcome>, Refusal> {
+                    Ok(Vec::new())
+                }
+            }
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let gate = Gate::open(OpenArgs {
+                store: StoreAt::Folder(dir.path().join("vault")),
+                keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+                compiled: vec![decl.clone()],
+                bodies: vec![Arc::new(EmptyBody(decl.pin()))],
+                ports: Ports::default(),
+                start: Start::OwnersKey,
+                first_person: "Owner".into(),
+                times: Times {
+                    recording: Moment(1_000),
+                    authority: Moment(1_000),
+                },
+            })
+            .expect("gate opens");
+            let owner_key = gate.signing_key.expect("owner key");
+            let owner_id = gate.folded.owners()[0].0;
+            let whole = vault_place();
+            let room_place = Place {
+                relationship: Axis::One(Id::of(MH_PURPOSE, &[b"room"])),
+                ..whole
+            };
+
+            let mut fx = Self {
+                _dir: dir,
+                gate,
+                owner_key,
+                owner_id,
+                room_place,
+                room_id: Id::of(MH_PURPOSE, &[b"placeholder"]),
+                note_kind: KindDecl::new(MH_NOTE_KIND, TABLE_RECORD, Shape::Record),
+                page_kind: KindDecl::new(
+                    MH_PAGE_KIND,
+                    core_rows::memory::TABLE_ENTITY,
+                    Shape::Entity {
+                        document: Some(core_rows::store::DocumentForm::Text),
+                    },
+                ),
+                seq: 2_000,
+            };
+
+            let inst = fx.call_as(
+                fx.owner_key,
+                core_pack::verbs::INSTALL,
+                whole,
+                None,
+                ActInput {
+                    args: decl.encode(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+            fx.seq += 10;
+            let _ = fx.gate.tick(
+                Times {
+                    recording: Moment(fx.seq),
+                    authority: Moment(fx.seq),
+                },
+                TickBudget::default(),
+            );
+
+            let mk_out = Self::done_bytes(
+                fx.call_as(
+                    fx.owner_key,
+                    MAKE_ROOM,
+                    whole,
+                    None,
+                    ActInput {
+                        place: Some(room_place),
+                        args: postcard::to_allocvec(&Nothing).unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "make_room",
+            );
+            fx.room_id = postcard::from_bytes(&mk_out).expect("room id");
+            fx.note_kind = fx
+                .gate
+                .tables
+                .kinds
+                .get(&MH_NOTE_KIND)
+                .expect("note kind")
+                .clone();
+            fx.page_kind = fx
+                .gate
+                .tables
+                .kinds
+                .get(&MH_PAGE_KIND)
+                .expect("page kind")
+                .clone();
+            fx
+        }
+
+        fn done_bytes(ans: CallAnswer, label: &str) -> Vec<u8> {
+            match ans {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("{label}: expected Done, got {other:?}"),
+            }
+        }
+
+        fn call_as(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            verb: Name,
+            place: Place,
+            for_whom: Option<Holder>,
+            input_frame: ActInput,
+        ) -> CallAnswer {
+            self.seq += 10;
+            let t = Times {
+                recording: Moment(self.seq),
+                authority: Moment(self.seq),
+            };
+            let cid = CallId::of(&[verb.as_str().as_bytes(), &self.seq.to_le_bytes()]);
+            let msg = self.gate.challenge_for(cid, t).message();
+            let req = CallReq {
+                call: cid,
+                verb,
+                input: input_frame.encode(),
+                presented: Presented::Key {
+                    key: self.gate.keystore.public(&signer).expect("pub"),
+                    signature: self
+                        .gate
+                        .keystore
+                        .sign(&signer, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom,
+                place,
+            };
+            self.gate.call(req, t)
+        }
+
+        fn add_member(
+            &mut self,
+            label: &str,
+            enrol_key: bool,
+            granted_powers: &[Name],
+        ) -> (Id, Option<core_secret::KeyHandle>) {
+            let whole = vault_place();
+            let inv_out = Self::done_bytes(
+                self.call_as(
+                    self.owner_key,
+                    INVITE,
+                    whole,
+                    None,
+                    ActInput {
+                        args: postcard::to_allocvec(&InviteArgs {
+                            kind: PersonKind::Human,
+                            label: label.into(),
+                            lasts: 600_000,
+                            by_link: false,
+                            asks_account: false,
+                        })
+                        .unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "invite",
+            );
+            let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
+            let person_id = invited.person.0;
+            let acc = self.call_as(
+                self.owner_key,
+                ACCEPT,
+                whole,
+                None,
+                ActInput {
+                    args: postcard::to_allocvec(&InvitationArgs {
+                        invitation: invited.invitation,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
+
+            let key_handle = if enrol_key {
+                use crate::core_body::part_b::people::{ENROL_KEY, EnrolKeyArgs};
+                use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+
+                let key = self.gate.keystore.generate();
+                let public = self.gate.keystore.public(&key).expect("new key pub");
+                let msg = possession_message(
+                    self.gate.folded.vault.vault(),
+                    invited.person,
+                    public,
+                    KeyClass::Device,
+                );
+                let possession = self
+                    .gate
+                    .keystore
+                    .sign(&key, PURPOSE_KEY_POSSESSION, &msg)
+                    .expect("possession sig");
+                let enrol_ans = self.call_as(
+                    self.owner_key,
+                    ENROL_KEY,
+                    whole,
+                    None,
+                    ActInput {
+                        args: postcard::to_allocvec(&EnrolKeyArgs {
+                            person: invited.person,
+                            key: public,
+                            class: KeyClass::Device,
+                            possession: Some(possession),
+                        })
+                        .unwrap(),
+                        ..ActInput::default()
+                    },
+                );
+                let held = match enrol_ans {
+                    CallAnswer::Held { held, .. } => held,
+                    other => panic!("enrol_key expected Held, got {other:?}"),
+                };
+                self.seq += 10;
+                let t = Times {
+                    recording: Moment(self.seq),
+                    authority: Moment(self.seq),
+                };
+                let owner_key = self.owner_key;
+                let confirm_tag = format!("confirm-key-{label}-{}", self.seq);
+                let confirmed =
+                    crate::walk::bench::confirm_held(&mut self.gate, &held, t, |gate, a, t| {
+                        let call = CallId::of(&[confirm_tag.as_bytes()]);
+                        let message = gate.challenge_for(call, t).message();
+                        let presented = Presented::Key {
+                            key: gate.keystore.public(&owner_key).expect("owner pub"),
+                            signature: gate
+                                .keystore
+                                .sign(
+                                    &owner_key,
+                                    core_people::proof::PURPOSE_CALLER_PROOF,
+                                    &message,
+                                )
+                                .expect("owner sig"),
+                        };
+                        let input = ActInput {
+                            args: postcard::to_allocvec(a).expect("answer encodes"),
+                            ..ActInput::default()
+                        }
+                        .encode();
+                        gate.call(
+                            CallReq {
+                                call,
+                                verb: Name::new("checkin.answer"),
+                                input,
+                                presented,
+                                for_whom: None,
+                                place: whole,
+                            },
+                            t,
+                        )
+                    });
+                assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
+                Some(key)
+            } else {
+                None
+            };
+
+            let add = self.call_as(
+                self.owner_key,
+                ADD_TO_ROOM,
+                whole,
+                None,
+                ActInput {
+                    place: Some(self.room_place),
+                    args: postcard::to_allocvec(&RoomAdd {
+                        room: self.room_id,
+                        who: person_id,
+                        history: History::Full,
+                        role: None,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(add, CallAnswer::Done { .. }),
+                "add_to_room: {add:?}"
+            );
+
+            let give = self.call_as(
+                self.owner_key,
+                GIVE,
+                whole,
+                None,
+                ActInput {
+                    args: postcard::to_allocvec(&core_grant::fold::Give {
+                        holder: Holder::person(person_id),
+                        role: None,
+                        powers: granted_powers.iter().cloned().collect(),
+                        reach: Reach::At(self.room_place),
+                        kind: core_grant::GrantKind::Ordinary,
+                        line_maxima: BTreeMap::new(),
+                        widens: None,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(give, CallAnswer::Done { .. }), "give: {give:?}");
+
+            (person_id, key_handle)
+        }
+
+        fn apply_and_refold(&mut self, who: Id, batch: Batch, when: u64, tag: &str) {
+            let stamp = Stamp {
+                who,
+                when: Moment(when),
+                basis: Id::of(MH_PURPOSE, &[tag.as_bytes()]),
+                machine: self.gate.machine,
+            };
+            let committed = self
+                .gate
+                .writer
+                .handle
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply batch");
+            let snap = self.gate.store.snapshot();
+            let t = Times {
+                recording: Moment(when),
+                authority: Moment(when),
+            };
+            let mut folded = self
+                .gate
+                .with_mldsa87(|| {
+                    crate::open::fold_at_open(
+                        &snap,
+                        &crate::folded::FoldContext {
+                            tables: &self.gate.tables,
+                            times: t,
+                            machine: self.gate.machine,
+                            copy: &self.gate.copy,
+                        },
+                    )
+                })
+                .expect("refold");
+            folded.store_seq = committed.seq;
+            self.gate.folded = Arc::new(folded);
+        }
+
+        fn put_private_thread_turn(&mut self, starter: Id, tag: &str, when: u64) -> RowKey {
+            use core_rows::conversation::{
+                ConversationBody, ConversationId, SessionId, TABLE_CONVERSATION, TABLE_TURN,
+                TurnBody, TurnId, Within, conversation_key, turn_key,
+            };
+            use core_scope::thread::PrivateThread;
+            use core_scope::{Actor, ActorKind, KIND_THREAD_AUDIENCE, TABLE_THREAD};
+
+            let thread_id = Id::of(MH_PURPOSE, &[b"thread", tag.as_bytes()]);
+            let actor = Actor {
+                who: starter,
+                kind: ActorKind::Human,
+            };
+            let thread = PrivateThread::start(
+                thread_id,
+                self.room_id,
+                self.room_place,
+                &actor,
+                Moment(when.saturating_sub(20)),
+            )
+            .expect("start thread")
+            .roster;
+            let conversation = ConversationId::of(&[b"conv", tag.as_bytes()]);
+            let tkey = turn_key(conversation, TurnId::of(&[b"turn", tag.as_bytes()]));
+            let conv_body = ConversationBody {
+                person: starter,
+                at: Moment(when),
+                level: level::PRIVATE,
+                within: Some(Within::Thread(thread_id)),
+                kept: Vec::new(),
+            };
+            let turn_body = TurnBody {
+                conversation,
+                session: SessionId::of(&[b"sess", tag.as_bytes()]),
+                author: starter,
+                at: Moment(when),
+                follows: None,
+                thread: None,
+                text: format!("kept turn {tag}"),
+                level: level::PRIVATE,
+                kept: Vec::new(),
+            };
+            let batch = Batch::new()
+                .put(Draft::new(
+                    RowKey::by_id(TABLE_THREAD, thread_id),
+                    KIND_THREAD_AUDIENCE,
+                    self.room_place,
+                    thread.to_bytes(),
+                ))
+                .put(
+                    Draft::in_form(
+                        conversation_key(conversation),
+                        TABLE_CONVERSATION,
+                        self.room_place,
+                        &conv_body,
+                    )
+                    .expect("conv encodes"),
+                )
+                .put(
+                    Draft::in_form(tkey.clone(), TABLE_TURN, self.room_place, &turn_body)
+                        .expect("turn encodes"),
+                );
+            self.apply_and_refold(starter, batch, when, tag);
+            tkey
+        }
+
+        fn put_note(&mut self, spec: NoteSpec<'_>) -> RowKey {
+            let wcx = WriteContext {
+                writer: Writer {
+                    id: spec.who,
+                    class: WriterClass::Human,
+                },
+                at: Moment(spec.when),
+            };
+            let (rid, batch) = core_memory::put_record(
+                &self.gate.store.snapshot(),
+                &self.note_kind,
+                &wcx,
+                NewRecord {
+                    place: self.room_place,
+                    text: spec.text.into(),
+                    fields: BTreeMap::new(),
+                    source: Source::UserStated,
+                    level: spec.band,
+                    written_from: spec.written_from,
+                    origin: spec.origin,
+                    occurred: None,
+                },
+            )
+            .expect("put_record");
+            self.apply_and_refold(spec.who, batch, spec.when, &format!("note-{}", spec.when));
+            let rk = core_rows::memory::record_key(rid);
+            if spec.readers.is_some() || spec.holders.is_some() {
+                let mut side = Batch::new();
+                if let Some(rdr) = spec.readers {
+                    let row = self.gate.store.snapshot().get(&rk).expect("row");
+                    side = side.put(
+                        Draft::new(rk.clone(), row.kind, row.place, row.body)
+                            .with_readers(Some(rdr)),
+                    );
+                }
+                if let Some(h) = spec.holders {
+                    side = side.put(Draft::of(
+                        core_memory::holders_key(&rk),
+                        core_rows::memory::KIND_HOLDERS,
+                        self.room_place,
+                        &h,
+                    ));
+                }
+                self.apply_and_refold(
+                    spec.who,
+                    side,
+                    spec.when + 1,
+                    &format!("note-side-{}", spec.when),
+                );
+            }
+            rk
+        }
+
+        fn put_doc(&mut self, spec: DocSpec<'_>) -> EntityId {
+            let wcx = WriteContext {
+                writer: Writer {
+                    id: spec.who,
+                    class: WriterClass::Human,
+                },
+                at: Moment(spec.when),
+            };
+            let (eid, batch) = core_memory::put_entity_with_document(
+                &self.gate.store.snapshot(),
+                &|_: &RowKey| true,
+                &self.page_kind,
+                &wcx,
+                NewEntity {
+                    origin: format!("act-doc-{}-{}", spec.tag, spec.when).into_bytes(),
+                    place: self.room_place,
+                    label: spec.label.into(),
+                    fields: BTreeMap::new(),
+                    level: level::PRIVATE,
+                    document: Some(spec.text.into()),
+                    source: Source::UserStated,
+                    written_from: Vec::new(),
+                },
+            )
+            .expect("put_entity_with_document");
+            self.apply_and_refold(spec.who, batch, spec.when, spec.tag);
+            let ekey = core_memory::entity_key(eid);
+            if let Some(rdr) = spec.entity_readers {
+                let row = self.gate.store.snapshot().get(&ekey).expect("entity row");
+                self.apply_and_refold(
+                    spec.who,
+                    Batch::new().put(
+                        Draft::new(ekey, row.kind, row.place, row.body).with_readers(Some(rdr)),
+                    ),
+                    spec.when + 1,
+                    &format!("{}-ent-rdr", spec.tag),
+                );
+            }
+            if let Some(rdr) = spec.edit_readers {
+                let edits = self
+                    .gate
+                    .store
+                    .snapshot()
+                    .scan(&TABLE_DOCUMENT, &eid.0.to_stored());
+                assert!(!edits.is_empty(), "doc edit exists");
+                let (ek, erow) = edits[0].clone();
+                self.apply_and_refold(
+                    spec.who,
+                    Batch::new().put(
+                        Draft::new(
+                            RowKey::new(TABLE_DOCUMENT, ek),
+                            erow.kind,
+                            erow.place,
+                            erow.body,
+                        )
+                        .with_readers(Some(rdr)),
+                    ),
+                    spec.when + 2,
+                    &format!("{}-edit-rdr", spec.tag),
+                );
+            }
+            eid
+        }
+
+        fn read_row(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            key: &RowKey,
+            for_whom: Option<Holder>,
+        ) -> Option<SeenRow> {
+            let out = Self::done_bytes(
+                self.call_as(
+                    signer,
+                    READ_ROW,
+                    self.room_place,
+                    for_whom,
+                    ActInput {
+                        args: postcard::to_allocvec(key).unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "memory.read_row",
+            );
+            postcard::from_bytes(&out).expect("decode Option<SeenRow>")
+        }
+
+        fn read_by_kind(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            kind: Name,
+            limit: u32,
+            for_whom: Option<Holder>,
+        ) -> Vec<SeenRow> {
+            let out = Self::done_bytes(
+                self.call_as(
+                    signer,
+                    READ_BY_KIND,
+                    self.room_place,
+                    for_whom,
+                    ActInput {
+                        args: postcard::to_allocvec(&KindSelection { kind, limit }).unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "memory.read_by_kind",
+            );
+            postcard::from_bytes(&out).expect("decode Vec<SeenRow>")
+        }
+
+        fn read_by_place(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            table: Name,
+            limit: u32,
+            for_whom: Option<Holder>,
+        ) -> Vec<SeenRow> {
+            let out = Self::done_bytes(
+                self.call_as(
+                    signer,
+                    READ_BY_PLACE,
+                    self.room_place,
+                    for_whom,
+                    ActInput {
+                        place: Some(self.room_place),
+                        args: postcard::to_allocvec(&TableSelection { table, limit }).unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "memory.read_by_place",
+            );
+            postcard::from_bytes(&out).expect("decode Vec<SeenRow>")
+        }
+
+        fn read_by_time(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            table: Name,
+            limit: u32,
+            for_whom: Option<Holder>,
+        ) -> Vec<SeenRow> {
+            let out = Self::done_bytes(
+                self.call_as(
+                    signer,
+                    READ_BY_TIME,
+                    self.room_place,
+                    for_whom,
+                    ActInput {
+                        args: postcard::to_allocvec(&TimeSelection {
+                            table,
+                            written: Window::ALWAYS,
+                            limit,
+                        })
+                        .unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "memory.read_by_time",
+            );
+            postcard::from_bytes(&out).expect("decode Vec<SeenRow>")
+        }
+
+        fn read_document(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            eid: EntityId,
+            for_whom: Option<Holder>,
+        ) -> Option<String> {
+            let out = Self::done_bytes(
+                self.call_as(
+                    signer,
+                    READ_DOCUMENT,
+                    self.room_place,
+                    for_whom,
+                    ActInput {
+                        args: postcard::to_allocvec(&eid).unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "memory.read_document",
+            );
+            postcard::from_bytes(&out).expect("decode Option<String>")
+        }
+
+        fn read_document_at(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            eid: EntityId,
+            for_whom: Option<Holder>,
+        ) -> CallAnswer {
+            self.call_as(
+                signer,
+                READ_DOCUMENT_AT,
+                self.room_place,
+                for_whom,
+                ActInput {
+                    args: postcard::to_allocvec(&DocumentAt {
+                        document: DocumentId::head(eid),
+                        at: None,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            )
+        }
+
+        fn search(
+            &mut self,
+            signer: core_secret::KeyHandle,
+            words: &str,
+            tables: Vec<Name>,
+            limit: u32,
+            for_whom: Option<Holder>,
+        ) -> Vec<SearchHit> {
+            let out = Self::done_bytes(
+                self.call_as(
+                    signer,
+                    SEARCH,
+                    self.room_place,
+                    for_whom,
+                    ActInput {
+                        args: postcard::to_allocvec(&SearchQuery {
+                            words: Some(words.into()),
+                            vector: None,
+                            tables,
+                            limit,
+                            inside: vec![self.room_place],
+                        })
+                        .unwrap(),
+                        ..ActInput::default()
+                    },
+                ),
+                "memory.search",
+            );
+            postcard::from_bytes(&out).expect("decode Vec<SearchHit>")
+        }
+    }
+
+    fn origins_matching(prefix: &str, count: usize, pred: impl Fn(u8) -> bool) -> Vec<Vec<u8>> {
+        let mut out = Vec::with_capacity(count);
+        for i in 0u64..10_000 {
+            let origin = format!("{prefix}-{i}").into_bytes();
+            let rid = core_memory::shapes::record_id(&MH_NOTE_KIND, &origin);
+            if pred(rid.0.to_stored()[1]) {
+                out.push(origin);
+                if out.len() == count {
+                    return out;
+                }
+            }
+        }
+        panic!("could not find {count} origins for {prefix}");
+    }
+
+    #[test]
+    fn non_owner_acting_for_owner_preserves_owner_access_across_memory_reads() {
+        use core_rows::memory::{EntityBody, TABLE_ENTITY};
+
+        let mut fx = MultiHolderFixture::new();
+        let (alice_id, alice_key_opt) = fx.add_member("alice", true, &[powers::READ, powers::WORK]);
+        let alice_key = alice_key_opt.expect("alice key enrolled");
+        let for_owner = Some(Holder::person(fx.owner_id));
+
+        // Kept private thread where alice is rostered and Owner is NOT explicitly rostered.
+        let alice_turn = fx.put_private_thread_turn(alice_id, "alice-kept-thread", 2_140);
+
+        let rk_hold_alice = fx.put_note(NoteSpec {
+            who: alice_id,
+            origin: b"alice-hold-origin".to_vec(),
+            text: "topaz alice holders row",
+            band: level::PRIVATE,
+            when: 2_200,
+            written_from: Vec::new(),
+            readers: None,
+            holders: Some(Holders::of_writer(alice_id)),
+        });
+        let rk_rdr_alice = fx.put_note(NoteSpec {
+            who: alice_id,
+            origin: b"alice-rdr-origin".to_vec(),
+            text: "topaz alice named readers row",
+            band: level::PRIVATE,
+            when: 2_210,
+            written_from: Vec::new(),
+            readers: Some(Readers::named([alice_id])),
+            holders: None,
+        });
+        let rk_sealed_alice = fx.put_note(NoteSpec {
+            who: alice_id,
+            origin: b"alice-sealed-origin".to_vec(),
+            text: "topaz alice sealed row",
+            band: level::SEALED,
+            when: 2_220,
+            written_from: Vec::new(),
+            readers: None,
+            holders: None,
+        });
+        let rk_kept_alice = fx.put_note(NoteSpec {
+            who: alice_id,
+            origin: b"alice-kept-origin".to_vec(),
+            text: "topaz alice kept thread derived row",
+            band: level::PRIVATE,
+            when: 2_230,
+            written_from: vec![alice_turn],
+            readers: None,
+            holders: None,
+        });
+        let rk_open_alice = fx.put_note(NoteSpec {
+            who: alice_id,
+            origin: b"alice-open-origin".to_vec(),
+            text: "topaz alice open row",
+            band: level::PRIVATE,
+            when: 2_240,
+            written_from: Vec::new(),
+            readers: None,
+            holders: None,
+        });
+        let doc_alice = fx.put_doc(DocSpec {
+            who: alice_id,
+            tag: "alice-doc",
+            label: "topaz alice doc entity",
+            text: "alice private document content",
+            when: 2_250,
+            entity_readers: Some(Readers::named([alice_id])),
+            edit_readers: Some(Readers::named([alice_id])),
+        });
+        let ekey_alice = core_memory::entity_key(doc_alice);
+
+        // 1. memory.read_row: exact parity between alice alone and alice acting for Owner.
+        for key in [
+            &rk_hold_alice,
+            &rk_rdr_alice,
+            &rk_sealed_alice,
+            &rk_kept_alice,
+            &rk_open_alice,
+            &ekey_alice,
+        ] {
+            let alone = fx.read_row(alice_key, key, None);
+            let acting_for_owner = fx.read_row(alice_key, key, for_owner);
+            assert_eq!(
+                acting_for_owner.as_ref().map(|r| &r.key),
+                alone.as_ref().map(|r| &r.key),
+                "read_row parity failed for {key:?}"
+            );
+            if *key != rk_sealed_alice {
+                assert!(alone.is_some(), "alice alone must read her own row {key:?}");
+            }
+            if *key == ekey_alice {
+                let tv_alone = alone
+                    .expect("alone entity")
+                    .row
+                    .read::<EntityBody>()
+                    .expect("body")
+                    .text_version;
+                let tv_for_owner = acting_for_owner
+                    .expect("for_owner entity")
+                    .row
+                    .read::<EntityBody>()
+                    .expect("body")
+                    .text_version;
+                assert!(tv_alone.is_some(), "alice alone gets text_version");
+                assert_eq!(
+                    tv_for_owner, tv_alone,
+                    "alice acting for Owner must preserve entity text_version"
+                );
+            }
+        }
+
+        let key_set =
+            |rows: Vec<SeenRow>| -> BTreeSet<RowKey> { rows.into_iter().map(|r| r.key).collect() };
+
+        // 2. memory.read_by_kind
+        let kind_alone = key_set(fx.read_by_kind(alice_key, MH_NOTE_KIND, 0, None));
+        let kind_for_owner = key_set(fx.read_by_kind(alice_key, MH_NOTE_KIND, 0, for_owner));
+        assert_eq!(kind_for_owner, kind_alone, "read_by_kind NOTE parity");
+        for expected in [
+            &rk_hold_alice,
+            &rk_rdr_alice,
+            &rk_kept_alice,
+            &rk_open_alice,
+        ] {
+            assert!(
+                kind_for_owner.contains(expected),
+                "missing {expected:?} in read_by_kind"
+            );
+        }
+        let page_kind_alone = key_set(fx.read_by_kind(alice_key, MH_PAGE_KIND, 0, None));
+        let page_kind_for_owner = key_set(fx.read_by_kind(alice_key, MH_PAGE_KIND, 0, for_owner));
+        assert_eq!(
+            page_kind_for_owner, page_kind_alone,
+            "read_by_kind PAGE parity"
+        );
+        assert!(page_kind_for_owner.contains(&ekey_alice));
+
+        // 3. memory.read_by_place
+        let place_alone = key_set(fx.read_by_place(alice_key, TABLE_RECORD, 0, None));
+        let place_for_owner = key_set(fx.read_by_place(alice_key, TABLE_RECORD, 0, for_owner));
+        assert_eq!(place_for_owner, place_alone, "read_by_place RECORD parity");
+        for expected in [
+            &rk_hold_alice,
+            &rk_rdr_alice,
+            &rk_kept_alice,
+            &rk_open_alice,
+        ] {
+            assert!(
+                place_for_owner.contains(expected),
+                "missing {expected:?} in read_by_place"
+            );
+        }
+        let place_ent_for_owner = key_set(fx.read_by_place(alice_key, TABLE_ENTITY, 0, for_owner));
+        assert!(place_ent_for_owner.contains(&ekey_alice));
+
+        // 4. memory.read_by_time
+        let time_alone = key_set(fx.read_by_time(alice_key, TABLE_RECORD, 0, None));
+        let time_for_owner = key_set(fx.read_by_time(alice_key, TABLE_RECORD, 0, for_owner));
+        assert_eq!(time_for_owner, time_alone, "read_by_time RECORD parity");
+        for expected in [
+            &rk_hold_alice,
+            &rk_rdr_alice,
+            &rk_kept_alice,
+            &rk_open_alice,
+        ] {
+            assert!(
+                time_for_owner.contains(expected),
+                "missing {expected:?} in read_by_time"
+            );
+        }
+        let time_ent_for_owner = key_set(fx.read_by_time(alice_key, TABLE_ENTITY, 0, for_owner));
+        assert!(time_ent_for_owner.contains(&ekey_alice));
+
+        // 5. memory.read_document
+        assert_eq!(
+            fx.read_document(alice_key, doc_alice, None).as_deref(),
+            Some("alice private document content")
+        );
+        assert_eq!(
+            fx.read_document(alice_key, doc_alice, for_owner).as_deref(),
+            Some("alice private document content")
+        );
+
+        // 6. memory.read_document_at
+        let at_alone_bytes = MultiHolderFixture::done_bytes(
+            fx.read_document_at(alice_key, doc_alice, None),
+            "read_document_at alice alone",
+        );
+        let at_for_owner_bytes = MultiHolderFixture::done_bytes(
+            fx.read_document_at(alice_key, doc_alice, for_owner),
+            "read_document_at alice for_owner",
+        );
+        assert_eq!(
+            postcard::from_bytes::<Option<DocumentSeen>>(&at_for_owner_bytes)
+                .unwrap()
+                .unwrap()
+                .text,
+            postcard::from_bytes::<Option<DocumentSeen>>(&at_alone_bytes)
+                .unwrap()
+                .unwrap()
+                .text
+        );
+
+        // 7. memory.search: exact parity between alice alone and alice acting for Owner,
+        // including the kept-thread row where Owner relies on owner_access.
+        let search_alone: BTreeSet<RowKey> = fx
+            .search(alice_key, "topaz", vec![TABLE_RECORD], 20, None)
+            .into_iter()
+            .map(|h| h.key)
+            .collect();
+        let search_for_owner: BTreeSet<RowKey> = fx
+            .search(alice_key, "topaz", vec![TABLE_RECORD], 20, for_owner)
+            .into_iter()
+            .map(|h| h.key)
+            .collect();
+        assert_eq!(search_for_owner, search_alone, "memory.search parity");
+        assert!(search_for_owner.contains(&rk_open_alice));
+        assert!(
+            search_for_owner.contains(&rk_kept_alice),
+            "kept-thread row admitted to alice must be searchable when alice acts for Owner"
+        );
+    }
+
+    #[test]
+    fn multi_holder_limit_filters_before_cut_and_hides_primary_only_rows_from_search() {
+        let mut fx = MultiHolderFixture::new();
+        let (bob_id, _) = fx.add_member("bob", false, &[powers::READ]);
+        let for_bob = Some(Holder::person(bob_id));
+
+        // Kept private thread where Owner is rostered and bob is NOT rostered.
+        let owner_turn = fx.put_private_thread_turn(fx.owner_id, "owner-only-thread", 2_140);
+
+        // Pick deterministic origins so EVERY Owner-only key sorts strictly BEFORE EVERY shared key.
+        let low_origins = origins_matching("low-owner", 7, |b| b < 0x30);
+        let high_origins = origins_matching("high-shared", 3, |b| b >= 0xc0);
+
+        let rk_owner_rdr = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[0].clone(),
+            text: "quartz quartz quartz quartz quartz owner readers",
+            band: level::PRIVATE,
+            when: 2_200,
+            written_from: Vec::new(),
+            readers: Some(Readers::named([fx.owner_id])),
+            holders: None,
+        });
+        let rk_owner_hold = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[1].clone(),
+            text: "quartz quartz quartz quartz quartz owner holders",
+            band: level::PRIVATE,
+            when: 2_210,
+            written_from: Vec::new(),
+            readers: None,
+            holders: Some(Holders::of_writer(fx.owner_id)),
+        });
+        let rk_owner_kept_1 = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[2].clone(),
+            text: "quartz quartz quartz quartz quartz owner kept one",
+            band: level::PRIVATE,
+            when: 2_220,
+            written_from: vec![owner_turn.clone()],
+            readers: None,
+            holders: None,
+        });
+        let rk_owner_kept_2 = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[3].clone(),
+            text: "quartz quartz quartz quartz quartz owner kept two",
+            band: level::PRIVATE,
+            when: 2_230,
+            written_from: vec![owner_turn.clone()],
+            readers: None,
+            holders: None,
+        });
+
+        let rk_shared_open_1 = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: high_origins[0].clone(),
+            text: "quartz shared open alpha",
+            band: level::PRIVATE,
+            when: 2_240,
+            written_from: Vec::new(),
+            readers: None,
+            holders: None,
+        });
+        let rk_shared_open_2 = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: high_origins[1].clone(),
+            text: "quartz shared open beta",
+            band: level::PRIVATE,
+            when: 2_250,
+            written_from: Vec::new(),
+            readers: None,
+            holders: None,
+        });
+        let rk_shared_rdr = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: high_origins[2].clone(),
+            text: "quartz shared readers gamma",
+            band: level::PRIVATE,
+            when: 2_260,
+            written_from: Vec::new(),
+            readers: Some(Readers::named([fx.owner_id, bob_id])),
+            holders: None,
+        });
+
+        let owner_only: BTreeSet<RowKey> = [
+            rk_owner_rdr.clone(),
+            rk_owner_hold.clone(),
+            rk_owner_kept_1.clone(),
+            rk_owner_kept_2.clone(),
+        ]
+        .into_iter()
+        .collect();
+        let shared_all: BTreeSet<RowKey> = [
+            rk_shared_open_1.clone(),
+            rk_shared_open_2.clone(),
+            rk_shared_rdr.clone(),
+        ]
+        .into_iter()
+        .collect();
+        let shared_open: BTreeSet<RowKey> = [rk_shared_open_1.clone(), rk_shared_open_2.clone()]
+            .into_iter()
+            .collect();
+
+        assert!(
+            owner_only.iter().max().unwrap() < shared_all.iter().min().unwrap(),
+            "all Owner-only keys must sort ahead of all shared keys"
+        );
+
+        // Sanity check: in unnarrowed search for Owner alone, the high-TF Owner-only kept rows
+        // genuinely rank AHEAD of the shared open rows.
+        let owner_top2: BTreeSet<RowKey> = fx
+            .search(fx.owner_key, "quartz", vec![TABLE_RECORD], 2, None)
+            .into_iter()
+            .map(|h| h.key)
+            .collect();
+        assert_eq!(
+            owner_top2,
+            BTreeSet::from([rk_owner_kept_1.clone(), rk_owner_kept_2.clone()]),
+            "Owner-only high-TF rows must rank ahead of shared rows for Owner alone"
+        );
+
+        // Verify limit=1 and limit=2 never truncate below limit and never return Owner-only rows.
+        for limit in [1u32, 2u32] {
+            let by_kind = fx.read_by_kind(fx.owner_key, MH_NOTE_KIND, limit, for_bob);
+            assert_eq!(by_kind.len(), limit as usize, "read_by_kind limit={limit}");
+            for r in &by_kind {
+                assert!(!owner_only.contains(&r.key));
+                assert!(shared_all.contains(&r.key));
+            }
+
+            let by_place = fx.read_by_place(fx.owner_key, TABLE_RECORD, limit, for_bob);
+            assert_eq!(
+                by_place.len(),
+                limit as usize,
+                "read_by_place limit={limit}"
+            );
+            for r in &by_place {
+                assert!(!owner_only.contains(&r.key));
+                assert!(shared_all.contains(&r.key));
+            }
+
+            let by_time = fx.read_by_time(fx.owner_key, TABLE_RECORD, limit, for_bob);
+            assert_eq!(by_time.len(), limit as usize, "read_by_time limit={limit}");
+            for r in &by_time {
+                assert!(!owner_only.contains(&r.key));
+                assert!(shared_all.contains(&r.key));
+            }
+
+            let hits = fx.search(fx.owner_key, "quartz", vec![TABLE_RECORD], limit, for_bob);
+            assert_eq!(hits.len(), limit as usize, "memory.search limit={limit}");
+            for h in &hits {
+                assert!(!owner_only.contains(&h.key));
+                assert!(shared_open.contains(&h.key));
+            }
+        }
+
+        // Capture BM25 scores for shared hits before adding more Owner-only rows.
+        let hits_before = fx.search(fx.owner_key, "quartz", vec![TABLE_RECORD], 2, for_bob);
+        let scores_before: Vec<(RowKey, u32)> = hits_before
+            .iter()
+            .map(|h| (h.key.clone(), h.score.to_bits()))
+            .collect();
+        assert_eq!(scores_before.len(), 2);
+
+        // Add extra Owner-only rows containing the search term; BM25 scores for Owner acting
+        // for_whom = bob must remain bit-for-bit identical (narrow-before-count/score parity).
+        let _extra_kept_1 = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[4].clone(),
+            text: "quartz quartz quartz extra owner kept three",
+            band: level::PRIVATE,
+            when: 2_300,
+            written_from: vec![owner_turn.clone()],
+            readers: None,
+            holders: None,
+        });
+        let _extra_kept_2 = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[5].clone(),
+            text: "quartz quartz quartz extra owner kept four with longer body text",
+            band: level::PRIVATE,
+            when: 2_310,
+            written_from: vec![owner_turn],
+            readers: None,
+            holders: None,
+        });
+        let _extra_rdr = fx.put_note(NoteSpec {
+            who: fx.owner_id,
+            origin: low_origins[6].clone(),
+            text: "quartz quartz quartz extra owner readers five",
+            band: level::PRIVATE,
+            when: 2_320,
+            written_from: Vec::new(),
+            readers: Some(Readers::named([fx.owner_id])),
+            holders: None,
+        });
+
+        let hits_after = fx.search(fx.owner_key, "quartz", vec![TABLE_RECORD], 2, for_bob);
+        let scores_after: Vec<(RowKey, u32)> = hits_after
+            .iter()
+            .map(|h| (h.key.clone(), h.score.to_bits()))
+            .collect();
+        assert_eq!(
+            scores_after, scores_before,
+            "adding Owner-only rows must not perturb BM25 scores when acting for bob"
+        );
+    }
+
+    #[test]
+    fn multi_holder_document_edit_readers_and_third_judge_withhold_text_version_and_document() {
+        use core_rows::memory::{EntityBody, TABLE_ENTITY};
+
+        let mut fx = MultiHolderFixture::new();
+        let (bob_id, _) = fx.add_member("bob", false, &[powers::READ]);
+        let (carol_id, _) = fx.add_member("carol", false, &[powers::READ]);
+        let for_bob = Some(Holder::person(bob_id));
+
+        // Open entity readable by Owner, bob, and carol; edit.readers admits ONLY Owner.
+        let doc_owner_only_edit = fx.put_doc(DocSpec {
+            who: fx.owner_id,
+            tag: "doc-edit-owner-only",
+            label: "amber open entity owner edit",
+            text: "amber owner only edit text",
+            when: 2_200,
+            entity_readers: None,
+            edit_readers: Some(Readers::named([fx.owner_id])),
+        });
+        let ekey_owner_edit = core_memory::entity_key(doc_owner_only_edit);
+
+        // Open entity readable by Owner, bob, and carol; edit.readers admits Owner and bob, excluding 3rd judge carol.
+        let doc_two_holder_edit = fx.put_doc(DocSpec {
+            who: fx.owner_id,
+            tag: "doc-edit-two-holders",
+            label: "amber open entity two holders",
+            text: "amber two holder edit text",
+            when: 2_220,
+            entity_readers: None,
+            edit_readers: Some(Readers::named([fx.owner_id, bob_id])),
+        });
+        let ekey_two_edit = core_memory::entity_key(doc_two_holder_edit);
+
+        // (a) Owner acting for self still gets text_version and document text.
+        let self_row = fx
+            .read_row(fx.owner_key, &ekey_owner_edit, None)
+            .expect("owner reads entity");
+        assert!(
+            self_row
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version
+                .is_some(),
+            "Owner acting for self must get text_version"
+        );
+        let self_hits = fx.search(fx.owner_key, "amber", vec![TABLE_ENTITY], 10, None);
+        let self_hit = self_hits
+            .iter()
+            .find(|h| h.key == ekey_owner_edit)
+            .expect("owner search finds entity");
+        assert!(
+            self_hit
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version
+                .is_some(),
+            "Owner acting for self must get text_version in search"
+        );
+        assert_eq!(
+            fx.read_document(fx.owner_key, doc_owner_only_edit, None)
+                .as_deref(),
+            Some("amber owner only edit text")
+        );
+        let self_at = MultiHolderFixture::done_bytes(
+            fx.read_document_at(fx.owner_key, doc_owner_only_edit, None),
+            "read_document_at owner self",
+        );
+        assert_eq!(
+            postcard::from_bytes::<Option<DocumentSeen>>(&self_at)
+                .unwrap()
+                .unwrap()
+                .text,
+            "amber owner only edit text"
+        );
+
+        // Owner acting for_whom = bob gets text_version == None in BOTH read_row and search,
+        // None from read_document, and memory.not_shown from read_document_at.
+        let bob_row = fx
+            .read_row(fx.owner_key, &ekey_owner_edit, for_bob)
+            .expect("open entity remains readable");
+        assert_eq!(
+            bob_row
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version,
+            None,
+            "memory.read_row must withhold text_version when edit.readers excludes bob"
+        );
+        let bob_hits = fx.search(fx.owner_key, "amber", vec![TABLE_ENTITY], 10, for_bob);
+        let bob_hit = bob_hits
+            .iter()
+            .find(|h| h.key == ekey_owner_edit)
+            .expect("open entity remains searchable");
+        assert_eq!(
+            bob_hit
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version,
+            None,
+            "memory.search must withhold text_version when edit.readers excludes bob"
+        );
+        assert_eq!(
+            fx.read_document(fx.owner_key, doc_owner_only_edit, for_bob),
+            None
+        );
+        assert!(matches!(
+            fx.read_document_at(fx.owner_key, doc_owner_only_edit, for_bob),
+            CallAnswer::Refused { ref refusal, .. } if refusal.word == core_memory::words::NOT_SHOWN
+        ));
+
+        // Positive check: when edit.readers names [owner, bob], Owner acting for bob sees text_version and document.
+        let bob_allowed_row = fx
+            .read_row(fx.owner_key, &ekey_two_edit, for_bob)
+            .expect("open entity readable");
+        assert!(
+            bob_allowed_row
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version
+                .is_some()
+        );
+        assert_eq!(
+            fx.read_document(fx.owner_key, doc_two_holder_edit, for_bob)
+                .as_deref(),
+            Some("amber two holder edit text")
+        );
+
+        // Real 3-judge NarrowedView ([owner, bob, carol]): entity is open to all 3 judges, while
+        // edit.readers = [owner, bob] excludes ONLY the 3rd judging holder carol.
+        let t = Times {
+            recording: Moment(3_000),
+            authority: Moment(3_000),
+        };
+        let read = fx.gate.read_state(t);
+        let role_table = core_grant::default_role_table();
+        let owner_reader = judge::scope_of(&read, &Holder::person(fx.owner_id), &role_table);
+        let bob_reader = judge::scope_of(&read, &Holder::person(bob_id), &role_table);
+        let carol_reader = judge::scope_of(&read, &Holder::person(carol_id), &role_table);
+        let worlds = BTreeSet::from([fx.room_place.world]);
+        let met_scope = core_scope::reader::met_into_one(
+            &owner_reader.value_over(&worlds),
+            &[
+                bob_reader.value_over(&worlds),
+                carol_reader.value_over(&worlds),
+            ],
+        );
+        let three_judge_view = NarrowedView::new(
+            &read,
+            BodyOf::Core,
+            owner_reader,
+            vec![bob_reader, carol_reader],
+        )
+        .judging_writes_by(&[true, true, true]);
+        let edits = read
+            .snapshot
+            .scan(&TABLE_DOCUMENT, &doc_two_holder_edit.0.to_stored());
+        assert_eq!(edits.len(), 1);
+        let edit_key = RowKey::new(TABLE_DOCUMENT, edits[0].0.clone());
+        assert!(
+            !three_judge_view
+                .callers_value(&ekey_two_edit)
+                .expect("entity judged")
+                .sights
+                .is_empty(),
+            "all 3 judges see open entity"
+        );
+        assert!(
+            three_judge_view
+                .callers_value(&edit_key)
+                .expect("edit judged")
+                .sights
+                .is_empty(),
+            "3rd judge carol denied on edit_key"
+        );
+
+        let cx = ActContext {
+            actor: Holder::person(fx.owner_id),
+            for_whom: Holder::person(fx.owner_id),
+            place: fx.room_place,
+            settings: [(core_grant::KEY_ROLE_TABLE, role_table)]
+                .into_iter()
+                .collect(),
+            at: t.recording,
+            act: Id::of(MH_PURPOSE, &[b"three-judge-act"]),
+            scope: met_scope,
+        };
+        let facts = core_gate_read::types::CoreFacts {
+            folded: &read.folded,
+            tables: &read.tables,
+            machine: read.machine,
+            copy: read.copy,
+            times: t,
+            signer: None,
+            large_bytes_of: &|_| Vec::new(),
+            parent_fields: &[],
+            called_by: None,
+            children_in_vault: &|_, _| Vec::new(),
+            live_held_of: &|_| Ok(BTreeSet::new()),
+            grant_basis: core_decls::grant::GrantBasis::None,
+            heard_rows: None,
+            person_labels_of: &|_| None,
+        };
+        let all_verbs = crate::core_body::all();
+        let run_verb = |verb: &Name, args: Vec<u8>| {
+            let v = all_verbs
+                .iter()
+                .find(|v| &v.decl.name == verb)
+                .expect("core verb");
+            let frame = ActInput {
+                args,
+                ..ActInput::default()
+            }
+            .encode();
+            (v.run)(&cx, &three_judge_view, &frame, &facts)
+        };
+
+        let doc_out: Option<String> = postcard::from_bytes(
+            &run_verb(
+                &READ_DOCUMENT,
+                postcard::to_allocvec(&doc_two_holder_edit).unwrap(),
+            )
+            .expect("read_document ok")
+            .output,
+        )
+        .expect("decode doc");
+        assert_eq!(doc_out, None, "3rd judge must withhold read_document");
+
+        let at_err = run_verb(
+            &READ_DOCUMENT_AT,
+            postcard::to_allocvec(&DocumentAt {
+                document: DocumentId::head(doc_two_holder_edit),
+                at: None,
+            })
+            .unwrap(),
+        )
+        .expect_err("3rd judge must refuse read_document_at");
+        assert_eq!(at_err.word, core_memory::words::NOT_SHOWN);
+
+        let row_out: Option<SeenRow> = postcard::from_bytes(
+            &run_verb(&READ_ROW, postcard::to_allocvec(&ekey_two_edit).unwrap())
+                .expect("read_row ok")
+                .output,
+        )
+        .expect("decode row");
+        assert_eq!(
+            row_out
+                .expect("open entity readable")
+                .row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version,
+            None,
+            "3rd judge must withhold text_version in read_row"
+        );
+
+        let search_out: Vec<SearchHit> = postcard::from_bytes(
+            &run_verb(
+                &SEARCH,
+                postcard::to_allocvec(&SearchQuery {
+                    words: Some("amber".into()),
+                    vector: None,
+                    tables: vec![TABLE_ENTITY],
+                    limit: 10,
+                    inside: vec![fx.room_place],
+                })
+                .unwrap(),
+            )
+            .expect("search ok")
+            .output,
+        )
+        .expect("decode search");
+        let hit = search_out
+            .into_iter()
+            .find(|h| h.key == ekey_two_edit)
+            .expect("open entity searchable");
+        assert_eq!(
+            hit.row
+                .read::<EntityBody>()
+                .expect("entity body")
+                .text_version,
+            None,
+            "3rd judge must withhold text_version in search"
+        );
+    }
 }
