@@ -6,6 +6,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 pub use core_pack_api::declaration::ExpectedPackage;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 use forms_skills::tail;
@@ -123,6 +124,9 @@ pub struct Loaded {
     pub whole: bool,
 }
 
+/// The most source rows one save may name, counted before duplicate keys are removed.
+pub const SAVE_SOURCES_AT_MOST: usize = 256;
+
 /// `skills.save`: the whole `SKILL.md` (the form of a skill file) and the files beside it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveArgs {
@@ -132,6 +136,13 @@ pub struct SaveArgs {
     pub protected: bool,
     /// The pack that ships this file. Kept as the origin only when the act is that pack's own.
     pub shipped_by: Option<Name>,
+    /// Rows this version was written from. Older saves end at `shipped_by` and name no sources.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "tail"
+    )]
+    pub written_from: Vec<RowKey>,
 }
 
 /// `skills.fork`: a new version made from `parent` under a name and a version of its own. `file`: the changed

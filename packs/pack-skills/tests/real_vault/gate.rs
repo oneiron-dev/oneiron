@@ -43,7 +43,13 @@ pub fn skill_file_at(name: &str, version: &str, body: &str) -> String {
 }
 
 pub fn save_args(file: String) -> SaveArgs {
-    SaveArgs { file, files: Vec::new(), protected: false, shipped_by: None }
+    SaveArgs {
+        file,
+        files: Vec::new(),
+        protected: false,
+        shipped_by: None,
+        written_from: Vec::new(),
+    }
 }
 
 pub fn list(vault: &mut Vault, states: &[SkillState]) -> Vec<SkillSeen> {
@@ -69,6 +75,60 @@ pub fn ended(vault: &mut Vault, answer: CallAnswer) -> Result<(), Refusal> {
             }
         }
     }
+}
+
+#[test]
+fn skills_save_records_written_from_and_mark_stale_transitions_when_source_gone() {
+    use core_gate::core_body::part_a::memory::DELETE;
+    use pack_skills::forms::{Moved, VersionArgs};
+    use proofs_host::openings::at;
+
+    let mut vault = installed();
+    let source_key = vault.keep_record("Read the newest ten messages first.", home());
+    let args = SaveArgs {
+        written_from: vec![source_key.clone()],
+        ..save_args(skill_file("triage-inbox", "Read the newest ten."))
+    };
+    let saved: Saved = vault.owner(verbs::SAVE, &args, home());
+    assert_eq!(saved.state, SkillState::InUse);
+    let version = VersionArgs { skill: saved.skill };
+    let live = vault.owner_answer(verbs::MARK_STALE, &version, home());
+    assert_eq!(refused(live).word, words::NOT_IN_LIFE);
+
+    // A delete removes the source alone. An erase would take the derived skill with it.
+    let delete = vault.owner_frame(DELETE, at(home(), &source_key), home());
+    vault.done_or_confirmed(delete, &DELETE);
+    let stale: Moved = vault.owner(verbs::MARK_STALE, &version, home());
+    assert_eq!(stale.state, SkillState::Stale);
+    assert_eq!(get(&mut vault, saved.skill).seen.state, SkillState::Stale);
+
+    let restored: Moved = vault.owner(verbs::RESTORE, &version, home());
+    assert_eq!(restored.state, saved.state);
+    assert_eq!(get(&mut vault, saved.skill).seen.state, saved.state);
+    let accepted = vault.owner_answer(verbs::MARK_STALE, &version, home());
+    assert_eq!(refused(accepted).word, words::NOT_IN_LIFE);
+}
+
+#[test]
+fn skills_save_bounds_sources_before_deduplication_and_refuses_empty_keys() {
+    use core_pack_api::rows::memory::TABLE_RECORD;
+    use core_pack_api::rows::store::RowKey;
+    use pack_skills::forms::SAVE_SOURCES_AT_MOST;
+
+    let mut vault = installed();
+    let mut args = save_args(skill_file("sort-receipts", "Sort by date."));
+    args.written_from = vec![RowKey::new(TABLE_RECORD, Vec::new())];
+    let empty = vault.owner_answer(verbs::SAVE, &args, home());
+    assert_eq!(refused(empty).word, words::INPUT_UNREADABLE);
+
+    let source = vault.keep_record("Sort the receipts by date.", home());
+    args.written_from = vec![source; SAVE_SOURCES_AT_MOST + 1];
+    let too_many = vault.owner_answer(verbs::SAVE, &args, home());
+    assert_eq!(refused(too_many).word, words::PAST_CEILING);
+
+    args.written_from.pop().unwrap();
+    let saved: Saved = vault.owner(verbs::SAVE, &args, home());
+    assert!(saved.wrote);
 }
 
 /// The callable, resolved and not run here: its program with the arguments of this call, by exact hash.

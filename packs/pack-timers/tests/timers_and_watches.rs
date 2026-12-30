@@ -749,6 +749,7 @@ mod watch_support {
                 }],
                 protected: false,
                 shipped_by: None,
+                written_from: Vec::new(),
             };
             let saved: Saved =
                 self.vault

@@ -21,7 +21,7 @@ belongs below; the lines that could not be mended here are under "NOT done".
 | 3 | the writing agent's own run, and a child run it started, are refused at admit; a person admits; revert brings the earlier back | PASSED without the child run; the child run NOT PASSED, G76 and G31 (a body is handed no lineage of the act; at another pack's verb the actor of a seat's act is the dispatch pack's own holder, the same for every run: it proves no agent, no run and no child, and a run id in the input is no proof) | the_writing_agents_own_run_is_refused_at_admit_of_its_candidate_a_person_admits_it_and_revert_brings_the_earlier_version_back_and_the_later_one_is_a_candidate |
 | 4 | after a close and a reopen one tick does the owed admit on a heard verdict once; stale when the version in use moved | NOT PASSED | waits for the pack `experiment-loop` (its kind `experiment.verdict` and its forms are not published); no entry is declared |
 | 5 | a second reader with no Grant at the skill's place gets nothing from list, find or load | PASSED; at a project for a skill kept at the vault's level NOT PASSED, SKILL-L5 | a_second_reader_with_no_grant_at_the_skills_place_gets_nothing_from_list_find_or_load_for_it; the rows beside a version are read by the version's readers: where_a_version_stands_and_each_of_its_files_is_a_row_written_from_the_version_and_read_by_its_readers |
-| 6 | a skill made from talk names its messages; the delete of one makes it stale and the next load is refused; an erase reaches its load rows and its lineage | the erase PASSED; the first half NOT PASSED, waits for the pack `talk` | an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_the_body_switched_off (the load's Record, the row it is looked up by, the state, the file's row and its large bytes). The first half: the stale rule is written, reached by no birth, proved by no test through the Gate, and waits for the pack `talk` (not published); `skills.from_talk` is not built |
+| 6 | a skill made from talk names its messages; the delete of one makes it stale and the next load is refused; an erase reaches its load rows and its lineage | the erase PASSED; the first half NOT PASSED, waits for the pack `talk` | an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_the_body_switched_off (the load's Record, the row it is looked up by, the state, the file's row and its large bytes). A save can name its sources and go stale after a delete (below); `skills.from_talk` is not built |
 | 7 | money leaving: `skills.from_talk` takes its hold through `model.generate` on the caller's line | NOT PASSED | `skills.from_talk` is not built: it waits for the pack `talk` (its message kinds are not published). `model-routing` is in the base and held acts in depth have landed, so the model call no longer waits for the core alone; a paid model call stays MW-1 |
 | 8 | a callable's program that calls a verb its caller may not call is refused at that verb; the receipt names the caller | NOT PASSED | G34, and waits for the packs `code-mode` and `sandbox-runner` (the runner). What this pack owes it is built and proved: a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arguments_and_unfit_arguments_are_refused (the answer holds a program, a tier and a shape: no secret, no file) |
 | 9 | bytes taken from a hub with a rule hit land as a candidate with `skills.candidate_on_hit`; what the sender says changes nothing | NOT PASSED | waits for the pack `hubs` (`hubs.taker` and the scan's forms), and the hit "a string shaped like a secret" needs SKILL-N4. The fit step's own hit (code, with the Owner's hold on) is proved with no hub: a_persons_save_that_carries_code_is_in_use_at_once_with_the_warning_and_a_candidate_on_a_hit_while_the_hold_is_on |
@@ -56,6 +56,9 @@ that spell this pack's published forms again, the shipped skill file by both roa
   the text or its hash. Its one field holds, as JSON in hex read by name, the version label, the one-line description,
   the content hash, the parent, the role, the needs, the origin, the tier mark this version took at its birth, a
   callable's contract and the fit's analysis.
+- `skills.save` may name up to 256 source rows in `written_from`. Each distinct key goes into the Entity's lineage
+  once. Older saves, forks and hub takes name none. A delete leaves the skill with a gone source that `sources_seen`
+  counts. An erase instead takes the derived skill with its source.
 - WHERE IT STANDS is one row of `skills.state`, keyed `<the version's stored id>/state`: a state, moments, ids. The six
   states and every move are one table (`src/life.rs`); the old code kept two fields (a lifecycle and an approval).
   THE BRIEF HAS THE STATE AS A FIELD OF THE ENTITY; IT IS A ROW, AND THIS IS THE LIMIT OF THE CORE THAT KEEPS IT ONE:
@@ -155,13 +158,13 @@ an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next
 - A stale version (`skill_convert/stale.rs`; the lifecycle in `write_envelope/skill_record/lifecycle.rs`). The old
   machine has two documented reversals, one of them `Stale -> Active`, and the stale note says of itself that an
   owner who flipped the skill back to active ended the episode and that a fresh episode replaces the note. Carried:
-  `skills.restore` by a PERSON brings a stale version back, also while its source is gone (an erased message does
-  not come back); the state row then keeps how many gone sources that person accepted (`gone_seen`), the version
-  loads again, and one more lost source makes it stale again. Any other caller's restore of a stale version is
+  `skills.restore` by a PERSON brings a stale version back even while its source is gone. The state row keeps how
+  many gone sources that person accepted (`gone_seen`). The version loads again, and one more lost source makes it
+  stale again. Any other caller's restore of a stale version is
   refused `skills.source_gone` while a source is gone. So the undo `skills.mark_stale` declares, `skills.restore`,
   is true, as the brief has it; the first build refused every restore while a source was gone. Proved on the pure
-  rule only (a_persons_restore_brings_a_stale_version_back_while_its_source_is_gone_and_one_more_lost_source_makes_it_stale_again):
-  no birth writes a source yet.
+  rule (a_persons_restore_brings_a_stale_version_back_while_its_source_is_gone_and_one_more_lost_source_makes_it_stale_again)
+  and through the Gate (skills_save_records_written_from_and_mark_stale_transitions_when_source_gone).
 - The load (`skill/pack_load.rs`, `loaded_revision.rs`, `pack_load/measured.rs`). Kept: a run loads exactly the hash
   it names; a hash that moved and a version that is not in use refuse; the first load is the record, once per run and
   version (FIX 10110 holds by build: a version's text is never rewritten). NOT KEPT, each for its reason: the load of a
@@ -310,12 +313,9 @@ are reads, in `src/body/training.rs`: what they answer was saved and measured by
 
 ## NOT done, each with its reason
 - `skills.from_talk` (the REWRITE row) and with it sentences 6 (first half) and 7: it waits for the pack `talk`,
-  whose message kinds are not published (`model-routing` is in the base now). THE STALE RULE IS WRITTEN, REACHED BY
-  NO BIRTH, PROVED BY NO TEST THROUGH THE GATE, AND WAITS FOR THE PACK `talk`: every birth writes no source, so
-  `sources_seen` never counts a gone one, `skills.mark_stale` always refuses, and the state `Stale`, the word
-  `skills.source_gone`, the receipt word `skills.stale` and the stale branches of load and restore are reached by
-  no verb. No input field was added for it. Built for it: the selection and neighbour rules (`talk_selection.rs`),
-  the birth with an origin, the stale rule and its undo.
+  whose message kinds are not published (`model-routing` is in the base now). Selection and neighbour rules are in
+  `talk_selection.rs`. A caller of `skills.save` can supply source keys directly, but the pack does not select
+  messages or automatically mark a version stale on a heard delete.
 - A SAVE NESTED IN ANOTHER PACK'S VERB (the lead's ruling on the second mend). A mark (`protected: true`), an admit
   and the restore of a stale version count as a person's only when a person at the door calls that verb: a call that
   another pack's body makes inside a person's act for another verb (the core says so: `CoreCalls::called_by_a_body`)
@@ -328,8 +328,7 @@ are reads, in `src/body/training.rs`: what they answer was saved and measured by
   a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
   a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_nothing_and_the_owners_own_mark_does,
   an_admit_another_packs_body_makes_inside_the_owners_act_is_refused_as_a_call_of_no_person_and_the_owners_own_admit_lands.
-  The stale restore reads the same `Act::by_a_person`; its test through the Gate waits for the pack `talk` (no birth
-  reaches Stale). No scan of content runs on any save today (SKILL-N4, the Gate's).
+  The stale restore reads the same `Act::by_a_person`. The Gate test covers a person's own restore, not a nested one.
 - A FIND AT A PROJECT (SKILL-L5, NOT PASSED): a call at a project reads what the view gives the caller there and the
   body cuts its rows to the call's place, so a shipped skill kept at the vault's level is not found from a project.
   The core takes it as a designed piece (a kind declares that its rows kept at a place are shown to acts at the

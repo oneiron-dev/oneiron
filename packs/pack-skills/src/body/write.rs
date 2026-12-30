@@ -12,7 +12,8 @@ use crate::fit_rule::{FitInput, FitKind, FitOutcome, ScanGovernance, ScanRisk, S
 use crate::fork_identity::fork_instruction_text;
 use crate::forms::{
     ExpectedPackage, Fetched, FilePart, FileRow, ForkArgs, LoadArgs, LoadSeen, Loaded, Moved,
-    Needs, Origin, Role, SaveArgs, Saved, SkillState, StateRow, Taken, VersionArgs,
+    Needs, Origin, Role, SAVE_SOURCES_AT_MOST, SaveArgs, Saved, SkillState, StateRow, Taken,
+    VersionArgs,
 };
 use crate::life::{self, Move};
 use crate::needs::{admit_widens_needs, permission_labels};
@@ -170,6 +171,7 @@ pub fn content_hash(text: &str, files: &[FilePart]) -> String {
 struct Birth {
     text: String,
     files: Vec<FilePart>,
+    written_from: Vec<RowKey>,
     /// The tier mark this birth brings: a person's `protected: true` at a save, or the tier of a fork's parent.
     mark: Option<bool>,
     origin: Origin,
@@ -180,7 +182,20 @@ struct Birth {
 }
 
 /// `skills.save`.
-pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
+pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
+    if args.written_from.len() > SAVE_SOURCES_AT_MOST {
+        return refuse(
+            words::PAST_CEILING,
+            format!("a skill names at most {SAVE_SOURCES_AT_MOST} source rows"),
+        );
+    }
+    if args.written_from.iter().any(|source| source.key.is_empty()) {
+        return refuse(words::INPUT_UNREADABLE, "a source row needs a nonempty key");
+    }
+    // Memory checks that the writer is shown each named source when it puts the Entity.
+    args.written_from.sort_unstable();
+    args.written_from.dedup();
+
     // What the caller says of the bytes is data: the origin is a pack's only when the act is proved that pack's own
     // and that pack's body is the one that called.
     let origin = match args.shipped_by {
@@ -193,6 +208,7 @@ pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
         Birth {
             text: args.file,
             files: args.files,
+            written_from: args.written_from,
             mark: (args.protected && act.by_a_person()).then_some(true),
             origin,
             parent: None,
@@ -228,6 +244,7 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
         Birth {
             text,
             files,
+            written_from: Vec::new(),
             mark: parent.tier,
             origin: Origin::Written,
             parent: Some(parent.id),
@@ -264,6 +281,7 @@ pub(crate) fn take_fetched(act: &Act, args: Fetched) -> Result<Answer, Refusal> 
         Birth {
             text,
             files,
+            written_from: Vec::new(),
             mark: None,
             origin: Origin::FromHub { hub_ref: args.hub_ref },
             parent: None,
@@ -405,7 +423,7 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
         level: level::PRIVATE,
         document: Some(born.text),
         source,
-        written_from: Vec::new(),
+        written_from: born.written_from,
     };
     let (EntityId(id), mut batch) = act.memory().put_entity(act.view, act.kind(&kinds::SKILL), &writer, new)?;
     let mut standing = StateRow { state, since: cx.at, by: cx.actor.id, earlier: None, before: None, hits, gone_seen: 0 };

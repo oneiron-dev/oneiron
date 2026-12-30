@@ -63,6 +63,40 @@ fn the_life_has_one_state_in_use_per_move_and_no_move_from_a_closed_state() {
 
 const TRIAGE: &str = "---\nname: triage-inbox\ndescription: Sorts new mail into three piles.\nversion: 1.0.0\nallowed-tools: [\"mail.message.list\"]\n---\n# Triage\nRead the newest ten.\n";
 
+proptest::proptest! {
+    #[test]
+    fn skills_save_args_without_trailing_written_from_decodes_empty(
+        shipped in proptest::bool::ANY,
+        keys in proptest::collection::vec(proptest::collection::vec(0u8..=255, 1..160), 1..5),
+    ) {
+        use crate::forms::SaveArgs;
+        use core_pack_api::rows::memory::TABLE_RECORD;
+        use core_pack_api::rows::store::RowKey;
+
+        let mut args = SaveArgs {
+            file: TRIAGE.to_owned(),
+            protected: true,
+            shipped_by: shipped.then_some(PACK),
+            ..SaveArgs::default()
+        };
+        let old = (&args.file, &args.files, args.protected, &args.shipped_by);
+        let bytes = postcard::to_allocvec(&old).unwrap();
+        let json = serde_json::json!({
+            "file": args.file, "files": args.files,
+            "protected": args.protected, "shipped_by": args.shipped_by,
+        });
+        assert_eq!(postcard::from_bytes::<SaveArgs>(&bytes).unwrap(), args);
+        assert_eq!(serde_json::from_value::<SaveArgs>(json).unwrap(), args);
+
+        args.written_from = keys.into_iter().map(|key| RowKey::new(TABLE_RECORD, key)).collect();
+        let bytes = postcard::to_allocvec(&args).unwrap();
+        let json = serde_json::to_vec(&args).unwrap();
+        assert_eq!(postcard::from_bytes::<SaveArgs>(&bytes).unwrap(), args);
+        assert_eq!(serde_json::from_slice::<SaveArgs>(&json).unwrap(), args);
+        assert!(postcard::from_bytes::<SaveArgs>(&bytes[..bytes.len() - 1]).is_err());
+    }
+}
+
 #[test]
 fn a_skill_file_reads_its_fields_and_refuses_what_it_does_not_know() {
     let file = read_skill_file(TRIAGE).expect("the example file reads");
