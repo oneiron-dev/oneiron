@@ -6,7 +6,7 @@ use super::talk::ValidatedTurn;
 use super::{encode, steps};
 use crate::forms::{SeatRun, StepClosed, StepEnd};
 use crate::replay::speech_id;
-use crate::{keys, outside, words};
+use crate::{keys, outside, verbs, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -17,6 +17,7 @@ use forms_talk::{End, PartArgs, PostArgs, Posted, ReadRoomArgs, RoomPage, TurnPl
 use serde::{Deserialize, Serialize};
 
 const REVIEW_NEEDED: Name = Name::new("codemode.review_needed");
+const PACK_LIST_VERBS: Name = Name::new("pack.list_verbs");
 
 // The postcard fields of pack.list_verbs (VerbListed), as read by Code Mode's caller surface.
 #[derive(Deserialize)]
@@ -31,18 +32,34 @@ struct Listed {
     _holds_on_silence: bool,
     granted: bool,
     not_here: Option<(Option<Version>, Option<Version>, Option<Name>)>,
-    _opening: Option<(Name, bool)>,
+    opening: Option<(Name, bool)>,
     _class: Option<Name>,
     _spends: bool,
     _place: PlaceFrom,
+}
+
+/// Checks via read-only `pack.list_verbs` whether `moment` is callable by the current caller chain
+/// before scheduling a separate wait try. Missing core verb (`gate.no_such_verb`) returns `false`
+/// (standalone unit harnesses); any unexpected/unreadable outcome fails closed (`true`) so
+/// `Try::carry` runs `fire_moment` in its own clean try and lets Gate judge.
+pub(super) fn moment_callable(core: &dyn CoreCalls, moment: &Name) -> bool {
+    match core.call_verb(&PACK_LIST_VERBS, &ActInput::default().encode()) {
+        InnerCall::Done(bytes) => match postcard::from_bytes::<Vec<Listed>>(&bytes) {
+            Ok(listed) => listed.iter().any(|v| {
+                v.name == *moment && v.not_here.is_none() && (v.granted || v.opening.is_some())
+            }),
+            Err(_) => true,
+        },
+        InnerCall::Refused(r) if r.word == outside::NO_SUCH_VERB => false,
+        InnerCall::Refused(_) | InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => true,
+    }
 }
 
 /// The runner requires an import list. This is only a list of names; a grant may change
 /// between tries and Gate judges every actual call anew. Distinguish an absent entry
 /// from an installed entry whose power the agent lacks.
 fn imports(core: &dyn CoreCalls) -> Result<Vec<Name>, StepEnd> {
-    let list = Name::new("pack.list_verbs");
-    let bytes = match core.call_verb(&list, &ActInput::default().encode()) {
+    let bytes = match core.call_verb(&PACK_LIST_VERBS, &ActInput::default().encode()) {
         InnerCall::Done(bytes) => bytes,
         InnerCall::Refused(r) => return Err(StepEnd::Failed { word: r.word }),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(StepEnd::NotConfirmed),
@@ -71,6 +88,7 @@ pub(super) fn prepare(
 ) -> Vec<u8> {
     let reply = closed.replied.as_ref().expect("the model answered");
     if reply.heal.refusal.is_some() {
+        closed.end = StepEnd::Unreadable;
         return Vec::new();
     }
     if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
@@ -146,6 +164,8 @@ enum RunState {
 }
 
 pub(super) enum Pending<'a> {
+    MomentReply,
+    MomentRest,
     Execute(&'a str),
     Resume(Id),
     Post(&'a str),
@@ -157,6 +177,8 @@ pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
     };
     let reply = closed.replied.as_ref()?;
     match (on, closed.acts.as_slice()) {
+        (name, []) if *name == verbs::MOMENT_REPLY => Some(Pending::MomentReply),
+        (name, _) if *name == verbs::MOMENT_REST => Some(Pending::MomentRest),
         (name, []) if *name == outside::CODEMODE_EXECUTE => {
             Some(Pending::Execute(reply.program.as_deref()?))
         }
@@ -204,6 +226,7 @@ impl Pending<'_> {
             return Ok(());
         }
         let (verb, args) = match self {
+            Self::MomentReply | Self::MomentRest => return Ok(()),
             Self::Execute(code) => {
                 let Some(imports) = run
                     .left

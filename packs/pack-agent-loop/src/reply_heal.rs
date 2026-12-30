@@ -102,7 +102,6 @@ pub type HealOutcome = (WireRepairs, Result<HealedReply, HealRefusal>);
 
 /// Heals one reply given as its text parts (the reasoning, tool and media parts left out by the caller), joined
 /// with a newline. A reply that did not finish cleanly is refused before anything else.
-#[must_use]
 pub fn heal_reply(finished_cleanly: bool, text_parts: &[&str]) -> HealOutcome {
     if !finished_cleanly {
         return (WireRepairs::default(), Err(HealRefusal::NotFinishedCleanly));
@@ -117,7 +116,6 @@ pub fn heal_reply(finished_cleanly: bool, text_parts: &[&str]) -> HealOutcome {
 }
 
 /// [`heal_reply`] over the text of a reply that finished cleanly (the view after the hooks; no copy made, FIX 448).
-#[must_use]
 pub fn heal_reply_text(text: &str) -> HealOutcome {
     let mut repairs = WireRepairs::default();
     let healed = heal_into(text, &mut repairs);

@@ -26,7 +26,7 @@ use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
 
 /// The teaching of the wire the model reads in its system prompt and its turn's instruction (the pack's file says
 /// the same to a reader).
@@ -251,9 +251,11 @@ struct Try<'a> {
 
 impl Try<'_> {
     /// Invokes one of the four moment hook-point verbs (`loop.moment.{wake,generate,reply,rest}`).
+    /// A Gate hold yields `Ok(Some(held))` so the try waits on approval instead of bypassing it.
     /// Missing power (e.g. an outer pack lacking `loop.moment.*`) or a missing verb is a clean
-    /// best-effort no-op; any other refusal (such as a `Before`-hook refusal) propagates.
-    fn fire_moment(&self, moment: &Name, step: u64) -> Result<(), Refusal> {
+    /// best-effort no-op; any other refusal (such as a `Before`-hook refusal or Check-In denial)
+    /// propagates.
+    fn fire_moment(&self, moment: &Name, step: u64) -> Result<Option<HeldAct>, Refusal> {
         let input = ActInput {
             args: encode(&MomentAt {
                 run: self.run.id,
@@ -263,12 +265,13 @@ impl Try<'_> {
         }
         .encode();
         match self.core.call_verb(moment, &input) {
-            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Ok(()),
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(None),
+            InnerCall::Held(held) => Ok(Some(held)),
             InnerCall::Refused(refusal)
                 if refusal.word == outside::MISSING_POWER
                     || refusal.word == outside::NO_SUCH_VERB =>
             {
-                Ok(())
+                Ok(None)
             }
             InnerCall::Refused(refusal) => Err(refusal),
         }
@@ -400,7 +403,9 @@ impl Try<'_> {
             Ok(prepared) => prepared,
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
-        self.fire_moment(&verbs::MOMENT_WAKE, step)?;
+        if let Some(held) = self.fire_moment(&verbs::MOMENT_WAKE, step)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let opened = StepOpened {
             frame: None,
             fold_epoch: prepared.fold_epoch,
@@ -464,7 +469,9 @@ impl Try<'_> {
             let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
             return Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) });
         }
-        self.fire_moment(&verbs::MOMENT_GENERATE, step)?;
+        if let Some(held) = self.fire_moment(&verbs::MOMENT_GENERATE, step)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
         // NEEDS[R8-LEAVE-JUDGE]: the ONE place the assembled window leaves for a model, on whatever route model-routing
         // binds (a hosted one too). A judge of what may leave is called here when the core's rule (continuity plan R8,
@@ -538,15 +545,36 @@ impl Try<'_> {
             .collect();
         let finished = answered.finish == Finish::Stop;
         let replied = replied_from(&texts, finished, answered.served.model.clone());
-        self.fire_moment(&verbs::MOMENT_REPLY, step)?;
+        if program::moment_callable(self.core, &verbs::MOMENT_REPLY) {
+            let closed = StepClosed {
+                replied: Some(replied),
+                console: String::new(),
+                acts: Vec::new(),
+                turn: None,
+                end: StepEnd::Waits {
+                    on: verbs::MOMENT_REPLY,
+                },
+            };
+            let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
+            let batch = self.with_board(batch, step, board, &sources)?;
+            let left = self.run.left.clone().unwrap_or_default();
+            return Ok(Answer {
+                batch,
+                ..ended(SeatEnd::Parked { after_ms: 0, left }).ending_in(words::STEP_CLOSED)
+            });
+        }
         let healed = heal_to_report(&replied).is_some();
         let mut closed = closed_after(replied);
         let room = self.source.table == TABLE_TURN || self.source.table == TABLE_MESSAGE;
         let left = program::prepare(self.cx, self.core, &self.run, &mut closed, room);
-        let end = closed.end.clone();
-        if matches!(end, StepEnd::Rested | StepEnd::Declined) {
-            self.fire_moment(&verbs::MOMENT_REST, step)?;
+        if matches!(closed.end, StepEnd::Rested | StepEnd::Declined)
+            && program::moment_callable(self.core, &verbs::MOMENT_REST)
+        {
+            closed.end = StepEnd::Waits {
+                on: verbs::MOMENT_REST,
+            };
         }
+        let end = closed.end.clone();
         let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
         let batch = self.with_board(batch, step, board, &sources)?;
         if end == StepEnd::Unreadable {
@@ -580,37 +608,113 @@ impl Try<'_> {
         let Some(cause) = shown_cause(self.cx, self.view, self.core, &self.source) else {
             return Ok(ended(SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN }));
         };
-        let room = cause.talk.as_ref().map(|branch| program::RoomTarget {
-            turn: &branch.wake.wake,
-            last_posted,
-        });
-        // Execute carries import names in `left`; only a resume has a park count there.
-        let executing = matches!(action, program::Pending::Execute(_));
         let mut closed = prior.clone();
-        if let Err(held) = action.advance(self.cx, self.core, &self.run, step, room, &mut closed) {
+        match action {
+            program::Pending::MomentReply => {
+                self.carry_moment_reply(step, row.version(), &cause.sources, closed)
+            }
+            program::Pending::MomentRest => {
+                self.carry_moment_rest(step, row.version(), &cause.sources, closed)
+            }
+            action => {
+                let room = cause.talk.as_ref().map(|branch| program::RoomTarget {
+                    turn: &branch.wake.wake,
+                    last_posted,
+                });
+                // Execute carries import names in `left`; only a resume has a park count there.
+                let executing = matches!(action, program::Pending::Execute(_));
+                if let Err(held) =
+                    action.advance(self.cx, self.core, &self.run, step, room, &mut closed)
+                {
+                    return Ok(Answer::waiting_on(held));
+                }
+                if matches!(closed.end, StepEnd::Rested | StepEnd::Declined)
+                    && prior.end != closed.end
+                    && program::moment_callable(self.core, &verbs::MOMENT_REST)
+                {
+                    closed.end = StepEnd::Waits {
+                        on: verbs::MOMENT_REST,
+                    };
+                }
+                let end = closed.end.clone();
+                let batch = if closed == *prior {
+                    Batch::new()
+                } else {
+                    self.write(
+                        step,
+                        Half::Closed,
+                        StepPart::Closed(closed),
+                        &cause.sources,
+                        Expected::Version(row.version()),
+                    )?
+                };
+                if matches!(
+                    &end,
+                    StepEnd::Waits { on }
+                        if *on != outside::TALK_TURN_POST && *on != verbs::MOMENT_REST
+                ) {
+                    if executing {
+                        return Ok(self.parked_at(batch, words::PARKED, 0));
+                    }
+                    return Ok(self.parked(batch, words::PARKED));
+                }
+                Ok(self.after_reply(batch, &end, Vec::new(), false))
+            }
+        }
+    }
+
+    fn carry_moment_reply(
+        &self,
+        step: u64,
+        version: Id,
+        sources: &[RowKey],
+        mut closed: StepClosed,
+    ) -> Result<Answer, Refusal> {
+        if let Some(held) = self.fire_moment(&verbs::MOMENT_REPLY, step)? {
             return Ok(Answer::waiting_on(held));
         }
+        let room = self.source.table == TABLE_TURN || self.source.table == TABLE_MESSAGE;
+        let left = program::prepare(self.cx, self.core, &self.run, &mut closed, room);
+        if matches!(closed.end, StepEnd::Rested | StepEnd::Declined)
+            && program::moment_callable(self.core, &verbs::MOMENT_REST)
+        {
+            closed.end = StepEnd::Waits {
+                on: verbs::MOMENT_REST,
+            };
+        }
         let end = closed.end.clone();
-        if matches!(end, StepEnd::Rested | StepEnd::Declined) && prior.end != end {
-            self.fire_moment(&verbs::MOMENT_REST, step)?;
+        let batch = self.write(
+            step,
+            Half::Closed,
+            StepPart::Closed(closed),
+            sources,
+            Expected::Version(version),
+        )?;
+        if end == StepEnd::Unreadable {
+            return Ok(self.parked(batch, words::STEP_CLOSED));
         }
-        let batch = if closed == *prior {
-            Batch::new()
-        } else {
-            self.write(
-                step,
-                Half::Closed,
-                StepPart::Closed(closed),
-                &cause.sources,
-                Expected::Version(row.version()),
-            )?
-        };
-        if matches!(&end, StepEnd::Waits { on } if *on != outside::TALK_TURN_POST) {
-            if executing {
-                return Ok(self.parked_at(batch, words::PARKED, 0));
-            }
-            return Ok(self.parked(batch, words::PARKED));
+        Ok(self.after_reply(batch, &end, left, false))
+    }
+
+    fn carry_moment_rest(
+        &self,
+        step: u64,
+        version: Id,
+        sources: &[RowKey],
+        mut closed: StepClosed,
+    ) -> Result<Answer, Refusal> {
+        if let Some(held) = self.fire_moment(&verbs::MOMENT_REST, step)? {
+            return Ok(Answer::waiting_on(held));
         }
+        closed.end = StepEnd::Rested;
+        let end = closed.end.clone();
+        let batch = self.write(
+            step,
+            Half::Closed,
+            StepPart::Closed(closed),
+            sources,
+            Expected::Version(version),
+        )?;
         Ok(self.after_reply(batch, &end, Vec::new(), false))
     }
 }

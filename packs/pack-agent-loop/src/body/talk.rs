@@ -428,9 +428,7 @@ pub(crate) fn resolve_branch(
     let ancestors = shown_branch_ancestors(view, wake)?;
     let anchor = match explicit_anchor {
         Some(requested) => {
-            if requested == wake.turn {
-                requested
-            } else if ancestors.contains(&requested) {
+            if requested == wake.turn || ancestors.contains(&requested) {
                 requested
             } else {
                 // Never accept an unproved/caller-pasted anchor off the shown branch/session.

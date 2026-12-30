@@ -5,10 +5,12 @@
 mod requests;
 
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use core_gate::host::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers::READ;
+use core_pack_api::decls::grant::{Holder, Reach as GrantReach};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_RECORD};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Indexed, KindDecl, RowKey, Shape, View};
@@ -28,7 +30,7 @@ use pack_model_routing::forms::{
     Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal, names as slot,
 };
 use pack_model_routing::{port, verbs as routing};
-use proofs_host::{Build, Steered, Steps, Vault, decode};
+use proofs_host::{Build, KeyHandle, LetIn, Steered, Steps, Vault, decode};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -157,6 +159,7 @@ fn dispatch() -> Declaration {
         outside::TALK_READ_ROOM,
         outside::TALK_READ_TURN,
         outside::TALK_READ_SPAN,
+        outside::TALK_TURN_POST,
     ];
     d.grant_asked.powers = outside::MODEL_CALL_POWERS
         .into_iter()
@@ -278,6 +281,7 @@ pub struct Loop {
     pub v: Vault,
     steps: Steps,
     sent: Arc<Mutex<Vec<SlotRequest>>>,
+    last_ended: Arc<Mutex<Option<SeatEnded>>>,
 }
 
 pub mod programs;
@@ -320,6 +324,15 @@ impl Loop {
             kept.lock().unwrap().push(request);
             answers(reply)
         };
+        let last_ended = Arc::<Mutex<Option<SeatEnded>>>::default();
+        let recorded = last_ended.clone();
+        let dispatch_body = move |name: &Name, run: &[u8], core: &dyn CoreCalls| {
+            let ans = hand_on(name, run, core)?;
+            if ans.waits_on.is_none() && !ans.output.is_empty() {
+                *recorded.lock().unwrap() = Some(decode(&ans.output));
+            }
+            Ok(ans)
+        };
         let steps = Steps::default();
         let seat = Steered::new(pack_agent_loop::body(), steps.clone());
         let mut build = build
@@ -328,7 +341,7 @@ impl Loop {
                 pack_model_routing::body(),
             )
             .with_pack(wire(), Stand(wire(), model))
-            .with_pack(dispatch(), Stand(dispatch(), hand_on))
+            .with_pack(dispatch(), Stand(dispatch(), dispatch_body))
             .with_pack(pack_agent_loop::declaration(), seat)
             .with_pack(
                 pack_recall_ranking::declaration(),
@@ -359,7 +372,12 @@ impl Loop {
             v.install(pack);
         }
         bind_the_house(&mut v, paid);
-        Loop { v, steps, sent }
+        Loop {
+            v,
+            steps,
+            sent,
+            last_ended,
+        }
     }
 
     /// Every request the model was sent, in order.
@@ -387,8 +405,96 @@ impl Loop {
         self.v.owner(verbs::WINDOW, &WindowAsked { run }, home())
     }
 
-    fn try_once(&mut self, run: &mut SeatRun) -> SeatEnd {
+    pub fn try_once(&mut self, run: &mut SeatRun) -> SeatEnd {
         let ended: SeatEnded = self.v.owner(TRY, run, home());
+        run.landed += 1;
+        if let SeatEnd::Parked { left, .. } = &ended.end {
+            run.left = Some(left.clone());
+        }
+        ended.end
+    }
+
+    /// Admits an agent at `home()` with the stand-in dispatcher's onward powers and sets
+    /// reversible work to never ask so effect-targeted Check-In rules isolate the moment verbs.
+    pub fn admit_seat_agent(&mut self, label: &str) -> LetIn {
+        let agent = self.v.let_in_agent(label, Some(home()));
+        let powers: Vec<Name> = [
+            TRY,
+            READ,
+            verbs::STEPS,
+            verbs::WINDOW,
+            verbs::MOMENT_WAKE,
+            verbs::MOMENT_GENERATE,
+            verbs::MOMENT_REPLY,
+            verbs::MOMENT_REST,
+            outside::MODEL_HEAL_REPORT,
+            outside::CODEMODE_EXECUTE,
+            outside::CODEMODE_RESUME,
+            outside::RECALL_ASK,
+            outside::AGENTDEF_GET,
+            outside::AGENTDEF_SEAT_OF,
+            outside::FOLD_WINDOW,
+            outside::BOARD_FRAME_PEEK,
+            outside::TALK_READ_ROOM,
+            outside::TALK_READ_TURN,
+            outside::TALK_READ_SPAN,
+            outside::TALK_TURN_POST,
+        ]
+        .into_iter()
+        .chain(outside::MODEL_CALL_POWERS)
+        .collect();
+        self.v.give(
+            Holder::person(agent.person),
+            None,
+            &powers,
+            GrantReach::At(home()),
+        );
+        self.v.never_ask_for_reversible_work();
+        agent
+    }
+
+    pub fn try_as(&mut self, key: &KeyHandle, run: &mut SeatRun) -> SeatEnd {
+        let ended: SeatEnded = self.v.done_by(Some(*key), TRY, run, home());
+        run.landed += 1;
+        if let SeatEnd::Parked { left, .. } = &ended.end {
+            run.left = Some(left.clone());
+        }
+        ended.end
+    }
+
+    /// Hands one try as `key` and returns the raw Gate `CallAnswer` so tests can observe
+    /// `CallAnswer::Held` while the Owner inspects and settles the resulting Check-In ask.
+    pub fn try_held_as(&mut self, key: &KeyHandle, run: &mut SeatRun) -> CallAnswer {
+        self.last_ended.lock().unwrap().take();
+        let answer = self.v.call_as(key, TRY, run, home());
+        if let CallAnswer::Done { output, .. } = &answer {
+            let ended: SeatEnded = decode(output);
+            run.landed += 1;
+            if let SeatEnd::Parked { left, .. } = &ended.end {
+                run.left = Some(left.clone());
+            }
+        }
+        answer
+    }
+
+    pub fn drive_as(&mut self, key: &KeyHandle, run: &mut SeatRun) -> SeatEnd {
+        for _ in 0..24 {
+            let end = self.try_as(key, run);
+            if !matches!(end, SeatEnd::Parked { after_ms: 0, .. }) {
+                return end;
+            }
+        }
+        panic!("the run neither ended nor waited after 24 tries")
+    }
+
+    /// Consumes the `SeatEnded` produced once Gate ticks have resumed a held try.
+    pub fn take_resumed(&mut self, run: &mut SeatRun) -> SeatEnd {
+        let ended = self
+            .last_ended
+            .lock()
+            .unwrap()
+            .take()
+            .expect("resumed try produced SeatEnded");
         run.landed += 1;
         if let SeatEnd::Parked { left, .. } = &ended.end {
             run.left = Some(left.clone());
@@ -399,13 +505,13 @@ impl Loop {
     /// The tries of a run as the dispatcher hands them, until one ends or waits; the run becomes what the next one
     /// would be handed.
     pub fn drive(&mut self, run: &mut SeatRun) -> SeatEnd {
-        for _ in 0..8 {
+        for _ in 0..24 {
             let end = self.try_once(run);
             if !matches!(end, SeatEnd::Parked { after_ms: 0, .. }) {
                 return end;
             }
         }
-        panic!("the run neither ended nor waited after eight tries")
+        panic!("the run neither ended nor waited after 24 tries")
     }
 
     pub fn step_rows(&mut self) -> Vec<StepRow> {
@@ -503,7 +609,7 @@ fn bind_the_house(v: &mut Vault, paid: PaidBy) {
             provider: "wire".into(),
             wire_model: wire_model.into(),
             kinds,
-            paid: paid.clone(),
+            paid,
             outside_agent: false,
             question_prefix: String::new(),
             document_prefix: String::new(),

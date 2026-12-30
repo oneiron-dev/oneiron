@@ -87,7 +87,7 @@ fn board_change_keeps_prefix_and_kept_steps_byte_identical() {
     );
 
     let pinned = l.message("pinned", "the quarterly close is on Friday");
-    let mut pin = |l: &mut Loop, reason: &str| {
+    let pin = |l: &mut Loop, reason: &str| {
         let (row, reason) = (pinned.clone(), reason.into());
         let _: Pinned = l.v.owner(PIN_PUT, &PinArgs { row, reason }, home());
         l.window(&run)
@@ -167,5 +167,9 @@ fn model_step_peeks_board_and_asks_recall_once_with_identical_digest_and_request
         let words = said(messages);
         assert!(words.iter().any(|(_, text)| text.contains(note)));
         assert!(words.iter().any(|(_, text)| text.contains(memory)));
+
+        let carry = l.watched_try(&mut run);
+        assert_eq!((carry.peeks, carry.asks), (0, 0), "carry step {step}");
+        assert!(carry.requests.is_empty());
     }
 }

@@ -3,6 +3,7 @@
 //! and `fold.window` -> `WindowPartName::Epoch` / `StepOpened.fold_epoch`.
 
 use crate::laboratory::*;
+use core_gate::host::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -16,25 +17,28 @@ use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookAt, HookDecl, HookOutcome, HookPoint, OutcomeKind, Pin, Undo, VerbDecl, VerbPattern,
-    VerbSelector, Version,
+    HookAt, HookDecl, HookOutcome, HookPoint, OutcomeKind, Phase, Pin, PlaceFrom, Undo, VerbDecl,
+    VerbPattern, VerbSelector, Version,
 };
 use forms_talk::{
     End as TalkEnd, Message as TalkMessage, MessageKept as TalkMessageKept,
-    MessageSeen as TalkMessageSeen, ReadSpanArgs as TalkReadSpanArgs,
-    ReadTurnArgs as TalkReadTurnArgs, SpanRead as TalkSpanRead, Turn as TalkTurn,
-    TurnKept as TalkTurnKept, TurnRead as TalkTurnRead, TurnSeen as TalkTurnSeen,
+    MessageSeen as TalkMessageSeen, PostArgs as TalkPostArgs, Posted as TalkPosted,
+    ReadSpanArgs as TalkReadSpanArgs, ReadTurnArgs as TalkReadTurnArgs, RoomPage as TalkRoomPage,
+    SpanRead as TalkSpanRead, Turn as TalkTurn, TurnKept as TalkTurnKept, TurnRead as TalkTurnRead,
+    TurnSeen as TalkTurnSeen,
 };
 use pack_agent_definitions::forms::{BindArgs, Definition, MadeSeen, SaveArgs, Saved};
 use pack_agent_loop::forms::{
-    Cause, MessageClass, MomentAt, Part, Role, RunRef, SeatEnd, SeatRun, StepPart, WakeCarried,
-    WindowPart, WindowPartName, fold,
+    Cause, MessageClass, MomentAt, Part, Role, RunRef, SeatEnd, SeatRun, StepEnd, StepPart,
+    WakeCarried, WindowPart, WindowPartName, fold,
 };
 use pack_agent_loop::steps::{Half, step_key};
-use pack_agent_loop::{outside, verbs};
+use pack_agent_loop::{effects, outside, verbs};
+use pack_code_mode::verbs::EXECUTE as CODEMODE_EXECUTE;
 use pack_model_routing::forms::{PaidBy, Part as RoutingPart};
 use proofs_host::{Build, decode};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const RESIDENT_INSTRUCTIONS: &str = "Answer concisely from verified vault facts only.";
@@ -64,6 +68,8 @@ struct TalkStandIn {
     data: TalkSeedData,
     turns: BTreeMap<(Id, Id), TalkTurnSeen>,
     span_turns: Vec<TalkTurnSeen>,
+    posted_turn: Id,
+    posted_calls: Arc<Mutex<Vec<TalkPostArgs>>>,
 }
 
 impl TalkStandIn {
@@ -100,14 +106,17 @@ impl TalkStandIn {
                 Name::new("talk.form.read_span_args"),
                 Name::new("talk.form.span_read"),
             ),
-            VerbDecl::write(
-                outside::TALK_TURN_POST,
-                Name::new("talk.form.post_args"),
-                Name::new("talk.form.posted"),
-                REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[effect],
-            ),
+            VerbDecl {
+                place: PlaceFrom::Input,
+                ..VerbDecl::write(
+                    outside::TALK_TURN_POST,
+                    Name::new("talk.form.post_args"),
+                    Name::new("talk.form.posted"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &[effect],
+                )
+            },
         ];
 
         let make_seen = |turn: Id, msg: Id, follows: Option<Id>, text: &str| TalkTurnSeen {
@@ -162,6 +171,8 @@ impl TalkStandIn {
             data,
             turns,
             span_turns: vec![wake_seen],
+            posted_turn: id("talk-posted-turn"),
+            posted_calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -281,6 +292,19 @@ impl CompiledBody for TalkStandIn {
                 ..Answer::default()
             });
         }
+        if *name == outside::TALK_READ_ROOM {
+            let page = TalkRoomPage {
+                turns: Vec::new(),
+                next_after: None,
+                head: Some(self.data.wake_turn),
+                read_on: None,
+                turn_headers: Vec::new(),
+            };
+            return Ok(Answer {
+                output: bytes(&page),
+                ..Answer::default()
+            });
+        }
         if *name == outside::TALK_READ_SPAN {
             let asked: TalkReadSpanArgs = decode(&args);
             assert_eq!(asked.room, self.data.room);
@@ -292,6 +316,22 @@ impl CompiledBody for TalkStandIn {
             };
             return Ok(Answer {
                 output: bytes(&read),
+                ..Answer::default()
+            });
+        }
+        if *name == outside::TALK_TURN_POST {
+            let post: TalkPostArgs = decode(&args);
+            self.posted_calls.lock().unwrap().push(post);
+            let posted = TalkPosted {
+                turn: self.posted_turn,
+                messages: Vec::new(),
+                session: self.data.session,
+                head: Some(self.posted_turn),
+                head_moved: true,
+                end: TalkEnd::Complete,
+            };
+            return Ok(Answer {
+                output: bytes(&posted),
                 ..Answer::default()
             });
         }
@@ -755,4 +795,741 @@ fn folded_run_window_populates_fold_epoch_from_fold_window() {
     let calls = asked.lock().unwrap();
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|c| c.run == run.id && c.step == 0));
+}
+
+const ASK_DENIED: Name = Name::new("gate.ask_denied");
+
+type AfterLog = Arc<Mutex<Vec<(Name, MomentAt)>>>;
+type TalkPostLog = Arc<Mutex<Vec<TalkPostArgs>>>;
+
+struct MomentAfterProbe {
+    decl: Declaration,
+    after: AfterLog,
+}
+
+impl MomentAfterProbe {
+    fn new(after: AfterLog) -> (Declaration, Self) {
+        let moments = [
+            verbs::MOMENT_WAKE,
+            verbs::MOMENT_GENERATE,
+            verbs::MOMENT_REPLY,
+            verbs::MOMENT_REST,
+        ];
+        let mut decl = Declaration::new(Name::new("after_probe"), Version::new(0, 1, 0));
+        decl.body = BodyForm::Compiled;
+        decl.grant_asked.powers = moments.iter().cloned().collect();
+        decl.hooks = vec![HookDecl {
+            name: Name::new("after_probe.moments"),
+            at: HookAt::After(VerbSelector {
+                verbs: moments.into_iter().map(VerbPattern::Exact).collect(),
+                keys: Vec::new(),
+            }),
+            actors: Vec::new(),
+            priority: 10,
+            outcomes: vec![OutcomeKind::Continue],
+        }];
+        (decl.clone(), Self { decl, after })
+    }
+}
+
+impl CompiledBody for MomentAfterProbe {
+    fn pin(&self) -> Pin {
+        self.decl.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &[u8],
+        _: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        Err(Refusal::new(
+            outside::NO_SUCH_VERB,
+            format!("after_probe has no verb {name}"),
+        ))
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        assert_eq!(point.phase, Phase::After);
+        let input: ActInput = decode(&point.args);
+        let at: MomentAt = decode(&input.args);
+        self.after.lock().unwrap().push((point.verb.clone(), at));
+        Ok(vec![HookOutcome::Continue])
+    }
+}
+
+fn after_count(after: &AfterLog, moment: &Name) -> usize {
+    after
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(verb, _)| verb == moment)
+        .count()
+}
+
+fn assert_single_moment_ask(l: &mut Loop, expected: &Name) {
+    let asks = l.v.open_asks();
+    assert_eq!(asks.len(), 1, "expected exactly one open ask: {asks:?}");
+    assert_eq!(asks[0].verb.as_ref(), Some(expected));
+}
+
+fn moment_hold_loop(
+    extra: Build,
+    replies_to_send: &'static [&'static str],
+    tag: &str,
+) -> (Loop, proofs_host::LetIn, SeatRun, AfterLog) {
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let (probe_decl, probe_body) = MomentAfterProbe::new(after.clone());
+    let idx = AtomicUsize::new(0);
+    let model = move |_: &pack_model_routing::forms::SlotRequest| {
+        let i = idx.fetch_add(1, Ordering::Relaxed);
+        replies(replies_to_send[i])
+    };
+    let mut l = Loop::build(
+        extra.with_pack(probe_decl, probe_body),
+        Box::new(model),
+        PaidBy::Free,
+        Definitions::Landed,
+    );
+    let cause = l.message(tag, "Hold check-in on moment verbs.");
+    let agent = l.admit_seat_agent(tag);
+    let run = SeatRun {
+        run: RunRef::OfAgent {
+            agent: agent.person.0,
+            n: 1,
+        },
+        id: id(tag),
+        agent: agent.person.0,
+        ..woken_by(&cause)
+    };
+    (l, agent, run, after)
+}
+
+fn with_code_mode() -> Build {
+    Build::default()
+        .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
+        .with_javascript(100_000_000)
+}
+
+#[test]
+fn moment_hold_wake_waits_for_approval_and_blocks_step_opened_on_denial() {
+    // Approve path: hold `loop.moment.wake`, verify zero StepOpened / zero After hook / one ask,
+    // then approve and verify After hook runs once, StepOpened commits, and the run ends cleanly.
+    let (mut l, agent, mut run, after) =
+        moment_hold_loop(Build::default(), &["rest()"], "moment-hold-wake-approve");
+    let hold = l.v.always_ask_for_effect(effects::MOMENT);
+
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert!(
+        l.step_rows().is_empty(),
+        "StepOpened must not commit while loop.moment.wake is held"
+    );
+    assert_eq!(after_count(&after, &verbs::MOMENT_WAKE), 0);
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_WAKE);
+    assert!(l.sent().is_empty());
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_WAKE), 1);
+    assert!(
+        l.step_rows()
+            .iter()
+            .any(|row| row.step == 0 && matches!(row.part, StepPart::Opened(_))),
+        "StepOpened must commit once loop.moment.wake is approved"
+    );
+    assert!(matches!(
+        l.take_resumed(&mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+
+    l.v.take_back_mode_row(hold);
+    assert_eq!(l.drive_as(&agent.key, &mut run), SeatEnd::Ended);
+    assert_eq!(after_count(&after, &verbs::MOMENT_WAKE), 1);
+    assert_eq!(l.sent().len(), 1);
+
+    // Deny path (separate run): StepOpened never commits, model never called, run fails cleanly.
+    let (mut l, agent, mut run, after) =
+        moment_hold_loop(Build::default(), &["rest()"], "moment-hold-wake-deny");
+    l.v.always_ask_for_effect(effects::MOMENT);
+
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert!(l.step_rows().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_WAKE), 0);
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_WAKE);
+
+    l.v.refuse_the_one_open_ask();
+    let (_, refused) = l.v.ticks_and_refusals(8);
+    assert!(
+        refused.iter().any(|r| r.word == ASK_DENIED),
+        "denial must refuse the held wake moment: {refused:?}"
+    );
+    assert_eq!(
+        l.take_resumed(&mut run),
+        SeatEnd::Failed { word: ASK_DENIED }
+    );
+    assert!(
+        l.step_rows().is_empty(),
+        "denied loop.moment.wake must never commit StepOpened"
+    );
+    assert!(l.sent().is_empty(), "denied wake must never call the model");
+    assert_eq!(after_count(&after, &verbs::MOMENT_WAKE), 0);
+    assert!(l.v.open_asks().is_empty());
+}
+
+#[test]
+fn moment_hold_generate_waits_for_approval_and_blocks_model_call_on_denial() {
+    // Approve path: open step 0 cleanly, then hold `loop.moment.generate` before the model call.
+    let (mut l, agent, mut run, after) = moment_hold_loop(
+        Build::default(),
+        &["rest()"],
+        "moment-hold-generate-approve",
+    );
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    assert!(l.sent().is_empty());
+    let hold = l.v.always_ask_for_effect(effects::MOMENT);
+
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert!(
+        l.sent().is_empty(),
+        "model must not be called while loop.moment.generate is held"
+    );
+    assert_eq!(after_count(&after, &verbs::MOMENT_GENERATE), 0);
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_GENERATE);
+    assert!(
+        !l.step_rows()
+            .iter()
+            .any(|row| matches!(row.part, StepPart::Closed(_))),
+        "StepClosed must not commit while loop.moment.generate is held"
+    );
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_GENERATE), 1);
+    assert_eq!(l.sent().len(), 1);
+    assert!(matches!(
+        l.take_resumed(&mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+
+    l.v.take_back_mode_row(hold);
+    assert_eq!(l.drive_as(&agent.key, &mut run), SeatEnd::Ended);
+    assert_eq!(after_count(&after, &verbs::MOMENT_GENERATE), 1);
+    assert_eq!(l.sent().len(), 1);
+
+    // Deny path (separate run): model is never called and run fails cleanly.
+    let (mut l, agent, mut run, after) =
+        moment_hold_loop(Build::default(), &["rest()"], "moment-hold-generate-deny");
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    l.v.always_ask_for_effect(effects::MOMENT);
+
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert!(l.sent().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_GENERATE), 0);
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_GENERATE);
+
+    l.v.refuse_the_one_open_ask();
+    let (_, refused) = l.v.ticks_and_refusals(8);
+    assert!(
+        refused.iter().any(|r| r.word == ASK_DENIED),
+        "denial must refuse the held generate moment: {refused:?}"
+    );
+    assert_eq!(
+        l.take_resumed(&mut run),
+        SeatEnd::Failed { word: ASK_DENIED }
+    );
+    assert!(
+        l.sent().is_empty(),
+        "denied loop.moment.generate must never call the model"
+    );
+    assert_eq!(after_count(&after, &verbs::MOMENT_GENERATE), 0);
+    assert!(l.v.open_asks().is_empty());
+}
+
+#[test]
+fn moment_hold_reply_waits_without_losing_reply_or_rerunning_model() {
+    // Approve path A (Code Mode program): `StepClosed` keeps the healed reply before `MOMENT_REPLY`
+    // runs; approving resumes without re-calling the model or losing the reply and runs Code Mode.
+    let (mut l, agent, mut run, after) = moment_hold_loop(
+        with_code_mode(),
+        &["finish(String(6 * 7));", "rest()"],
+        "moment-hold-reply-codemode-approve",
+    );
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    assert_eq!(l.sent().len(), 1);
+    let saved = l.closed(0);
+    assert_eq!(
+        saved.replied.as_ref().and_then(|r| r.program.as_deref()),
+        Some("finish(String(6 * 7));")
+    );
+    assert_eq!(
+        saved.end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REPLY
+        }
+    );
+
+    let hold = l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REPLY);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 0);
+    assert_eq!(l.nested_calls(CODEMODE_EXECUTE), 0);
+    assert_eq!(l.sent().len(), 1);
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 1);
+    assert_eq!(
+        l.sent().len(),
+        1,
+        "approving loop.moment.reply must never re-call the model"
+    );
+    let ready = l.closed(0);
+    assert_eq!(
+        ready.end,
+        StepEnd::Waits {
+            on: outside::CODEMODE_EXECUTE
+        }
+    );
+    assert!(matches!(
+        l.take_resumed(&mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+
+    l.v.take_back_mode_row(hold);
+    assert_eq!(l.drive_as(&agent.key, &mut run), SeatEnd::Ended);
+    let step0 = l.closed(0);
+    assert_eq!(step0.end, StepEnd::Ran);
+    assert_eq!(step0.console, "42");
+    assert_eq!(l.closed(1).end, StepEnd::Rested);
+    assert_eq!(l.sent().len(), 2);
+    assert_eq!(l.nested_calls(CODEMODE_EXECUTE), 1);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 2);
+
+    // Approve path B (direct `rest()`): single model call, zero NotConfirmed, ends Rested.
+    let (mut l, agent, mut run, after) = moment_hold_loop(
+        Build::default(),
+        &["rest()"],
+        "moment-hold-reply-rest-approve",
+    );
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    let hold = l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REPLY);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 0);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 1);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+    assert_eq!(l.sent().len(), 1);
+    assert_eq!(
+        l.closed(0).end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+    assert!(matches!(
+        l.take_resumed(&mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+
+    l.v.take_back_mode_row(hold);
+    assert_eq!(l.drive_as(&agent.key, &mut run), SeatEnd::Ended);
+    assert_eq!(l.sent().len(), 1);
+    assert_eq!(l.closed(0).end, StepEnd::Rested);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 1);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 1);
+
+    // Deny path (separate run): kept reply stays committed, Code Mode / rest never run, fails cleanly.
+    let (mut l, agent, mut run, after) = moment_hold_loop(
+        with_code_mode(),
+        &["finish('must-not-run');"],
+        "moment-hold-reply-deny",
+    );
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    assert!(matches!(
+        l.try_as(&agent.key, &mut run),
+        SeatEnd::Parked { after_ms: 0, .. }
+    ));
+    l.v.always_ask_for_effect(effects::MOMENT);
+
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REPLY);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 0);
+
+    l.v.refuse_the_one_open_ask();
+    let (_, refused) = l.v.ticks_and_refusals(8);
+    assert!(refused.iter().any(|r| r.word == ASK_DENIED));
+    assert_eq!(
+        l.take_resumed(&mut run),
+        SeatEnd::Failed { word: ASK_DENIED }
+    );
+    let kept = l.closed(0);
+    assert_eq!(
+        kept.replied.as_ref().and_then(|r| r.program.as_deref()),
+        Some("finish('must-not-run');")
+    );
+    assert_eq!(
+        kept.end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REPLY
+        }
+    );
+    assert_eq!(l.nested_calls(CODEMODE_EXECUTE), 0);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REPLY), 0);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+    assert_eq!(l.sent().len(), 1);
+    assert!(l.v.open_asks().is_empty());
+}
+
+struct TalkHoldFixture {
+    l: Loop,
+    agent: proofs_host::LetIn,
+    run: SeatRun,
+    after: AfterLog,
+    posted_calls: TalkPostLog,
+    posted_turn: Id,
+}
+
+fn talk_rest_hold_setup(tag: &str) -> TalkHoldFixture {
+    let room = id(&format!("{tag}-room"));
+    let session = id(&format!("{tag}-session"));
+    let author = id(&format!("{tag}-author"));
+    let earlier_turn = id(&format!("{tag}-earlier-turn"));
+    let earlier_msg = id(&format!("{tag}-earlier-msg"));
+    let wake_turn = id(&format!("{tag}-wake-turn"));
+    let wake_msg = id(&format!("{tag}-wake-msg"));
+    let talk = TalkStandIn::new(TalkSeedData {
+        room,
+        session,
+        author,
+        earlier_turn,
+        earlier_msg,
+        wake_turn,
+        wake_msg,
+    });
+    let talk_decl = talk.decl.clone();
+    let posted_calls = talk.posted_calls.clone();
+    let posted_turn = talk.posted_turn;
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let (probe_decl, probe_body) = MomentAfterProbe::new(after.clone());
+    let mut l = Loop::build(
+        Build::default()
+            .with_pack(talk_decl, talk)
+            .with_pack(probe_decl, probe_body),
+        Box::new(|_| {
+            replies(
+                "rest()
+All done.",
+            )
+        }),
+        PaidBy::Free,
+        Definitions::Landed,
+    );
+    let _: () = l.v.owner(TALK_SEED, &(), home());
+    let agent = l.admit_seat_agent(tag);
+    let conv = talk_conversation(room);
+    let wake_turn_key = turn_key(conv, TurnId(wake_turn));
+    let run = SeatRun {
+        run: RunRef::OfAgent {
+            agent: agent.person.0,
+            n: 1,
+        },
+        id: id(tag),
+        agent: agent.person.0,
+        landed: 0,
+        wakes: vec![WakeCarried {
+            wake: id(&format!("{tag}-wake")),
+            cause: Cause {
+                kind: TABLE_TURN,
+                row: wake_turn_key,
+            },
+            class: MessageClass::FollowUp,
+            caused_by: author,
+        }],
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: None,
+        left: None,
+    };
+    TalkHoldFixture {
+        l,
+        agent,
+        run,
+        after,
+        posted_calls,
+        posted_turn,
+    }
+}
+
+#[test]
+fn moment_hold_rest_waits_without_rerunning_model_or_program() {
+    // Part 1: Direct `rest()` reply — approve + deny.
+    let (mut l, agent, mut run, after) =
+        moment_hold_loop(Build::default(), &["rest()"], "moment-hold-rest-direct-ok");
+    // Try 0: open; Try 1: send -> Waits(MOMENT_REPLY); Try 2: MomentReply -> Waits(MOMENT_REST).
+    for _ in 0..3 {
+        assert!(matches!(
+            l.try_as(&agent.key, &mut run),
+            SeatEnd::Parked { after_ms: 0, .. }
+        ));
+    }
+    assert_eq!(
+        l.closed(0).end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+
+    l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REST);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+    assert_eq!(
+        l.closed(0).end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 1);
+    assert_eq!(l.sent().len(), 1);
+    assert_eq!(l.closed(0).end, StepEnd::Rested);
+    assert_eq!(l.take_resumed(&mut run), SeatEnd::Ended);
+
+    // Direct `rest()` deny path.
+    let (mut l, agent, mut run, after) = moment_hold_loop(
+        Build::default(),
+        &["rest()"],
+        "moment-hold-rest-direct-deny",
+    );
+    for _ in 0..3 {
+        assert!(matches!(
+            l.try_as(&agent.key, &mut run),
+            SeatEnd::Parked { after_ms: 0, .. }
+        ));
+    }
+    l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REST);
+
+    l.v.refuse_the_one_open_ask();
+    let (_, refused) = l.v.ticks_and_refusals(8);
+    assert!(refused.iter().any(|r| r.word == ASK_DENIED));
+    assert_eq!(
+        l.take_resumed(&mut run),
+        SeatEnd::Failed { word: ASK_DENIED }
+    );
+    assert_eq!(
+        l.closed(0).end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+    assert_eq!(l.sent().len(), 1);
+
+    // Part 2: Resting after a carried Code Mode program — approve without re-running model or program.
+    let (mut l, agent, mut run, after) = moment_hold_loop(
+        with_code_mode(),
+        &["finish(String(7 * 8));", "rest()"],
+        "moment-hold-rest-codemode-ok",
+    );
+    // Step 0 (4 tries): open, send, MomentReply, Execute (Ran).
+    // Step 1 (3 tries): open, send, MomentReply -> Waits(MOMENT_REST).
+    for _ in 0..7 {
+        assert!(matches!(
+            l.try_as(&agent.key, &mut run),
+            SeatEnd::Parked { after_ms: 0, .. }
+        ));
+    }
+    assert_eq!(l.closed(0).end, StepEnd::Ran);
+    assert_eq!(l.closed(0).console, "56");
+    assert_eq!(
+        l.closed(1).end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+    assert_eq!(l.sent().len(), 2);
+    assert_eq!(l.nested_calls(CODEMODE_EXECUTE), 1);
+
+    l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REST);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 1);
+    assert_eq!(l.sent().len(), 2);
+    assert_eq!(l.nested_calls(CODEMODE_EXECUTE), 1);
+    assert_eq!(l.closed(1).end, StepEnd::Rested);
+    assert_eq!(l.take_resumed(&mut run), SeatEnd::Ended);
+
+    // Part 3: Resting after a carried Talk speech post (`Pending::Post` -> `Pending::MomentRest`),
+    // covering both approve and deny without re-posting speech or re-calling the model.
+    let TalkHoldFixture {
+        mut l,
+        agent,
+        mut run,
+        after,
+        posted_calls,
+        posted_turn,
+    } = talk_rest_hold_setup("moment-hold-rest-talk-ok");
+    // Try 0: open; Try 1: send -> Waits(MOMENT_REPLY); Try 2: MomentReply -> Waits(TALK_TURN_POST);
+    // Try 3: Post (`talk.turn.post` commits `closed.turn`) -> Waits(MOMENT_REST).
+    for _ in 0..4 {
+        assert!(matches!(
+            l.try_as(&agent.key, &mut run),
+            SeatEnd::Parked { after_ms: 0, .. }
+        ));
+    }
+    assert_eq!(posted_calls.lock().unwrap().len(), 1);
+    let before_rest = l.closed(0);
+    assert_eq!(before_rest.turn, Some(posted_turn));
+    assert_eq!(
+        before_rest.end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+
+    l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REST);
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+    assert_eq!(l.closed(0).turn, Some(posted_turn));
+    assert_eq!(
+        l.closed(0).end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+
+    l.v.answer_the_one_open_ask();
+    l.v.ticks(8);
+    assert!(l.v.open_asks().is_empty());
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 1);
+    assert_eq!(l.sent().len(), 1);
+    assert_eq!(posted_calls.lock().unwrap().len(), 1);
+    let rested = l.closed(0);
+    assert_eq!(rested.end, StepEnd::Rested);
+    assert_eq!(rested.turn, Some(posted_turn));
+    assert_eq!(l.take_resumed(&mut run), SeatEnd::Ended);
+
+    // Talk speech post deny path: `closed.turn` stays preserved, `closed.end` never becomes Rested.
+    let TalkHoldFixture {
+        mut l,
+        agent,
+        mut run,
+        after,
+        posted_calls,
+        posted_turn,
+    } = talk_rest_hold_setup("moment-hold-rest-talk-deny");
+    for _ in 0..4 {
+        assert!(matches!(
+            l.try_as(&agent.key, &mut run),
+            SeatEnd::Parked { after_ms: 0, .. }
+        ));
+    }
+    l.v.always_ask_for_effect(effects::MOMENT);
+    assert!(matches!(
+        l.try_held_as(&agent.key, &mut run),
+        CallAnswer::Held { .. }
+    ));
+    assert_single_moment_ask(&mut l, &verbs::MOMENT_REST);
+
+    l.v.refuse_the_one_open_ask();
+    let (_, refused) = l.v.ticks_and_refusals(8);
+    assert!(refused.iter().any(|r| r.word == ASK_DENIED));
+    assert_eq!(
+        l.take_resumed(&mut run),
+        SeatEnd::Failed { word: ASK_DENIED }
+    );
+    let denied = l.closed(0);
+    assert_eq!(denied.turn, Some(posted_turn));
+    assert_eq!(
+        denied.end,
+        StepEnd::Waits {
+            on: verbs::MOMENT_REST
+        }
+    );
+    assert_eq!(after_count(&after, &verbs::MOMENT_REST), 0);
+    assert_eq!(posted_calls.lock().unwrap().len(), 1);
+    assert_eq!(l.sent().len(), 1);
 }
