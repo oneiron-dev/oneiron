@@ -860,8 +860,23 @@ impl State {
         Some((live, written))
     }
 
+    /// True when in-memory index entries or index tombstones have not yet been flushed to files.
+    pub fn has_unflushed_index(&self) -> bool {
+        self.filed.len() > 0
+            || self
+                .lower
+                .gone
+                .iter()
+                .any(|(slot, _)| slot.part == PART_INDEX)
+    }
+
     /// The moment on a new list of files: what was being written is in them now.
+    /// Any unregistered `pending` indexes can no longer rely on an incremental diff against
+    /// `in_files` after rows are flushed into files, so clear `pending` and `unfiled` to force
+    /// a clean full rebuild when registered later.
     pub fn standing_on(&mut self, stand: Arc<Stand>) {
+        self.pending = Arc::new(Vec::new());
+        self.unfiled = SharedMap::default();
         self.set_under(Some(Arc::new(Under {
             written: None,
             stand,

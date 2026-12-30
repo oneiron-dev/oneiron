@@ -17,7 +17,7 @@ use super::{
     Inner, Landed, ProofOfCommit, Store, WriteHandle, WritingCall, count_journal, frees_space,
     timed_part,
 };
-use crate::engine::{CommitStep, Room, hold, read_lock, write_lock};
+use crate::engine::{CommitStep, Room, hold};
 use crate::state::over::BlobRows;
 use crate::state::{Grouped, Record, State};
 use crate::{Committed, Op, words};
@@ -25,6 +25,7 @@ use core_base::register::Refusal;
 use core_rows::store::Expectation;
 use core_rows::time::{Step, StepHandle};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// The steps of a commit that waits for the disk: `journal_append` and `journal_sync` begin and end back to back, with
@@ -232,6 +233,10 @@ impl Inner {
         })?;
         count_record_ref(&record);
         tail.next_record += 1;
+        // Only a successful append releases the cap, including a drain without a publication.
+        if !tail.waiting.is_empty() {
+            self.durable_limit.store(u64::MAX, Ordering::Release);
+        }
         tail.written();
         Ok(())
     }
@@ -276,8 +281,15 @@ impl Store {
     /// kept outside the store that names a commit names this one, or the commit readers see after
     /// [`Store::drain_waiting`].
     pub fn durable_seq(&self) -> u64 {
-        let tail = hold(&self.inner.tail);
-        tail.durable(read_lock(&self.inner.state).seq)
+        // Don't wait behind an append. Pair the cap with a single publication, even if a
+        // drain and the start of another group both raced this read.
+        loop {
+            let (epoch, state) = self.inner.load_state_with_epoch();
+            let limit = self.inner.durable_limit.load(Ordering::Acquire);
+            if self.snapshot_epoch() == epoch {
+                return state.seq.min(limit);
+            }
+        }
     }
 
     /// Writes the commits that wait as one record, through the store's shared parts: what a reader of the store
@@ -395,6 +407,18 @@ impl WriteHandle {
         tail.held
     }
 
+    /// Pre-flight room check before writing side effects (such as `ERASE_DEBT`) so `store.no_room`
+    /// never persists phantom erase debt.
+    pub(super) fn check_room_for(&self, commit: &Grouped, room: Room) -> Result<(), Refusal> {
+        if room != Room::Ordinary {
+            return Ok(());
+        }
+        let inner = self.inner.clone();
+        let tail = hold(&inner.tail);
+        let needed = inner.encoded_len(commit)?;
+        inner.engine.check_room((tail.bytes + needed) as u64)
+    }
+
     /// One commit's record, under the tail held: it waits when `may_wait` and the engine and the bound let it (true),
     /// else it is appended with every waiting commit before it as one record (false). Published once, after either.
     pub(super) fn commit_change(
@@ -420,10 +444,16 @@ impl WriteHandle {
             }
             no_disk_of_its_own(steps);
             tail.push(commit, len);
+            // Install the cap before the first waiting commit becomes visible.
+            if tail.waiting.len() == 1 {
+                inner
+                    .durable_limit
+                    .store(tail.durable(next.seq), Ordering::Release);
+            }
         } else {
             inner.append_tail(&mut tail, Some(&commit), steps, room)?;
         }
-        timed_part(2, || *write_lock(&inner.state) = next);
+        timed_part(2, || inner.publish(next));
         drop(tail);
         inner.engine.seam().reached(CommitStep::Published)?;
         Ok(waits)

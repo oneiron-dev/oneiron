@@ -3,6 +3,7 @@
 //! moment at which none of those tables has changed since (the Gate's narrowed view keeps the corpus of a word
 //! search here, so a search does not sum every word document of the vault at each call).
 
+use crate::engine::{read_lock, write_lock};
 use core_base::register::Name;
 use core_rows::store::{RowIndex, RowKey};
 use std::any::Any;
@@ -32,7 +33,7 @@ impl Kept {
     /// The value kept under `what`, when every table it depended on carries the mark `changed`
     /// gives now. Skips cloning the table list when no read trace is attached.
     pub fn get(&self, what: &[u8], changed: impl Fn(&Name) -> u64) -> Option<KeptValue> {
-        let kept = self.0.read().unwrap_or_else(|e| e.into_inner());
+        let kept = read_lock(&self.0);
         kept.get(what)
             .filter(|(read, _)| read.iter().all(|(table, mark)| changed(table) == *mark))
             .map(|(_, value)| value.clone())
@@ -45,7 +46,7 @@ impl Kept {
         what: &[u8],
         changed: impl Fn(&Name) -> u64,
     ) -> Option<(KeptValue, Vec<Name>)> {
-        let kept = self.0.read().unwrap_or_else(|e| e.into_inner());
+        let kept = read_lock(&self.0);
         kept.get(what)
             .filter(|(read, _)| read.iter().all(|(table, mark)| changed(table) == *mark))
             .map(|(read, value)| {
@@ -59,7 +60,7 @@ impl Kept {
     /// Keeps `value` under `what` as read from the tables `read` at the marks `changed` gives; a value whose
     /// tables have changed since it was kept goes.
     pub fn put(&self, what: &[u8], read: &BTreeSet<Name>, changed: impl Fn(&Name) -> u64, value: KeptValue) {
-        let mut kept = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut kept = write_lock(&self.0);
         kept.retain(|_, (read, _)| read.iter().all(|(table, mark)| changed(table) == *mark));
         // Any of them is made again when it is asked for: a map this full starts over.
         if kept.len() >= MOST {

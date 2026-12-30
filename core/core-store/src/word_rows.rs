@@ -662,6 +662,10 @@ impl Words {
         if !fits {
             return None;
         }
+        let mut unique = std::collections::HashSet::with_capacity(terms.len());
+        if terms.iter().any(|term| !unique.insert(*term)) {
+            return None;
+        }
         let mut doc = Doc { list: Some(Rest { edges, text }), ..Doc::empty(of, row, seq, counted.length) };
         doc.terms.reserve_exact(terms.len());
         doc.frequency.reserve_exact(terms.len());

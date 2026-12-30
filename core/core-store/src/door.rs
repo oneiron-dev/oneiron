@@ -1,14 +1,13 @@
 //! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
 
-use crate::engine::{
-    phase, CommitStep, Engine, MemoryEngine, Opened, Room, hold, read_lock, write_lock,
-};
+use crate::engine::{CommitStep, Engine, MemoryEngine, Opened, Room, hold, phase};
 use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::rows::{Made, Rows};
 use crate::shared::SharedMap;
+use crate::snapshot_slot::PublishedState;
 use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge, MoveTexts, Old};
 use crate::pages::packing::{
     CopyKept, CopyPacking, CopyPair, CopyPlace, LargeKept, LargeListCopy, LargeListEntry,
@@ -31,7 +30,7 @@ use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committ
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use crate::engine::CompactionStep;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 pub use crate::state::FeedPage;
 pub use group::DEFAULT_READ_WAIT;
@@ -39,31 +38,50 @@ use group::Tail;
 pub use whole_count::{TableCount, UnreadTables, WholeCount};
 
 mod group;
+#[cfg(test)]
+mod tests_t2_hardening;
 mod whole_count;
 
 /// What a store and its write handle share: the moment readers see, the engine, and the journal's tail with the
 /// commits that wait for it ([`group`]). A writer takes the tail before the moment, never the other way.
 struct Inner {
-    state: RwLock<State>,
+    state: PublishedState,
     engine: Box<dyn Engine>,
     tail: Mutex<Tail>,
-    /// The commit of the last erase that wrote files again (0: none): a moment of before it has let go.
+    /// Last durable sequence while a group waits; otherwise the published sequence is durable.
+    durable_limit: std::sync::atomic::AtomicU64,
+    /// The erase epoch, independent of both the commit number and publication epoch.
     erased: Arc<std::sync::atomic::AtomicU64>,
     /// The reads of the files that could not be given, of every snapshot this store lent ([`Store::unread_since`]).
     unread: Arc<crate::pages::stand::Unreads>,
 }
 
 impl Inner {
+    /// Loads the latest published immutable `Arc<State>` without blocking concurrent readers.
+    fn load_state(&self) -> Arc<State> {
+        self.state.load()
+    }
+
+    /// Loads the latest published immutable `Arc<State>` together with its monotonic epoch.
+    fn load_state_with_epoch(&self) -> (u64, Arc<State>) {
+        self.state.load_with_epoch()
+    }
+
+    /// Publishes a newly committed `State` into the double-buffered epoch slot.
+    fn publish(&self, next: State) -> u64 {
+        self.state.publish(next)
+    }
+
     /// The moment readers see now, with a fault cell of its own so a read on one moment never
-    /// poisons a later one. The lock is held for the copy alone: a read of the files never waits under it.
+    /// poisons a later one.
     fn now(&self) -> State {
-        read_lock(&self.state).with_own_fault()
+        self.load_state().with_own_fault()
     }
 
     /// The moment readers see now, with a fresh fault cell of its own that also tells the store's
     /// counter ([`Store::unread_since`]).
     fn now_telling(&self) -> State {
-        read_lock(&self.state).with_fault(&Fault::telling(&self.unread))
+        self.load_state().with_fault(&Fault::telling(&self.unread))
     }
 }
 
@@ -224,9 +242,9 @@ pub struct Snapshot {
     /// What this moment reads below its maps, with a cell of this snapshot and its copies for a read of the files
     /// that could not be given ([`Snapshot::fault`]).
     lower: Lower,
-    /// The store's mark of its last erase that wrote files again ([`WriteHandle::compact_erasing`]): a snapshot of
-    /// a commit before it has let go.
-    erased: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// The store's monotonic erase epoch, and the epoch observed when this snapshot was lent:
+    /// any erase or scrub (even at the same `seq`) bumps the epoch and lets this snapshot go.
+    erased: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
     /// Optional subscription read trace (`None` for ordinary calls).
@@ -237,22 +255,37 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The snapshot as a store lends it: it lets go when the store erases ([`Snapshot::fault`]).
-    fn of_store(mut self, inner: &Inner) -> Snapshot {
-        self.erased = Some(inner.erased.clone());
-        if self.lower.under.is_some() {
-            let fault = crate::pages::stand::Fault::telling(&inner.unread);
-            self.lower = self.lower.with_fault(&fault);
-            self.rows.stand_under(self.lower.under.clone());
+    /// A copy with its own fault cell and no read tracing or timing. Its faults don't reach
+    /// this snapshot or the store's [`Store::unread_since`] counter. It still lets go after
+    /// the same erase or scrub, even when the commit number hasn't changed.
+    pub fn with_isolated_fault(&self) -> Snapshot {
+        let mut copy = self.clone();
+        if copy.lower.under.is_some() {
+            copy.lower = copy.lower.with_fault(&Fault::default());
+            copy.rows.stand_under(copy.lower.under.clone());
         }
-        self
+        copy.reads = None;
+        copy.trace = None;
+        copy.steps = None;
+        copy
     }
 
-    /// True when an erase that wrote files again came after this snapshot's commit: the snapshot has let go, reads
+    /// True when an erase or scrub ran since this snapshot was taken (even at the same `seq`):
+    /// the snapshot has let go, notes `Unread::LetGo` on its fault cell/store counter, reads
     /// nothing more, and says so in [`Snapshot::fault`].
     fn let_go(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
-        self.erased.as_ref().is_some_and(|mark| mark.load(SeqCst) > self.seq)
+        let gone = self
+            .erased
+            .as_ref()
+            .is_some_and(|(mark, taken)| mark.load(SeqCst) != *taken);
+        if gone
+            && let Some(under) = &self.lower.under
+            && under.fault.seen().is_none()
+        {
+            under.fault.note(crate::pages::file::Unread::LetGo);
+        }
+        gone
     }
 
     /// What a read of this snapshot or of a copy of it could not give, if one could not: a page that cannot be read
@@ -266,13 +299,19 @@ impl Snapshot {
         self.lower.fault().map(|unread| unread.to_a_reader())
     }
 
-    fn of(state: &State, mode: SnapshotMode) -> Snapshot {
-        let (mut rows, mut lower) = (state.rows.clone(), state.lower.clone());
-        if lower.under.is_some() {
-            lower = lower.with_fault(&Fault::default());
+    fn of_store(inner: &Inner, mode: SnapshotMode) -> (u64, Snapshot) {
+        // Take the erase mark first: an old state must never borrow a newer erase mark.
+        let taken = inner.erased.load(std::sync::atomic::Ordering::SeqCst);
+        let (epoch, state) = inner.load_state_with_epoch();
+        let mut rows = state.rows.clone();
+        let lower = if state.lower.under.is_some() {
+            let lower = state.lower.with_fault(&Fault::telling(&inner.unread));
             rows.stand_under(lower.under.clone());
-        }
-        Snapshot {
+            lower
+        } else {
+            state.lower.clone()
+        };
+        let snapshot = Snapshot {
             seq: state.seq,
             rows,
             lower,
@@ -286,11 +325,12 @@ impl Snapshot {
             kept: state.kept.clone(),
             indexes: state.indexes.clone(),
             filed: state.filed.clone(),
-            erased: None,
+            erased: Some((inner.erased.clone(), taken)),
             reads: None,
             trace: None,
             steps: None,
-        }
+        };
+        (epoch, snapshot)
     }
 
     /// The mark of the last change of a row of `table` on the way to this moment; 0: none since the store was
@@ -435,6 +475,9 @@ impl Snapshot {
     /// (replica-28: what an archive carries, and how many uses each file comes back with).
     pub fn blobs_in_use(&self) -> Vec<(BlobHash, u64)> {
         self.note_whole();
+        if self.let_go() {
+            return Vec::new();
+        }
         self.lower.from::<BlobUses>(&self.blob_uses, None).collect()
     }
 
@@ -442,6 +485,9 @@ impl Snapshot {
     /// erase of the row must see gone. Empty for a row this snapshot does not show.
     pub fn blobs_of_row(&self, key: &RowKey) -> Vec<BlobHash> {
         self.note_whole();
+        if self.let_go() {
+            return Vec::new();
+        }
         if self.rows.get(key).is_some_and(|r| !self.admits(&r)) {
             return Vec::new();
         }
@@ -453,6 +499,9 @@ impl Snapshot {
     /// the walk of whoever moves large files. It reads no row and no large byte.
     pub fn rows_with_blobs(&self, after: Option<&RowKey>, most: usize) -> Vec<(RowKey, Vec<BlobHash>)> {
         self.note_whole();
+        if self.let_go() {
+            return Vec::new();
+        }
         self.lower
             .from::<BlobRows>(&self.blob_rows, after)
             .filter(|(key, used)| Some(key) != after && !used.is_empty())
@@ -470,6 +519,9 @@ impl Snapshot {
         most: usize,
     ) -> Vec<(RowKey, Row, u64, bool)> {
         self.note_whole();
+        if self.let_go() {
+            return Vec::new();
+        }
         let light = self.rows.light(after, most);
         light
             .into_iter()
@@ -481,6 +533,9 @@ impl Snapshot {
     /// bodies packed as the pair of a tier says, in the folder. `None`: no such row at this moment. The body is
     /// not opened where one file of bodies alone can hold it.
     pub fn text_kept(&self, key: &RowKey) -> Option<TextKept> {
+        if self.let_go() {
+            return None;
+        }
         if let Some((_, Some(_), plain_bytes)) = self.rows.lying(key) {
             let under = self.lower.under.as_ref()?;
             let slot = crate::state::over::row_slot(key);
@@ -569,6 +624,9 @@ impl Snapshot {
     /// The markers of work owed for `work` at this moment, in key order.
     pub fn markers(&self, work: &Name) -> Vec<Marker> {
         self.note_whole();
+        if self.let_go() {
+            return Vec::new();
+        }
         // They lie together: the markers of other work, however many, are not passed over.
         let first: MarkerKey = (work.clone(), Vec::new());
         self.lower.from::<Markers>(&self.markers, Some(&first)).take_while(|((of, _), _)| of == work).map(|(_, marker)| marker).collect()
@@ -577,6 +635,9 @@ impl Snapshot {
     /// Whether any work of `work` is owed at this moment.
     pub fn owes(&self, work: &Name) -> bool {
         self.note_whole();
+        if self.let_go() {
+            return false;
+        }
         let first: MarkerKey = (work.clone(), Vec::new());
         self.lower.from::<Markers>(&self.markers, Some(&first)).next().is_some_and(|((of, _), _)| of == *work)
     }
@@ -584,6 +645,9 @@ impl Snapshot {
     /// Whether `work` is owed for `key` at this moment.
     pub fn owes_for(&self, work: &Name, key: &[u8]) -> bool {
         self.note_whole();
+        if self.let_go() {
+            return false;
+        }
         self.lower.has::<Markers>(&self.markers, &(work.clone(), key.to_vec()))
     }
 
@@ -610,6 +674,9 @@ impl WholeView for Snapshot {
     fn written_at(&self, key: &RowKey) -> Option<u64> {
         self.note(&key.table);
         self.trace_key(key);
+        if self.let_go() {
+            return None;
+        }
         self.rows.written_at(key)
     }
 }
@@ -618,9 +685,29 @@ impl WholeView for Snapshot {
 /// the store's own count of what reads cost, which a host shows at its door (row hole-room-read-flat).
 static ROWS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+thread_local! {
+    static THREAD_ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn note_rows_read(count: u64) {
+    if count == 0 {
+        return;
+    }
+    ROWS_READ.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    THREAD_ROWS_READ.with(|cell| cell.set(cell.get().saturating_add(count)));
+}
+
 /// The rows the snapshots of this process handed out through [`View`] since it started.
 pub fn rows_read() -> u64 {
     ROWS_READ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The rows snapshots handed out through [`View`] on the calling thread since the thread started.
+///
+/// Unlike [`rows_read`], this counter is thread-local so concurrent read workers can measure exact
+/// per-call row counts without double-counting sibling threads.
+pub fn thread_rows_read() -> u64 {
+    THREAD_ROWS_READ.with(std::cell::Cell::get)
 }
 
 /// Where this process spent its time in the store's writes, in microseconds and counts (row
@@ -842,7 +929,7 @@ fn count_journal<'a>(ops: impl IntoIterator<Item = &'a Op>) -> JournalBytes<&'a 
 }
 
 fn counted<T>(rows: Vec<T>) -> Vec<T> {
-    ROWS_READ.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    note_rows_read(rows.len() as u64);
     rows
 }
 
@@ -934,6 +1021,9 @@ impl View for Snapshot {
             return None;
         }
         self.note_whole();
+        if self.let_go() {
+            return None;
+        }
         if self.rows.words.away_too_many()
             && let Some(under) = &self.lower.under
         {
@@ -959,7 +1049,7 @@ impl View for Snapshot {
         }
         let row = self.rows.get(key).filter(|r| self.admits(r)).map(std::borrow::Cow::into_owned);
         if row.is_some() {
-            ROWS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            note_rows_read(1);
         }
         row
     }
@@ -1095,7 +1185,7 @@ impl View for Snapshot {
                 }
             }
         }
-        ROWS_READ.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        note_rows_read(rows.len() as u64);
         Some(rows)
     }
     fn seq(&self) -> u64 {
@@ -1136,7 +1226,14 @@ impl Store {
         let tail = Mutex::new(Tail::new(next_record));
         let erased = Arc::default();
         let unread = Arc::default();
-        let inner = Arc::new(Inner { state: RwLock::new(state), engine, tail, erased, unread });
+        let inner = Arc::new(Inner {
+            state: PublishedState::new(state),
+            engine,
+            tail,
+            durable_limit: std::sync::atomic::AtomicU64::new(u64::MAX),
+            erased,
+            unread,
+        });
         let handle = WriteHandle {
             inner: inner.clone(),
             image_bytes: 0,
@@ -1246,16 +1343,60 @@ impl Store {
     /// part of the stamp (ST-4).
     #[cfg(feature = "lmdb")]
     pub fn open_lmdb(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
-        Store::open_lmdb_on(Arc::new(FolderFiles::new(folder)), key, format_stamp)
+        Store::open_lmdb_with_options(folder, key, format_stamp, crate::LmdbOptions::default())
+    }
+
+    /// [`Store::open_lmdb`] with explicit [`crate::LmdbOptions`] (for example sizing LMDB's
+    /// concurrent reader table via `max_readers`).
+    #[cfg(feature = "lmdb")]
+    pub fn open_lmdb_with_options(
+        folder: &Path,
+        key: impl Into<Arc<FileKey>>,
+        format_stamp: &str,
+        options: crate::LmdbOptions,
+    ) -> Result<(Store, WriteHandle), Refusal> {
+        let files = Arc::new(FolderFiles::new(folder));
+        Store::open_lmdb_on_with_options(files, key, format_stamp, options)
     }
 
     /// [`Store::open_lmdb`] over `files` (their folder holds LMDB's own file, which LMDB writes;
     /// the stamp, the lock, the large bytes and the steps go through `files`).
     #[cfg(feature = "lmdb")]
     pub fn open_lmdb_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_lmdb_on_with_options(files, key, format_stamp, crate::LmdbOptions::default())
+    }
+
+    /// [`Store::open_lmdb_on`] with explicit [`crate::LmdbOptions`].
+    #[cfg(feature = "lmdb")]
+    pub fn open_lmdb_on_with_options(
+        files: Arc<dyn StoreFiles>,
+        key: impl Into<Arc<FileKey>>,
+        format_stamp: &str,
+        options: crate::LmdbOptions,
+    ) -> Result<(Store, WriteHandle), Refusal> {
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = crate::lmdb::LmdbEngine::open(files, key.into(), format_stamp)?;
+        let (engine, opened) =
+            crate::lmdb::LmdbEngine::open_with_options(files, key.into(), format_stamp, options)?;
         Store::from_opened(Box::new(engine), opened, None)
+    }
+
+    /// Maximum concurrent read transactions reported by LMDB, or `None` for other engines.
+    #[cfg(feature = "lmdb")]
+    pub fn lmdb_max_readers(&self) -> Option<u32> {
+        self.inner.engine.lmdb_max_readers()
+    }
+
+    /// LMDB reader slots used, as reported by the environment (a high-water mark).
+    #[cfg(feature = "lmdb")]
+    pub fn lmdb_active_readers(&self) -> Option<u32> {
+        self.inner.engine.lmdb_active_readers()
+    }
+
+    /// LMDB only: reads and unseals committed record `number` through a concurrent LMDB read
+    /// transaction (`RoTxn`), never serializing against sibling readers or a single writer.
+    #[cfg(feature = "lmdb")]
+    pub fn lmdb_read_record(&self, number: u64) -> Result<Option<Vec<u8>>, Refusal> {
+        self.inner.engine.lmdb_read_record(number)
     }
 
     /// The store over the moment an engine on disk holds; the large bytes no row uses are swept.
@@ -1289,17 +1430,37 @@ impl Store {
         held.into_iter().map(|(name, h)| (name, h.entries, h.bytes, h.spare)).collect()
     }
 
+    /// Current monotonically increasing publication epoch of the store's published snapshot.
+    pub fn snapshot_epoch(&self) -> u64 {
+        self.inner.state.epoch()
+    }
+
+    /// True while the store accepts writes (neither read-only nor stopped).
+    pub fn is_alive(&self) -> bool {
+        self.inner.engine.seam().alive().is_ok()
+    }
+
     /// One moment of the store, for reading: every row, of any kind ([`SnapshotMode::Raw`]).
     // TRIAL[store-4]: the fixed snapshot stays raw, as other crates were built on it; ST-7 holds only where the Gate hands out `shown()`.
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot::of(&self.now(), SnapshotMode::Raw).of_store(&self.inner)
+        self.snapshot_with_epoch().1
+    }
+
+    /// [`Store::snapshot`] together with its publication epoch.
+    pub fn snapshot_with_epoch(&self) -> (u64, Snapshot) {
+        Snapshot::of_store(&self.inner, SnapshotMode::Raw)
     }
 
     /// One moment of the store showing only rows of known kinds ([`SnapshotMode::Shown`]): the
     /// view the Gate narrows further for a body or a reader (ST-7).
     // CHOICE[C74]: undeclared kinds are hidden, not refused or dropped.
     pub fn shown(&self) -> Snapshot {
-        Snapshot::of(&self.now(), SnapshotMode::Shown).of_store(&self.inner)
+        self.shown_with_epoch().1
+    }
+
+    /// [`Store::shown`] together with its publication epoch.
+    pub fn shown_with_epoch(&self) -> (u64, Snapshot) {
+        Snapshot::of_store(&self.inner, SnapshotMode::Shown)
     }
 
     /// The markers of work owed for `work`, in key order.
@@ -1338,17 +1499,17 @@ impl Store {
 
     /// A reader's cursor, when it has one.
     pub fn cursor(&self, reader: &[u8]) -> Option<Cursor> {
-        self.now().cursors.get(reader).copied()
+        self.inner.load_state().cursors.get(reader).copied()
     }
 
     /// The feed no longer keeps the entries of commits up to this one.
     pub fn feed_pruned_through(&self) -> u64 {
-        self.now().pruned_through
+        self.inner.load_state().pruned_through
     }
 
     /// The declaration of a kind in the table handed in last.
     pub fn kind(&self, kind: &Name) -> Option<KindDecl> {
-        self.now().kinds.as_ref()?.get(kind).cloned()
+        self.inner.load_state().kinds.as_ref()?.get(kind).cloned()
     }
 
     /// The large bytes with this hash, while a row uses them.
@@ -1467,7 +1628,7 @@ impl Store {
 
     /// Whether the word index (the inverted index over the documents the list rows give) is here, and its bytes.
     pub fn word_index_kept(&self) -> WordIndexKept {
-        let now = self.inner.now();
+        let now = self.inner.load_state();
         let words = &now.rows.words;
         WordIndexKept { here: !words.is_away(), bytes: words.index_bytes() }
     }
@@ -1605,8 +1766,7 @@ impl WriteHandle {
     /// that refuses ends the call for the store's files too, and a stopped store judges nothing.
     fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
         self.inner.engine.seam().alive()?;
-        let newest =
-            Snapshot::of(&read_lock(&self.inner.state), SnapshotMode::Raw).of_store(&self.inner);
+        let newest = Snapshot::of_store(&self.inner, SnapshotMode::Raw).1;
         let judged = judge(&newest);
         match newest.fault() {
             Some(refusal) => Err(refusal),
@@ -1717,7 +1877,7 @@ impl WriteHandle {
         let inner = self.inner.clone();
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
-        let current = read_lock(&inner.state).clone();
+        let current = inner.load_state();
         // Bytes that an unpaid erase debt names bind only under an act's own staging (need G38).
         let staged = |h: &BlobHash| {
             inner.engine.has_blob(h) && (self.open_stagings.contains_key(h) || !self.folder_bytes.erased_owed.owes(h))
@@ -1735,12 +1895,13 @@ impl WriteHandle {
         let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
         let bound: Vec<BlobHash> = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(*hash) } else { None }).collect();
         let deleted: BTreeSet<RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key.clone()) } else { None }).collect();
+        let any_token = self.relaxed.token_used_twice;
+        let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
+        self.check_room_for(&commit, room)?;
         // The debt of the erase is durable before the delete lands (need G38): a crash after the
         // record, or a reach that fails, leaves it owed for the next tick or open. A row the
         // change puts back is not erased.
         self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains(key)).cloned().collect())?;
-        let any_token = self.relaxed.token_used_twice;
-        let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
         let waits = self.commit_change(commit, built.next, steps, may_wait, room)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
         for hash in &bound {
@@ -1801,7 +1962,7 @@ impl WriteHandle {
         // The commits that wait go to the disk before the image captures the moment that holds them.
         let mut tail = hold(&self.inner.tail);
         self.inner.write_waiting(&mut tail)?;
-        let current = read_lock(&self.inner.state).clone();
+        let current = self.inner.load_state();
         let log_bytes_before = self.inner.engine.log_bytes();
         let image_bytes = timed_part(3, || {
             self.inner.engine.compact(tail.next_record, &current)
@@ -1888,7 +2049,7 @@ impl WriteHandle {
         };
         let flushed = timed_part(3, || inner.engine.flush(job))?;
         live.standing_on(flushed.stand);
-        *write_lock(&inner.state) = live;
+        inner.publish(live);
         self.image_bytes = flushed.bytes;
         self.image_due = false;
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: flushed.bytes })
@@ -1914,7 +2075,7 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let mut done = self.flush(Taking::FewAtOnce)?;
-        self.inner.erased.fetch_max(done.seq, std::sync::atomic::Ordering::SeqCst);
+        self.inner.erased.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.erase_files(old, &mut done)?;
         Ok(done)
     }
@@ -1925,13 +2086,14 @@ impl WriteHandle {
         let tail = hold(&inner.tail);
         let current = inner.now();
         let stand = current.stand().cloned().expect("a moment of the journal stands on files");
-        let seq = current.seq;
+        let _seq = current.seq;
         let inner_pub = inner.clone();
         let mut publish = |after: Arc<Stand>| {
             let mut now = inner_pub.now();
             now.standing_on(after);
-            inner_pub.erased.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
-            *write_lock(&inner_pub.state) = now;
+            inner_pub.publish(now);
+            // As in the initial flush, invalidate after switching and before unlinking files.
+            inner_pub.erased.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         };
         let mut names = || self.fresh_name();
         let job = Erase {
@@ -2001,7 +2163,10 @@ impl WriteHandle {
         let waits = {
             let mut tail = hold(&inner.tail);
             inner.write_waiting(&mut tail)?;
-            inner.engine.log_bytes() > 0 || !inner.engine.lists_files()
+            let current = inner.now();
+            inner.engine.log_bytes() > 0
+                || !inner.engine.lists_files()
+                || current.has_unflushed_index()
         };
         if waits {
             self.flush(Taking::Few)?;
@@ -2025,7 +2190,7 @@ impl WriteHandle {
         let (after, moved) = inner.engine.move_texts(job)?;
         let mut now = inner.now();
         now.standing_on(after);
-        *write_lock(&inner.state) = now;
+        inner.publish(now);
         Ok(moved)
     }
 
@@ -2040,7 +2205,7 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         let mut now = self.inner.now();
         let bytes = now.rows.words.let_go(one_by_one_most);
-        *write_lock(&self.inner.state) = now;
+        self.inner.publish(now);
         Ok(bytes)
     }
 
@@ -2051,7 +2216,7 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         let mut now = self.inner.now();
         now.rows.words.make_again();
-        *write_lock(&self.inner.state) = now;
+        self.inner.publish(now);
         Ok(())
     }
 
@@ -2154,6 +2319,9 @@ impl WriteHandle {
             }
         }
         self.inner.engine.remove_blobs(&to_remove)?;
+        for hash in &to_remove {
+            self.open_stagings.remove(hash);
+        }
         let removed = to_remove;
         // Card T11, store-23: the second engine's file copied without its free pages.
         let had_free_pages = self.inner.engine.facts().free_page_bytes.is_some_and(|b| b > 0);
@@ -2175,8 +2343,7 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let mut done = self.flush(Taking::All)?;
-        let seq = done.seq;
-        self.inner.erased.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
+        self.inner.erased.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A file of bodies may hold a body its row no longer names: those go too, as in an erase from the first
         // commit on, and with them the marks "gone" that stayed for them.
         let bodies = self.inner.now().stand().is_some_and(|stand| !stand.bodies.is_empty());
@@ -2263,8 +2430,9 @@ impl WriteHandle {
         };
         self.inner.engine.begin_image()?;
         let first_record = tail.next_record;
+        let prev = current.clone();
         // From here the writer's changes are the newest, over those the thread writes.
-        *write_lock(&self.inner.state) = live;
+        self.inner.publish(live);
         let (inner, began) = (self.inner.clone(), std::time::Instant::now());
         drop(tail);
         image_trace(format_args!("began {} {}", current.seq, taking.elapsed().as_micros()));
@@ -2303,6 +2471,7 @@ impl WriteHandle {
                 Ok(None)
             }
             Err(e) => {
+                self.inner.publish(prev);
                 self.inner.engine.drop_image();
                 Err(Refusal::new(words::STOPPED, format!("no thread to write the image beside: {e}")))
             }
@@ -2328,7 +2497,7 @@ impl WriteHandle {
             // Only this handle publishes a moment, so the one read here is the newest until it is put back.
             let mut now = self.inner.now();
             now.standing_on(stand);
-            *write_lock(&self.inner.state) = now;
+            self.inner.publish(now);
         }
         self.image_due = false;
         Ok(Some(done))
@@ -2378,7 +2547,7 @@ impl WriteHandle {
     pub fn keep_index(&mut self, index: RowIndex) {
         let own = self.inner.now_telling();
         if let Ok(next) = own.try_with_index(index) {
-            *write_lock(&self.inner.state) = next;
+            self.inner.publish(next);
         }
     }
 
@@ -2397,7 +2566,7 @@ impl WriteHandle {
     pub fn prune_feed_held(&mut self, now: Moment, retention: u64, held: Option<u64>) -> Result<u64, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
-        let current = read_lock(&self.inner.state).clone();
+        let current = self.inner.load_state();
         let through = held.map_or(current.prune_floor(now, retention), |held| current.prune_floor(now, retention).min(held).max(current.pruned_through));
         if through == current.pruned_through {
             return Ok(through);
@@ -2509,7 +2678,7 @@ impl WriteHandle {
         let mut tail = hold(&inner.tail);
         inner.write_waiting(&mut tail)?;
         inner.append(&mut tail, record, steps, room)?;
-        timed_part(2, || *write_lock(&inner.state) = next);
+        timed_part(2, || inner.publish(next));
         drop(tail);
         inner.engine.seam().reached(CommitStep::Published)
     }
@@ -2638,9 +2807,9 @@ impl WriteHandle {
         self.inner.engine.seam().files()
     }
 
-    /// The moment readers see.
-    pub(crate) fn state(&self) -> &RwLock<State> {
-        &self.inner.state
+    /// The latest published immutable moment readers see.
+    pub(crate) fn current_state(&self) -> Arc<State> {
+        self.inner.load_state()
     }
 }
 

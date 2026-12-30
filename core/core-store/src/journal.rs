@@ -218,13 +218,28 @@ impl JournalEngine {
         if reads_only && !has_journal {
             return Err(Refusal::new(words::WRITER_LOCKED, "the writer has not made this store's journal yet; a reader opens a made store"));
         }
-        check_format_stamp(files.as_ref(), ENGINE_FORMAT, FORMATS_BEFORE, format_stamp, has_journal, !reads_only)?;
+        check_format_stamp(
+            files.as_ref(),
+            ENGINE_FORMAT,
+            FORMATS_BEFORE,
+            format_stamp,
+            has_journal,
+            false,
+        )?;
 
         let cache = Arc::new(Cache::new(Memory::Free));
         let read = Reading { files: &files, key: &key, cache: &cache, repair: !reads_only };
         let read = if reads_only { read.beside_the_writer(steps) } else { read.moment(steps) };
         let Moment { head, log_bytes, opened } = read?;
         if !reads_only {
+            check_format_stamp(
+                files.as_ref(),
+                ENGINE_FORMAT,
+                FORMATS_BEFORE,
+                format_stamp,
+                has_journal,
+                true,
+            )?;
             remove_leftovers(files.as_ref(), &head)?;
         }
         let blobs = BlobFiles::open(files.clone(), key.clone(), !reads_only)?;
@@ -646,6 +661,14 @@ impl Engine for JournalEngine {
             {
                 first_err = Some(e);
             }
+        }
+        if let Err(e) = self
+            .files
+            .flush_folder(crate::files::BLOB_FOLDER)
+            .map_err(|e| io("flush the folder of large bytes", e))
+            && first_err.is_none()
+        {
+            first_err = Some(e);
         }
         if let Err(e) = self.remove_large_many(hashes)
             && first_err.is_none()

@@ -245,6 +245,22 @@ pub(crate) trait Engine: Send + Sync {
     fn blob_files(&self) -> Result<Vec<BlobHash>, Refusal>;
     /// What this engine keeps beside the moment that may hold bytes the moment no longer has.
     fn facts(&self) -> EngineFacts;
+    /// LMDB only: configured maximum concurrent read transactions.
+    #[cfg(feature = "lmdb")]
+    fn lmdb_max_readers(&self) -> Option<u32> {
+        None
+    }
+    /// LMDB only: reader slots used, as reported by `MDB_envinfo`.
+    #[cfg(feature = "lmdb")]
+    fn lmdb_active_readers(&self) -> Option<u32> {
+        None
+    }
+    /// LMDB only: opens a concurrent read-only transaction (`RoTxn`), reads and unseals
+    /// record `number` without blocking other readers or a single concurrent writer.
+    #[cfg(feature = "lmdb")]
+    fn lmdb_read_record(&self, _number: u64) -> Result<Option<Vec<u8>>, Refusal> {
+        Ok(None)
+    }
 }
 
 /// What an engine says of its own files, for [`crate::Store::old_carriers`] (fourth pass).

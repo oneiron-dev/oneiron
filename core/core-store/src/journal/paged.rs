@@ -25,7 +25,7 @@ use crate::pages::packing::{
 use crate::pages::stand::body_slot;
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::pages::{CopyAt, LargeListed};
-use crate::pages::{List, Listed, PART_FEED, PART_ROWS, entry_at};
+use crate::pages::{List, Listed, PART_FEED, PART_INDEX, PART_ROWS, entry_at};
 use crate::state::over::Written;
 use crate::state::over::row_slot;
 use crate::state::{Cursor, State};
@@ -1006,9 +1006,53 @@ impl JournalEngine {
         listed: &[Arc<Open>],
         at: usize,
         tables: &[Name],
+        indexes: &[(Name, Name)],
     ) -> Result<bool, Unread> {
         let files = self.files.as_ref();
         let file = &listed[at].file;
+        if listed[at].lying.listed.made_from_rows {
+            let index_names: Vec<&Name> = indexes
+                .iter()
+                .filter(|(_, table)| tables.contains(table))
+                .map(|(name, _)| name)
+                .collect();
+            for (newer, index_name) in listed[..at]
+                .iter()
+                .flat_map(|open| index_names.iter().map(move |name| (open, *name)))
+            {
+                let first = Slot {
+                    part: PART_INDEX,
+                    table: index_name.clone(),
+                    key: Vec::new(),
+                };
+                for next in newer.file.ahead(files, &self.key, Some(&first)) {
+                    let (slot, _) = next?;
+                    if (slot.part, &slot.table) != (PART_INDEX, index_name) {
+                        break;
+                    }
+                    if entry_at(files, &self.key, &self.cache, file, &slot)?.is_some() {
+                        return Ok(true);
+                    }
+                }
+            }
+            for index_name in &index_names {
+                let first = Slot {
+                    part: PART_INDEX,
+                    table: (*index_name).clone(),
+                    key: Vec::new(),
+                };
+                for next in file.ahead(files, &self.key, Some(&first)) {
+                    let (slot, entry) = next?;
+                    if (slot.part, &slot.table) != (PART_INDEX, *index_name) {
+                        break;
+                    }
+                    if entry.held == Held::Gone && !self.held_below(&listed[at + 1..], &slot)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            return Ok(false);
+        }
         let rows = listed[..at]
             .iter()
             .filter(|open| !open.lying.listed.made_from_rows);
@@ -1191,7 +1235,9 @@ impl JournalEngine {
                 let bodies: &[Arc<Open>] = if made { &[] } else { &stand.bodies };
                 let holds = match job.old {
                     Old::Since(since) => self.holds_old((&listed, bodies), at, since),
-                    Old::RowsOf(tables) => self.holds_old_rows_of(&listed, at, tables),
+                    Old::RowsOf(tables) => {
+                        self.holds_old_rows_of(&listed, at, tables, &job.facts.indexes)
+                    }
                 };
                 if !holds.map_err(refused)? {
                     continue;
@@ -1887,10 +1933,21 @@ impl JournalEngine {
                 };
                 match read_pieces(self.files.as_ref(), &self.key, name, hash) {
                     Ok(plain) => {
-                        self.cache.read_good(name);
                         if in_memory {
-                            crate::engine::write_lock(&self.held_large)
-                                .insert(hash.0, Arc::new(plain.clone()));
+                            let mut held = crate::engine::write_lock(&self.held_large);
+                            if let Some(live) = self.large_entry(hash) {
+                                if live.copies.iter().any(|c| c.file == Some(name)) {
+                                    self.cache.read_good(name);
+                                }
+                                if live.copies.iter().any(|c| c.file.is_none()) {
+                                    held.insert(hash.0, Arc::new(plain.clone()));
+                                }
+                            }
+                        } else if self
+                            .large_entry(hash)
+                            .is_some_and(|live| live.copies.iter().any(|c| c.file == Some(name)))
+                        {
+                            self.cache.read_good(name);
                         }
                         return Ok(Some(plain));
                     }

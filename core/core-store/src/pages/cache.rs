@@ -80,6 +80,9 @@ struct PagesInner {
     by_use: BTreeMap<u64, At>,
     /// The first key bytes, the filter bytes and the dictionary bytes of each file held open.
     files: HashMap<FileName, [u64; 3]>,
+    /// Files forgotten via [`Cache::forget`]: prevents in-flight or post-forget reads from
+    /// re-inserting erased plaintext pages back into memory.
+    forgotten: HashSet<FileName>,
     counted: Counted,
 }
 
@@ -150,9 +153,13 @@ impl PagesInner {
         Some(held.page.clone())
     }
 
-    /// Holds a page just read, when it fits once the pages used longest ago are gone.
-    fn hold_page(&mut self, at: At, page: Page, asks: &AtomicU64) -> Arc<Page> {
+    /// Holds a page just read, when the file has not been forgotten and it fits once the pages
+    /// used longest ago are gone.
+    fn hold_page(&mut self, at: At, page: Page, asks: &AtomicU64, was_held: bool) -> Arc<Page> {
         self.counted.opened += 1;
+        if self.forgotten.contains(&at.0) || (was_held && !self.files.contains_key(&at.0)) {
+            return Arc::new(page);
+        }
         if let Some(held) = self.pages.get(&at) {
             // Another reader read the same page meanwhile: one copy is held.
             return held.page.clone();
@@ -197,6 +204,7 @@ impl Cache {
             pages: HashMap::new(),
             by_use: BTreeMap::new(),
             files: HashMap::new(),
+            forgotten: HashSet::new(),
             counted: Counted::default(),
         };
         let marks = MarksInner {
@@ -239,6 +247,7 @@ impl Cache {
         [first_key_bytes, filter_bytes, dictionary_bytes]: [u64; 3],
     ) {
         let mut inner = write_lock(&self.pages);
+        inner.forgotten.remove(&name);
         let held = [first_key_bytes, filter_bytes, dictionary_bytes];
         if inner.files.insert(name, held).is_some() {
             return;
@@ -255,6 +264,7 @@ impl Cache {
     pub fn forget(&self, name: FileName) {
         {
             let mut inner = write_lock(&self.pages);
+            inner.forgotten.insert(name);
             if let Some([first_key_bytes, filter_bytes, dictionary_bytes]) =
                 inner.files.remove(&name)
             {
@@ -355,7 +365,7 @@ impl Cache {
     ) -> Result<Vec<Arc<Page>>, Unread> {
         let mut found: Vec<Option<Arc<Page>>> = Vec::with_capacity(numbers.len());
         let mut missing: Vec<u32> = Vec::new();
-        {
+        let was_held = {
             let inner = read_lock(&self.pages);
             for number in numbers {
                 let held = inner.hit(&(name, *number), &self.asks, &self.found);
@@ -364,7 +374,8 @@ impl Cache {
                 }
                 found.push(held);
             }
-        }
+            inner.files.contains_key(&name)
+        };
         if missing.is_empty() {
             return Ok(found.into_iter().flatten().collect());
         }
@@ -381,7 +392,10 @@ impl Cache {
         let mut inner = write_lock(&self.pages);
         let mut read: HashMap<u32, Arc<Page>> = HashMap::with_capacity(missing.len());
         for (number, page) in missing.iter().zip(opened) {
-            read.insert(*number, inner.hold_page((name, *number), page, &self.asks));
+            read.insert(
+                *number,
+                inner.hold_page((name, *number), page, &self.asks, was_held),
+            );
         }
         let given = numbers
             .iter()
@@ -397,15 +411,16 @@ impl Cache {
         number: u32,
         open: impl FnOnce() -> Result<Page, Unread>,
     ) -> Result<Arc<Page>, Unread> {
-        {
+        let was_held = {
             let inner = read_lock(&self.pages);
             if let Some(page) = inner.hit(&(name, number), &self.asks, &self.found) {
                 return Ok(page);
             }
-        }
+            inner.files.contains_key(&name)
+        };
         let page = open()?;
         let mut inner = write_lock(&self.pages);
-        Ok(inner.hold_page((name, number), page, &self.asks))
+        Ok(inner.hold_page((name, number), page, &self.asks, was_held))
     }
 
     /// The page at hand for a pass over the whole vault, when the cache holds it: it is not

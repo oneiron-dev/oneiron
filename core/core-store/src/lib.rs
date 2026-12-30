@@ -69,6 +69,7 @@ mod lmdb;
 mod life;
 mod pages;
 mod shared;
+mod snapshot_slot;
 mod state;
 mod step_files;
 mod unpacked;
@@ -101,6 +102,8 @@ mod tests_folder;
 mod tests_index;
 #[cfg(test)]
 mod tests_whole_count;
+#[cfg(test)]
+mod tests_concurrent_reads;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
@@ -112,7 +115,12 @@ pub use kept::{KeptValue, ReadTrace};
 pub use door::{
     BlobRangeOutcome, DEFAULT_READ_WAIT, Landed, NameSource, TableCount, UnreadTables, WholeCount,
 };
-pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
+pub use door::{
+    Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle,
+    journal_bytes_by_kind, rows_read, thread_rows_read, trace_images, write_times,
+};
+#[cfg(feature = "lmdb")]
+pub use lmdb::{DEFAULT_LMDB_MAX_READERS, LmdbOptions};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,
     OverlayMove, OverlayState, STORE_LIFE, StoreMove, StoreState,

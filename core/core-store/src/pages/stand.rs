@@ -34,17 +34,32 @@ pub(crate) struct Fault {
 /// Every read of a store's files that could not be given, whichever snapshot asked: how many
 /// since the open, and the last. Whoever read through many short snapshots asks here.
 #[derive(Default)]
-pub(crate) struct Unreads(Mutex<(u64, Option<Unread>)>);
+struct UnreadLog {
+    count: u64,
+    last: Option<Unread>,
+    last_damaged_at: u64,
+    last_damaged: Option<Unread>,
+}
+
+#[derive(Default)]
+pub(crate) struct Unreads(Mutex<UnreadLog>);
 
 impl Unreads {
     pub fn so_far(&self) -> u64 {
-        hold(&self.0).0
+        hold(&self.0).count
     }
 
-    /// The last read that could not be given, when one came after the count `mark`.
+    /// The read that could not be given after the count `mark`, prioritizing fatal
+    /// [`Unread::Damaged`] over transient unread states in `(mark, count]`.
     pub fn since(&self, mark: u64) -> Option<Unread> {
         let seen = hold(&self.0);
-        (seen.0 > mark).then(|| seen.1.clone()).flatten()
+        if seen.count <= mark {
+            return None;
+        }
+        if seen.last_damaged_at > mark {
+            return seen.last_damaged.clone();
+        }
+        seen.last.clone()
     }
 }
 
@@ -60,10 +75,19 @@ impl Fault {
     pub fn note(&self, unread: Unread) {
         if let Some(store) = &self.told {
             let mut seen = hold(&store.0);
-            seen.0 += 1;
-            seen.1 = Some(unread.clone());
+            seen.count += 1;
+            if matches!(unread, Unread::Damaged(_)) {
+                seen.last_damaged_at = seen.count;
+                seen.last_damaged = Some(unread.clone());
+            }
+            seen.last = Some(unread.clone());
         }
-        hold(&self.first).get_or_insert(unread);
+        let mut first = hold(&self.first);
+        if matches!(unread, Unread::Damaged(_)) && !matches!(*first, Some(Unread::Damaged(_))) {
+            *first = Some(unread);
+        } else {
+            first.get_or_insert(unread);
+        }
     }
 
     /// The first read that failed, if one did.
@@ -92,6 +116,9 @@ pub(crate) struct Lying {
     files: Arc<dyn StoreFiles>,
     cache: Arc<Cache>,
     doomed: AtomicBool,
+    /// True only when an erase immediately removed this file ([`Lying::remove_now`]),
+    /// distinct from deferred [`Lying::doom`] during merges / text moves.
+    removed_now: AtomicBool,
     /// True once the file has been removed from the folder; serializes `remove_now` and `Drop`.
     removed: Arc<Mutex<bool>>,
 }
@@ -103,6 +130,7 @@ impl Lying {
             files: files.clone(),
             cache: cache.clone(),
             doomed: AtomicBool::new(false),
+            removed_now: AtomicBool::new(false),
             removed: Arc::new(Mutex::new(false)),
         }
     }
@@ -118,13 +146,20 @@ impl Lying {
     }
 
     /// True once no list names the file any more.
+    #[allow(dead_code)]
     pub fn is_doomed(&self) -> bool {
         self.doomed.load(Ordering::SeqCst)
+    }
+
+    /// True once an erase took this file immediately via [`Lying::remove_now`].
+    pub fn is_removed_now(&self) -> bool {
+        self.removed_now.load(Ordering::SeqCst)
     }
 
     /// Removes the file now, every copy of it, and what the cache holds of them: what an erase does.
     pub fn remove_now(&self) -> std::io::Result<()> {
         self.doomed.store(true, Ordering::SeqCst);
+        self.removed_now.store(true, Ordering::SeqCst);
         let copies = self.listed.files();
         for name in &copies {
             self.cache.forget(*name);
@@ -245,7 +280,7 @@ impl Open {
                 Ok(given) => return Ok(given),
                 Err(unread) => {
                     let missing = matches!(unread, Unread::Damaged(_) | Unread::Gone(_));
-                    if !missing || self.lying.is_doomed() {
+                    if !missing || self.lying.is_removed_now() {
                         return Err(unread);
                     }
                     cache.count_missing(copy.name());
@@ -356,7 +391,7 @@ impl Stand {
                     Ok(pages) => pages,
                     Err(why) => {
                         let missing = matches!(why, Unread::Damaged(_) | Unread::Gone(_));
-                        if !missing || open.lying.is_doomed() {
+                        if !missing || open.lying.is_removed_now() {
                             return Err(why);
                         }
                         self.cache.count_missing(copy.name());

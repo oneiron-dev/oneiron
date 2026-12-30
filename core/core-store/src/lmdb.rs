@@ -20,7 +20,10 @@
 //! (LMDB keeps the freed pages for reuse).
 
 use crate::state::State;
-use crate::engine::{CommitStep, CompactionStep, Counted, Engine, EngineFacts, LogHead, Opened, Opening, Seam, hold, image_piece};
+use crate::engine::{
+    CommitStep, CompactionStep, Counted, Engine, EngineFacts, LogHead, Opened, Opening, Seam,
+    image_piece, read_lock, write_lock,
+};
 use crate::files::{BlobFiles, StoreFiles, WriterLock, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
@@ -30,7 +33,7 @@ use heed::{Database, Env, EnvOpenOptions, MdbError};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 /// This engine's line of the format stamp (ST-4): a journal store is refused by it, and the other
 /// way round. Version 4: records and the image in the stored form, and the feed of card T8.
@@ -39,8 +42,37 @@ pub(crate) const LMDB_FOLDER: &str = "oneiron.lmdb";
 /// The size of the map: the most the environment can hold (1 GiB; the file grows only as pages
 /// are used).
 pub(crate) const MAP_SIZE: usize = 1 << 30;
+/// Default number of concurrent LMDB reader slots.
+pub const DEFAULT_LMDB_MAX_READERS: u32 = 512;
+/// Floor matching LMDB's built-in default so options never shrink the reader table below 126.
+const MIN_LMDB_MAX_READERS: u32 = 126;
 const HEAD_KEY: &[u8] = b"head";
 const IMAGE_KEY: &[u8] = b"image";
+
+/// Options for opening an LMDB-backed store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LmdbOptions {
+    /// Maximum concurrent LMDB read transactions (`EnvOpenOptions::max_readers`).
+    /// Values below 126 are clamped up to 126.
+    pub max_readers: u32,
+}
+
+impl Default for LmdbOptions {
+    fn default() -> Self {
+        Self {
+            max_readers: DEFAULT_LMDB_MAX_READERS,
+        }
+    }
+}
+
+impl LmdbOptions {
+    /// Creates LMDB options sized for `max_readers` concurrent read transactions (clamped >= 126).
+    pub fn with_max_readers(max_readers: u32) -> Self {
+        Self {
+            max_readers: max_readers.max(MIN_LMDB_MAX_READERS),
+        }
+    }
+}
 
 fn lmdb(what: &str, e: heed::Error) -> Refusal {
     match e {
@@ -48,6 +80,13 @@ fn lmdb(what: &str, e: heed::Error) -> Refusal {
         heed::Error::Mdb(MdbError::MapFull) => {
             Refusal::new(words::IO, format!("could not {what}: the LMDB map of {MAP_SIZE} bytes is full"))
         }
+        heed::Error::Mdb(MdbError::ReadersFull) => Refusal::new(
+            words::IO,
+            format!(
+                "could not {what}: the LMDB reader table is full \
+                 (increase LmdbOptions::max_readers)"
+            ),
+        ),
         other => Refusal::new(words::IO, format!("could not {what}: {other}")),
     }
 }
@@ -81,12 +120,21 @@ fn damaged(why: impl Into<String>) -> Refusal {
     Refusal::new(words::DAMAGED, why.into())
 }
 
-/// Opens the environment: the one place of this crate that needs `unsafe`.
+/// Opens the environment with the default reader table ([`DEFAULT_LMDB_MAX_READERS`]).
+pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
+    open_env_with_readers(path, DEFAULT_LMDB_MAX_READERS)
+}
+
+/// Opens the environment with `max_readers` concurrent reader slots: the one place of this crate
+/// that needs `unsafe`.
 // TRIAL[store-17]: heed 0.20 opens an environment only inside `unsafe` (a memory map whose file another writer could change); the builders' rule says no unsafe.
 #[allow(unsafe_code)]
-pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
+pub(crate) fn open_env_with_readers(path: &Path, max_readers: u32) -> Result<Env, Refusal> {
     let mut options = EnvOpenOptions::new();
-    options.map_size(MAP_SIZE).max_dbs(2);
+    options
+        .map_size(MAP_SIZE)
+        .max_dbs(2)
+        .max_readers(max_readers.max(MIN_LMDB_MAX_READERS));
     // SAFETY: heed's condition is that no one changes the map's file under it. The engine takes
     // the OS lock of this very folder itself (`LmdbEngine::map_lock`, a `WriterLock` on
     // `oneiron.lmdb/`) before this call and holds it for the whole life of the environment (it
@@ -94,7 +142,10 @@ pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
     // handed in; so no other open store maps the file to write or replaces it by a copy. The
     // folder of a copy (`COPY_FOLDER`) lies inside that folder, under the same lock. LMDB's own
     // lock file orders its readers.
-    unsafe { options.open(path) }.map_err(|e| lmdb("open the LMDB environment", e))
+    let env = unsafe { options.open(path) }.map_err(|e| lmdb("open the LMDB environment", e))?;
+    // Reclaim any stale reader-table slots left by crashed processes before readers begin.
+    let _ = env.clear_stale_readers();
+    Ok(env)
 }
 
 /// The environment of one open store, closed when this is dropped.
@@ -159,8 +210,8 @@ fn copy_without_free_pages(from: &LmdbFile, to: &Path) -> Result<(), Refusal> {
 }
 
 /// Opens the environment of `env_path` again with its two trees (after a copy with compaction).
-fn reopen(env_path: &Path) -> Result<LmdbFile, Refusal> {
-    let env = OwnedEnv(open_env(env_path)?);
+fn reopen(env_path: &Path, max_readers: u32) -> Result<LmdbFile, Refusal> {
+    let env = OwnedEnv(open_env_with_readers(env_path, max_readers)?);
     let mut txn = env.write_txn().map_err(|e| lmdb("begin a transaction", e))?;
     let records = env.create_database(&mut txn, Some("records")).map_err(|e| lmdb("open the records", e))?;
     let meta = env.create_database(&mut txn, Some("meta")).map_err(|e| lmdb("open the head", e))?;
@@ -172,10 +223,15 @@ fn reopen(env_path: &Path) -> Result<LmdbFile, Refusal> {
 pub(crate) struct LmdbEngine {
     /// Declared first, so dropped first: the environment is closed before the writer lock goes.
     /// `None` only while a copy with compaction replaces the file, or after it failed (stopped).
-    file: Mutex<Option<LmdbFile>>,
+    ///
+    /// Shared read lock allows concurrent LMDB `RoTxn` reads to run in parallel beside the single
+    /// writer's `RwTxn` (LMDB's native MVCC model). Only `copy_compact` takes the exclusive write
+    /// lock so active readers finish before the environment is closed and swapped.
+    file: RwLock<Option<LmdbFile>>,
     folder: std::path::PathBuf,
     key: Arc<FileKey>,
-    head: Mutex<LogHead>,
+    head: RwLock<LogHead>,
+    max_readers: u32,
     log_bytes: AtomicU64,
     blobs: BlobFiles,
     seam: Seam,
@@ -188,9 +244,15 @@ pub(crate) struct LmdbEngine {
 }
 
 impl LmdbEngine {
-    /// Opens (or makes) the store in `folder`. Gives the engine and the moment it holds.
-    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, format_stamp: &str) -> Result<(LmdbEngine, Opened), Refusal> {
+    /// Opens (or makes) the store in `folder` with explicit [`LmdbOptions`].
+    pub fn open_with_options(
+        files: Arc<dyn StoreFiles>,
+        key: Arc<FileKey>,
+        format_stamp: &str,
+        options: LmdbOptions,
+    ) -> Result<(LmdbEngine, Opened), Refusal> {
         check_stamp_text(format_stamp)?;
+        let max_readers = options.max_readers;
         let folder = files
             .folder()
             .ok_or_else(|| Refusal::new(words::IO, "the LMDB engine needs files in a folder of this machine"))?
@@ -206,7 +268,7 @@ impl LmdbEngine {
         let map_lock = WriterLock::take(&env_path).map_err(second_writer)?;
         clear_copy_folder(&env_path.join(COPY_FOLDER))?;
         // Owned from here: every refusal below closes it again.
-        let env = OwnedEnv(open_env(&env_path)?);
+        let env = OwnedEnv(open_env_with_readers(&env_path, max_readers)?);
 
         let mut txn = env.write_txn().map_err(|e| lmdb("begin a transaction", e))?;
         let records: Database<Bytes, Bytes> =
@@ -266,10 +328,11 @@ impl LmdbEngine {
         txn.commit().map_err(|e| lmdb("finish the open", e))?;
         let blobs = BlobFiles::open(files.clone(), key.clone(), true)?;
         let engine = LmdbEngine {
-            file: Mutex::new(Some(LmdbFile { env, records, meta })),
+            file: RwLock::new(Some(LmdbFile { env, records, meta })),
             folder: folder.to_path_buf(),
             key,
-            head: Mutex::new(head),
+            head: RwLock::new(head),
+            max_readers,
             log_bytes: AtomicU64::new(log_bytes),
             blobs,
             seam: Seam::new(Some(files)),
@@ -287,7 +350,8 @@ impl Engine for LmdbEngine {
         self.seam.reached(CommitStep::Sealed)?;
         // Every early return below drops the transaction uncommitted: LMDB keeps the store as
         // it was, and (unlike the journal) nothing partial is left to cut away.
-        let file = hold(&self.file);
+        // Shared read lock lets concurrent LMDB `RoTxn` readers execute beside this single writer.
+        let file = read_lock(&self.file);
         let f = file.as_ref().ok_or_else(stopped)?;
         let mut txn = f.env.write_txn().map_err(|e| lmdb("begin a commit", e))?;
         f.records.put(&mut txn, &number.to_be_bytes()[..], &sealed).map_err(|e| lmdb("write a record", e))?;
@@ -304,7 +368,7 @@ impl Engine for LmdbEngine {
 
     fn compact(&self, first_record: u64, image: &State) -> Result<u64, Refusal> {
         self.seam.alive()?;
-        let old = *hold(&self.head);
+        let old = *read_lock(&self.head);
         let generation = old.generation + 1;
         let len = image.image_len();
         let mut sealed = Vec::new();
@@ -315,7 +379,7 @@ impl Engine for LmdbEngine {
         let sealed_head = self.key.seal(0, &head.plain());
         self.seam.reached(CompactionStep::ImageSealed)?;
         // One transaction for the whole switch; a step that stops drops it uncommitted.
-        let file = hold(&self.file);
+        let file = read_lock(&self.file);
         let f = file.as_ref().ok_or_else(stopped)?;
         let mut txn = f.env.write_txn().map_err(|e| lmdb("begin a compaction", e))?;
         f.meta.put(&mut txn, IMAGE_KEY, &sealed).map_err(|e| lmdb("write the image", e))?;
@@ -329,7 +393,7 @@ impl Engine for LmdbEngine {
             self.seam.stop();
             return Err(lmdb("commit the compaction", e));
         }
-        *hold(&self.head) = head;
+        *write_lock(&self.head) = head;
         self.log_bytes.store(0, Ordering::SeqCst);
         self.seam.reached(CompactionStep::LogInPlace)?;
         // The old image was replaced inside the same transaction: nothing is left to remove.
@@ -349,7 +413,7 @@ impl Engine for LmdbEngine {
         self.seam.alive()?;
         let env_path = self.folder.join(LMDB_FOLDER);
         let copy = env_path.join(COPY_FOLDER);
-        let mut file = hold(&self.file);
+        let mut file = write_lock(&self.file);
         let f = file.as_ref().ok_or_else(stopped)?;
         clear_copy_folder(&copy)?;
         if let Err(refusal) = copy_without_free_pages(f, &copy) {
@@ -363,7 +427,7 @@ impl Engine for LmdbEngine {
         let switched = fs::rename(copy.join("data.mdb"), env_path.join("data.mdb"))
             .map_err(|e| io("put the copy of the LMDB file in place", e))
             .and_then(|()| fs::File::open(&env_path).and_then(|d| d.sync_all()).map_err(|e| io("flush the LMDB folder", e)))
-            .and_then(|()| reopen(&env_path));
+            .and_then(|()| reopen(&env_path, self.max_readers));
         let _ = fs::remove_dir_all(&copy);
         match switched {
             Ok(reopened) => {
@@ -411,7 +475,7 @@ impl Engine for LmdbEngine {
         // The file's length less the pages LMDB's trees use and less its two meta pages: its free
         // pages, which keep the sealed records and images they held until they are reused. Counted
         // here once, so the list of carriers and the scrub decide on the same number.
-        let file = hold(&self.file);
+        let file = read_lock(&self.file);
         let free = file.as_ref().and_then(|f| {
             let length = f.env.real_disk_size().ok()?;
             let used = f.env.non_free_pages_size().ok()?;
@@ -419,6 +483,51 @@ impl Engine for LmdbEngine {
             Some(length.saturating_sub(used).saturating_sub(2 * page))
         });
         let free = free.unwrap_or(0);
-        EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, pages: 0, superseded: false, free_page_bytes: Some(free) }
+        EngineFacts {
+            on_disk: true,
+            image_generation: read_lock(&self.head).generation,
+            pages: 0,
+            superseded: false,
+            free_page_bytes: Some(free),
+        }
+    }
+
+    fn lmdb_max_readers(&self) -> Option<u32> {
+        let file = read_lock(&self.file);
+        file.as_ref().map(|f| f.env.info().maximum_number_of_readers)
+    }
+
+    fn lmdb_active_readers(&self) -> Option<u32> {
+        let file = read_lock(&self.file);
+        file.as_ref().map(|f| f.env.info().number_of_readers)
+    }
+
+    fn lmdb_read_record(&self, number: u64) -> Result<Option<Vec<u8>>, Refusal> {
+        let file = read_lock(&self.file);
+        let f = file.as_ref().ok_or_else(stopped)?;
+        let txn = match f.env.read_txn() {
+            Ok(txn) => txn,
+            Err(heed::Error::Mdb(MdbError::ReadersFull)) => {
+                // Reclaim any stale slots once before surfacing ReadersFull.
+                let _ = f.env.clear_stale_readers();
+                f.env
+                    .read_txn()
+                    .map_err(|e| lmdb("begin an LMDB read transaction", e))?
+            }
+            Err(e) => return Err(lmdb("begin an LMDB read transaction", e)),
+        };
+        let Some(sealed) = f
+            .records
+            .get(&txn, &number.to_be_bytes()[..])
+            .map_err(|e| lmdb("read a record from LMDB", e))?
+        else {
+            return Ok(None);
+        };
+        let plain = self.key.open(number, sealed).ok_or_else(|| {
+            damaged(format!(
+                "record {number} of the LMDB log does not open under its own number"
+            ))
+        })?;
+        Ok(Some(plain))
     }
 }

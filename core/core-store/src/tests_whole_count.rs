@@ -356,8 +356,14 @@ fn a_let_go_moment_is_told_as_not_counted_never_as_fewer_rows() {
     let at_its_commit = bench.store.snapshot();
     bench.w.compact_erasing(before.seq()).unwrap();
     none(&whole(&before), "an erase came before the walk");
-    // This moment is the one the erase ended at: it is told by the file that is gone.
-    assert!(at_its_commit.fault().is_none());
+    // This moment was taken before the same-seq erase: the monotonic erase epoch already let it go.
+    assert_eq!(
+        at_its_commit
+            .fault()
+            .expect("same-seq erase bumped erase epoch")
+            .word,
+        words::MOMENT_GONE
+    );
     none(&whole(&at_its_commit), "the erase of its own commit");
     assert_eq!(bench.rows("the newest moment"), [599, 500, 400]);
 
