@@ -405,8 +405,9 @@ pub enum StagedEntry {
     Delete,
 }
 
-/// Staged overlay state laid over a base [`View`] for [`View::document_admitted_over`], preserving
-/// tombstones across arbitrary nested overlays.
+/// Staged overlay state laid over a base [`View`] for [`View::document_admitted_over`] and
+/// [`View::row_admitted_for_all_holders_over`], preserving tombstones across arbitrary nested
+/// overlays.
 pub trait StagedView {
     /// `Some(StagedEntry::Put(row))` if staged present, `Some(StagedEntry::Delete)` if staged
     /// deleted (suppressing lower layers), or `None` if untouched by this staged layer.
@@ -528,6 +529,21 @@ pub trait View {
         &self,
         _staged: &dyn StagedView,
         _entity: crate::memory::EntityId,
+    ) -> Option<bool> {
+        None
+    }
+    /// True when every judging holder of this view admits reading `key`, evaluated strictly
+    /// read-only without recording `key` (or any side row) as served (`None`: this view does not
+    /// evaluate multi-holder admission).
+    fn row_admitted_for_all_holders(&self, _key: &RowKey) -> Option<bool> {
+        None
+    }
+    /// [`View::row_admitted_for_all_holders`] once tombstone-aware `staged` changes are laid over
+    /// this view (`None`: this view does not evaluate against a staged overlay).
+    fn row_admitted_for_all_holders_over(
+        &self,
+        _staged: &dyn StagedView,
+        _key: &RowKey,
     ) -> Option<bool> {
         None
     }

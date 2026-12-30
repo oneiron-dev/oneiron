@@ -137,6 +137,12 @@ impl core_rows::store::View for WithinReach<'_> {
     fn ahead(&self, keys: &[core_rows::store::RowKey]) {
         self.view.ahead(keys)
     }
+    fn weighs(&self, begins: bool) -> bool {
+        self.view.weighs(begins)
+    }
+    fn returns(&self, key: &core_rows::store::RowKey) {
+        self.view.returns(key);
+    }
     fn document_admitted(&self, entity: core_rows::memory::EntityId) -> bool {
         self.view.document_admitted(entity)
     }
@@ -146,5 +152,722 @@ impl core_rows::store::View for WithinReach<'_> {
         entity: core_rows::memory::EntityId,
     ) -> Option<bool> {
         self.view.document_admitted_over(staged, entity)
+    }
+    fn row_admitted_for_all_holders(&self, key: &core_rows::store::RowKey) -> Option<bool> {
+        self.view.row_admitted_for_all_holders(key)
+    }
+    fn row_admitted_for_all_holders_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        key: &core_rows::store::RowKey,
+    ) -> Option<bool> {
+        self.view.row_admitted_for_all_holders_over(staged, key)
+    }
+}
+
+#[cfg(test)]
+mod memory {
+    mod tests {
+        use super::super::part_a::memory::{
+            PUT_RECORD, PutRecordInput, SEARCH, SearchHit, SearchQuery, search_by_meaning, verbs,
+        };
+        use super::super::part_a::testing::{Bench, id, output, world};
+        use core_gate_read::overlay::Overlay;
+        use core_gate_read::types::{ReadState, Times};
+        use core_gate_read::verbs::VerbTable;
+        use core_gate_read::view::{BodyOf, NarrowedView, Reader, viewer_row_level};
+        use core_memory::index::{
+            GRAPH_FROM, IndexedRow, NodeEntry, TABLE_VECTOR, TABLE_VECTOR_NODE, VectorEntry,
+            encode_row_key, node_key, text_fingerprint, unnamed_space, vector_key,
+        };
+        use core_people::PersonKind;
+        use core_rows::memory::Source;
+        use core_rows::readers::Readers;
+        use core_rows::scope::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
+        use core_rows::store::{Batch, Change, Draft, RowKey, Stamp, View};
+        use core_scope::disclosure::{
+            Clamp, DisclosureProfile, DisclosureSurface, Tier, effective_tier,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::sync::Arc;
+
+        fn record_input(text: &str, source: Source) -> PutRecordInput {
+            PutRecordInput {
+                kind: core_memory::shapes::KIND_RECORD,
+                text: text.into(),
+                fields: BTreeMap::new(),
+                source,
+                level: 0,
+                written_from: Vec::new(),
+                origin: text.bytes().map(|b| b.wrapping_add(1)).collect(),
+                occurred: None,
+            }
+        }
+
+        #[test]
+        fn search_served_hold_public_row_denied_by_readers_omitted_and_absent_from_served() {
+            let mut b = Bench::new();
+            let alice = b.person("alice", PersonKind::Human);
+            let bob = b.person("bob", PersonKind::Human);
+            b.owner(alice);
+
+            let (store, mut write) = core_store::Store::open_in_memory();
+            write.set_kinds(&b.tables.kinds).expect("kinds set");
+            let put_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == PUT_RECORD)
+                .expect("memory.put_record exists");
+            let search_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == SEARCH)
+                .expect("memory.search exists");
+
+            let seq = std::cell::Cell::new(1u64);
+            let mut put = |text: &str| -> RowKey {
+                let n = seq.get() + 1;
+                seq.set(n);
+                let mut input = record_input(text, Source::Observed);
+                input.level = level::PUBLIC;
+                let (frame, cx) = b.framed(
+                    &put_verb,
+                    alice,
+                    world(),
+                    postcard::to_allocvec(&input).unwrap(),
+                );
+                let snap = store.snapshot();
+                let facts = b.facts();
+                let ans = (put_verb.run)(&cx, &snap, &frame, &facts).unwrap();
+                let key: RowKey = output(&ans);
+                let stamp = Stamp {
+                    who: alice.id,
+                    when: Moment(n),
+                    basis: id(&format!("readers-hold-{n}")),
+                    machine: b.machine,
+                };
+                write
+                    .apply(Change::from_batch(ans.batch, &stamp))
+                    .expect("put_record applies");
+                key
+            };
+
+            let rk_shared = put("feldspar shared public match");
+            let rk_denied = put("feldspar feldspar feldspar restricted by readers");
+
+            // Keep existing word-index entries while setting row.readers = [alice] (excluding bob).
+            let denied_row = store.snapshot().get(&rk_denied).expect("denied row");
+            let stamp_readers = Stamp {
+                who: alice.id,
+                when: Moment(seq.get() + 1),
+                basis: id("readers-hold-rewrite"),
+                machine: b.machine,
+            };
+            seq.set(seq.get() + 1);
+            write
+                .apply(Change::from_batch(
+                    Batch::new().put(
+                        Draft::new(
+                            rk_denied.clone(),
+                            denied_row.kind,
+                            denied_row.place,
+                            denied_row.body,
+                        )
+                        .with_readers(Some(Readers::named([alice.id]))),
+                    ),
+                    &stamp_readers,
+                ))
+                .expect("rewrite with row.readers applies");
+
+            let build_multi_view = |now: Moment| -> NarrowedView {
+                let read = ReadState {
+                    snapshot: store.snapshot(),
+                    folded: Arc::new(b.folded.clone()),
+                    tables: Arc::new(b.tables.clone()),
+                    verbs: Arc::new(VerbTable::default()),
+                    copy: core_rows::replica::CopyState {
+                        storage: b.copy,
+                        joined: true,
+                    },
+                    machine: b.machine,
+                    times: Times {
+                        recording: now,
+                        authority: now,
+                    },
+                };
+                let bob_scope = ScopeValue {
+                    reader: bob.id,
+                    at: now,
+                    sights: vec![Sight {
+                        place: world(),
+                        window: Window::ALWAYS,
+                        floor: level::PUBLIC,
+                    }],
+                };
+                NarrowedView::new(
+                    &read,
+                    BodyOf::Core,
+                    Reader::Everything {
+                        reader: alice.id,
+                        at: now,
+                    },
+                    vec![Reader::Value(bob_scope)],
+                )
+                .judging_writes_by(&[true, true])
+            };
+
+            let query = SearchQuery {
+                words: Some("feldspar".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 10,
+                inside: Vec::new(),
+            };
+            let now = Moment(seq.get() + 1);
+            let (frame, mut cx) = b.framed(
+                &search_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&query).unwrap(),
+            );
+            cx.at = now;
+            cx.scope.at = now;
+            let denied_encoded = encode_row_key(&rk_denied);
+
+            // 1. Direct multi-holder NarrowedView (word-index fast path).
+            let narrowed = build_multi_view(now);
+            let hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &narrowed, &frame, |_| None).unwrap());
+            assert_eq!(
+                hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_shared],
+                "PUBLIC row denied by row.readers must be omitted from SearchHits"
+            );
+            let served: BTreeSet<RowKey> = narrowed.served().into_iter().map(|s| s.key).collect();
+            assert!(served.contains(&rk_shared));
+            assert!(
+                !served.contains(&rk_denied),
+                "PUBLIC row denied by row.readers must be absent from NarrowedView::served()"
+            );
+            assert!(
+                !served.iter().any(|k| k.key.ends_with(&denied_encoded)),
+                "no index row for denied PUBLIC row may appear in NarrowedView::served()"
+            );
+
+            // 2. Overlay over NarrowedView (forces scan path without WordIndex).
+            let narrowed_scan = build_multi_view(now);
+            let overlay = Overlay::new(&narrowed_scan);
+            let scan_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &overlay, &frame, |_| None).unwrap());
+            assert_eq!(
+                scan_hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_shared]
+            );
+            let scan_served: BTreeSet<RowKey> =
+                narrowed_scan.served().into_iter().map(|s| s.key).collect();
+            assert!(scan_served.contains(&rk_shared));
+            assert!(
+                !scan_served.contains(&rk_denied),
+                "scan path: denied PUBLIC row must be absent from NarrowedView::served()"
+            );
+            assert!(
+                !scan_served.iter().any(|k| k.key.ends_with(&denied_encoded)),
+                "scan path: no index row for denied PUBLIC row may appear in NarrowedView::served()"
+            );
+        }
+
+        #[test]
+        fn search_served_hold_unrelated_outside_inside_and_below_limit_public_rows_absent_from_served()
+        {
+            let mut b = Bench::new();
+            let alice = b.person("alice", PersonKind::Human);
+            let bob = b.person("bob", PersonKind::Human);
+            b.owner(alice);
+
+            let proj_a = Place {
+                project: Axis::One(id("proj-a")),
+                ..world()
+            };
+            let proj_b = Place {
+                project: Axis::One(id("proj-b")),
+                ..world()
+            };
+
+            let (store, mut write) = core_store::Store::open_in_memory();
+            write.set_kinds(&b.tables.kinds).expect("kinds set");
+            let put_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == PUT_RECORD)
+                .expect("memory.put_record exists");
+            let search_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == SEARCH)
+                .expect("memory.search exists");
+
+            let seq = std::cell::Cell::new(1u64);
+            let mut put = |place: Place, text: &str| -> RowKey {
+                let n = seq.get() + 1;
+                seq.set(n);
+                let mut input = record_input(text, Source::Observed);
+                input.level = level::PUBLIC;
+                let (frame, cx) = b.framed(
+                    &put_verb,
+                    alice,
+                    place,
+                    postcard::to_allocvec(&input).unwrap(),
+                );
+                let snap = store.snapshot();
+                let facts = b.facts();
+                let ans = (put_verb.run)(&cx, &snap, &frame, &facts).unwrap();
+                let key: RowKey = output(&ans);
+                let stamp = Stamp {
+                    who: alice.id,
+                    when: Moment(n),
+                    basis: id(&format!("unreturned-hold-{n}")),
+                    machine: b.machine,
+                };
+                write
+                    .apply(Change::from_batch(ans.batch, &stamp))
+                    .expect("put_record applies");
+                key
+            };
+
+            let rk_hit = put(proj_a, "granite granite granite primary match");
+            let rk_unrelated = put(proj_a, "totally unrelated lavender orchid");
+            let rk_outside = put(proj_b, "granite granite granite granite outside");
+            let rk_below_limit = put(
+                proj_a,
+                "granite secondary lower score filler words one two three four",
+            );
+
+            let now = Moment(seq.get() + 1);
+            let bob_scope = ScopeValue {
+                reader: bob.id,
+                at: now,
+                sights: vec![Sight {
+                    place: world(),
+                    window: Window::ALWAYS,
+                    floor: level::PUBLIC,
+                }],
+            };
+            let read = ReadState {
+                snapshot: store.snapshot(),
+                folded: Arc::new(b.folded.clone()),
+                tables: Arc::new(b.tables.clone()),
+                verbs: Arc::new(VerbTable::default()),
+                copy: core_rows::replica::CopyState {
+                    storage: b.copy,
+                    joined: true,
+                },
+                machine: b.machine,
+                times: Times {
+                    recording: now,
+                    authority: now,
+                },
+            };
+            let narrowed = NarrowedView::new(
+                &read,
+                BodyOf::Core,
+                Reader::Everything {
+                    reader: alice.id,
+                    at: now,
+                },
+                vec![Reader::Value(bob_scope.clone())],
+            )
+            .judging_writes_by(&[true, true]);
+
+            let query = SearchQuery {
+                words: Some("granite".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 1,
+                inside: vec![proj_a],
+            };
+            let (frame, mut cx) = b.framed(
+                &search_verb,
+                alice,
+                proj_a,
+                postcard::to_allocvec(&query).unwrap(),
+            );
+            cx.at = now;
+            cx.scope.at = now;
+
+            let hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &narrowed, &frame, |_| None).unwrap());
+            assert_eq!(
+                hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_hit],
+                "only the top hit inside proj_a may be returned"
+            );
+
+            let served: BTreeSet<RowKey> = narrowed.served().into_iter().map(|s| s.key).collect();
+            assert_eq!(
+                served,
+                BTreeSet::from([rk_hit.clone()]),
+                "ONLY the returned hit may appear in NarrowedView::served()"
+            );
+            assert!(!served.contains(&rk_unrelated));
+            assert!(!served.contains(&rk_outside));
+            assert!(!served.contains(&rk_below_limit));
+
+            // Viewer-read disclosure enforcement scoped strictly to proj_a / PUBLIC succeeds.
+            let snap = store.snapshot();
+            let viewer_bob = ScopeValue {
+                reader: bob.id,
+                at: now,
+                sights: vec![Sight {
+                    place: proj_a,
+                    window: Window::ALWAYS,
+                    floor: level::PUBLIC,
+                }],
+            };
+            let clamp = Clamp::with_profile(
+                &cx.scope,
+                Some(&cx.scope),
+                std::slice::from_ref(&viewer_bob),
+                DisclosureProfile::MeetAllReaders,
+            );
+            for key in &served {
+                let row = snap.get(key).expect("served row exists");
+                let row_level = viewer_row_level(&snap, key, &row);
+                let tier = if row.readers.is_some() {
+                    Tier::A
+                } else {
+                    effective_tier(Tier::B, row_level)
+                };
+                let verdict = clamp.admits_row(
+                    DisclosureSurface::ViewerRead,
+                    tier,
+                    &row.place,
+                    row.stamp.when,
+                    row_level,
+                );
+                assert!(
+                    verdict.admitted,
+                    "viewer-read disclosure must admit served row {key:?} with no audience_wider"
+                );
+                assert!(core_memory::readers_field_admits(&snap, &bob_scope, &row));
+            }
+        }
+
+        #[test]
+        fn search_served_hold_vector_only_hnsw_never_serves_uncached_withheld_private_rows() {
+            let mut b = Bench::new();
+            let alice = b.person("alice", PersonKind::Human);
+            let bob = b.person("bob", PersonKind::Human);
+            b.owner(alice);
+
+            let (store, mut write) = core_store::Store::open_in_memory();
+            write.set_kinds(&b.tables.kinds).expect("kinds set");
+            let put_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == PUT_RECORD)
+                .expect("memory.put_record exists");
+            let search_verb = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == SEARCH)
+                .expect("memory.search exists");
+
+            let find_origin = |prefix: &str, pred: fn(u8) -> bool| -> Vec<u8> {
+                for i in 0u64..10_000 {
+                    let origin = format!("{prefix}-{i}").into_bytes();
+                    let rid =
+                        core_memory::shapes::record_id(&core_memory::shapes::KIND_RECORD, &origin);
+                    if pred(rid.0.to_stored()[1]) {
+                        return origin;
+                    }
+                }
+                panic!("could not find origin for {prefix}");
+            };
+
+            let seq = std::cell::Cell::new(1u64);
+            let mut put_with_origin = |origin: Vec<u8>, text: &str, lvl: u8| -> (RowKey, Moment) {
+                let n = seq.get() + 1;
+                seq.set(n);
+                let mut input = record_input(text, Source::Observed);
+                input.level = lvl;
+                input.origin = origin;
+                let (frame, cx) = b.framed(
+                    &put_verb,
+                    alice,
+                    world(),
+                    postcard::to_allocvec(&input).unwrap(),
+                );
+                let snap = store.snapshot();
+                let facts = b.facts();
+                let ans = (put_verb.run)(&cx, &snap, &frame, &facts).unwrap();
+                let key: RowKey = output(&ans);
+                let when = Moment(n);
+                let stamp = Stamp {
+                    who: alice.id,
+                    when,
+                    basis: id(&format!("hnsw-hold-{n}")),
+                    machine: b.machine,
+                };
+                write
+                    .apply(Change::from_batch(ans.batch, &stamp))
+                    .expect("put_record applies");
+                (key, when)
+            };
+
+            // Ensure rk_public_hit sorts strictly first so SpaceGraph::usable_entry picks it.
+            let (rk_public_hit, m_hit) = put_with_origin(
+                find_origin("hnsw-hit", |b1| b1 < 0x40),
+                "public vec hit",
+                level::PUBLIC,
+            );
+            let (rk_private_withheld, m_priv) = put_with_origin(
+                find_origin("hnsw-priv", |b1| b1 >= 0x80),
+                "private vec secret",
+                level::PRIVATE,
+            );
+            let (rk_readers_withheld, m_rdr) = put_with_origin(
+                find_origin("hnsw-rdr", |b1| b1 >= 0x80),
+                "public readers secret",
+                level::PUBLIC,
+            );
+            let (rk_unlinked_control, m_unlinked) = put_with_origin(
+                find_origin("hnsw-unlinked", |b1| b1 >= 0x80),
+                "unlinked vector control",
+                level::PUBLIC,
+            );
+
+            let enc_hit = encode_row_key(&rk_public_hit);
+            let enc_priv = encode_row_key(&rk_private_withheld);
+            let enc_rdr = encode_row_key(&rk_readers_withheld);
+            assert!(enc_hit < enc_priv && enc_hit < enc_rdr);
+
+            let rdr_row = store
+                .snapshot()
+                .get(&rk_readers_withheld)
+                .expect("readers row");
+            let n_rdr = seq.get() + 1;
+            seq.set(n_rdr);
+            let space = unnamed_space();
+            let make_vec = |key: &RowKey, written: Moment, lvl: u8, vec: Vec<f32>, text: &str| {
+                let entry = VectorEntry {
+                    of: IndexedRow {
+                        row: key.clone(),
+                        place: world(),
+                        written,
+                        level: lvl,
+                        sources: Vec::new(),
+                    },
+                    vector: vec,
+                    text: text_fingerprint(text),
+                    space,
+                };
+                core_memory::stored::draft(
+                    vector_key(&encode_row_key(key)),
+                    TABLE_VECTOR,
+                    world(),
+                    &entry,
+                )
+            };
+
+            // First verify vector-scan (< GRAPH_FROM) never serves withheld rows or vectors.
+            let scan_batch = Batch::new()
+                .put(
+                    Draft::new(
+                        rk_readers_withheld.clone(),
+                        rdr_row.kind,
+                        rdr_row.place,
+                        rdr_row.body,
+                    )
+                    .with_readers(Some(Readers::named([alice.id]))),
+                )
+                .put(make_vec(
+                    &rk_public_hit,
+                    m_hit,
+                    level::PUBLIC,
+                    vec![0.9, 0.1],
+                    "public vec hit",
+                ))
+                .put(make_vec(
+                    &rk_private_withheld,
+                    m_priv,
+                    level::PRIVATE,
+                    vec![1.0, 0.0],
+                    "private vec secret",
+                ))
+                .put(make_vec(
+                    &rk_readers_withheld,
+                    m_rdr,
+                    level::PUBLIC,
+                    vec![1.0, 0.0],
+                    "public readers secret",
+                ))
+                .put(make_vec(
+                    &rk_unlinked_control,
+                    m_unlinked,
+                    level::PUBLIC,
+                    vec![1.0, 0.0],
+                    "unlinked vector control",
+                ));
+            write
+                .apply(Change::from_batch(
+                    scan_batch,
+                    &Stamp {
+                        who: alice.id,
+                        when: Moment(n_rdr),
+                        basis: id("hnsw-hold-vecs"),
+                        machine: b.machine,
+                    },
+                ))
+                .expect("vector entries apply");
+
+            let build_multi_view = |now: Moment| -> NarrowedView {
+                let bob_scope = ScopeValue {
+                    reader: bob.id,
+                    at: now,
+                    sights: vec![Sight {
+                        place: world(),
+                        window: Window::ALWAYS,
+                        floor: level::PUBLIC,
+                    }],
+                };
+                let read = ReadState {
+                    snapshot: store.snapshot(),
+                    folded: Arc::new(b.folded.clone()),
+                    tables: Arc::new(b.tables.clone()),
+                    verbs: Arc::new(VerbTable::default()),
+                    copy: core_rows::replica::CopyState {
+                        storage: b.copy,
+                        joined: true,
+                    },
+                    machine: b.machine,
+                    times: Times {
+                        recording: now,
+                        authority: now,
+                    },
+                };
+                NarrowedView::new(
+                    &read,
+                    BodyOf::Core,
+                    Reader::Everything {
+                        reader: alice.id,
+                        at: now,
+                    },
+                    vec![Reader::Value(bob_scope)],
+                )
+                .judging_writes_by(&[true, true])
+            };
+
+            let query = SearchQuery {
+                words: None,
+                vector: Some(vec![1.0, 0.0]),
+                tables: vec![core_rows::memory::TABLE_RECORD],
+                limit: 5,
+                inside: Vec::new(),
+            };
+            let query_bytes = postcard::to_allocvec(&query).unwrap();
+            let priv_vec_key = vector_key(&enc_priv);
+            let rdr_vec_key = vector_key(&enc_rdr);
+
+            let now_scan = Moment(seq.get() + 1);
+            let (frame_scan, mut cx_scan) =
+                b.framed(&search_verb, alice, world(), query_bytes.clone());
+            cx_scan.at = now_scan;
+            cx_scan.scope.at = now_scan;
+            let scan_view = build_multi_view(now_scan);
+            let scan_hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx_scan, &scan_view, &frame_scan, |_| None).unwrap());
+            assert!(scan_hits.iter().any(|h| h.key == rk_public_hit));
+            assert!(scan_hits.iter().all(|h| {
+                h.key != rk_private_withheld && h.key != rk_readers_withheld
+            }));
+            let scan_served: BTreeSet<RowKey> =
+                scan_view.served().into_iter().map(|s| s.key).collect();
+            assert!(!scan_served.contains(&rk_private_withheld));
+            assert!(!scan_served.contains(&priv_vec_key));
+            assert!(!scan_served.contains(&rk_readers_withheld));
+            assert!(!scan_served.contains(&rdr_vec_key));
+
+            // Now add GRAPH_FROM HNSW nodes so score_by_graph traverses TABLE_VECTOR_NODE -> TABLE_VECTOR.
+            let mut node_batch = Batch::new()
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_hit),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_priv.clone(), enc_rdr.clone()],
+                    },
+                ))
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_priv),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_hit.clone()],
+                    },
+                ))
+                .put(core_memory::stored::draft(
+                    node_key(&space, &enc_rdr),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: vec![enc_hit.clone()],
+                    },
+                ));
+            for i in 0..(GRAPH_FROM - 3) {
+                let stub = format!("z_stub_{i:05}").into_bytes();
+                node_batch = node_batch.put(core_memory::stored::draft(
+                    node_key(&space, &stub),
+                    TABLE_VECTOR_NODE,
+                    world(),
+                    &NodeEntry {
+                        neighbours: Vec::new(),
+                    },
+                ));
+            }
+            let n_graph = seq.get() + 1;
+            seq.set(n_graph);
+            write
+                .apply(Change::from_batch(
+                    node_batch,
+                    &Stamp {
+                        who: alice.id,
+                        when: Moment(n_graph),
+                        basis: id("hnsw-hold-graph"),
+                        machine: b.machine,
+                    },
+                ))
+                .expect("HNSW graph batch applies");
+
+            let now = Moment(seq.get() + 1);
+            let (frame, mut cx) = b.framed(&search_verb, alice, world(), query_bytes);
+            cx.at = now;
+            cx.scope.at = now;
+            let narrowed = build_multi_view(now);
+
+            let hits: Vec<SearchHit> =
+                output(&search_by_meaning(&cx, &narrowed, &frame, |_| None).unwrap());
+            assert_eq!(
+                hits.iter().map(|h| &h.key).collect::<Vec<_>>(),
+                vec![&rk_public_hit],
+                "HNSW search must return only rk_public_hit (omitting withheld rows and unlinked)"
+            );
+            assert!(
+                hits.iter().all(|h| h.key != rk_unlinked_control),
+                "absence of rk_unlinked_control proves HNSW score_by_graph ran instead of scan"
+            );
+
+            let served: BTreeSet<RowKey> = narrowed.served().into_iter().map(|s| s.key).collect();
+            assert!(served.contains(&rk_public_hit));
+            assert!(
+                !served.contains(&rk_private_withheld),
+                "uncached withheld PRIVATE content row must never appear in NarrowedView::served()"
+            );
+            assert!(
+                !served.contains(&priv_vec_key),
+                "uncached withheld PRIVATE TABLE_VECTOR row must never appear in served()"
+            );
+            assert!(
+                !served.contains(&rk_readers_withheld),
+                "uncached withheld PUBLIC row.readers content row must never appear in served()"
+            );
+            assert!(
+                !served.contains(&rdr_vec_key),
+                "uncached withheld PUBLIC row.readers TABLE_VECTOR row must never appear in served()"
+            );
+        }
     }
 }

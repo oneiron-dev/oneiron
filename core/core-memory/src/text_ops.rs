@@ -1457,6 +1457,16 @@ impl View for ScannedOnce<'_> {
     fn document_admitted_over(&self, staged: &dyn StagedView, entity: EntityId) -> Option<bool> {
         self.view.document_admitted_over(staged, entity)
     }
+    fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+        self.view.row_admitted_for_all_holders(key)
+    }
+    fn row_admitted_for_all_holders_over(
+        &self,
+        staged: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<bool> {
+        self.view.row_admitted_for_all_holders_over(staged, key)
+    }
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         self.view.kept(what)
     }
@@ -1580,6 +1590,36 @@ impl View for Written<'_> {
             above: Some(above),
         };
         self.view.document_admitted_over(&combined, entity)
+    }
+    fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+        let staged = StagedPuts {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(admitted) = self.view.row_admitted_for_all_holders_over(&staged, key) {
+            return Some(admitted);
+        }
+        match self.rows.get(key) {
+            Some(None) => Some(false),
+            _ => self.view.row_admitted_for_all_holders(key),
+        }
+    }
+    fn row_admitted_for_all_holders_over(
+        &self,
+        above: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<bool> {
+        let combined = StagedPuts {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        if let Some(admitted) = self.view.row_admitted_for_all_holders_over(&combined, key) {
+            return Some(admitted);
+        }
+        match combined.staged_get(key) {
+            Some(StagedEntry::Delete) => Some(false),
+            _ => None,
+        }
     }
 }
 

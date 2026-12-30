@@ -1058,6 +1058,26 @@ impl View for ClaimsShownToCaller<'_> {
     fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
         self.view.kind_of(kind)
     }
+    fn document_admitted(&self, entity: EntityId) -> bool {
+        self.view.document_admitted(entity)
+    }
+    fn document_admitted_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        entity: EntityId,
+    ) -> Option<bool> {
+        self.view.document_admitted_over(staged, entity)
+    }
+    fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+        self.view.row_admitted_for_all_holders(key)
+    }
+    fn row_admitted_for_all_holders_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        key: &RowKey,
+    ) -> Option<bool> {
+        self.view.row_admitted_for_all_holders_over(staged, key)
+    }
 }
 
 /// [`row_inside`]; with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too
@@ -1481,6 +1501,9 @@ fn secondary_read_scope(cx: &ActContext) -> Option<core_rows::scope::ScopeValue>
 }
 
 fn all_holders_admit_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
+    if let Some(admitted) = view.row_admitted_for_all_holders(key) {
+        return admitted;
+    }
     match view.callers_value(key) {
         Some(checked) => {
             !checked.sights.is_empty()
@@ -1760,7 +1783,10 @@ impl<'a> AllHoldersSearchView<'a> {
         if let Some(&ok) = self.admitted.borrow().get(key) {
             return ok;
         }
-        let ok = all_holders_admit_row(self.inner, self.cx, key);
+        let ok = match self.inner.row_admitted_for_all_holders(key) {
+            Some(admitted) => admitted,
+            None => all_holders_admit_row(self.inner, self.cx, key),
+        };
         self.admitted.borrow_mut().insert(key.clone(), ok);
         ok
     }
@@ -1769,16 +1795,22 @@ impl<'a> AllHoldersSearchView<'a> {
         if let Some(&ok) = self.admitted.borrow().get(&of.row) {
             return ok;
         }
-        let ok = match self.inner.callers_value(&of.row) {
-            Some(checked) => {
-                !checked.sights.is_empty()
-                    && (checked == self.cx.scope
-                        || (of.admitted(&checked)
-                            && core_memory::read_row(self.inner, &checked, &of.row).is_some()))
+        let ok = match self.inner.row_admitted_for_all_holders(&of.row) {
+            Some(admitted) => {
+                admitted && secondary_read_scope(self.cx).is_none_or(|other| of.admitted(&other))
             }
-            None => secondary_read_scope(self.cx).is_none_or(|other| {
-                of.admitted(&other) && core_memory::read_row(self.inner, &other, &of.row).is_some()
-            }),
+            None => match self.inner.callers_value(&of.row) {
+                Some(checked) => {
+                    !checked.sights.is_empty()
+                        && (checked == self.cx.scope
+                            || (of.admitted(&checked)
+                                && core_memory::read_row(self.inner, &checked, &of.row).is_some()))
+                }
+                None => secondary_read_scope(self.cx).is_none_or(|other| {
+                    of.admitted(&other)
+                        && core_memory::read_row(self.inner, &other, &of.row).is_some()
+                }),
+            },
         };
         self.admitted.borrow_mut().insert(of.row.clone(), ok);
         ok
@@ -1798,11 +1830,11 @@ impl<'a> AllHoldersSearchView<'a> {
 impl View for AllHoldersSearchView<'_> {
     fn find_words(
         &self,
-        _query: &Query,
-        _scope: Option<&core_rows::scope::ScopeValue>,
-        _each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
+        query: &Query,
+        scope: Option<&core_rows::scope::ScopeValue>,
+        each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
     ) -> Option<()> {
-        None
+        self.inner.find_words(query, scope, each)
     }
 
     fn ahead(&self, keys: &[RowKey]) {
@@ -1895,6 +1927,26 @@ impl View for AllHoldersSearchView<'_> {
 
     fn document_admitted(&self, entity: EntityId) -> bool {
         self.inner.document_admitted(entity)
+    }
+
+    fn document_admitted_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        entity: EntityId,
+    ) -> Option<bool> {
+        self.inner.document_admitted_over(staged, entity)
+    }
+
+    fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+        self.inner.row_admitted_for_all_holders(key)
+    }
+
+    fn row_admitted_for_all_holders_over(
+        &self,
+        staged: &dyn core_rows::store::StagedView,
+        key: &RowKey,
+    ) -> Option<bool> {
+        self.inner.row_admitted_for_all_holders_over(staged, key)
     }
 
     fn kept(&self, _what: &[u8]) -> Option<Vec<u8>> {

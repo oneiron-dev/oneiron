@@ -111,6 +111,21 @@ impl<'a> Overlay<'a> {
 }
 
 impl View for Overlay<'_> {
+    fn ahead(&self, keys: &[RowKey]) {
+        self.base.ahead(keys);
+    }
+    fn past_deadline(&self) -> bool {
+        self.base.past_deadline()
+    }
+    fn has_time_for(&self, looked: usize) -> bool {
+        self.base.has_time_for(looked)
+    }
+    fn weighs(&self, begins: bool) -> bool {
+        self.base.weighs(begins)
+    }
+    fn returns(&self, key: &RowKey) {
+        self.base.returns(key);
+    }
     fn get(&self, key: &RowKey) -> Option<Row> {
         match self.rows.get(key) {
             Some(r) => r.clone(),
@@ -163,6 +178,36 @@ impl View for Overlay<'_> {
             above: Some(above),
         };
         self.base.document_admitted_over(&combined, entity)
+    }
+    fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+        let staged = StagedRows {
+            rows: &self.rows,
+            above: None,
+        };
+        if let Some(admitted) = self.base.row_admitted_for_all_holders_over(&staged, key) {
+            return Some(admitted);
+        }
+        match self.rows.get(key) {
+            Some(None) => Some(false),
+            _ => self.base.row_admitted_for_all_holders(key),
+        }
+    }
+    fn row_admitted_for_all_holders_over(
+        &self,
+        above: &dyn StagedView,
+        key: &RowKey,
+    ) -> Option<bool> {
+        let combined = StagedRows {
+            rows: &self.rows,
+            above: Some(above),
+        };
+        if let Some(admitted) = self.base.row_admitted_for_all_holders_over(&combined, key) {
+            return Some(admitted);
+        }
+        match combined.staged_get(key) {
+            Some(StagedEntry::Delete) => Some(false),
+            _ => None,
+        }
     }
     /// Of the one index kept here ([`Overlay::keeping`]): what the base files under the key and what was filed as it was
     /// laid, each row as it stands in this view.
