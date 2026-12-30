@@ -1155,6 +1155,7 @@ mod hold_defect_unit_tests {
                 started_session: None,
                 end: row.end,
                 mark: None,
+                thread_participants: Vec::new(),
             };
             self.insert_in_form(
                 view,
