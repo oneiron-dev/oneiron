@@ -16,9 +16,7 @@ mod company;
 
 use super::guard::{self, Cause};
 use super::record::{Decision, Held, Request, Store};
-use super::{
-    ClockResult, Control, HarnessProtocol, InvalidProfile, ModelEntry, Profile, SECOND, Wake,
-};
+use super::{ClockResult, Control, InvalidProfile, ModelEntry, Profile, SECOND, Wake};
 use super::{definition, fresh_name, handoff, place, stopping, time, turn, valid};
 use company::{BoxTurn, Run};
 use serde::{Deserialize, Serialize};
@@ -47,7 +45,7 @@ pub(super) struct Outcome {
 
 /// What the profile itself must say. The box takes its model from a chosen entry, and its kit knows no table.
 pub(super) fn validate(p: &Profile) -> ClockResult<()> {
-    let boxed = p.harness_protocol == HarnessProtocol::Antigravity;
+    let boxed = p.uses_box();
     valid(!boxed || (p.entries.is_some() && p.native.is_none() && p.table.is_none()))
 }
 
@@ -177,7 +175,7 @@ pub(super) fn tidy_last(p: &Profile, store: &Store) {
         .iter()
         .rev()
         .find_map(|e| e["session"].as_str());
-    if p.harness_protocol == HarnessProtocol::Antigravity
+    if p.uses_box()
         && let Some(session) = last
     {
         tidy(&p.lead_key, session);

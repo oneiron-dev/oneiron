@@ -138,7 +138,7 @@ const STANDING_RETRY: Duration = Duration::from_secs(5);
 /// How often the supervisor refreshes `standing()` once known.
 const STANDING_POLL: Duration = Duration::from_secs(60);
 /// Maximum time a removed or reconfigured lane gets after `SIGTERM` before `SIGKILL` (M-4).
-const LANE_KILL_AFTER: Duration = Duration::from_secs(60);
+pub(super) const LANE_KILL_AFTER: Duration = Duration::from_secs(60);
 
 /// What this lane's process decided of its pings: the turns admitted (with when) and the turns let lie.
 #[derive(Default)]
@@ -299,9 +299,7 @@ fn ask_within(p: &Profile, decide: &Decide, pings: &[Ping]) -> Option<Word> {
         .ok()?;
     let deadline = Instant::now() + DECIDE_WITHIN;
     while !stopping() {
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            return None;
-        };
+        let left = deadline.checked_duration_since(Instant::now())?;
         match rx.recv_timeout(left.min(DECIDE_STOP_POLL)) {
             Ok(answer) => return answer,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -446,7 +444,7 @@ pub(super) fn lanes(p: &Profile, standing: &[RoomLane]) -> Vec<RoomLane> {
     for mut lane in own
         .into_iter()
         .chain(set.rooms)
-        .chain(standing.iter().cloned().filter(|_| set.member))
+        .chain(standing.iter().filter(|_| set.member).cloned())
     {
         if out.len() < MOST_LANES && seen.insert(lane.room.clone()) {
             lane.place = lane
@@ -651,7 +649,7 @@ unsafe extern "C" {
     fn getppid() -> i32;
 }
 
-fn terminate(child: &Child) {
+pub(super) fn terminate(child: &Child) {
     // SAFETY: SIGTERM to a child this process started and has not reaped.
     unsafe {
         kill(child.id() as i32, 15);
@@ -663,7 +661,7 @@ unsafe extern "C" {
     fn prctl(option: i32, ...) -> i32;
 }
 
-fn start(program: &Path, path: &Path) -> std::io::Result<Child> {
+pub(super) fn start(program: &Path, path: &Path) -> std::io::Result<Child> {
     use std::os::unix::process::CommandExt;
     let parent_pid = std::process::id();
     let mut command = Command::new(program);

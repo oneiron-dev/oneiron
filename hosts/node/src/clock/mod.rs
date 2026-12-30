@@ -48,6 +48,7 @@ mod definition;
 mod guard;
 mod lanes;
 mod record;
+mod supervisor;
 mod turn;
 
 pub use lanes::{Decide, DecideFallback, LaneGate, LaneOf, RoomLane, RoomSet};
@@ -115,6 +116,29 @@ impl HarnessProtocol {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
+
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+/// How the lead's harness is held: `boxed` runs in the isolated user/PID namespace (default),
+/// while `house` keeps the host PID namespace and session environment with subreaper cleanup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessHold {
+    #[default]
+    Boxed,
+    House,
+}
+
+impl HarnessHold {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
@@ -150,6 +174,8 @@ pub struct Profile {
     pub harness: PathBuf,
     #[serde(default, skip_serializing_if = "HarnessProtocol::is_default")]
     pub harness_protocol: HarnessProtocol,
+    #[serde(default, skip_serializing_if = "HarnessHold::is_default")]
+    pub harness_hold: HarnessHold,
     #[serde(default)]
     pub resume: String,
     pub table: Option<String>,
@@ -438,11 +464,12 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
             .all(|s| id(s)),
     )?;
     valid(p.lead != p.carrier)?;
+    valid(!(p.native.is_some() && p.harness_hold == HarnessHold::House))?;
     if let Some(set) = &p.rooms {
         valid(
             p.native.is_none()
                 && p.lane_of.is_none()
-                && p.harness_protocol == HarnessProtocol::ClaudeCode
+                && !p.uses_box()
                 && set.rooms.iter().all(|lane| id(&lane.room)),
         )?;
     }
@@ -466,6 +493,11 @@ fn disjoint(a: &Path, b: &Path) -> bool {
 }
 
 impl Profile {
+    pub fn uses_box(&self) -> bool {
+        self.harness_protocol == HarnessProtocol::Antigravity
+            && self.harness_hold == HarnessHold::Boxed
+    }
+
     fn paths(&self, profile_path: &Path) -> ClockResult<()> {
         for dir in [&self.new, &self.carrier_key, &self.lead_key] {
             valid(dir.is_absolute() && dir.is_dir())?;
@@ -552,6 +584,9 @@ impl Profile {
         if role == "carrier" {
             valid(json(field("key").ok_or(InvalidProfile)?)? == json!(signer.public()))?;
         } else {
+            if role == "lead" && self.harness_hold == HarnessHold::House {
+                valid(field("harness_hold") == Some("house"))?;
+            }
             match (field("table"), self.table.as_deref()) {
                 (None, None) => {}
                 (Some(a), Some(b)) => valid(place(a)? == place(b)?)?,
@@ -576,7 +611,7 @@ impl Profile {
             return native::installed(self);
         }
         turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)?;
-        if self.harness_protocol == HarnessProtocol::Antigravity {
+        if self.uses_box() {
             return boxed_turn::installed(self);
         }
         let program = canon_profile(&self.program)?;
@@ -591,6 +626,7 @@ impl Profile {
             self.place,
             &self.room,
             self.table.as_deref(),
+            self.harness_protocol,
         )
         .map_err(|_| InvalidProfile)
     }
@@ -1254,10 +1290,13 @@ impl Profile {
     ) -> ClockResult<guard::Spec> {
         let payload = RunnerInput {
             harness_protocol: self.harness_protocol,
+            harness_hold: self.harness_hold,
             turn: self.turn(session, reason),
             launch: turn::TurnLaunch {
                 model: resolved.start.model.clone(),
                 opening_lines: resolved.opening_lines.clone(),
+                harness_protocol: self.harness_protocol,
+                harness_hold: self.harness_hold,
             },
         };
         let mut args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
@@ -1285,6 +1324,22 @@ impl Profile {
                 if let Some(path) = env::var_os("ONEIRON_MACHINE_ID_PATH") {
                     vars.push(("ONEIRON_MACHINE_ID_PATH".into(), path));
                 }
+                if self.harness_hold == HarnessHold::House {
+                    vars.push((HOUSE_RUNNER.into(), "1".into()));
+                    let path = env::var_os("PATH").unwrap_or_else(|| SAFE_PATH.into());
+                    vars.push(("PATH".into(), path));
+                    for key in [
+                        "XDG_RUNTIME_DIR",
+                        "DBUS_SESSION_BUS_ADDRESS",
+                        "SSH_AUTH_SOCK",
+                        "USER",
+                        "LOGNAME",
+                    ] {
+                        if let Some(val) = env::var_os(key) {
+                            vars.push((key.into(), val));
+                        }
+                    }
+                }
                 vars
             },
             input: serde_json::to_vec(&payload).map_err(|_| Unavailable)?,
@@ -1305,6 +1360,7 @@ impl Profile {
     }
 
     /// `release_budget`: how old the word that the wake stands may be when the turn is released.
+    #[allow(clippy::too_many_arguments)]
     fn run_within(
         &self,
         profile_arg: &Path,
@@ -1369,12 +1425,16 @@ impl Profile {
                 }
                 ending.is_some()
             };
-            let result = guard::supervise(spec, slot, &mut permit, &stop);
+            let result = if self.harness_hold == HarnessHold::House {
+                guard::supervise_house(spec, slot, &mut permit, &stop)
+            } else {
+                guard::supervise(spec, slot, &mut permit, &stop)
+            };
             drop(send);
             worker.join().unwrap()?;
             result
         });
-        let boxed = self.harness_protocol == HarnessProtocol::Antigravity;
+        let boxed = self.uses_box();
         if boxed {
             boxed_turn::tidy(&self.lead_key, &req.session);
         }
@@ -1494,6 +1554,8 @@ fn resolve_entry(entries: Option<&[ModelEntry]>, requested: Option<String>) -> R
 #[derive(Serialize, Deserialize)]
 struct RunnerInput {
     harness_protocol: HarnessProtocol,
+    #[serde(default)]
+    harness_hold: HarnessHold,
     turn: turn::Turn,
     launch: turn::TurnLaunch,
 }
@@ -1637,6 +1699,8 @@ fn stopped_by(ended: Option<native::Ended>) -> (&'static str, Option<(&'static s
 }
 
 const RUNNER: &str = "ONEIRON_CLOCK_GATE";
+const HOUSE_RUNNER: &str = "ONEIRON_CLOCK_HOUSE";
+const SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 // PID 2 of the guard's private namespace, with no public runner arguments. The
 // input pipe contains only the lead's Turn; the gate closes on every child exec.
@@ -1655,9 +1719,12 @@ fn runner() -> io::Result<()> {
     let input: RunnerInput = serde_json::from_reader(io::stdin())?;
     let mut allow = || guard::request_exec().unwrap_or(false);
     let (turn, launch) = (&input.turn, &input.launch);
-    let outcome = match input.harness_protocol {
-        HarnessProtocol::ClaudeCode => json!(turn::run_turn_with(turn, launch, &mut allow)),
-        HarnessProtocol::Antigravity => json!(boxed_turn::run(turn, launch, &mut allow)),
+    let boxed = input.harness_protocol == HarnessProtocol::Antigravity
+        && input.harness_hold == HarnessHold::Boxed;
+    let outcome = if boxed {
+        json!(boxed_turn::run(turn, launch, &mut allow))
+    } else {
+        json!(turn::run_turn_with(turn, launch, &mut allow))
     };
     serde_json::to_writer(io::stdout(), &outcome)?;
     Ok(())
@@ -1694,6 +1761,47 @@ fn is_socket_fd(fd: i32) -> bool {
     unsafe { getsockopt(fd, SOL_SOCKET, SO_TYPE, &mut kind, &mut len) == 0 && kind == SOCK_STREAM }
 }
 
+#[cfg(target_os = "linux")]
+fn is_private_gate_fd(fd: i32) -> bool {
+    let mut domain = 0i32;
+    let mut domain_len = std::mem::size_of::<i32>() as libc::socklen_t;
+    let mut kind = 0i32;
+    let mut kind_len = std::mem::size_of::<i32>() as libc::socklen_t;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut cred_len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: valid pointers and lengths for querying socket domain, type, and peer credentials.
+    unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_DOMAIN,
+            (&raw mut domain).cast(),
+            &mut domain_len,
+        ) == 0
+            && domain == libc::AF_UNIX
+            && libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_TYPE,
+                (&raw mut kind).cast(),
+                &mut kind_len,
+            ) == 0
+            && kind == libc::SOCK_STREAM
+            && libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut cred_len,
+            ) == 0
+            && cred.uid == current_euid()
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn listen_for_stop() -> ClockResult<()> {
     STOP.store(false, Ordering::Release);
@@ -1718,20 +1826,45 @@ fn check_clock_profile(os: &str, native: bool) -> ClockResult<()> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn foreground(path: &Path) -> ClockResult<()> {
     #[cfg(target_os = "linux")]
-    if std::process::id() == 2
-        && env::var_os(RUNNER).as_deref() == Some("3".as_ref())
-        && is_socket_fd(3)
-    {
-        return Ok(runner()?);
+    if env::var_os(RUNNER).as_deref() == Some("3".as_ref()) {
+        let boxed_runner = std::process::id() == 2 && is_socket_fd(3);
+        let house_runner =
+            env::var_os(HOUSE_RUNNER).as_deref() == Some("1".as_ref()) && is_private_gate_fd(3);
+        if boxed_runner || house_runner {
+            return Ok(runner()?);
+        }
     }
     listen_for_stop()?;
     let profile = read_profile(path)?;
     check_clock_profile(env::consts::OS, profile.native.is_some())?;
     valid(profile.native.is_none())?;
     if profile.rooms.is_some() {
+        profile.installed()?;
         return lanes::serve_rooms(&profile);
     }
     profile.serve(path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn default_profiles_dir() -> ClockResult<PathBuf> {
+    let home = PathBuf::from(env::var_os("HOME").ok_or(Unavailable)?);
+    let home = protected_home(&home)?;
+    Ok(home.join(".oneiron").join("clock-profiles"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn foreground_all(dir: Option<&Path>) -> ClockResult<()> {
+    listen_for_stop()?;
+    let dir = match dir {
+        Some(path) => path.to_path_buf(),
+        None => default_profiles_dir()?,
+    };
+    supervisor::serve_all(&dir)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn foreground_all(_dir: Option<&Path>) -> ClockResult<()> {
+    Err(Unavailable)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1756,14 +1889,20 @@ fn foreground_native(_path: &Path, _host: native::NativeHost<'_>) -> ClockResult
 }
 
 pub fn main(args: &[&str]) -> ExitCode {
-    let (code, word) = match args {
-        [path] if !path.starts_with('-') => match foreground(Path::new(path)) {
-            Ok(()) => return ExitCode::SUCCESS,
-            Err(InvalidProfile) => (2, "clock.invalid_profile"),
-            Err(Busy) => (1, "clock.busy"),
-            Err(Unavailable) => (1, "clock.unavailable"),
-        },
-        _ => (2, "usage: oneiron host clock PROFILE"),
+    let result = match args {
+        ["--all"] => foreground_all(None),
+        ["--all", dir] if !dir.starts_with('-') => foreground_all(Some(Path::new(dir))),
+        [path] if !path.starts_with('-') => foreground(Path::new(path)),
+        _ => {
+            eprintln!("usage: oneiron host clock PROFILE | oneiron host clock --all [DIR]");
+            return ExitCode::from(2);
+        }
+    };
+    let (code, word) = match result {
+        Ok(()) => return ExitCode::SUCCESS,
+        Err(InvalidProfile) => (2, "clock.invalid_profile"),
+        Err(Busy) => (1, "clock.busy"),
+        Err(Unavailable) => (1, "clock.unavailable"),
     };
     eprintln!("{word}");
     ExitCode::from(code)
@@ -2742,6 +2881,7 @@ read -r may <&3
         }
         let input = RunnerInput {
             harness_protocol: HarnessProtocol::ClaudeCode,
+            harness_hold: HarnessHold::Boxed,
             turn: turn::Turn {
                 program: PathBuf::from("/nonexistent/program"),
                 harness: PathBuf::from("/nonexistent/harness"),
@@ -2780,4 +2920,126 @@ read -r may <&3
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn harness_hold_serde_and_profile_validation() {
+    use entry_tests::write_private;
+    use hold_defect_tests::Seat;
+
+    // 1. HarnessProtocol::wire_name and HarnessHold serde defaults/round-trip.
+    assert_eq!(HarnessProtocol::ClaudeCode.wire_name(), "claude-code");
+    assert_eq!(HarnessProtocol::Antigravity.wire_name(), "antigravity");
+    assert_eq!(HarnessHold::default(), HarnessHold::Boxed);
+    assert_eq!(
+        serde_json::from_str::<HarnessHold>("\"boxed\"").unwrap(),
+        HarnessHold::Boxed
+    );
+    assert_eq!(
+        serde_json::from_str::<HarnessHold>("\"house\"").unwrap(),
+        HarnessHold::House
+    );
+    assert!(serde_json::from_str::<HarnessHold>("\"other\"").is_err());
+
+    let seat = Seat::new("nothing due");
+    let base: Value = serde_json::from_slice(&fs::read(&seat.profile_path).unwrap()).unwrap();
+    assert_eq!(seat.profile.harness_hold, HarnessHold::Boxed);
+    assert!(!seat.profile.uses_box());
+    let serialized = serde_json::to_value(&seat.profile).unwrap();
+    assert!(
+        serialized.get("harness_hold").is_none(),
+        "default boxed hold is omitted when serializing"
+    );
+
+    let write_profile = |raw: Value| {
+        write_private(&seat.profile_path, &raw.to_string(), 0o600);
+        read_profile(&seat.profile_path)
+    };
+
+    // 2. uses_box() truth table across protocol x hold.
+    let mut p = seat.profile.clone();
+    p.harness_protocol = HarnessProtocol::ClaudeCode;
+    p.harness_hold = HarnessHold::Boxed;
+    assert!(!p.uses_box());
+    p.harness_hold = HarnessHold::House;
+    assert!(!p.uses_box());
+    p.harness_protocol = HarnessProtocol::Antigravity;
+    p.harness_hold = HarnessHold::Boxed;
+    assert!(p.uses_box());
+    p.harness_hold = HarnessHold::House;
+    assert!(!p.uses_box());
+    assert_eq!(serde_json::to_value(&p).unwrap()["harness_hold"], "house");
+
+    // 3. native + house is refused at read_profile.
+    let mut native_house = base.clone();
+    native_house["harness_hold"] = json!("house");
+    native_house["native"] = json!({"ticket": "/tmp/t", "resident": "/tmp/r"});
+    assert_eq!(write_profile(native_house), Err(InvalidProfile));
+
+    // 4. antigravity + boxed + rooms remains refused; antigravity + house + rooms is accepted by read_profile.
+    let mut ag_boxed_rooms = base.clone();
+    ag_boxed_rooms["harness_protocol"] = json!("antigravity");
+    ag_boxed_rooms["entries"] = json!([{"name": "run", "when": "now", "args": ["--model", "m1"]}]);
+    ag_boxed_rooms["rooms"] = json!({"member": true});
+    assert_eq!(write_profile(ag_boxed_rooms), Err(InvalidProfile));
+
+    let mut ag_house_rooms = base.clone();
+    ag_house_rooms["harness_protocol"] = json!("antigravity");
+    ag_house_rooms["harness_hold"] = json!("house");
+    ag_house_rooms["rooms"] = json!({"member": true});
+    let parsed_ag_house = write_profile(ag_house_rooms).unwrap();
+    assert_eq!(
+        parsed_ag_house.harness_protocol,
+        HarnessProtocol::Antigravity
+    );
+    assert_eq!(parsed_ag_house.harness_hold, HarnessHold::House);
+    assert!(!parsed_ag_house.uses_box());
+
+    // 5. Owner authorization invariant: house hold requires harness_hold=house in lead-<company>.made.
+    assert_eq!(parsed_ag_house.installed(), Err(InvalidProfile));
+
+    let made_path = seat.profile.lead_key.with_added_extension("made");
+    let orig_made = fs::read_to_string(&made_path).unwrap();
+    fs::write(
+        &made_path,
+        format!(
+            "{orig_made}harness_hold=house
+"
+        ),
+    )
+    .unwrap();
+
+    // Still refused while .mcp.json says ONEIRON_HARNESS=claude-code instead of antigravity.
+    assert_eq!(parsed_ag_house.installed(), Err(InvalidProfile));
+
+    // Missing ONEIRON_HARNESS is rejected for Antigravity, allowed for ClaudeCode.
+    let mcp_path = seat.profile.new.join(".mcp.json");
+    let orig_mcp: Value = serde_json::from_slice(&fs::read(&mcp_path).unwrap()).unwrap();
+    let mut no_harness = orig_mcp.clone();
+    no_harness
+        .pointer_mut("/mcpServers/oneiron/env")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("ONEIRON_HARNESS");
+    fs::write(&mcp_path, no_harness.to_string()).unwrap();
+    assert_eq!(parsed_ag_house.installed(), Err(InvalidProfile));
+    assert_eq!(seat.profile.installed(), Ok(()));
+
+    // Setting ONEIRON_HARNESS=antigravity accepts antigravity+house and rejects claude-code.
+    let mut ag_mcp = orig_mcp.clone();
+    ag_mcp["mcpServers"]["oneiron"]["env"]["ONEIRON_HARNESS"] = json!("antigravity");
+    fs::write(&mcp_path, ag_mcp.to_string()).unwrap();
+    assert_eq!(parsed_ag_house.installed(), Ok(()));
+    assert_eq!(seat.profile.installed(), Err(InvalidProfile));
+
+    // ClaudeCode + house also requires harness_hold=house in lead-<company>.made.
+    fs::write(&mcp_path, orig_mcp.to_string()).unwrap();
+    let mut cc_house = base;
+    cc_house["harness_hold"] = json!("house");
+    let parsed_cc_house = write_profile(cc_house).unwrap();
+    assert_eq!(parsed_cc_house.installed(), Ok(()));
+    fs::write(&made_path, orig_made).unwrap();
+    assert_eq!(parsed_cc_house.installed(), Err(InvalidProfile));
 }

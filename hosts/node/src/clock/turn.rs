@@ -12,6 +12,7 @@ pub(crate) use fresh::run_fresh;
 
 use core_rows::scope::Place;
 use host_door_client::{OwnKey, ask, call_as};
+use host_node::clock::{HarnessHold, HarnessProtocol};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -67,6 +68,10 @@ pub(crate) struct TurnLaunch {
     pub(crate) model: Option<String>,
     #[serde(default)]
     pub(crate) opening_lines: Vec<String>,
+    #[serde(default)]
+    pub(crate) harness_protocol: HarnessProtocol,
+    #[serde(default)]
+    pub(crate) harness_hold: HarnessHold,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -122,6 +127,7 @@ struct Validated {
     place_value: Value,
     home: OsString,
     kit_env: KitEnv,
+    harness_hold: HarnessHold,
 }
 
 struct RoomSnapshot {
@@ -164,7 +170,7 @@ pub(crate) fn run_turn_with(
     launch: &TurnLaunch,
     allow_exec: &mut dyn FnMut() -> bool,
 ) -> Outcome {
-    let valid = match validate(t) {
+    let valid = match validate_for(t, launch.harness_protocol, launch.harness_hold) {
         Ok(v) => v,
         Err(cat) => return Outcome::failed(cat),
     };
@@ -210,13 +216,28 @@ fn validate_launch(launch: &TurnLaunch) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate(t: &Turn) -> Result<Validated, &'static str> {
-    validate_with(t, |t| validate_session_and_resume(&t.session, &t.resume))
+fn validate_for(
+    t: &Turn,
+    expected_harness: HarnessProtocol,
+    harness_hold: HarnessHold,
+) -> Result<Validated, &'static str> {
+    validate_with_mode(t, expected_harness, harness_hold, |t| {
+        validate_session_and_resume(&t.session, &t.resume)
+    })
 }
 
 /// The checks of the kit and the turn, with `session` as the check of its session (and of what it resumes).
 fn validate_with(
     t: &Turn,
+    session: fn(&Turn) -> Result<(), &'static str>,
+) -> Result<Validated, &'static str> {
+    validate_with_mode(t, HarnessProtocol::ClaudeCode, HarnessHold::Boxed, session)
+}
+
+fn validate_with_mode(
+    t: &Turn,
+    expected_harness: HarnessProtocol,
+    harness_hold: HarnessHold,
     session: fn(&Turn) -> Result<(), &'static str>,
 ) -> Result<Validated, &'static str> {
     let program_canon = validate_exec(&t.program, "invalid_program")?;
@@ -240,6 +261,7 @@ fn validate_with(
         place,
         &t.room,
         table,
+        expected_harness,
     )?;
     Ok(Validated {
         program_canon,
@@ -250,6 +272,7 @@ fn validate_with(
         place_value,
         home,
         kit_env,
+        harness_hold,
     })
 }
 
@@ -364,7 +387,7 @@ pub(super) fn preflight(program: &Path, harness: &Path, resume: &str) -> Result<
     validate_session_and_resume(&host_door_client::fresh_name(), resume)
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(super) fn installed(
     path: &Path,
     program: &Path,
@@ -373,6 +396,7 @@ pub(super) fn installed(
     place: Place,
     room: &str,
     table: Option<&str>,
+    expected_harness: HarnessProtocol,
 ) -> Result<(), &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "invalid_mcp_config")?;
     if !meta.file_type().is_file() || meta.len() > MAX_MCP_BYTES {
@@ -383,7 +407,15 @@ pub(super) fn installed(
     let server = mcp_oneiron_server(&root)?;
     validate_mcp_command_and_args(server, program, key)?;
     let expected_table = validate_table(table)?;
-    let kit = validate_mcp_env(server, key, seats, place, room, expected_table)?;
+    let kit = validate_mcp_env(
+        server,
+        key,
+        seats,
+        place,
+        room,
+        expected_table,
+        expected_harness,
+    )?;
     if expected_table.is_some()
         && server
             .get("env")
@@ -393,13 +425,15 @@ pub(super) fn installed(
     {
         return Err("invalid_mcp_config");
     }
-    kit.harness
-        .as_deref()
-        .is_none_or(|h| h == "claude-code")
-        .then_some(())
-        .ok_or("invalid_harness")
+    let expected_wire = expected_harness.wire_name();
+    let ok = match expected_harness {
+        HarnessProtocol::ClaudeCode => kit.harness.as_deref().is_none_or(|h| h == expected_wire),
+        HarnessProtocol::Antigravity => kit.harness.as_deref() == Some(expected_wire),
+    };
+    ok.then_some(()).ok_or("invalid_harness")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_mcp(
     path: &Path,
     program_canon: &Path,
@@ -408,6 +442,7 @@ fn validate_mcp(
     expected_place: Place,
     expected_room: &str,
     expected_table: Option<Place>,
+    expected_harness: HarnessProtocol,
 ) -> Result<KitEnv, &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "invalid_mcp_config")?;
     if !meta.file_type().is_file() || meta.len() > MAX_MCP_BYTES {
@@ -424,6 +459,7 @@ fn validate_mcp(
         expected_place,
         expected_room,
         expected_table,
+        expected_harness,
     )
 }
 
@@ -516,6 +552,7 @@ fn validate_mcp_optional_entry(
     val: &str,
     lead_key_canon: &Path,
     expected_table: Option<Place>,
+    expected_harness: HarnessProtocol,
     kit: &mut KitEnv,
 ) -> Result<(), &'static str> {
     match key {
@@ -539,7 +576,7 @@ fn validate_mcp_optional_entry(
             ok.then(|| kit.reply_view = Some(val.to_string()))
                 .ok_or("invalid_mcp_config")
         }
-        "ONEIRON_HARNESS" => (val == "claude-code")
+        "ONEIRON_HARNESS" => (val == expected_harness.wire_name())
             .then(|| kit.harness = Some(val.to_string()))
             .ok_or("invalid_mcp_config"),
         "ONEIRON_MODEL" => {
@@ -558,6 +595,7 @@ fn validate_mcp_env(
     expected_place: Place,
     expected_room: &str,
     expected_table: Option<Place>,
+    expected_harness: HarnessProtocol,
 ) -> Result<KitEnv, &'static str> {
     let env = server
         .get("env")
@@ -567,7 +605,17 @@ fn validate_mcp_env(
     let mut kit = KitEnv::default();
     for (key, raw) in env {
         let val = raw.as_str().ok_or("invalid_mcp_config")?;
-        validate_mcp_optional_entry(key, val, lead_key_canon, expected_table, &mut kit)?;
+        validate_mcp_optional_entry(
+            key,
+            val,
+            lead_key_canon,
+            expected_table,
+            expected_harness,
+            &mut kit,
+        )?;
+    }
+    if expected_harness != HarnessProtocol::ClaudeCode && kit.harness.is_none() {
+        return Err("invalid_mcp_config");
     }
     Ok(kit)
 }
@@ -971,8 +1019,24 @@ fn exec_harness(
     cmd.args(args)
         .current_dir(&v.new_canon)
         .env_clear()
-        .env("HOME", &v.home)
-        .env("PATH", SAFE_PATH);
+        .env("HOME", &v.home);
+    if v.harness_hold == HarnessHold::House {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(SAFE_PATH));
+        cmd.env("PATH", path);
+        for key in [
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "SSH_AUTH_SOCK",
+            "USER",
+            "LOGNAME",
+        ] {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+    } else {
+        cmd.env("PATH", SAFE_PATH);
+    }
     apply_kit_env(&mut cmd, t, v);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1224,7 +1288,7 @@ fn parse_exchange_lead_part<'a>(input: &mut &'a str, spoken: &mut Vec<&'a str>) 
     Some(())
 }
 
-fn parse_exchange_spoken<'a>(mut input: &'a str) -> Option<Vec<&'a str>> {
+fn parse_exchange_spoken(mut input: &str) -> Option<Vec<&str>> {
     parse_exchange_source(&mut input)?;
     let mut spoken = Vec::new();
     while let Some(rest) = input.strip_prefix("\nlead ") {

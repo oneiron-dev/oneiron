@@ -3,12 +3,12 @@
 //! its lead and hands the rest to its decision model, whose fallback (no model here) wakes it on the Owner's words
 //! alone.
 
-use proofs_host::native::{House, plan_note, protected};
-use proofs_host::program::{Seat, output, program, wait_for, wait_within, with};
+use proofs_host::native::{House, json_lines, plan_note, protected};
+use proofs_host::program::{Seat, kit_env, output, program, script, wait_for, wait_within, with};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -77,7 +77,7 @@ fn profile(h: &House, name: &str, more: Value) -> PathBuf {
 }
 
 /// The clock of a set, started as its keeper starts it.
-fn start(h: &House, profile: &PathBuf) -> Child {
+fn start(h: &House, profile: &Path) -> Child {
     h.clock(profile)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -591,4 +591,483 @@ fn two_leads_sharing_a_room_keep_separate_clock_room_profiles_without_clobber() 
 
     let _ = stop(clock_a);
     let _ = stop(clock_b);
+}
+
+fn is_esrch(pid: i32) -> bool {
+    // SAFETY: signal 0 only probes whether `pid` exists.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[test]
+fn company_profile_claiming_house_without_owners_made_setting_is_refused() {
+    let h = House::new();
+
+    // Update .mcp.json to antigravity so the ONLY missing authorization is `harness_hold=house` in lead-P.made.
+    kit_env(&h.file("NEW/.mcp.json"), "ONEIRON_HARNESS", "antigravity");
+
+    let single_ag_house = profile(
+        &h,
+        "single-ag-house",
+        json!({"harness_protocol": "antigravity", "harness_hold": "house"}),
+    );
+    let (code, err) = h.clock_refuses(&single_ag_house);
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(err.trim(), "clock.invalid_profile", "{err}");
+
+    let rooms_ag_house = profile(
+        &h,
+        "rooms-ag-house",
+        json!({
+            "harness_protocol": "antigravity",
+            "harness_hold": "house",
+            "rooms": {"member": true},
+        }),
+    );
+    let (code, err) = h.clock_refuses(&rooms_ag_house);
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(err.trim(), "clock.invalid_profile", "{err}");
+
+    // Boxed antigravity with rooms remains refused with exit 2.
+    let rooms_ag_boxed = profile(
+        &h,
+        "rooms-ag-boxed",
+        json!({
+            "harness_protocol": "antigravity",
+            "entries": [{"name": "run", "when": "now", "args": ["--model", "m1"]}],
+            "rooms": {"member": true},
+        }),
+    );
+    let (code, err) = h.clock_refuses(&rooms_ag_boxed);
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(err.trim(), "clock.invalid_profile", "{err}");
+
+    // Claude Code claiming house without `harness_hold=house` in lead-P.made is also refused (single + rooms).
+    kit_env(&h.file("NEW/.mcp.json"), "ONEIRON_HARNESS", "claude-code");
+    let single_cc_house = profile(&h, "single-cc-house", json!({"harness_hold": "house"}));
+    let (code, err) = h.clock_refuses(&single_cc_house);
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(err.trim(), "clock.invalid_profile", "{err}");
+
+    let rooms_cc_house = profile(
+        &h,
+        "rooms-cc-house",
+        json!({"harness_hold": "house", "rooms": {"member": true}}),
+    );
+    let (code, err) = h.clock_refuses(&rooms_cc_house);
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(err.trim(), "clock.invalid_profile", "{err}");
+}
+
+const HOUSE_HARNESS: &str = r#"#!/usr/bin/python3 -I
+import json, os, pathlib, sys
+root = pathlib.Path(__file__).parent
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(r)
+    os.setsid()
+    os.write(w, str(os.getpid()).encode())
+    os.close(w)
+    devnull = os.open("/dev/null", os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+    if devnull > 2:
+        os.close(devnull)
+    os.execv("/bin/sleep", ["sleep", "60"])
+os.close(w)
+gpid = int(os.read(r, 64).decode().strip())
+os.close(r)
+row = dict(
+    pid=os.getpid(),
+    pid_ns=os.readlink("/proc/self/ns/pid"),
+    room=os.environ.get("ONEIRON_ROOM"),
+    harness=os.environ.get("ONEIRON_HARNESS"),
+    xdg=os.environ.get("XDG_RUNTIME_DIR"),
+    dbus=os.environ.get("DBUS_SESSION_BUS_ADDRESS"),
+    grandchild_pid=gpid,
+)
+with open(root / "house-trace", "ab", buffering=0) as f:
+    f.write((json.dumps(row) + "\n").encode())
+print(f"house answered {row['room']}", flush=True)
+"#;
+
+#[test]
+fn antigravity_house_with_rooms_runs_both_lanes_preserves_host_env_and_cleans_up_children() {
+    let h = House::new();
+    let second = room_at(&h, "relationship", &json!(h.p.lead.id), Some("direct"));
+    let first = (&h.p.room, &h.p.place);
+    let other = (&second.0, &second.1);
+
+    let limits =
+        json!({"Map": {"gap_s": {"Int": 1}, "per_hour": {"Int": 20}, "deadline_s": {"Int": 120}}});
+    let world = h.p.place["world"].as_str().unwrap().to_owned();
+    let mut map = serde_json::Map::new();
+    map.insert(world, limits.clone());
+    map.insert(key_of(&second.1), limits);
+    h.vault.set("talk.wake.clock", json!({"Map": map}));
+    h.control("resumed");
+
+    // Owner authorizes `harness_hold=house` in lead-P.made and installs `ONEIRON_HARNESS=antigravity`.
+    let made_path = h.p.lead.folder.with_added_extension("made");
+    let orig_made = fs::read_to_string(&made_path).expect("lead-P.made");
+    protected(&made_path, &format!("{orig_made}harness_hold=house\n"));
+    kit_env(&h.file("NEW/.mcp.json"), "ONEIRON_HARNESS", "antigravity");
+
+    let house_harness = script(h.vault.machine.folder(), "house-harness", HOUSE_HARNESS);
+    let set = profile(
+        &h,
+        "antigravity-house-rooms",
+        json!({
+            "harness": house_harness,
+            "harness_protocol": "antigravity",
+            "harness_hold": "house",
+            "rooms": {"member": true},
+        }),
+    );
+
+    let xdg = "/run/user/house-test";
+    let dbus = "unix:path=/run/user/house-test/bus";
+    let mut clock = h
+        .clock(&set)
+        .env("XDG_RUNTIME_DIR", xdg)
+        .env("DBUS_SESSION_BUS_ADDRESS", dbus)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("house clock starts");
+
+    post(&h, None, first, "question in room one", &[]);
+    post(&h, None, other, "question in room two", &[]);
+
+    wait_for("both antigravity house rooms answer", || {
+        if let Some(status) = clock.try_wait().expect("clock state") {
+            let mut err = String::new();
+            if let Some(mut s) = clock.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut s, &mut err);
+            }
+            panic!("house clock exited early ({status}): {err}");
+        }
+        (answers(&h, first) == 1 && answers(&h, other) == 1).then_some(())
+    });
+
+    let traces = json_lines(&h.file("house-trace"));
+    assert_eq!(traces.len(), 2, "expected two harness runs: {traces:?}");
+
+    let host_ns = fs::read_link("/proc/self/ns/pid")
+        .expect("host pid ns")
+        .to_string_lossy()
+        .into_owned();
+    let mut seen_rooms = std::collections::BTreeSet::new();
+    let mut pids = Vec::new();
+    for row in &traces {
+        assert_eq!(
+            row["pid_ns"].as_str(),
+            Some(host_ns.as_str()),
+            "house turn must preserve host PID namespace: {row}"
+        );
+        assert_eq!(
+            row["harness"].as_str(),
+            Some("antigravity"),
+            "ONEIRON_HARNESS must be forwarded: {row}"
+        );
+        assert_eq!(
+            row["xdg"].as_str(),
+            Some(xdg),
+            "XDG_RUNTIME_DIR must be preserved: {row}"
+        );
+        assert_eq!(
+            row["dbus"].as_str(),
+            Some(dbus),
+            "DBUS_SESSION_BUS_ADDRESS must be preserved: {row}"
+        );
+        seen_rooms.insert(row["room"].as_str().expect("room").to_owned());
+        pids.push(row["pid"].as_i64().expect("pid") as i32);
+        pids.push(row["grandchild_pid"].as_i64().expect("grandchild_pid") as i32);
+    }
+    assert!(
+        seen_rooms.contains(h.p.room.as_str().unwrap()),
+        "{seen_rooms:?}"
+    );
+    assert!(
+        seen_rooms.contains(second.0.as_str().unwrap()),
+        "{seen_rooms:?}"
+    );
+
+    let said = stop(clock);
+    assert!(said.contains("\"lane.started\""), "{said}");
+
+    // Every harness process and every detached grandchild must be dead (ESRCH).
+    for pid in pids {
+        assert!(
+            is_esrch(pid),
+            "process {pid} (harness or detached grandchild) survived house clock cleanup"
+        );
+    }
+    let home_str = h.file("home").to_str().unwrap().to_owned();
+    wait_for("no clock-rooms lane outlives the set", || {
+        let lanes = Command::new("/usr/bin/pgrep")
+            .args(["-f", "clock-rooms"])
+            .output()
+            .expect("pgrep runs");
+        let alive = String::from_utf8_lossy(&lanes.stdout).lines().any(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/environ")).is_ok_and(|e| e.contains(&home_str))
+        });
+        (!alive).then_some(())
+    });
+}
+
+fn supervisor_events(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+#[test]
+fn multi_resident_supervisor_manages_dynamic_add_remove_and_clean_stop() {
+    let h = House::new();
+
+    // Provision a carrier and workspace for resident B (`h.q`, its own world and room).
+    let carrier_q = h.vault.seat("carrier-Q");
+    h.vault.give_at(
+        &h.q.place,
+        carrier_q.holder(),
+        &["talk.wake.read", "talk.wake.take", "talk.turn.job_end"],
+        json!("Ordinary"),
+    );
+    h.vault.owner_at(
+        &h.q.place,
+        "scope.add_to_room",
+        json!({"room": h.q.room, "who": carrier_q.id, "history": "Full", "role": null}),
+    );
+    write_made("Q", &carrier_q, &h.q.room, &h.q.place);
+    for kind in ["plan", "decision"] {
+        let of = json!({
+            "kind": kind,
+            "name": kind,
+            "extraction": "allowed",
+            "level": "vault",
+            "retention": "durable",
+            "archive_after_days": null,
+        });
+        h.vault.owner_at(&h.q.place, "notes.kind.register", of);
+    }
+    h.vault.owner_at(
+        &h.q.place,
+        "notes.create",
+        plan_note("resumed", "the Owner's word", &["wake-pause"]),
+    );
+
+    let new_q = h.file("NEW_Q");
+    fs::create_dir_all(new_q.join(".oneiron")).expect("resident B folder");
+    let env_q = json!({
+        "ONEIRON_DOOR": h.vault.seats,
+        "ONEIRON_PLACE": h.q.place.to_string(),
+        "ONEIRON_ROOM": h.q.room,
+        "ONEIRON_HARNESS": "claude-code",
+        "ONEIRON_MODEL": "unknown",
+    });
+    let server_q =
+        json!({"command": program(), "args": ["--as", h.q.lead.folder, "mcp"], "env": env_q});
+    let servers_q = json!({"mcpServers": {"oneiron": server_q}}).to_string();
+    fs::write(new_q.join(".mcp.json"), &servers_q).expect("resident B mcp.json");
+    fs::write(new_q.join(".oneiron/kit.txt"), servers_q).expect("resident B kit");
+
+    let limits =
+        json!({"Map": {"gap_s": {"Int": 1}, "per_hour": {"Int": 20}, "deadline_s": {"Int": 120}}});
+    let world_p = h.p.place["world"].as_str().unwrap().to_owned();
+    let world_q = h.q.place["world"].as_str().unwrap().to_owned();
+    h.vault.set(
+        "talk.wake.clock",
+        json!({"Map": {world_p: limits.clone(), world_q: limits}}),
+    );
+    h.control("resumed");
+
+    let profiles_dir = h.file("clock-profiles");
+    fs::create_dir(&profiles_dir).expect("profiles dir");
+    fs::set_permissions(&profiles_dir, fs::Permissions::from_mode(0o700)).expect("0700 dir");
+
+    for seat in [&h.p.lead, &h.q.lead] {
+        let made = seat.folder.with_added_extension("made");
+        let orig = fs::read_to_string(&made).expect("lead .made");
+        protected(&made, &format!("{orig}harness_hold=house\n"));
+    }
+
+    let runs = json!({
+        "program": program(),
+        "harness": h.harness(),
+        "harness_hold": "house",
+        "resume": "sup-res-a",
+    });
+    let raw_a = with(&h.profile(), runs);
+    protected(&profiles_dir.join("resident-a.json"), &raw_a.to_string());
+
+    // An invalid 0600 profile is refused once (exit 2) and must not hot-loop.
+    protected(&profiles_dir.join("broken.json"), "{}");
+
+    // A group/world-readable profile is skipped without disturbing valid residents.
+    let wide = profiles_dir.join("wide.json");
+    fs::write(&wide, "{}").expect("wide json");
+    fs::set_permissions(&wide, fs::Permissions::from_mode(0o644)).expect("0644");
+
+    let stderr_path = h.file("supervisor.stderr");
+    let stderr_file = fs::File::create(&stderr_path).expect("stderr file");
+    let mut sup = Command::new(program())
+        .env_clear()
+        .env("HOME", h.file("home"))
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|f| ("LLVM_PROFILE_FILE", f)))
+        .args(["host", "clock", "--all"])
+        .arg(&profiles_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
+        .expect("supervisor starts");
+
+    let check_sup_alive = |sup: &mut Child| {
+        if let Some(status) = sup.try_wait().expect("sup state") {
+            let err = fs::read_to_string(&stderr_path).unwrap_or_default();
+            panic!("supervisor exited early ({status}): {err}");
+        }
+    };
+
+    let pid_a = wait_for("resident A started and broken refused", || {
+        check_sup_alive(&mut sup);
+        let events = supervisor_events(&stderr_path);
+        let started_a = events
+            .iter()
+            .find(|e| e["clock"] == "resident.started" && e["profile"] == "resident-a.json")
+            .and_then(|e| e["pid"].as_i64())
+            .map(|p| p as i32);
+        let refused_broken = events
+            .iter()
+            .any(|e| e["clock"] == "resident.refused" && e["profile"] == "broken.json");
+        let skipped_wide = events
+            .iter()
+            .any(|e| e["clock"] == "resident.skipped" && e["profile"] == "wide.json");
+        if refused_broken && skipped_wide {
+            started_a
+        } else {
+            None
+        }
+    });
+
+    // Dynamically add resident B atomically via dotfile temp + rename.
+    let raw_b = json!({
+        "vault": h.vault.status["vault"],
+        "place": h.q.place,
+        "room": h.q.room,
+        "lead": h.q.lead.id,
+        "carrier": carrier_q.id,
+        "seats": h.vault.seats,
+        "carrier_key": carrier_q.folder,
+        "lead_key": h.q.lead.folder,
+        "new": new_q,
+        "program": program(),
+        "harness": h.harness(),
+        "harness_hold": "house",
+        "resume": "sup-res-b",
+    });
+    let tmp_b = profiles_dir.join(".tmp-resident-b.json");
+    protected(&tmp_b, &raw_b.to_string());
+    fs::rename(&tmp_b, profiles_dir.join("resident-b.json")).expect("publish resident B");
+
+    let pid_b = wait_for("resident B started dynamically", || {
+        check_sup_alive(&mut sup);
+        supervisor_events(&stderr_path)
+            .iter()
+            .find(|e| e["clock"] == "resident.started" && e["profile"] == "resident-b.json")
+            .and_then(|e| e["pid"].as_i64())
+            .map(|p| p as i32)
+    });
+    assert_ne!(pid_a, pid_b);
+
+    // Both residents answer wakes concurrently.
+    let first = (&h.p.room, &h.p.place);
+    let second = (&h.q.room, &h.q.place);
+    h.plan("normal", |nonce| format!("sup {nonce}"));
+    post(&h, None, first, "wake resident A", &[]);
+    post(&h, None, second, "wake resident B", &[]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while answers(&h, first) < 1 || answers_by(&h, second, &h.q.lead.id) < 1 {
+        check_sup_alive(&mut sup);
+        if std::time::Instant::now() >= deadline {
+            let err = fs::read_to_string(&stderr_path).unwrap_or_default();
+            let wake_p = h.vault.call_as(
+                &h.carrier,
+                &h.p.place,
+                "talk.wake.read",
+                json!({"room": h.p.room, "lead": h.p.lead.id, "page": 64}),
+            );
+            let wake_q = h.vault.call_as(
+                &carrier_q,
+                &h.q.place,
+                "talk.wake.read",
+                json!({"room": h.q.room, "lead": h.q.lead.id, "page": 64}),
+            );
+            let _ = sup.kill();
+            let _ = sup.wait();
+            panic!(
+                "both residents did not answer: a={} b={}\nsupervisor stderr:\n{err}\nwake_p={wake_p}\nwake_q={wake_q}\njournal_p={:?}",
+                answers(&h, first),
+                answers_by(&h, second, &h.q.lead.id),
+                h.journal(),
+            );
+        }
+        sleep(Duration::from_millis(100));
+    }
+
+    // Removing resident B stops ONLY resident B; resident A stays alive and keeps serving.
+    fs::remove_file(profiles_dir.join("resident-b.json")).expect("remove resident B");
+    wait_for("resident B stops after removal", || {
+        check_sup_alive(&mut sup);
+        let ended_b = supervisor_events(&stderr_path)
+            .iter()
+            .any(|e| e["clock"] == "resident.ended" && e["profile"] == "resident-b.json");
+        (ended_b && is_esrch(pid_b)).then_some(())
+    });
+    assert!(
+        !is_esrch(pid_a),
+        "resident A must stay running after B is removed"
+    );
+
+    h.plan("normal", |nonce| format!("sup-after-remove {nonce}"));
+    post(&h, None, first, "second wake for resident A", &[]);
+    wait_for("resident A answers second wake", || {
+        check_sup_alive(&mut sup);
+        (answers(&h, first) == 2).then_some(())
+    });
+
+    // SIGTERM cleanly stops all residents and exits 0.
+    let sent = Command::new("/bin/kill")
+        .args(["-TERM", &sup.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let status = wait_for("supervisor clean stop", || {
+        sup.try_wait().expect("sup state")
+    });
+    let stderr_text = fs::read_to_string(&stderr_path).unwrap_or_default();
+    assert!(
+        status.success(),
+        "supervisor status={status}: {stderr_text}"
+    );
+    assert!(
+        is_esrch(pid_a),
+        "resident A ({pid_a}) must be dead after supervisor SIGTERM"
+    );
+
+    // Invalid profile must have been started and refused exactly once (no hot-loop).
+    let events = supervisor_events(&stderr_path);
+    let broken_starts = events
+        .iter()
+        .filter(|e| e["clock"] == "resident.started" && e["profile"] == "broken.json")
+        .count();
+    let broken_refusals = events
+        .iter()
+        .filter(|e| e["clock"] == "resident.refused" && e["profile"] == "broken.json")
+        .count();
+    assert_eq!(broken_starts, 1, "broken.json hot-looped: {stderr_text}");
+    assert_eq!(broken_refusals, 1, "broken.json refusals: {stderr_text}");
 }
