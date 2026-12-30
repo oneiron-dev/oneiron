@@ -16,26 +16,34 @@
 //! - no hook runs before the core's verbs under `pack` and `grant` ([`never_stopped`]): nothing a pack declares
 //!   stands between the Owner and the removal of a pack, its switch, or a Grant taken back.
 //!
-//! Built: before the verb, continue, rewrite, skip and add a note; after it, every end is taken at
-//! Pack's point (`core_pack::hooks::AtPoint::take`), which never changes the result and never
-//! refuses the act, and a hook's enqueued call is handed to the write as work of the hook's own pack
-//! ([`HookWork`]). Left to build before the verb (each refuses with `gate.not_built`): a hook's
-//! ask (it needs an `AskPlan`, which only Check-in's `decide` makes) and a proposal.
+//! Built: before the verb, continue, rewrite, skip, ask (parked as a Check-in ask for Owner
+//! approval, never re-asked on resume) and add a note; after it, every end is taken at Pack's
+//! point (`core_pack::hooks::AtPoint::take`), which never changes the result and never refuses the
+//! act, a hook's enqueued call is handed to the write as work of the hook's own pack
+//! ([`HookWork`]), and an authorized after-hook proposal ([`HookProposal`]) composes atomically
+//! into the act's commit batch.
 
+use super::held::HookAskContext;
 use super::measurement::HookNote;
 use super::{Flight, judge_flight};
 use crate::Gate;
-use crate::judge::Judged;
-use crate::types::ReadState;
+use crate::judge::{Judged, Waits};
+use crate::types::{Origin, ReadState, Times};
 use crate::verbs::VerbBody;
-use crate::view::{BodyOf, NarrowedView, Reader};
+use crate::view::{BodyOf, MadeByMemory, NarrowedView, Reader};
 use core_base::register::{Name, Refusal};
 use core_grant::HolderPerson;
 use core_pack::HookEntry;
 use core_pack::hooks::blocks;
 use core_pack_api::{ActorClass, CompiledBody, HookDecl, HookOutcome, HookPoint, Phase};
 use core_people::PersonKind;
+use core_rows::readers::Readers;
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Expected, RowKey, View, Want};
 use core_scope::ScopeValue;
+use core_scope::audience::Shown;
+use core_scope::reader::Sources;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 fn not_built(what: &str) -> Refusal {
@@ -93,7 +101,7 @@ fn holds(read: &ReadState, judged: &Judged, pack: &Name, power: &Name) -> bool {
         read,
         &judged.verb,
         power,
-        judged.power.reach.clone(),
+        judged.power.reach,
         &actor,
         None,
         &judged.power.place,
@@ -242,6 +250,149 @@ fn outcomes_of(
 /// A blocking hook (one that may stop the act) answers for the input it was handed. After a rewrite by a later
 /// hook, every blocking hook that had passed is asked again for the act as rewritten: one more pass, no loop, so
 /// a rewrite in that pass refuses the act ([`crate::words::HOOK_REWROTE_AGAIN`]).
+struct BeforeOut<'a> {
+    notes: &'a mut Vec<HookNote>,
+    asks: &'a mut Vec<HookAskContext>,
+}
+
+fn check_hook_ask_holdable(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    active: Option<&super::run_cut::ActiveCut>,
+) -> Result<(), Refusal> {
+    if super::nested::view_read::in_view_read() {
+        return Err(Refusal::new(
+            crate::words::READ_WROTE,
+            format!(
+                "a view only reads: a hook before {} asked for approval, which cannot be held in a view read",
+                judged.verb.name
+            ),
+        ));
+    }
+    if matches!(f.origin, Origin::Outcome { .. }) {
+        return Err(Refusal::new(
+            super::words::OUTCOME_ENTRY_GUARDED,
+            format!(
+                "a hook before the outcome entry {} asked for approval; an outcome is told with no ask",
+                judged.verb.name
+            ),
+        ));
+    }
+    if matches!(f.origin, Origin::Work { .. }) {
+        return Err(Refusal::new(
+            super::words::WORK_ENTRY_GUARDED,
+            format!(
+                "a hook before the work entry {} asked for approval; a try ends in one commit",
+                judged.verb.name
+            ),
+        ));
+    }
+    if matches!(f.origin, Origin::Asked { .. }) {
+        return Err(Refusal::new(
+            super::words::PORT_FILL_GUARDED,
+            format!(
+                "a hook before the core port filler {} asked for approval; a port's answer runs with no ask",
+                judged.verb.name
+            ),
+        ));
+    }
+    if super::heard::is_hearing(&read.tables, &f.origin) || f.heard.is_some() {
+        return Err(Refusal::new(
+            super::words::HEARING_ENTRY_GUARDED,
+            format!(
+                "a hook before the hearing entry {} asked for approval; its stretch runs with no ask",
+                judged.verb.name
+            ),
+        ));
+    }
+    if active.is_none()
+        && matches!(
+            f.origin,
+            Origin::Nested {
+                carried: Some(_),
+                ..
+            }
+        )
+    {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::CARRY_WOULD_HOLD,
+            "a forward that would wait for a hook's ask is refused",
+        ));
+    }
+    Ok(())
+}
+
+/// Builds the Owner Check-in ask plan and ladder for an act parked by a `Phase::Before` hook's
+/// `HookOutcome::Ask`. When the caller is already an Owner, uses `AskTo::OwnProof` so that Owner
+/// can confirm or deny without hitting CK-2 (`never_answers`). Otherwise routes to the live Owners
+/// ladder accepting hand confirmation or a holder key.
+fn hook_ask_wait(read: &ReadState, f: &Flight) -> Waits {
+    use core_checkin::{
+        AskPlan, AskTo, Ladder, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence,
+    };
+    let owners = read.folded.owners().to_vec();
+    let caller_owner = f
+        .actor
+        .holder()
+        .as_person()
+        .filter(|person| owners.contains(person));
+    if let Some(owner) = caller_owner {
+        let kind = read.folded.people.kind(&owner).unwrap_or(PersonKind::Human);
+        let plan = AskPlan {
+            to: AskTo::OwnProof(owner),
+            proof: ProofWanted {
+                answer: Some(core_checkin::own_proofs(kind)),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        };
+        let ladder = Ladder {
+            rungs: vec![Rung {
+                kind: RungKind::Owners,
+                people: vec![owner],
+                waits_ms: None,
+            }],
+            skipped: Vec::new(),
+        };
+        return Waits::Ask { plan, ladder };
+    }
+    let plan = AskPlan {
+        to: AskTo::Ladder,
+        proof: ProofWanted {
+            answer: Some(
+                [ProofKind::ConfirmByHand, ProofKind::HolderKey]
+                    .into_iter()
+                    .collect(),
+            ),
+            quorum: None,
+            window_ms: None,
+        },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    };
+    let ladder = if owners.is_empty() {
+        Ladder {
+            rungs: Vec::new(),
+            skipped: vec![RungKind::Owners],
+        }
+    } else {
+        Ladder {
+            rungs: vec![Rung {
+                kind: RungKind::Owners,
+                people: owners,
+                waits_ms: None,
+            }],
+            skipped: Vec::new(),
+        }
+    };
+    Waits::Ask { plan, ladder }
+}
+
 pub(super) fn before(
     gate: &Gate,
     read: &ReadState,
@@ -250,6 +401,17 @@ pub(super) fn before(
     active: Option<&super::run_cut::ActiveCut>,
     notes: &mut Vec<HookNote>,
 ) -> Result<(), Refusal> {
+    before_with_ask(gate, read, f, judged, active, notes).map(|_| ())
+}
+
+pub(super) fn before_with_ask(
+    gate: &Gate,
+    read: &ReadState,
+    f: &mut Flight,
+    judged: &mut Judged,
+    active: Option<&super::run_cut::ActiveCut>,
+    notes: &mut Vec<HookNote>,
+) -> Result<Vec<HookAskContext>, Refusal> {
     let verb = judged.verb.name.clone();
     let hooks: Vec<HookEntry> = read
         .tables
@@ -258,16 +420,28 @@ pub(super) fn before(
         .collect();
     let class = actor_class(read, judged);
     if never_stopped(judged) {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut hook_asks = Vec::new();
     let fired: Vec<&HookEntry> = hooks.iter().filter(|h| fires_for(&h.decl, class)).collect();
     for (n, hook) in fired.iter().enumerate() {
-        if !ask_before(gate, read, f, judged, hook, active, notes)? {
+        let mut out = BeforeOut {
+            notes,
+            asks: &mut hook_asks,
+        };
+        if !ask_before(gate, read, f, judged, hook, active, &mut out)? {
             continue;
         }
         for passed in fired[..n].iter().filter(|earlier| blocks(&earlier.decl)) {
-            // Asked again for its stop and its rewrite alone: its notes were written when it was first asked.
-            if ask_before(gate, read, f, judged, passed, active, &mut Vec::new())? {
+            // Replace any prior ask from this blocking hook with its answer on the rewritten input.
+            hook_asks.retain(|ask| ask.hook != passed.decl.name);
+            // Asked again for its stop, ask and rewrite alone: its notes were written when it was first asked.
+            let mut discarded_notes = Vec::new();
+            let mut re_out = BeforeOut {
+                notes: &mut discarded_notes,
+                asks: &mut hook_asks,
+            };
+            if ask_before(gate, read, f, judged, passed, active, &mut re_out)? {
                 return Err(Refusal::new(
                     crate::words::HOOK_REWROTE_AGAIN,
                     format!(
@@ -278,7 +452,14 @@ pub(super) fn before(
             }
         }
     }
-    Ok(())
+    if !hook_asks.is_empty() && !matches!(judged.wait, Waits::Ask { .. }) {
+        judged.wait = hook_ask_wait(read, f);
+        if let Some(active) = active {
+            let facts = super::act_facts(gate, read, f, judged)?;
+            super::run_cut::admit_cut_wait(active, f, &facts, judged)?;
+        }
+    }
+    Ok(hook_asks)
 }
 
 /// One hook before the verb, asked for the act as it stands now. True when it rewrote the input: the act as
@@ -290,10 +471,10 @@ fn ask_before(
     judged: &mut Judged,
     hook: &HookEntry,
     active: Option<&super::run_cut::ActiveCut>,
-    notes: &mut Vec<HookNote>,
+    out: &mut BeforeOut<'_>,
 ) -> Result<bool, Refusal> {
     if !reaches_before(read, judged, &hook.owner) {
-        notes.push(not_reached(hook));
+        out.notes.push(not_reached(hook));
         return Ok(false);
     }
     let point = HookPoint {
@@ -308,7 +489,7 @@ fn ask_before(
         Err(refusal) if blocks(&hook.decl) => return Err(refusal),
         // It fails open: a note by the hook's name only, as for a hook after the verb.
         Err(_) => {
-            notes.push(HookNote::of(
+            out.notes.push(HookNote::of(
                 &hook.decl.name,
                 "the hook failed; it declares no outcome that stops, so the act goes on".into(),
             ));
@@ -319,7 +500,7 @@ fn ask_before(
     for outcome in outcomes {
         match outcome {
             HookOutcome::Continue => {}
-            HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
+            HookOutcome::AddNote(note) => out.notes.push(HookNote::of(&hook.decl.name, note)),
             HookOutcome::Rewrite(input) => {
                 // The core audit's H6: the request of a verb whose effect leaves with a kept login (`secret.use`,
                 // `secret.use_paid`) is its caller's, and a hook may stop it or note on it, never choose where it goes.
@@ -374,7 +555,15 @@ fn ask_before(
             HookOutcome::Skip { reason } => {
                 return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason));
             }
-            HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
+            HookOutcome::Ask { question } => {
+                check_hook_ask_holdable(read, f, judged, active)?;
+                out.notes
+                    .push(HookNote::of(&hook.decl.name, question.clone()));
+                out.asks.push(HookAskContext {
+                    hook: hook.decl.name.clone(),
+                    question,
+                });
+            }
             HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => {
                 return Err(not_built("a hook's proposal or enqueued call"));
             }
@@ -384,16 +573,27 @@ fn ask_before(
     Ok(rewrote)
 }
 
+#[derive(Default)]
+struct HookViewSnapshot {
+    served: Vec<RowKey>,
+    served_places: Vec<Place>,
+    shown: Vec<Shown>,
+    floor: Option<Readers>,
+}
+
 /// The hooks after the verb, before the commit, each end taken at Pack's point
 /// (`core_pack::hooks::AtPoint::take`; PK21): they read the result and never change it. A hook that
 /// fails, returns what it may not, or could not start refuses nothing and drops nothing: the act's
 /// result is the body's, whole, and what the hooks said is kept apart from it as notes on the act's
 /// measurement row (a failure by the hook's name only). The calls the hooks enqueued are answered beside the
 /// result ([`HookWork`]): the write makes them work in the act's own commit (`work::batch_of_hooks`).
-// TRIAL[join-hook-owed]: a proposal of a hook after the verb is owed work the Gate composes into its own batch (`AtPoint::owed`); nothing composes it yet, so it is noted as not taken and the act goes on.
+/// Rows proposed after a write verb ([`HookProposal`]) are validated under the hook's owning pack
+/// power, kind ownership, place reach, secrecy, and scope rules before composing atomically into
+/// the act's commit batch (`compose_proposals`); unauthorized proposals are dropped and noted
+/// without refusing the outer act (PK21).
 /// Need G34 (DESIGN-READING line 6), `forwarded`: the act is a forward or under one. A hook after it is handed no
-/// result and a view that shows it no reader's row, and no call it enqueues is taken: the carried answer reaches
-/// no hearing pack and no work that keeps no sources.
+/// result and a view that shows it no reader's row, and no call it enqueues or rows it proposes are taken: the carried
+/// answer reaches no hearing pack, no proposed rows, and no work that keeps no sources.
 /// What each hook's view served enters `floor` (the served floor, decision D4).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn after(
@@ -405,7 +605,7 @@ pub(super) fn after(
     active: Option<&super::run_cut::ActiveCut>,
     notes: &mut Vec<HookNote>,
     floor: &mut Option<core_rows::readers::Readers>,
-) -> (Vec<u8>, Vec<HookWork>) {
+) -> (Vec<u8>, Vec<HookWork>, Vec<HookProposal>) {
     use core_pack::hooks::{AtPoint, Notice, Owed};
     use core_pack_api::HookEnd;
     let verb = judged.verb.name.clone();
@@ -413,6 +613,7 @@ pub(super) fn after(
     let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::After).cloned().collect();
     let class = actor_class(&read, judged);
     let mut point = AtPoint::after(output);
+    let mut hook_views: BTreeMap<Name, HookViewSnapshot> = BTreeMap::new();
     for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
         if !reaches(&read, judged, &hook.owner) {
             notes.push(not_reached(hook));
@@ -423,15 +624,17 @@ pub(super) fn after(
                 why: "the hook's body is not on this machine".into(),
             },
             Some(body) => {
-                // After a READ, a hook that may enqueue is handed no result and a view that shows it no reader's row:
-                // the answer and the rows were served under the reader's sights, and work keeps no sources, so an
-                // erase would not follow them into the work.
+                // After a READ, a hook that may enqueue or propose is handed no result and a view that shows it no
+                // reader's row: the answer and the rows were served under the reader's sights.
                 let may_carry = !forwarded
                     && (judged.verb.is_write()
-                        || !hook
-                            .decl
-                            .outcomes
-                            .contains(&core_pack_api::OutcomeKind::Enqueue));
+                        || !hook.decl.outcomes.iter().any(|kind| {
+                            matches!(
+                                kind,
+                                core_pack_api::OutcomeKind::Enqueue
+                                    | core_pack_api::OutcomeKind::Propose
+                            )
+                        }));
                 let seen = HookPoint {
                     verb: verb.clone(),
                     phase: Phase::After,
@@ -445,9 +648,18 @@ pub(super) fn after(
                 };
                 let outcomes = context_for(&read, judged, &hook.owner)
                     .and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen));
-                *floor = core_rows::readers::Readers::meet_fields(
-                    floor.as_ref(),
-                    view.served_floor().as_ref(),
+                let view_floor = view.served_floor();
+                *floor =
+                    core_rows::readers::Readers::meet_fields(floor.as_ref(), view_floor.as_ref());
+                let served_rows = view.served();
+                hook_views.insert(
+                    hook.decl.name.clone(),
+                    HookViewSnapshot {
+                        served: served_rows.iter().map(|s| s.key.clone()).collect(),
+                        served_places: served_rows.iter().map(|s| s.place).collect(),
+                        shown: view.shown(),
+                        floor: view_floor,
+                    },
                 );
                 match outcomes {
                     Ok(outcomes) => HookEnd::Returned(outcomes),
@@ -477,9 +689,39 @@ pub(super) fn after(
         });
     }
     let mut work = Vec::new();
+    let mut proposals = Vec::new();
     for owed in point.owed {
         match owed {
-            Owed::Propose { hook, .. } => notes.push(HookNote::of(&hook, "the hook proposed rows after the verb, which is not taken yet".into())),
+            Owed::Propose { hook, .. } if forwarded => notes.push(HookNote::of(
+                &hook,
+                "the hook's proposal was not taken: a hook proposes no rows after a forwarded act"
+                    .into(),
+            )),
+            Owed::Propose { hook, .. } if !judged.verb.is_write() => notes.push(HookNote::of(
+                &hook,
+                "the hook's proposal was not taken: a hook proposes no rows after a read".into(),
+            )),
+            Owed::Propose { hook, rows } => {
+                if rows.wants.is_empty() && rows.expects.is_empty() && rows.uses.is_empty() {
+                    continue;
+                }
+                if let Some(pack) = hooks
+                    .iter()
+                    .find(|h| h.decl.name == hook)
+                    .map(|h| h.owner.clone())
+                {
+                    let view = hook_views.remove(&hook).unwrap_or_default();
+                    proposals.push(HookProposal {
+                        pack,
+                        hook,
+                        batch: rows,
+                        served: view.served,
+                        served_places: view.served_places,
+                        shown: view.shown,
+                        floor: view.floor,
+                    });
+                }
+            }
             Owed::Enqueue { hook, .. } if forwarded => notes.push(HookNote::of(&hook, "the hook's enqueued call was not taken: a hook enqueues no work after a forwarded act".into())),
             Owed::Enqueue { hook, verb, input } => {
                 // One piece of work for each enqueued call of each act: the act's id, the hook, the call's number.
@@ -489,7 +731,218 @@ pub(super) fn after(
             }
         }
     }
-    (point.bytes, work)
+    (point.bytes, work, proposals)
+}
+
+/// Rows proposed by a hook after a write verb (`HookOutcome::Propose(Batch)`), kept beside the
+/// owning pack and what that hook's narrowed view was served so `compose_proposals` can judge
+/// every write before it joins the act's commit batch.
+pub(crate) struct HookProposal {
+    pub pack: Name,
+    pub hook: Name,
+    pub batch: Batch,
+    pub served: Vec<RowKey>,
+    pub served_places: Vec<Place>,
+    pub shown: Vec<Shown>,
+    pub floor: Option<Readers>,
+}
+
+pub(super) struct ProposalContext<'a> {
+    pub read: &'a ReadState,
+    pub flight: &'a Flight,
+    pub judged: &'a Judged,
+    pub body_batch: &'a Batch,
+    pub body_shown: &'a [Shown],
+    pub body_sources: &'a Sources,
+    pub body_served: &'a [RowKey],
+    pub floor: Option<&'a Readers>,
+    pub allowed_pattern: Option<&'a Name>,
+    pub active_cut: Option<&'a super::run_cut::ActiveCut>,
+    pub times: Times,
+}
+
+fn first_secret_pattern_of_proposal(batch: &Batch, allowed: Option<&Name>) -> Option<Name> {
+    for want in &batch.wants {
+        let hit = match want {
+            Want::Put(d) => core_secret::scan::first_pattern_in_stored(&d.key.key, allowed)
+                .or_else(|| core_secret::scan::first_pattern_in_stored(&d.body, allowed)),
+            Want::Delete(key) => core_secret::scan::first_pattern_in_stored(&key.key, allowed),
+            Want::Owe { key, .. } => core_secret::scan::first_pattern_in_stored(key, allowed),
+        };
+        if let Some(pattern) = hit {
+            return Some(pattern);
+        }
+    }
+    None
+}
+
+fn expectations_hold(view: &dyn View, batch: &Batch) -> bool {
+    batch.expects.iter().all(|exp| match exp.is {
+        Expected::Absent => view.get(&exp.key).is_none(),
+        Expected::Present => view.get(&exp.key).is_some(),
+        Expected::Version(ver) => view.get(&exp.key).is_some_and(|row| row.version() == ver),
+    })
+}
+
+fn batch_written_keys(batch: &Batch) -> impl Iterator<Item = &RowKey> {
+    batch.wants.iter().filter_map(|want| match want {
+        Want::Put(d) => Some(&d.key),
+        Want::Delete(key) => Some(key),
+        Want::Owe { .. } => None,
+    })
+}
+
+fn touches_occupied(batch: &Batch, occupied: &BTreeSet<RowKey>) -> bool {
+    batch_written_keys(batch)
+        .chain(batch.expects.iter().map(|e| &e.key))
+        .any(|key| occupied.contains(key))
+}
+
+fn validate_one_proposal(
+    cx: &ProposalContext<'_>,
+    proposal: HookProposal,
+    occupied: &BTreeSet<RowKey>,
+) -> Result<Batch, String> {
+    if !proposal.batch.uses.is_empty() {
+        return Err("a hook's proposal binds no large bytes".into());
+    }
+    // Re-check owning pack power on the fresh write-time ReadState (GA-2).
+    if !reaches(cx.read, cx.judged, &proposal.pack) {
+        return Err("its pack's own Grant does not reach this act".into());
+    }
+    if let Some(active) = cx.active_cut {
+        if active.is_dispatch_seat_fill(cx.flight) {
+            return Err("a bound seat fill writes no rows".into());
+        }
+        super::run_cut::check_write_places(&cx.read.snapshot, active, &proposal.batch)
+            .map_err(|r| r.why)?;
+    }
+    if let Some(pattern) = first_secret_pattern_of_proposal(&proposal.batch, cx.allowed_pattern) {
+        return Err(format!("its row holds a value of the pattern {pattern}"));
+    }
+    if touches_occupied(&proposal.batch, occupied) {
+        return Err("it touches a key already written by this act".into());
+    }
+    if !expectations_hold(&cx.read.snapshot, &proposal.batch) {
+        return Err("an expectation of the proposed batch does not match the current store".into());
+    }
+    let read_at: Vec<Place> = std::iter::once(cx.judged.input.place)
+        .chain(proposal.served_places.iter().copied())
+        .collect();
+    let within = match &cx.judged.power.reach {
+        core_grant::Reach::Vault => crate::commit::Within::Read(&read_at),
+        core_grant::Reach::At(judged_at) => crate::commit::Within::Judged(judged_at),
+    };
+    let own_act = match &cx.judged.actor {
+        crate::judge::ProvedActor::Pack(pack) => *pack == proposal.pack,
+        crate::judge::ProvedActor::Carried { chain, .. } => {
+            let own = core_decls::grant::pack_holder(&proposal.pack);
+            !chain.is_empty() && chain.iter().all(|h| *h == own)
+        }
+        _ => false,
+    };
+    crate::commit::check_side_rows_over(
+        &cx.read.snapshot,
+        within,
+        &proposal.pack,
+        &cx.judged.verb,
+        &proposal.batch,
+        &cx.read.tables,
+        &|key| proposal.served.contains(key),
+        &MadeByMemory::default(),
+        cx.times.recording,
+        &cx.judged.readers,
+        own_act,
+    )
+    .map_err(|r| r.why)?;
+    let kept_act = crate::commit::KeptAct {
+        place: cx.judged.input.place,
+        destination: match cx.judged.verb.shows_to {
+            core_pack_api::ShownTo::Caller => None,
+            core_pack_api::ShownTo::Input { .. } => {
+                Some((&cx.judged.audience.destination, &cx.judged.audience.readers))
+            }
+        },
+        people: Some(&cx.read.folded.people),
+    };
+    let all_shown: Vec<Shown> = cx
+        .body_shown
+        .iter()
+        .cloned()
+        .chain(proposal.shown.iter().cloned())
+        .collect();
+    let all_served: Vec<&RowKey> = cx
+        .body_served
+        .iter()
+        .chain(proposal.served.iter())
+        .collect();
+    crate::commit::check_kept_rows_over(
+        &cx.read.snapshot,
+        &kept_act,
+        &proposal.batch,
+        &all_shown,
+        cx.body_sources,
+        &all_served,
+    )
+    .and_then(|()| {
+        super::hands::refuse_body_drafts_naming_readers(
+            cx.flight,
+            &cx.read.snapshot,
+            &proposal.batch,
+        )
+    })
+    .map_err(|r| r.why)?;
+    let effective_floor = Readers::meet_fields(cx.floor, proposal.floor.as_ref());
+    let writer = cx.judged.actor.holder().person_id();
+    let stamped = crate::commit::with_served_floor(
+        &cx.read.snapshot,
+        &cx.read.tables.kinds,
+        proposal.batch,
+        effective_floor.as_ref(),
+        writer,
+    )
+    .map_err(|r| r.why)?;
+    core_replica::deletes_that_travel(
+        &cx.read.snapshot,
+        &cx.read.tables.kinds,
+        stamped,
+        cx.times.recording,
+    )
+    .map_err(|r| r.why)
+}
+
+/// Validates each after-hook proposal under the hook's owning pack power, kind ownership, place
+/// reach, scope, secrecy, and served-floor rules, returning the atomic composed batch.
+/// Unauthorized proposals are dropped and recorded as notes (when no served floor suppresses
+/// notes) without refusing the outer act (PK21).
+pub(super) fn compose_proposals(
+    cx: &ProposalContext<'_>,
+    proposals: Vec<HookProposal>,
+    notes: &mut Vec<HookNote>,
+) -> Batch {
+    if proposals.is_empty() {
+        return Batch::new();
+    }
+    let mut occupied: BTreeSet<RowKey> = batch_written_keys(cx.body_batch).cloned().collect();
+    let mut out = Batch::new();
+    for proposal in proposals {
+        let hook = proposal.hook.clone();
+        match validate_one_proposal(cx, proposal, &occupied) {
+            Ok(accepted) => {
+                occupied.extend(batch_written_keys(&accepted).cloned());
+                out = out.and(accepted);
+            }
+            Err(why) => {
+                if cx.floor.is_none() {
+                    notes.push(HookNote::of(
+                        &hook,
+                        format!("the hook's proposal was not taken: {why}"),
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A call a hook after the verb enqueued (`HookOutcome::Enqueue { verb, input }`; needs G177 and BUDGET-N2), as

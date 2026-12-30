@@ -95,6 +95,7 @@ impl FrozenActor {
 }
 
 /// Where the held act came from (`types::Origin` is not stored as it is).
+#[allow(private_interfaces)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrozenOrigin {
     Host,
@@ -544,6 +545,7 @@ impl FrozenOrigin {
     /// The called pack and the rows of its nameable kinds the held act's call named, each with the version the called
     /// verb's view gave at the ask (need MR-11). The ask shows the person only their keys and the pack's name: the
     /// version is not the caller's to read.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn callee_rows(&self) -> Option<(&Name, &[(RowKey, Option<Id>)])> {
         match self {
             FrozenOrigin::CalleeRows { pack, rows, .. } => Some((pack, rows)),
@@ -565,10 +567,10 @@ impl FrozenOrigin {
     /// also when it was absent at the ask (a row that view did not give was refused, so absent is all `None` says);
     /// the run the yes starts may put it, as the cover's limit says.
     fn named(&self) -> Vec<RowKey> {
-        let theirs = self
+        let theirs: Vec<RowKey> = self
             .callee_rows()
             .map(|(_, rows)| rows.iter().map(|(row, _)| row.clone()).collect())
-            .unwrap_or_else(Vec::new);
+            .unwrap_or_default();
         self.named_rows()
             .into_iter()
             .filter(|(_, shown)| shown.is_some())
@@ -1372,6 +1374,47 @@ pub(super) fn hold_act(
     )
 }
 
+/// Like [`hold_act`], attaching sanitized `Phase::Before` hook ask context (`HookAskContext`) and
+/// the before-hook notes to the hold commit so the Check-in ask carries the hook's question text.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hold_act_with_hook_asks(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    plan: &AskPlan,
+    ladder: Ladder,
+    hook_asks: &[HookAskContext],
+    times: Times,
+) -> CallAnswer {
+    let extra = if hook_asks.is_empty() {
+        Batch::new()
+    } else {
+        let allowed = super::pattern_scan_allows(read);
+        let sanitized = sanitize_hook_asks(hook_asks, allowed.as_ref(), f.hooks_floor.is_some());
+        let batch = put_hook_asks(
+            &read.snapshot,
+            judge::held_of(f.call),
+            judged.input.place,
+            &sanitized,
+        );
+        if f.hooks_floor.is_none() && !f.notes.is_empty() {
+            batch.and(super::measurement::row(
+                f,
+                judged.input.place,
+                &f.notes,
+                allowed.as_ref(),
+                &[],
+                &[],
+                false,
+            ))
+        } else {
+            batch
+        }
+    };
+    open_hold(gate, read, f, judged, plan, ladder, times, None, extra)
+}
+
 pub(crate) use shipped_text::{ask_an_owner, no_longer_asked};
 
 pub(crate) use power::{
@@ -1676,6 +1719,87 @@ pub(super) const PURPOSE_POLICY_HOLD_EFFECT: core_base::fingerprint::Purpose =
 
 const POLICY_HOLD_PREFIX: &[u8] = b"named_policy_hold:";
 const NAMED_REFUSAL_PREFIX: &[u8] = b"named_refusal:";
+const HOOK_ASK_PREFIX: &[u8] = b"hook_ask:";
+
+/// Gate-local context recorded beside a held act when one or more `Phase::Before` hooks returned
+/// `HookOutcome::Ask { question }`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookAskContext {
+    pub hook: Name,
+    pub question: String,
+}
+
+/// Key in `gate.local` for the before-hook ask context attached to `id`.
+pub fn hook_ask_key(id: &HeldId) -> RowKey {
+    let stored = id.0.to_stored();
+    let mut key = Vec::with_capacity(HOOK_ASK_PREFIX.len() + stored.len());
+    key.extend_from_slice(HOOK_ASK_PREFIX);
+    key.extend_from_slice(&stored);
+    RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+/// Reads the before-hook ask context attached to a held act, if any.
+pub fn read_hook_asks(view: &dyn View, id: &HeldId) -> Vec<HookAskContext> {
+    view.get(&hook_ask_key(id))
+        .and_then(|row| row.read::<Vec<HookAskContext>>())
+        .unwrap_or_default()
+}
+
+fn sanitize_hook_asks(
+    asks: &[HookAskContext],
+    allowed: Option<&Name>,
+    held_floor: bool,
+) -> Vec<HookAskContext> {
+    asks.iter()
+        .map(|ask| {
+            let question = if held_floor {
+                "the hook asked about this act; text withheld under the served floor".into()
+            } else {
+                core_secret::scan::first_pattern_in(ask.question.as_bytes(), allowed).map_or_else(
+                    || ask.question.clone(),
+                    |pattern| {
+                        format!(
+                            "the hook ask held a value of the pattern {pattern} and is not kept; the Setting {} lets one pattern through",
+                            core_secret::scan::KEY_SCAN_ALLOWS_PATTERN
+                        )
+                    },
+                )
+            };
+            HookAskContext {
+                hook: ask.hook.clone(),
+                question,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn put_hook_asks(
+    view: &dyn View,
+    id: HeldId,
+    place: Place,
+    asks: &[HookAskContext],
+) -> Batch {
+    if asks.is_empty() {
+        return Batch::new();
+    }
+    let key = hook_ask_key(&id);
+    crate::budget::pin(view, key.clone()).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        place,
+        &asks.to_vec(),
+    ))
+}
+
+pub(super) fn clear_hook_asks(view: &dyn View, id: &HeldId) -> Batch {
+    let key = hook_ask_key(id);
+    match view.get(&key) {
+        Some(row) => Batch::new()
+            .expect(key.clone(), Expected::Version(row.version()))
+            .delete(key),
+        None => Batch::new(),
+    }
+}
 
 /// Gate-local record in `gate.local` tracking a named-send policy hold on a held id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

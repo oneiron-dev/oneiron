@@ -2217,6 +2217,7 @@ impl CoreCalls for GateCalls<'_, Worker<'_>> {
     calls_scan::slot_first_secret_pattern!();
     calls_models::slot_made_with_of_version!();
     calls_models::slot_models_of_persons_acts!();
+    calls_evidence::overrides!();
     calls_memory::slot_question_vector!();
     calls_verbs::slot_firing_started_at!();
     calls_work::slot_run_of_act!();

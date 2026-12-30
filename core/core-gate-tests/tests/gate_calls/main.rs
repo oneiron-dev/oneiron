@@ -1,5 +1,6 @@
 mod a_pack_says_what_it_is;
 mod an_agent_bound_as_a_companion;
+mod before_hook_ask_and_evidence_window;
 mod fork_settings;
 mod gate_proves_the_model_channel;
 mod named_send_cycle;

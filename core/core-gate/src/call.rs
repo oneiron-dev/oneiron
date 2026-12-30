@@ -143,7 +143,10 @@ pub use connection::BoundKey;
 use funding::{Funding, hold_money, readable_draw};
 pub use hands::HandedValue;
 pub(crate) use held::owed_by_a_redaction;
-pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
+pub use held::{
+    FrozenActor, FrozenOrigin, HeldAct, HookAskContext, held_key, hook_ask_key, read_held,
+    read_hook_asks,
+};
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
 pub use nested::sandboxed::sandboxed_input;
@@ -3066,7 +3069,7 @@ fn to_the_hold(
     gate: &Gate,
     read: &ReadState,
     f: &mut Flight,
-) -> Result<(Judged, Vec<HookNote>), HoldStop> {
+) -> Result<(Judged, Vec<HookNote>, Vec<held::HookAskContext>), HoldStop> {
     let mut judged = match judge_flight_or_shortfall(gate, read, f, !f.went_on_before()) {
         Ok(j) => j,
         Err(required_power::JudgePowerOutcome::Shortfall(sf)) => {
@@ -3083,6 +3086,7 @@ fn to_the_hold(
         Err(required_power::JudgePowerOutcome::Power(_)) => unreachable!(),
     };
     let mut notes = Vec::new();
+    let mut hook_asks = Vec::new();
     if !f.went_on_before() {
         if f.from_outer.launch_cut.is_some() && f.from_outer.original_launch_place.is_none() {
             f.from_outer.original_launch_place = Some(judged.input.place);
@@ -3100,7 +3104,8 @@ fn to_the_hold(
         // The hooks ran before the act was held; a resumed act runs the frozen (rewritten) input.
         // A hook with the install power is still not the person who approved the card.
         let install = (judged.verb.name == core_pack::verbs::INSTALL).then(|| f.input.clone());
-        let hooked = hooks::before(gate, read, f, &mut judged, active_cut.as_ref(), &mut notes);
+        let hooked =
+            hooks::before_with_ask(gate, read, f, &mut judged, active_cut.as_ref(), &mut notes);
         if install.is_some_and(|original| original != f.input) {
             return Err(HoldStop::Stopped((
                 Refusal::new(
@@ -3112,12 +3117,15 @@ fn to_the_hold(
             )));
         }
         f.notes = notes.clone();
-        if let Err(r) = hooked {
-            return Err(HoldStop::Stopped((
-                r,
-                Some(Box::new(judged)),
-                Stage::Judging,
-            )));
+        match hooked {
+            Ok(asks) => hook_asks = asks,
+            Err(r) => {
+                return Err(HoldStop::Stopped((
+                    r,
+                    Some(Box::new(judged)),
+                    Stage::Judging,
+                )));
+            }
         }
         if matches!(judged.wait, Waits::Ask { .. })
             && let VerbBody::Core(_) = &f.row.body
@@ -3205,7 +3213,7 @@ fn to_the_hold(
             Err(r) => return Err(HoldStop::Stopped((r, Some(Box::new(judged)), Stage::Write))),
         }
     }
-    Ok((judged, notes))
+    Ok((judged, notes, hook_asks))
 }
 
 /// From the judgement to the end ([`to_the_end`]), and then what an act that ended REFUSED owes the inner acts its
@@ -3326,7 +3334,16 @@ fn to_the_hold_boxed(
     read: &ReadState,
     f: &mut Flight,
 ) -> Result<(Box<Judged>, Vec<HookNote>), HoldStop> {
-    to_the_hold(gate, read, f).map(|(judged, notes)| (Box::new(judged), notes))
+    to_the_hold(gate, read, f).map(|(judged, notes, _)| (Box::new(judged), notes))
+}
+
+#[inline(never)]
+fn to_the_hold_boxed_with_asks(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &mut Flight,
+) -> Result<(Box<Judged>, Vec<HookNote>, Vec<held::HookAskContext>), HoldStop> {
+    to_the_hold(gate, read, f).map(|(judged, notes, asks)| (Box::new(judged), notes, asks))
 }
 
 fn inner_read_has_rows_or_sources(read: &InnerRead) -> bool {
@@ -3529,7 +3546,7 @@ fn to_the_end(
     {
         return run_request_opening(gate, &read, f, times);
     }
-    let (mut judged, notes) = match to_the_hold_boxed(gate, &read, &mut f) {
+    let (mut judged, notes, hook_asks) = match to_the_hold_boxed_with_asks(gate, &read, &mut f) {
         Ok(reached) => reached,
         Err(HoldStop::Shortfall(shortfall)) => {
             return required_power::handle_shortfall(gate, &read, &f, shortfall, times);
@@ -3647,7 +3664,16 @@ fn to_the_end(
                     Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
                 }
             }
-            let held_answer = held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
+            let held_answer = held::hold_act_with_hook_asks(
+                gate,
+                &read,
+                &f,
+                &judged,
+                plan,
+                ladder.clone(),
+                &hook_asks,
+                times,
+            );
             gate.pending_hold_cut = None;
             return held_answer;
         }
@@ -3829,7 +3855,7 @@ pub(crate) fn hold_before(
         Err(_) => return Ok(false),
     };
     let read = gate.read_state(times);
-    let (mut judged, _) = to_the_hold(gate, &read, &mut f).map_err(|e| match e {
+    let (mut judged, _, _) = to_the_hold(gate, &read, &mut f).map_err(|e| match e {
         HoldStop::Stopped((r, ..)) => r,
         HoldStop::Shortfall(sf) => sf.refusal,
     })?;
@@ -6120,7 +6146,7 @@ fn write(
         }
     );
     let mut hooks_after_floor = None;
-    let (mut output, hook_work) = hooks::after(
+    let (mut output, hook_work, hook_proposals) = hooks::after(
         gate,
         judged,
         &f.input,
@@ -6315,6 +6341,30 @@ fn write(
             &mut notes,
         ))
         .and(run_cut::delete_pending_if_resumed(&read.snapshot, f));
+    let hook_proposed = if hook_proposals.is_empty() {
+        Batch::new()
+    } else {
+        let body_served: Vec<RowKey> = out
+            .served
+            .iter()
+            .map(|s| s.key.clone())
+            .chain(out.read_inside.iter().cloned())
+            .collect();
+        let proposal_cx = hooks::ProposalContext {
+            read: &read,
+            flight: f,
+            judged,
+            body_batch: &out.batch,
+            body_shown: &out.shown,
+            body_sources: &out.sources,
+            body_served: &body_served,
+            floor: floor.as_ref(),
+            allowed_pattern: allowed_pattern.as_ref(),
+            active_cut: active_pre.as_ref(),
+            times,
+        };
+        hooks::compose_proposals(&proposal_cx, hook_proposals, &mut notes)
+    };
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
@@ -6448,6 +6498,7 @@ fn write(
         keeps,
     );
     let mut batch = body
+        .and(hook_proposed)
         .and(grants_used)
         .and(erased)
         .and(armed)
@@ -6510,6 +6561,7 @@ fn write(
         if held::is_policy_hold(&read.snapshot, held) {
             batch = batch.and(held::clear_policy_hold(&read.snapshot, &held.id));
         }
+        batch = batch.and(held::clear_hook_asks(&read.snapshot, &held.id));
         if let Some(boxed) = &f.from_outer.setting_proposal_commit {
             let (record, record_version) = &**boxed;
             match setting_proposal::commit_pins(&read, record, *record_version) {
@@ -8174,6 +8226,7 @@ pub(crate) fn drop_held_clearing(
         .and(opening::release_if_held(&read.snapshot, &row))
         .and(pack_batch_once::clear_record(&read.snapshot, &row.id))
         .and(setting_proposal::clear_record(&read.snapshot, &row.id))
+        .and(held::clear_hook_asks(&read.snapshot, &row.id))
         .and(crate::meter::release_quote_hold(&read.snapshot, &row.id));
     let key = held_key(&row.id);
     let actor = row.actor.thaw().holder();
