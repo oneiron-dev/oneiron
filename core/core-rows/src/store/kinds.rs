@@ -158,7 +158,7 @@ pub fn key_in_parts(key: &[u8]) -> bool {
     ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
 }
 
-/// The names of the nineteen notions of the core: the prefixes the core's own declaration declares under, and that
+/// The names reserved for the core: the prefixes the core's own declaration declares under, and that
 /// no pack may take. Every table of the core sits under one of them.
 // TRIAL[fo-c-memory-3]: the same list as `core_pack::CORE_PREFIXES`, held here so that a notion below Pack can ask it; that constant becomes a re-export of this one (a test of `proofs-host` holds the two equal until then).
 pub const CORE_PREFIXES: &[Name] = &[
@@ -179,6 +179,7 @@ pub const CORE_PREFIXES: &[Name] = &[
     Name::new("replica"),
     Name::new("run"),
     Name::new("checkin"),
+    Name::new("mcp"),
     Name::new("pack"),
     Name::new("gate"),
 ];

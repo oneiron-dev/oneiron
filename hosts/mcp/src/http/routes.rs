@@ -245,8 +245,12 @@ fn handle_authenticated(
         let answer = Server::answer_discover_static(body, &value).ok_or(Denied::BadRequest)?;
         return Ok(json_response(200, answer, true));
     }
-    let seat = bind_seat(host, &token, access)?;
     let is_current = crate::current::is_current(&value);
+    let requested = super::access::requested_call_place(&value, !is_current)?;
+    if !access.select_place(requested.as_ref()) {
+        return Err(Denied::AccessDenied);
+    }
+    let seat = bind_seat(host, &token, access)?;
     seat.check_call(&value, !is_current)?;
     if value.get("id").is_none() {
         let valid_notif = if is_current {
@@ -280,19 +284,19 @@ fn handle_authenticated(
 /// `Mcp-Param-*`) against the single JSON-RPC object before seat binding or dispatch.
 fn check_routing_headers(headers: &Headers<'_>, value: &Value) -> Result<Option<Response>, Denied> {
     let body_method = value.get("method").and_then(Value::as_str);
-    if let Some(hdr_method) = headers.mcp_method {
-        if body_method != Some(hdr_method) {
-            return Err(Denied::BadRequest);
-        }
+    if let Some(hdr_method) = headers.mcp_method
+        && body_method != Some(hdr_method)
+    {
+        return Err(Denied::BadRequest);
     }
     let body_name = value
         .get("params")
         .and_then(|p| p.get("name"))
         .and_then(Value::as_str);
-    if let Some(hdr_name) = headers.mcp_name.as_deref() {
-        if body_name != Some(hdr_name) {
-            return Err(Denied::BadRequest);
-        }
+    if let Some(hdr_name) = headers.mcp_name.as_deref()
+        && body_name != Some(hdr_name)
+    {
+        return Err(Denied::BadRequest);
     }
     if !headers.mcp_params.is_empty() {
         let valid_op = matches!(body_method, Some("tools/call" | "events/poll"));
@@ -677,7 +681,7 @@ fn decode_base64_strict(input: &str) -> Option<Vec<u8>> {
     if bytes.is_empty() {
         return Some(Vec::new());
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let val = |b: u8| -> Option<u8> {

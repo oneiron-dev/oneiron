@@ -1110,10 +1110,12 @@ impl Host {
         self.speakers_now();
         // The Gate reads the bound key in place of what a call presents. An entry that did read this would refuse it.
         let unsigned = Signature::from_stored(&[0]).expect("a format byte");
+        let mut input = self.framed(&call.verb, call.args.clone(), call.place);
+        let consent = super::consent::Consent::prepare(&call.verb, &mut input);
         let req = CallReq {
             call: call.call,
             verb: call.verb.clone(),
-            input: self.framed(&call.verb, call.args.clone(), call.place),
+            input,
             presented: Presented::Key {
                 key: call.key.key(),
                 signature: unsigned,
@@ -1125,7 +1127,10 @@ impl Host {
         self.vault_ids.refresh(&self.gate);
         self.meet_paired(&call.verb, &answer);
         self.follow_embedder_if_secret_changed(&call.verb, &answer);
-        answer
+        match consent {
+            Some(code) => code.deliver(answer),
+            None => answer,
+        }
     }
 }
 

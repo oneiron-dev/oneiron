@@ -34,6 +34,7 @@ pub trait CimdFetcher: Send + Sync {
 /// Validated metadata extracted from a CIMD JSON document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedCimdClient {
+    pub name: String,
     pub client_id: String,
     pub redirect_uris: Vec<String>,
     pub token_endpoint_auth_method: TokenEndpointAuthMethod,
@@ -105,6 +106,11 @@ pub fn resolve_cimd_client(
     validate_optional_string_subset(obj.get("response_types"), &["code"], "response_types")?;
 
     Ok(ResolvedCimdClient {
+        name: obj
+            .get("client_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         client_id: client_id.to_string(),
         redirect_uris,
         token_endpoint_auth_method: TokenEndpointAuthMethod::None,

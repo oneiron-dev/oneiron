@@ -611,7 +611,11 @@ fn run_serve(mut rest: &[&str]) -> ExitCode {
         access_ttl,
         refresh_ttl,
     ) {
-        Ok(cfg) => cfg,
+        Ok(mut cfg) => {
+            // The production issuer must never fall back to host-only consent on a door outage.
+            cfg.managed = true;
+            cfg
+        }
         Err(e) => {
             eprintln!("mcp-oauth serve: {e}");
             return ExitCode::from(2);

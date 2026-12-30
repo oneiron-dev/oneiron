@@ -13,6 +13,7 @@
 //! Zero raw consent codes, authorization codes, access tokens, refresh tokens, or client secrets
 //! are ever stored on disk, and zero Owner key folders (including symlink aliases) may be bound.
 
+pub(crate) mod bridge;
 pub mod cimd;
 pub mod http;
 pub mod pkce;

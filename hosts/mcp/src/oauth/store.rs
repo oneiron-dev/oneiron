@@ -70,7 +70,7 @@ pub fn mint_opaque_token() -> io::Result<Zeroizing<String>> {
     let mut raw = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(&mut *raw)
         .map_err(|e| io::Error::other(format!("CSPRNG failure while minting OAuth token: {e}")))?;
-    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(&*raw)))
+    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(*raw)))
 }
 
 /// Mints a random non-secret identifier (`<prefix>_<32 lowercase hex chars>`).
@@ -90,6 +90,7 @@ pub fn mint_random_id(prefix: &str) -> io::Result<String> {
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, Hash)]
+#[allow(clippy::derived_hash_with_manual_eq)]
 struct Digest32([u8; 32]);
 
 impl Digest32 {
@@ -133,7 +134,7 @@ impl Digest32 {
         Ok(Self(out))
     }
 
-    fn to_hex(&self) -> String {
+    fn to_hex(self) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(64);
         for &b in &self.0 {
@@ -325,6 +326,7 @@ impl OAuthSeat {
     /// Validates every field using the exact [`SeatEntry`] validation rules.
     pub fn validate(&self) -> io::Result<()> {
         let synthetic = SeatEntry {
+            connection: None,
             digest: BearerDigest::for_bearer("https://issuer.invalid", "validation-only"),
             issuer: "https://issuer.invalid".to_string(),
             subject: self.subject.clone(),
@@ -449,6 +451,8 @@ pub enum TokenEndpointAuthMethod {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisteredClient {
+    #[serde(default)]
+    pub name: String,
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret_digest: Option<ClientSecretDigest>,
@@ -609,6 +613,12 @@ pub struct ConsentCodeRecord {
     pub used: bool,
 }
 
+/// Whether `length` is one of the contract connection lengths (`mcp.oauth.*`):
+/// `"7d" | "30d" | "90d" | "until_revoked"`. Day lengths slide on every refresh.
+pub fn valid_connection_length(length: &str) -> bool {
+    SessionLength::parse(length).is_some()
+}
+
 /// Sliding idle session length for an OAuth refresh token family.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -704,6 +714,10 @@ pub struct AuthCodeRecord {
     pub minted_family_id: Option<String>,
     #[serde(default)]
     pub session_length: SessionLength,
+    /// Vault connection this code was minted for (`mcp.oauth.*`), if linked by the caller.
+    /// Copied onto the RefreshFamily at token exchange; `None` is the standalone path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 /// Refresh token family tracking rotation, single-retry grace window, reuse detection,
@@ -731,6 +745,10 @@ pub struct RefreshFamily {
     pub last_used_at: u64,
     #[serde(default)]
     pub expires_at: Option<u64>,
+    /// Vault connection this family belongs to (`mcp.oauth.*`), copied from the
+    /// AuthCodeRecord at token exchange and propagated unchanged on every rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 impl RefreshFamily {
@@ -882,6 +900,7 @@ impl OAuthState {
                 || a.client_id.is_empty()
                 || a.redirect_uri.is_empty()
                 || a.resource.is_empty()
+                || a.connection.as_deref().is_some_and(|c| c.is_empty())
             {
                 return Err(invalid_data("invalid auth_code record in mcp-oauth-state"));
             }
@@ -897,6 +916,7 @@ impl OAuthState {
                 || !valid_subject(&fam.subject)
                 || !valid_scope(&fam.scope)
                 || fam.resource.is_empty()
+                || fam.connection.as_deref().is_some_and(|c| c.is_empty())
             {
                 return Err(invalid_data("invalid refresh family in mcp-oauth-state"));
             }
@@ -1017,6 +1037,7 @@ fn with_file_lock<T>(
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(&lock_path)?;
     lock.lock()?;

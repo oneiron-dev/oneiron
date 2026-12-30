@@ -771,6 +771,72 @@ mod tests {
         Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
     }
 
+    #[test]
+    fn oauth_forms_have_the_same_json_on_both_doors() {
+        use core_base::fingerprint::Purpose;
+        use core_gate::core_body::part_b::oauth::*;
+        let forms = forms();
+        let person = Id::of(Purpose::new("test.person"), &[b"p"]);
+        let project = Id::of(Purpose::new("test.project"), &[b"g"]);
+        let selection = json!({"person":person, "projects":[project], "length":"30d"});
+        let mut approval = selection.clone();
+        approval["request"] = json!("request");
+        for (verb, args) in [
+            (LIST, Value::Null),
+            (APPROVE, approval),
+            (DENY, json!({"request":"request"})),
+            (
+                UPDATE,
+                json!({"connection":"c","projects":[project],"length":"7d"}),
+            ),
+            (REVOKE, json!({"connection":"c"})),
+            (ROTATE, json!({"connection":"c"})),
+            (CODE, selection.clone()),
+        ] {
+            let bytes = forms
+                .rpc_request_bytes(&verb, args.clone())
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{verb}: {e}"));
+            let unix = forms
+                .args(&verb, &args.to_string(), None)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{verb}: {e}"));
+            assert_eq!(bytes, unix);
+            if [DENY, UPDATE, REVOKE, ROTATE].contains(&verb) {
+                assert_eq!(forms.rpc_result_value(&verb, &[]), Some(Value::Null));
+            }
+        }
+        let mut bad = selection;
+        bad["length"] = json!("forever");
+        assert!(forms.rpc_request_bytes(&CODE, bad).unwrap().is_err());
+        let code = Issued {
+            code: "shown-once".into(),
+            ends_at: 1_800_000_000_000,
+        };
+        assert_eq!(
+            forms.rpc_result_value(&CODE, &postcard::to_allocvec(&code).unwrap()),
+            Some(json!({"code":"shown-once","ends_at":1_800_000_000_000u64}))
+        );
+        let link = postcard::to_allocvec(&"c").unwrap();
+        assert_eq!(
+            forms.rpc_result_value(&APPROVE, &link),
+            Some(json!({"connection":"c"}))
+        );
+        let empty = postcard::to_allocvec(&(
+            None::<String>,
+            Vec::<()>::new(),
+            Vec::<()>::new(),
+            vec![project],
+        ))
+        .unwrap();
+        assert_eq!(
+            forms.rpc_result_value(&LIST, &empty),
+            Some(json!({
+                "endpoint":null,"connections":[],"requests":[],"locked":[project]
+            }))
+        );
+    }
+
     /// Every verb of the core names forms the host reads, and each has the schema of its type.
     #[test]
     fn every_core_verb_has_its_forms_at_the_door() {

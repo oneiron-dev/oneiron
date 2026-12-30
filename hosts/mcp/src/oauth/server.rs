@@ -2,6 +2,7 @@
 //! `/authorize` with RFC 9207 `iss` + RFC 8707 `resource`, `/token` with PKCE `S256` & rotating
 //! refresh-token reuse detection, RFC 7009 `/revoke`) and strictly loopback-bound TCP server.
 
+use super::bridge;
 use super::cimd::{
     CimdFetcher, RustlsCimdFetcher, resolve_cimd_client, validate_optional_string_subset,
 };
@@ -44,10 +45,10 @@ pub const DEFAULT_REDIRECT_HOSTS: &[&str] = &["chatgpt.com", "platform.openai.co
 pub const AUTH_CODE_TTL_SECS: u64 = 60;
 /// Default one-time Owner consent code lifetime in seconds.
 pub const DEFAULT_CONSENT_CODE_TTL_SECS: u64 = 300;
-/// Default access token lifetime in seconds (1 hour).
-pub const DEFAULT_ACCESS_TTL_SECS: u64 = 3_600;
-/// Default refresh token family lifetime in seconds (14 days).
-pub const DEFAULT_REFRESH_TTL_SECS: u64 = 14 * 24 * 3_600;
+/// Default access token lifetime in seconds (24 hours).
+pub const DEFAULT_ACCESS_TTL_SECS: u64 = 24 * 3_600;
+/// Default refresh token family lifetime in seconds (30 days, the default connection length).
+pub const DEFAULT_REFRESH_TTL_SECS: u64 = 30 * 24 * 3_600;
 /// RFC 8414 well-known authorization server metadata prefix.
 pub const WELL_KNOWN_OAUTH_AS: &str = "/.well-known/oauth-authorization-server";
 
@@ -62,6 +63,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(5);
 #[derive(Clone, Debug)]
 pub struct OAuthConfig {
     pub keys_dir: PathBuf,
+    /// Require the vault door for new authorizations. Never inferred from a failed RPC.
+    pub managed: bool,
     pub public_issuer: PublicIssuer,
     pub allow_redirect_hosts: Vec<String>,
     pub allow_cimd_hosts: Vec<String>,
@@ -113,6 +116,7 @@ impl OAuthConfig {
             }
         }
         Ok(Self {
+            managed: host_door_client::door_in(&keys_dir).try_exists()?,
             keys_dir,
             public_issuer: issuer,
             allow_redirect_hosts,
@@ -207,11 +211,15 @@ pub fn revoke_connection_in(keys_dir: &Path, family_id: &str) -> io::Result<Conn
         };
         let changed = fam.mark_revoked();
         let digest = fam.active_access_digest;
+        let connection = fam.connection.clone();
         let summary = ConnectionSummary::from(&*fam);
         if changed {
             state.save_atomic(&state_path)?;
         }
         purge_digests_in_books(&mcp_books_in(keys_dir), &[digest])?;
+        if let Some(id) = connection {
+            let _ = bridge::change(keys_dir, json!({"End": {"connection": id}}));
+        }
         Ok(summary)
     })
 }
@@ -270,6 +278,7 @@ pub fn remove_client_in(keys_dir: &Path, client_id: &str) -> io::Result<RemovedC
 
             let mut state = OAuthState::load_or_empty(&state_path)?;
             let mut digests_to_revoke = Vec::new();
+            let mut connections_to_end = Vec::new();
             let mut revoked_family_ids = Vec::new();
             let mut matched_any_family = false;
             let mut state_changed = false;
@@ -288,6 +297,9 @@ pub fn remove_client_in(keys_dir: &Path, client_id: &str) -> io::Result<RemovedC
                     }
                     revoked_family_ids.push(fam.family_id.clone());
                     digests_to_revoke.push(fam.active_access_digest);
+                    if let Some(id) = &fam.connection {
+                        connections_to_end.push(id.clone());
+                    }
                 }
             }
 
@@ -306,6 +318,9 @@ pub fn remove_client_in(keys_dir: &Path, client_id: &str) -> io::Result<RemovedC
             if !digests_to_revoke.is_empty() {
                 purge_digests_in_books(&books_path, &digests_to_revoke)?;
             }
+            for id in connections_to_end {
+                let _ = bridge::change(keys_dir, json!({"End": {"connection": id}}));
+            }
             Ok(RemovedClientSummary {
                 client_id: client_id.to_string(),
                 removed_registration: removed_client.is_some(),
@@ -317,6 +332,7 @@ pub fn remove_client_in(keys_dir: &Path, client_id: &str) -> io::Result<RemovedC
 }
 
 struct ResolvedClient {
+    name: String,
     client_id: String,
     redirect_uris: Vec<String>,
     auth_method: TokenEndpointAuthMethod,
@@ -325,12 +341,35 @@ struct ResolvedClient {
 }
 
 struct AuthorizeParams {
+    redirect_host: String,
     client: ResolvedClient,
     redirect_uri: String,
     code_challenge: String,
     resource: String,
     scope: String,
     state: Option<String>,
+}
+
+/// A waiting browser presents the same public fields that passed DCR/CIMD,
+/// exact redirect, resource and S256 validation on GET. Pin their *values*,
+/// not their field order. Never make a five-second remote CIMD fetch on a
+/// one-second poll. The token endpoint still resolves the client afresh.
+fn browser_binding(issuer: &str, ticket: &str, params: &BTreeMap<String, String>) -> String {
+    let mut hash = blake3::Hasher::new_derive_key("oneiron mcp waiting browser v1");
+    let bytes = json!([
+        issuer,
+        ticket,
+        params.get("client_id"),
+        params.get("redirect_uri"),
+        params.get("resource"),
+        params.get("scope"),
+        params.get("response_type"),
+        params.get("code_challenge_method"),
+        params.get("code_challenge"),
+        params.get("state")
+    ]);
+    hash.update(bytes.to_string().as_bytes());
+    hash.finalize().to_hex().to_string()
 }
 
 /// Synchronous OAuth 2.1 request handler backed by fresh disk reads under `<keys>`.
@@ -619,6 +658,11 @@ impl OAuthService {
                 }
             };
             let entry = RegisteredClient {
+                name: obj
+                    .get("client_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 client_id: client_id.clone(),
                 client_secret_digest: secret_digest,
                 redirect_uris: redirect_uris.clone(),
@@ -680,6 +724,7 @@ impl OAuthService {
                 self.cimd.as_ref(),
             )?;
             return Ok(ResolvedClient {
+                name: resolved.name,
                 client_id: resolved.client_id,
                 redirect_uris: resolved.redirect_uris,
                 auth_method: resolved.token_endpoint_auth_method,
@@ -694,6 +739,7 @@ impl OAuthService {
             .ok_or_else(|| "unknown client_id".to_string())?;
         validate_client_redirect_uris(&client.redirect_uris, &self.config.allow_redirect_hosts)?;
         Ok(ResolvedClient {
+            name: client.name.clone(),
             client_id: client.client_id.clone(),
             redirect_uris: client.redirect_uris.clone(),
             auth_method: client.token_endpoint_auth_method,
@@ -780,7 +826,14 @@ impl OAuthService {
                 Some(s.clone())
             }
         };
+        let redirect_host = redirect_uri
+            .split_once("://")
+            .and_then(|(_, tail)| tail.split(['/', '?']).next())
+            .and_then(super::http::parse_authority)
+            .ok_or_else(|| bad_authorize_html("invalid redirect host"))?
+            .host;
         Ok(AuthorizeParams {
+            redirect_host,
             client,
             redirect_uri: redirect_uri.clone(),
             code_challenge: code_challenge.clone(),
@@ -805,8 +858,233 @@ impl OAuthService {
                 return error_json(500, "server_error", "failed to load OAuth seat catalog");
             }
         };
-        let html = render_consent_page(&self.config.public_issuer, &auth, &seats);
-        html_response(200, html)
+        if !self.config.managed {
+            let html = render_standalone_consent_page(&self.config.public_issuer, &auth, &seats);
+            return standalone_html_response(200, html);
+        }
+        let Ok(nonce) = mint_opaque_token() else {
+            return error_json(500, "server_error", "consent unavailable");
+        };
+        let pending = match self.begin(&auth, &seats, &params) {
+            Ok(page) => page,
+            Err(_) => {
+                return error_json(503, "temporarily_unavailable", "vault consent unavailable");
+            }
+        };
+        let html = render_consent_page(
+            &self.config.public_issuer,
+            &auth,
+            &seats,
+            Some(&pending),
+            &nonce,
+        );
+        // Chrome also checks a POST's redirect against form-action. Allow only this
+        // previously validated callback origin; subresources remain entirely local.
+        let origin = auth
+            .redirect_uri
+            .split_once("://")
+            .and_then(|(scheme, tail)| {
+                let authority = super::http::parse_authority(tail.split(['/', '?']).next()?)?;
+                Some(format!("{scheme}://{}", authority.canonical()))
+            })
+            .unwrap_or_default();
+        managed_html_response(200, html, &nonce, &origin)
+    }
+
+    fn begin(
+        &self,
+        auth: &AuthorizeParams,
+        seats: &OAuthSeats,
+        params: &BTreeMap<String, String>,
+    ) -> io::Result<Value> {
+        let keys = &self.config.keys_dir;
+        let ticket = mint_opaque_token()?;
+        let registration = bridge::registration(keys, &auth.resource, seats)?;
+        let mut page = bridge::change(
+            keys,
+            json!({"Begin":{
+                "registration":registration, "ticket":browser_binding(&self.config.public_issuer.raw, &ticket, params),
+                "client":auth.client.name, "client_id":auth.client.client_id,
+                "redirect_uri":auth.redirect_uri, "redirect_host":auth.redirect_host, "scope":auth.scope
+            }}),
+        )?;
+        // This is an unauthenticated browser. Keep private labels and stable ids in the app.
+        if let Some(tiles) = page["projects"].as_array_mut() {
+            for (index, tile) in tiles.iter_mut().enumerate() {
+                if tile["locked"] == true {
+                    tile["name"] = json!("Private project");
+                    tile["id"] = json!(format!("locked-{index}"));
+                }
+            }
+        }
+        page["ticket"] = json!(ticket.as_str());
+        Ok(page)
+    }
+
+    fn finish(
+        &self,
+        params: &BTreeMap<String, String>,
+        decision: &str,
+        now: u64,
+    ) -> io::Result<Response> {
+        let keys = &self.config.keys_dir;
+        let issuer = self.config.public_issuer.raw.as_str();
+        let ticket = browser_binding(
+            issuer,
+            params.get("ticket").ok_or_else(bridge::denied)?,
+            params,
+        );
+        let client_id = params.get("client_id").ok_or_else(bridge::denied)?;
+        let redirect = params.get("redirect_uri").ok_or_else(bridge::denied)?;
+        super::http::validate_redirect_uri(redirect, &self.config.allow_redirect_hosts)
+            .map_err(|_| bridge::denied())?;
+        let echo = params.get("state").map(String::as_str);
+        let poll = decision == "poll";
+        if poll && bridge::status(keys, Some(&ticket))?["ready"] == false {
+            return Ok(json_response(200, json!({"location":null}).to_string()));
+        }
+        let mut consent = match decision {
+            "deny" | "poll" => Value::Null,
+            "approve" => {
+                let raw = params.get("consent_code").ok_or_else(bridge::denied)?;
+                let hash = ring::digest::digest(&ring::digest::SHA256, raw.as_bytes());
+                let digest: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                let projects: Vec<_> = params
+                    .keys()
+                    .filter_map(|k| k.strip_prefix("project_"))
+                    .collect();
+                let chosen_length = params
+                    .get("length")
+                    .or_else(|| params.get("session_length"))
+                    .map(String::as_str)
+                    .unwrap_or("30d");
+                json!({"subject":params.get("subject"), "projects":projects, "digest":digest,
+                    "length":chosen_length})
+            }
+            _ => return Err(bridge::denied()),
+        };
+        let state_path = self.state_path();
+        // Consume exactly once. Only the waiting browser knows the ticket. It cannot
+        // swap the PKCE challenge, client, redirect, resource, scope or echoed state.
+        let location = OAuthState::with_lock(&state_path, || {
+            let mut state = OAuthState::load_or_empty(&state_path)?;
+            // Existing CLI vouchers remain single-use, subject-bound and digest-only.
+            // This signal is constructed here, never taken from an HTTP parameter.
+            if decision == "approve" {
+                let raw = params.get("consent_code").ok_or_else(bridge::denied)?;
+                let digest = ConsentDigest::for_consent_code(raw);
+                if let Some(local) = state
+                    .consent_codes
+                    .iter_mut()
+                    .find(|c| c.consent_digest.ct_eq(&digest))
+                {
+                    if local.used
+                        || local.expires_at <= now
+                        || params.get("subject") != Some(&local.subject)
+                    {
+                        return Err(bridge::denied());
+                    }
+                    local.used = true;
+                    state.save_atomic(&state_path)?;
+                    consent["digest"] = Value::Null;
+                }
+            }
+            let result = bridge::change(
+                keys,
+                json!({"Finish":{
+                    "ticket":ticket,"consent":consent,"deny":decision == "deny"
+                }}),
+            )?;
+            // The Gate returns a result only for a matching ticket digest, including on denial.
+            // Nothing above can return a redirect on its own.
+            let Some(connection) = result["connection"].as_str() else {
+                return Ok(build_redirect_location(
+                    redirect,
+                    &[("error", "access_denied"), ("iss", issuer)],
+                    echo,
+                ));
+            };
+            let subject = result["seat"]["subject"]
+                .as_str()
+                .ok_or_else(bridge::denied)?;
+            let (seat, _) = self
+                .load_and_verify_seat(subject)
+                .map_err(|_| bridge::denied())?;
+            if bridge::seat(keys, &seat)? != result["seat"] {
+                return Err(bridge::denied());
+            }
+            let session_length = result["length"]
+                .as_str()
+                .and_then(SessionLength::parse)
+                .ok_or_else(bridge::denied)?;
+            let raw = mint_opaque_token()?;
+            state.auth_codes.push(AuthCodeRecord {
+                code_digest: AuthCodeDigest::for_auth_code(&raw),
+                client_id: client_id.clone(),
+                redirect_uri: redirect.clone(),
+                resource: params.get("resource").ok_or_else(bridge::denied)?.clone(),
+                scope: params.get("scope").ok_or_else(bridge::denied)?.clone(),
+                code_challenge: params
+                    .get("code_challenge")
+                    .ok_or_else(bridge::denied)?
+                    .clone(),
+                subject: subject.to_owned(),
+                expires_at: now.saturating_add(AUTH_CODE_TTL_SECS),
+                used: false,
+                minted_family_id: None,
+                session_length,
+                connection: Some(connection.to_owned()),
+            });
+            state.save_atomic(&state_path)?;
+            Ok(build_redirect_location(
+                redirect,
+                &[("code", raw.as_str()), ("iss", issuer)],
+                echo,
+            ))
+        })?;
+        if !client_id.starts_with("https://") {
+            self.touch_dcr_client(client_id, now);
+        }
+        Ok(if poll {
+            json_response(200, json!({"location":location}).to_string())
+        } else {
+            redirect_302(location)
+        })
+    }
+
+    fn live_length(
+        &self,
+        connection: &str,
+        seat: &OAuthSeat,
+        event: &str,
+    ) -> io::Result<SessionLength> {
+        let keys = &self.config.keys_dir;
+        let result = bridge::token(keys, connection, bridge::seat(keys, seat)?, event)?;
+        result["length"]
+            .as_str()
+            .and_then(SessionLength::parse)
+            .ok_or_else(bridge::denied)
+    }
+
+    fn end_connection_id(&self, id: &str) -> io::Result<()> {
+        bridge::change(&self.config.keys_dir, json!({"End":{"connection":id}}))?;
+        Ok(())
+    }
+
+    // A time boundary must cause a commit even with no browser left to poll it.
+    fn maintain(&self, last: &mut Option<Value>) -> io::Result<()> {
+        let keys = &self.config.keys_dir;
+        let (_, endpoint) = self.load_books_context().map_err(|_| bridge::denied())?;
+        let seats = OAuthSeats::load_or_empty(&self.seats_path())?;
+        let current = bridge::registration(keys, &endpoint, &seats)?;
+        if last.as_ref() != Some(&current) {
+            bridge::change(keys, json!({"Register":current}))?;
+            *last = Some(current);
+        }
+        if bridge::status(keys, None)?["ready"] == true {
+            bridge::change(keys, json!("Sweep"))?;
+        }
+        Ok(())
     }
 
     fn handle_authorize_post(
@@ -839,11 +1117,22 @@ impl OAuthService {
                 }
             }
         }
+        if self.config.managed || params.contains_key("ticket") {
+            let Some(decision) = params.get("decision").map(String::as_str) else {
+                return bad_authorize_html("missing Owner decision (approve or deny)");
+            };
+            return self.finish(&params, decision, now).unwrap_or_else(|_| {
+                error_json(403, "access_denied", "invalid or ended consent request")
+            });
+        }
         let auth = match self.validate_authorize_params(&params) {
             Ok(a) => a,
             Err(resp) => return resp,
         };
-        let session_length = match params.get("session_length") {
+        let session_length = match params
+            .get("session_length")
+            .or_else(|| params.get("length"))
+        {
             None => SessionLength::default(),
             Some(raw) => match SessionLength::parse(raw) {
                 Some(len) => len,
@@ -923,6 +1212,7 @@ impl OAuthService {
                 used: false,
                 minted_family_id: None,
                 session_length,
+                connection: None,
             });
             state.save_atomic(&state_path)?;
             Ok(raw_code)
@@ -1129,13 +1419,25 @@ impl OAuthService {
                     }
                 };
 
+                let mut session_length = rec.session_length;
+                if let Some(id) = &rec.connection {
+                    let Ok(length) = self.live_length(id, &seat, "Exchange") else {
+                        state.save_atomic(&state_path)?;
+                        return Ok(Err(error_json(
+                            400,
+                            "invalid_grant",
+                            "connection unavailable",
+                        )));
+                    };
+                    session_length = length;
+                }
                 let access_token = mint_opaque_token()?;
                 let refresh_token = mint_opaque_token()?;
                 let family_id = mint_random_id("fam")?;
                 let access_digest = BearerDigest::for_bearer(&books.issuer, &access_token);
                 let refresh_digest = RefreshDigest::for_refresh_token(&refresh_token);
                 let access_exp = now.saturating_add(self.config.access_ttl_secs);
-                let refresh_exp = rec.session_length.expires_at_from(now);
+                let refresh_exp = session_length.expires_at_from(now);
 
                 state.auth_codes[idx].minted_family_id = Some(family_id.clone());
                 state.families.push(RefreshFamily {
@@ -1149,14 +1451,16 @@ impl OAuthService {
                     active_refresh_digest: refresh_digest,
                     grace_refresh: None,
                     retired_refresh_digests: Vec::new(),
-                    session_length: rec.session_length,
+                    session_length,
                     created_at: now,
                     last_used_at: now,
                     expires_at: refresh_exp,
+                    connection: rec.connection.clone(),
                 });
                 state.save_atomic(&state_path)?;
 
                 let entry = SeatEntry {
+                    connection: rec.connection.clone(),
                     digest: access_digest,
                     issuer: books.issuer.clone(),
                     subject: seat.subject.clone(),
@@ -1277,17 +1581,21 @@ impl OAuthService {
                     || matches!(usage, RefreshUse::Replay)
                 {
                     let digest = fam.active_access_digest;
+                    let connection = fam.connection.clone();
                     if state.families[idx].mark_revoked() {
                         state.save_atomic(&state_path)?;
                     }
                     purge_digests_in_books(&books_path, &[digest])?;
+                    if let Some(id) = connection {
+                        let _ = self.end_connection_id(&id);
+                    }
                     return Ok(Err(error_json(
                         400,
                         "invalid_grant",
                         "refresh token reuse detected; token family revoked",
                     )));
                 }
-                if fam.expires_at.is_some_and(|exp| now >= exp) {
+                if fam.connection.is_none() && fam.expires_at.is_some_and(|exp| now >= exp) {
                     return Ok(Err(error_json(
                         400,
                         "invalid_grant",
@@ -1320,6 +1628,17 @@ impl OAuthService {
                     Err(why) => return Ok(Err(error_json(403, "access_denied", &why))),
                 };
 
+                let mut session_length = fam.session_length;
+                if let Some(id) = &fam.connection {
+                    let Ok(length) = self.live_length(id, &seat, "Refresh") else {
+                        return Ok(Err(error_json(
+                            400,
+                            "invalid_grant",
+                            "connection unavailable",
+                        )));
+                    };
+                    session_length = length;
+                }
                 let new_access = mint_opaque_token()?;
                 let new_refresh = mint_opaque_token()?;
                 let new_access_digest = BearerDigest::for_bearer(&books.issuer, &new_access);
@@ -1329,6 +1648,7 @@ impl OAuthService {
                 let old_refresh_digest = fam.active_refresh_digest;
 
                 let new_entry = SeatEntry {
+                    connection: fam.connection.clone(),
                     digest: new_access_digest,
                     issuer: books.issuer.clone(),
                     subject: seat.subject.clone(),
@@ -1369,8 +1689,12 @@ impl OAuthService {
                 })?;
 
                 if externally_revoked {
+                    let connection = state.families[idx].connection.clone();
                     state.families[idx].mark_revoked();
                     state.save_atomic(&state_path)?;
+                    if let Some(id) = connection {
+                        let _ = self.end_connection_id(&id);
+                    }
                     return Ok(Err(error_json(
                         400,
                         "invalid_grant",
@@ -1392,6 +1716,7 @@ impl OAuthService {
                 }
                 live_fam.active_refresh_digest = new_refresh_digest;
                 live_fam.active_access_digest = new_access_digest;
+                live_fam.session_length = session_length;
                 live_fam.last_used_at = now;
                 live_fam.expires_at = live_fam.session_length.expires_at_from(now);
                 state.save_atomic(&state_path)?;
@@ -1471,6 +1796,7 @@ impl OAuthService {
         let revoke_res = OAuthState::with_lock(&state_path, || {
             let mut state = OAuthState::load_or_empty(&state_path)?;
             let mut digests_to_revoke = Vec::new();
+            let mut connections_to_end = Vec::new();
             let mut state_changed = false;
             let mut family_matched_access = false;
 
@@ -1500,6 +1826,9 @@ impl OAuthService {
                         state_changed = true;
                     }
                     digests_to_revoke.push(fam.active_access_digest);
+                    if let Some(id) = &fam.connection {
+                        connections_to_end.push(id.clone());
+                    }
                 }
             }
             if state_changed {
@@ -1512,6 +1841,9 @@ impl OAuthService {
             }
             if !digests_to_revoke.is_empty() {
                 revoke_digests_in_books(&books_path, &digests_to_revoke)?;
+            }
+            for id in connections_to_end {
+                let _ = self.end_connection_id(&id);
             }
             Ok(())
         });
@@ -1529,14 +1861,21 @@ impl OAuthService {
         books_path: &Path,
     ) -> io::Result<()> {
         let mut to_revoke = Vec::new();
+        let mut connections_to_end = Vec::new();
         for fam in &mut state.families {
             if fam.family_id == family_id {
                 fam.mark_revoked();
                 to_revoke.push(fam.active_access_digest);
+                if let Some(id) = &fam.connection {
+                    connections_to_end.push(id.clone());
+                }
             }
         }
         if !to_revoke.is_empty() {
             revoke_digests_in_books(books_path, &to_revoke)?;
+        }
+        for id in connections_to_end {
+            let _ = self.end_connection_id(&id);
         }
         Ok(())
     }
@@ -1613,7 +1952,7 @@ fn build_redirect_location(
     loc
 }
 
-const CONSENT_PAGE_CSS: &str = r#":root {
+const STANDALONE_CONSENT_PAGE_CSS: &str = r#":root {
   color-scheme: light dark;
   --bg: #F6F2EB;
   --card: #FBF9F5;
@@ -1786,7 +2125,7 @@ button {
   font-size: 0.92rem;
 }"#;
 
-fn render_consent_page(
+fn render_standalone_consent_page(
     issuer: &PublicIssuer,
     auth: &AuthorizeParams,
     seats: &OAuthSeats,
@@ -1889,7 +2228,7 @@ fn render_consent_page(
             "</div>",
             "</form></main></body></html>"
         ),
-        css = CONSENT_PAGE_CSS,
+        css = STANDALONE_CONSENT_PAGE_CSS,
         client_id = client_id,
         redirect_uri = redirect_uri,
         resource = resource,
@@ -1900,6 +2239,545 @@ fn render_consent_page(
         seat_options = seat_options,
     )
 }
+
+/// Managed consent-page stylesheet. Inline only: the page loads nothing from outside,
+/// so the serif stack falls back to Georgia. Day is Tea paper, night is
+/// Safelight via `prefers-color-scheme`. No rule draws a box edge anywhere;
+/// the card lift is shadow only, controls are flattened with a zero width.
+const CONSENT_PAGE_CSS: &str = r#"
+:root{
+color-scheme:light dark;
+--paper:#fffef9;
+--card:#FEFEFE;
+--ink:#1e2433;
+--ink-2:#383e49;
+--quiet:#4E5862;
+--rest:rgba(30,36,51,0.055);
+--rest:color-mix(in srgb, #1e2433 5.5%, transparent);
+--picked:rgba(30,36,51,0.13);
+--picked:color-mix(in srgb, #1e2433 13%, transparent);
+--approve-word:#fffef9;
+--shadow:
+  0 1px 2px rgba(30,36,51,0.05),
+  0 3px 8px -2px rgba(30,36,51,0.06),
+  0 12px 28px -12px rgba(30,36,51,0.10);
+}
+@media (prefers-color-scheme: dark){
+:root{
+--paper:#1B1815;
+--card:#272421;
+--ink:#E8E1D5;
+--ink-2:#D6CEC1;
+--quiet:#BAB3A4;
+--rest:rgba(232,225,213,0.055);
+--rest:color-mix(in srgb, #E8E1D5 5.5%, transparent);
+--picked:rgba(232,225,213,0.13);
+--picked:color-mix(in srgb, #E8E1D5 13%, transparent);
+--approve-word:#131110;
+--shadow:
+  0 1px 2px rgba(0,0,0,0.22),
+  0 3px 8px -2px rgba(0,0,0,0.26),
+  0 12px 28px -12px rgba(0,0,0,0.40);
+}
+}
+*{box-sizing:border-box}
+html,body{
+  margin:0;
+  padding:0;
+}
+body{
+  overflow-wrap:anywhere;
+  background:var(--paper);
+  color:var(--ink-2);
+  font-family:"Source Serif 4",Georgia,serif;
+  font-size:14px;
+  line-height:1.45;
+  padding:16px;
+}
+.card{
+  background:var(--card);
+  border-radius:12px;
+  box-shadow:var(--shadow);
+  margin:0 auto;
+  max-width:480px;
+  padding:16px;
+}
+.title{
+  color:var(--ink);
+  font-size:16.5px;
+  font-weight:560;
+  line-height:1.3;
+  margin:0;
+}
+.host{margin:4px 0 0}
+.quiet{
+  color:var(--quiet);
+  font-size:12.5px;
+}
+.group{margin-top:16px}
+.group-title{
+  color:var(--quiet);
+  font-size:12.5px;
+  font-weight:560;
+  margin:0 0 8px;
+}
+.keys{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+}
+.key{
+  align-items:center;
+  background:var(--rest);
+  border-radius:8px;
+  color:var(--ink);
+  cursor:pointer;
+  display:inline-flex;
+  height:32px;
+  padding:0 12px;
+  position:relative;
+}
+.key:has(input:checked){background:var(--picked)}
+.key:has(input:focus-visible){background:var(--picked)}
+.key input{
+  height:1px;
+  margin:0;
+  opacity:0;
+  position:absolute;
+  width:1px;
+}
+.option{
+  align-items:flex-start;
+  background:transparent;
+  border-radius:8px;
+  cursor:pointer;
+  display:flex;
+  padding:8px 10px;
+}
+.option:hover{background:var(--rest)}
+.option:has(input:checked){background:var(--rest)}
+.option input{
+  accent-color:var(--ink);
+  margin:3px 8px 0 0;
+}
+.option.locked{
+  cursor:not-allowed;
+  opacity:0.65;
+}
+.option.locked:hover{background:transparent}
+:focus-visible{
+  outline:none;
+  text-decoration:underline;
+}
+.option:has(input:focus-visible),.key:has(input:focus-visible){text-decoration:underline}
+strong{
+  color:var(--ink);
+  font-weight:560;
+}
+code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12.5px;
+  word-break:break-all;
+}
+.field-label{display:block}
+.code-input{
+  background:var(--rest);
+  border:0;
+  border-radius:8px;
+  color:var(--ink);
+  font:inherit;
+  font-size:14px;
+  height:32px;
+  margin-top:6px;
+  outline:none;
+  padding:0 10px;
+  width:100%;
+}
+.code-input:focus{background:var(--picked)}
+.actions{
+  display:flex;
+  gap:6px;
+}
+.btn{
+  border:0;
+  border-radius:8px;
+  cursor:pointer;
+  flex:1;
+  font:inherit;
+  font-size:14px;
+  height:32px;
+  padding:0 16px;
+}
+.btn.deny{
+  background:var(--rest);
+  color:var(--ink);
+}
+.btn.approve{
+  background:var(--ink);
+  color:var(--approve-word);
+  font-weight:560;
+}
+@media (pointer:coarse){
+.key,.btn,.code-input{height:44px}
+}
+.technical summary{cursor:pointer}
+.technical dl{margin:8px 0 0}
+.technical dl>div{
+  display:flex;
+  gap:8px;
+  margin-top:6px;
+}
+.technical dt{
+  color:var(--quiet);
+  flex:0 0 110px;
+  font-size:12.5px;
+}
+.technical dd{
+  margin:0;
+  min-width:0;
+}
+"#;
+
+/// JSON-encodes `raw` as a JavaScript string literal for the inline poll
+/// script, neutralising any `</` sequence that could close the script tag.
+fn consent_js_string_literal(raw: &str) -> String {
+    let encoded = serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_string());
+    encoded.replace("</", "<\\/")
+}
+
+/// Extracts the non-empty `ticket` string from a pending request, if present.
+fn consent_ticket_value(pending: Option<&Value>) -> Option<String> {
+    pending
+        .and_then(|p| p.get("ticket"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Renders the four length keys. Values are the protocol tokens; `30d` is
+/// picked, per contract, until the Owner presses another key.
+fn consent_length_keys_html() -> String {
+    const LENGTHS: [(&str, &str); 4] = [
+        ("7d", "7 days"),
+        ("30d", "30 days"),
+        ("90d", "90 days"),
+        ("until_revoked", "Until revoked"),
+    ];
+    let mut out = String::new();
+    for (value, label) in LENGTHS {
+        let checked = if value == "30d" { " checked" } else { "" };
+        out.push_str(&format!(
+            r#"<label class="key"><input type="radio" name="length" value="{value}"{checked}> <span>{label}</span></label>"#
+        ));
+    }
+    out
+}
+
+/// Renders the resident radios. With a pending request the engine-supplied
+/// residents are authoritative and the seat catalog is not consulted; without
+/// one the seat-catalog list is rendered with subject, place and tools.
+fn consent_resident_rows_html(seats: &OAuthSeats, pending: Option<&Value>) -> String {
+    let mut out = String::new();
+    match pending {
+        Some(p) => {
+            let mut first = true;
+            if let Some(list) = p.get("residents").and_then(Value::as_array) {
+                for resident in list {
+                    let Some(subject) = resident
+                        .get("subject")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let name = resident
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(subject);
+                    let checked = if first { " checked" } else { "" };
+                    first = false;
+                    let subj = html_escape(subject);
+                    let subject_note = if name != subject {
+                        format!(r#" <span class="quiet">({subj})</span>"#)
+                    } else {
+                        String::new()
+                    };
+                    out.push_str(&format!(
+                        r#"<label class="option"><input type="radio" name="subject" value="{subj}"{checked}> <span><strong>{}</strong>{subject_note}</span></label>"#,
+                        html_escape(name)
+                    ));
+                }
+            }
+            if first {
+                out.push_str(r#"<p class="quiet">No resident is available for this request.</p>"#);
+            }
+        }
+        None => {
+            let mut first = true;
+            for seat in seats.seats.values() {
+                let checked = if first { " checked" } else { "" };
+                first = false;
+                let subj = html_escape(&seat.subject);
+                let place = html_escape(&seat.place);
+                let tools = match &seat.tools {
+                    Some(list) => html_escape(&list.join(", ")),
+                    None => "(default granted tools)".to_string(),
+                };
+                out.push_str(&format!(
+                    r#"<label class="option"><input type="radio" name="subject" value="{subj}"{checked}> <span><strong>{subj}</strong> <span class="quiet">place:</span> <code>{place}</code> <span class="quiet">tools:</span> <code>{tools}</code></span></label>"#
+                ));
+            }
+            if first {
+                out.push_str(
+                    "<p>No OAuth seats are registered. Run <code>oneiron mcp-oauth seat add</code> first.</p>",
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Renders the projects section for a pending request, unlocked projects
+/// first (opt in explicitly) and locked projects last behind a
+/// lock: unchecked and disabled, so a browser submission can never offer
+/// them.
+fn consent_project_section_html(pending: Option<&Value>) -> String {
+    let Some(p) = pending else {
+        return String::new();
+    };
+    let mut unlocked = String::new();
+    let mut locked = String::new();
+    if let Some(list) = p.get("projects").and_then(Value::as_array) {
+        for project in list {
+            let Some(id) = project
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let name = project
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            let id_escaped = html_escape(id);
+            let name_escaped = html_escape(name);
+            if project
+                .get("locked")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                locked.push_str(&format!(
+                    r#"<label class="option locked"><input type="checkbox" name="project_{id_escaped}" value="{id_escaped}" disabled> <span>{name_escaped} <span class="quiet">&#128274; (locked)</span></span></label>"#
+                ));
+            } else {
+                unlocked.push_str(&format!(
+                    r#"<label class="option"><input type="checkbox" name="project_{id_escaped}" value="{id_escaped}"> <span>{name_escaped}</span></label>"#
+                ));
+            }
+        }
+    }
+    let mut rows = unlocked;
+    rows.push_str(&locked);
+    if rows.is_empty() {
+        rows.push_str(r#"<p class="quiet">No projects are offered for this request.</p>"#);
+    }
+    format!(r#"<section class="group"><h2 class="group-title">Projects</h2>{rows}</section>"#)
+}
+
+/// Renders the waiting-browser poll script. It POSTs same-origin to the
+/// authorize route with `decision=poll` and every hidden input of the form
+/// (protocol ids plus `ticket`, never the `consent_code` password field and
+/// never an authorization code), then navigates when the server returns a
+/// `location`.
+fn consent_poll_script_html(nonce_escaped: &str, poll_url: &str) -> String {
+    let mut out = String::new();
+    out.push_str("<script nonce=\"");
+    out.push_str(nonce_escaped);
+    out.push_str("\">\n(function () {\n");
+    out.push_str("var form = document.getElementById(\"consent-form\");\n");
+    out.push_str("if (!form) { return; }\n");
+    out.push_str("var pollUrl = ");
+    out.push_str(&consent_js_string_literal(poll_url));
+    out.push_str(";\nvar busy = false; var stopped = false;\nvar timer = null;\n");
+    out.push_str(
+        r#"function stopPolling() {
+  stopped = true;
+  if (timer !== null) {
+    window.clearInterval(timer);
+    timer = null;
+  }
+}
+function poll() {
+  if (stopped || busy) { return; }
+  busy = true;
+  var body = new URLSearchParams();
+  form.querySelectorAll('input[type="hidden"]').forEach(function (input) {
+    body.append(input.name, input.value);
+  });
+  body.set("decision", "poll");
+  fetch(pollUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+    credentials: "same-origin",
+    cache: "no-store"
+  })
+    .then(function (response) { return response.ok ? response.json() : null; })
+    .then(function (data) {
+      if (!stopped && data && typeof data.location === "string" && data.location !== "") {
+        stopPolling();
+        window.location.href = data.location;
+      }
+    })
+    .catch(function () { return; })
+    .finally(function () { busy = false; });
+}
+form.addEventListener("submit", stopPolling);
+poll();
+timer = window.setInterval(poll, 1000);
+"#,
+    );
+    out.push_str("})();\n</script>");
+    out
+}
+
+/// Renders the managed browser Owner-consent page with per-response CSP nonces
+/// and optional 1,000 ms in-app Check-in poll script.
+fn render_consent_page(
+    issuer: &PublicIssuer,
+    auth: &AuthorizeParams,
+    seats: &OAuthSeats,
+    pending: Option<&Value>,
+    nonce: &str,
+) -> String {
+    let action_raw = issuer.route_path("/authorize");
+    let action = html_escape(&action_raw);
+    let nonce_escaped = html_escape(nonce);
+    let client_name = if auth.client.name.trim().is_empty() {
+        auth.client.client_id.as_str()
+    } else {
+        auth.client.name.as_str()
+    };
+    let redirect_host = if auth.redirect_host.trim().is_empty() {
+        auth.redirect_uri.as_str()
+    } else {
+        auth.redirect_host.as_str()
+    };
+    let client_name_escaped = html_escape(client_name);
+    let redirect_host_escaped = html_escape(redirect_host);
+    let client_id = html_escape(&auth.client.client_id);
+    let redirect_uri = html_escape(&auth.redirect_uri);
+    let resource = html_escape(&auth.resource);
+    let scope = html_escape(&auth.scope);
+    let challenge = html_escape(&auth.code_challenge);
+    let state_input = match &auth.state {
+        Some(s) => format!(
+            r#"<input type="hidden" name="state" value="{}">"#,
+            html_escape(s)
+        ),
+        None => String::new(),
+    };
+    let state_row = match &auth.state {
+        Some(s) => format!(
+            "<div><dt>State</dt><dd><code>{}</code></dd></div>",
+            html_escape(s)
+        ),
+        None => String::new(),
+    };
+    let ticket = consent_ticket_value(pending);
+    let ticket_input = match &ticket {
+        Some(t) => format!(
+            r#"<input type="hidden" name="ticket" value="{}">"#,
+            html_escape(t)
+        ),
+        None => String::new(),
+    };
+    let resident_rows = consent_resident_rows_html(seats, pending);
+    let project_section = consent_project_section_html(pending);
+    let length_keys = consent_length_keys_html();
+    let poll_script = if ticket.is_some() {
+        consent_poll_script_html(&nonce_escaped, &action_raw)
+    } else {
+        String::new()
+    };
+    let noscript_note = if ticket.is_some() {
+        r#"<noscript><p class="quiet group">JavaScript is off. Approve or deny here, or enable JavaScript to continue from the app.</p></noscript>"#
+    } else {
+        ""
+    };
+    format!(
+        concat!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+            "<title>Oneiron OAuth Owner Consent</title>",
+            "<style nonce=\"{nonce_escaped}\">{css}</style></head><body>",
+            "<main class=\"card\">",
+            "<h1 class=\"title\">{client_name_escaped}</h1>",
+            "<p class=\"quiet host\">{redirect_host_escaped}</p>",
+            "<p class=\"quiet\">Check the host before approving. The app supplies its own name.</p>",
+            "<form id=\"consent-form\" method=\"post\" action=\"{action}\">",
+            "<input type=\"hidden\" name=\"response_type\" value=\"code\">",
+            "<input type=\"hidden\" name=\"client_id\" value=\"{client_id}\">",
+            "<input type=\"hidden\" name=\"redirect_uri\" value=\"{redirect_uri}\">",
+            "<input type=\"hidden\" name=\"code_challenge\" value=\"{challenge}\">",
+            "<input type=\"hidden\" name=\"code_challenge_method\" value=\"S256\">",
+            "<input type=\"hidden\" name=\"resource\" value=\"{resource}\">",
+            "<input type=\"hidden\" name=\"scope\" value=\"{scope}\">",
+            "{state_input}{ticket_input}",
+            "<section class=\"group\"><h2 class=\"group-title\">Resident</h2>{resident_rows}</section>",
+            "{project_section}",
+            "<section class=\"group\"><h2 class=\"group-title\">Length</h2>",
+            "<div class=\"keys\">{length_keys}</div>",
+            "<p class=\"quiet\">Refresh starts the length again.</p></section>",
+            "<section class=\"group\">",
+            "<label class=\"quiet field-label\" for=\"consent_code\">One-time Owner consent code from Connections</label>",
+            "<input class=\"code-input\" type=\"password\" id=\"consent_code\" name=\"consent_code\" autocomplete=\"off\">",
+            "</section>",
+            "<div class=\"group actions\">",
+            "<button class=\"btn deny\" type=\"submit\" name=\"decision\" value=\"deny\">Deny</button>",
+            "<button class=\"btn approve\" type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>",
+            "</div>",
+            "</form>",
+            "{noscript_note}",
+            "<details class=\"group technical\"><summary class=\"quiet\">Technical details</summary><dl>",
+            "<div><dt>Client ID</dt><dd><code>{client_id}</code></dd></div>",
+            "<div><dt>Redirect URI</dt><dd><code>{redirect_uri}</code></dd></div>",
+            "<div><dt>Resource</dt><dd><code>{resource}</code></dd></div>",
+            "<div><dt>Scope</dt><dd><code>{scope}</code></dd></div>",
+            "<div><dt>Code challenge</dt><dd><code>{challenge}</code></dd></div>",
+            "{state_row}",
+            "</dl></details>",
+            "</main>",
+            "{poll_script}",
+            "</body></html>"
+        ),
+        nonce_escaped = nonce_escaped,
+        css = CONSENT_PAGE_CSS,
+        client_name_escaped = client_name_escaped,
+        redirect_host_escaped = redirect_host_escaped,
+        action = action,
+        client_id = client_id,
+        redirect_uri = redirect_uri,
+        challenge = challenge,
+        resource = resource,
+        scope = scope,
+        state_input = state_input,
+        ticket_input = ticket_input,
+        resident_rows = resident_rows,
+        project_section = project_section,
+        length_keys = length_keys,
+        noscript_note = noscript_note,
+        state_row = state_row,
+        poll_script = poll_script,
+    )
+}
+
+#[cfg(test)]
+#[path = "consent_tests.rs"]
+mod consent_tests;
 
 fn no_store_headers() -> Vec<(String, String)> {
     vec![
@@ -1925,7 +2803,7 @@ fn error_json(status: u16, error: &str, description: &str) -> Response {
     )
 }
 
-fn html_response(status: u16, html: String) -> Response {
+fn standalone_html_response(status: u16, html: String) -> Response {
     let mut headers = no_store_headers();
     headers.push(("Content-Type".into(), "text/html; charset=utf-8".into()));
     headers.push(("X-Frame-Options".into(), "DENY".into()));
@@ -1941,9 +2819,27 @@ fn html_response(status: u16, html: String) -> Response {
     }
 }
 
+fn managed_html_response(status: u16, html: String, nonce: &str, origin: &str) -> Response {
+    let mut headers = no_store_headers();
+    headers.push(("Content-Type".into(), "text/html; charset=utf-8".into()));
+    headers.push(("X-Frame-Options".into(), "DENY".into()));
+    headers.push(("Referrer-Policy".into(), "no-referrer".into()));
+    headers.push((
+        "Content-Security-Policy".into(),
+        format!(
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' {origin}; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
+        ),
+    ));
+    Response {
+        status,
+        headers,
+        body: html,
+    }
+}
+
 fn bad_authorize_html(reason: &str) -> Response {
     let escaped = html_escape(reason);
-    html_response(
+    standalone_html_response(
         400,
         format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>Invalid Authorization Request</title></head><body><h1>400 Bad Request</h1><p>{escaped}</p></body></html>"
@@ -2022,7 +2918,15 @@ impl OAuthServer {
         let inflight = Arc::new(AtomicUsize::new(0));
         let mut workers: Vec<JoinHandle<()>> = Vec::new();
 
+        let mut last = None;
+        let mut due = std::time::Instant::now();
         while !stop.load(Ordering::Acquire) {
+            if self.service.config.managed && std::time::Instant::now() >= due {
+                if self.service.maintain(&mut last).is_err() {
+                    last = None;
+                }
+                due = std::time::Instant::now() + Duration::from_secs(1);
+            }
             workers.retain(|h| !h.is_finished());
             match self.listener.accept() {
                 Ok((stream, peer)) => {

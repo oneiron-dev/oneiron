@@ -45,6 +45,10 @@ pub struct Seat {
 /// Host-supplied local token introspection and issuer-qualified seat resolution.
 pub trait Access {
     fn lookup(&mut self, issuer: &str, bearer: &str) -> Option<Token>;
+    /// Intersect the seat with per-bearer consent before ordinary seat/grant checks.
+    fn select_place(&mut self, _requested: Option<&Value>) -> bool {
+        true
+    }
     fn seat(&mut self, issuer: &str, subject: &str, scope: &str) -> Option<&Seat>;
 }
 
@@ -132,6 +136,7 @@ pub(super) struct Configured<'a> {
 
 /// Admission and framing refusal reasons mapped to HTTP responses without reflecting credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub(super) enum Denied {
     BadRequest,
     Unauthorized { invalid_token: bool },
@@ -367,7 +372,7 @@ fn is_local_helper_call(value: &Value) -> bool {
             == Some(host_node::hook::MAP_TOOL)
 }
 
-fn requested_call_place(value: &Value, legacy: bool) -> Result<Option<Value>, Denied> {
+pub(super) fn requested_call_place(value: &Value, legacy: bool) -> Result<Option<Value>, Denied> {
     if value.get("method").and_then(Value::as_str) != Some("tools/call") {
         return Ok(None);
     }

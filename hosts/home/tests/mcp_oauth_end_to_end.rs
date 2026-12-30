@@ -254,34 +254,28 @@ fn post_mcp(door_addr: SocketAddr, bearer: &str, body: &str) -> HttpReply {
     reply
 }
 
+fn browser_ticket(html: &str) -> &str {
+    html.split("name=\"ticket\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn mint_grant(
     home: &Home,
     oauth_addr: SocketAddr,
     client_id: &str,
     verifier: &str,
     state_val: &str,
+    project: &Value,
     secrets: &mut Vec<String>,
-) -> (String, String) {
+    via_code: bool,
+) -> (String, String, Value) {
     let challenge = pkce_s256_challenge(verifier);
-    let keys_str = home.machine.keys().to_str().unwrap().to_string();
-    let consent_out = run_oneiron_json(
-        home,
-        &[
-            "mcp-oauth",
-            "consent-code",
-            "--seat",
-            "alice",
-            "--keys",
-            &keys_str,
-        ],
-    );
-    let consent_code = consent_out["consent_code"]
-        .as_str()
-        .expect("consent_code")
-        .to_string();
-    secrets.push(consent_code.clone());
-
-    let auth_form = form_encode(&[
+    let query = form_encode(&[
         ("response_type", "code"),
         ("client_id", client_id),
         ("redirect_uri", REDIRECT_URI),
@@ -290,10 +284,40 @@ fn mint_grant(
         ("resource", PUBLIC_ENDPOINT),
         ("scope", SCOPE_MCP),
         ("state", state_val),
-        ("subject", "alice"),
-        ("consent_code", &consent_code),
-        ("decision", "approve"),
     ]);
+    let page = raw_http(
+        oauth_addr,
+        "GET",
+        &format!("/oauth/authorize?{query}"),
+        &[("Host", PUBLIC_HOST)],
+        "",
+    )
+    .unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    let ticket = browser_ticket(&page.body);
+    secrets.push(ticket.to_string());
+    let list = home.owner("mcp.oauth.list", Value::Null);
+    let requests = list["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["ask"].is_string());
+    assert_eq!(requests[0]["client_id"], client_id);
+    let selection =
+        json!({"person":requests[0]["residents"][0],"projects":[project],"length":"30d"});
+    let mut form = format!("{query}&ticket={ticket}");
+    if via_code {
+        let issued = home.owner("mcp.oauth.consent_code", selection);
+        let code = issued["code"].as_str().unwrap();
+        secrets.push(code.to_owned());
+        form.push_str(&format!(
+            "&decision=approve&subject=alice&length=30d&consent_code={code}&project_{0}={0}",
+            project.as_str().unwrap()
+        ));
+    } else {
+        let approval = with(&selection, json!({"request":requests[0]["request"]}));
+        let result = home.owner("mcp.oauth.approve", approval);
+        assert!(result["connection"].is_string());
+        form.push_str("&decision=poll");
+    }
     let auth_reply = raw_http(
         oauth_addr,
         "POST",
@@ -302,12 +326,20 @@ fn mint_grant(
             ("Host", PUBLIC_HOST),
             ("Content-Type", "application/x-www-form-urlencoded"),
         ],
-        &auth_form,
+        &form,
     )
-    .expect("POST /oauth/authorize");
-    assert_eq!(auth_reply.status, 302, "{}", auth_reply.body);
-    let loc = auth_reply.header("Location").expect("Location header");
-    let q = parse_redirect_query(loc);
+    .unwrap();
+    let loc = if via_code {
+        assert_eq!(auth_reply.status, 302, "{}", auth_reply.body);
+        auth_reply.header("Location").unwrap().to_string()
+    } else {
+        assert_eq!(auth_reply.status, 200, "{}", auth_reply.body);
+        auth_reply.json()["location"].as_str().unwrap().to_string()
+    };
+    let list = home.owner("mcp.oauth.list", Value::Null);
+    assert_eq!(list["requests"], json!([]));
+    let connection = list["connections"].as_array().unwrap().last().unwrap()["connection"].clone();
+    let q = parse_redirect_query(&loc);
     assert_eq!(q.get("iss").map(String::as_str), Some(PUBLIC_ISSUER));
     assert_eq!(q.get("state").map(String::as_str), Some(state_val));
     let auth_code = q.get("code").expect("code").clone();
@@ -340,7 +372,7 @@ fn mint_grant(
     let refresh = tok_json["refresh_token"].as_str().unwrap().to_string();
     secrets.push(access.clone());
     secrets.push(refresh.clone());
-    (access, refresh)
+    (access, refresh, connection)
 }
 
 #[test]
@@ -350,12 +382,20 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
 
     let keys_dir = home.machine.keys();
     let keys_str = keys_dir.to_str().expect("keys path utf8").to_string();
-    let place_json = home.place.to_string();
+    let place = home.start_project("shared notes");
+    let project = &place["project"]["One"];
+    assert!(project.is_string());
+    let place_json = place.to_string();
 
     // Enroll seat alice and grant memory.read + notes.list + notes.create.
     let alice = home.seat("alice");
-    let _base_grant = home.give(alice.holder(), &["memory.read", "notes.list"]);
-    let create_grant = home.give(alice.holder(), &["notes.create"]);
+    let _base_grant = home.give_at(
+        &place,
+        alice.holder(),
+        &["memory.read", "notes.list"],
+        json!("Ordinary"),
+    );
+    let create_grant = home.give_at(&place, alice.holder(), &["notes.create"], json!("Ordinary"));
 
     // Configure host-kept books with issuer = PUBLIC_ISSUER and public_endpoint = PUBLIC_ENDPOINT.
     run_oneiron_json(
@@ -548,27 +588,89 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     .expect("GET /oauth/authorize");
     assert_eq!(get_auth.status, 200, "{}", get_auth.body);
     assert!(get_auth.body.contains("alice"));
-    assert!(get_auth.body.contains("#F6F2EB"));
+    assert!(get_auth.body.contains("#fffef9"));
     assert!(
         get_auth
             .body
             .contains("@media (prefers-color-scheme: dark)")
     );
-    assert!(get_auth.body.contains("#151311"));
-    assert!(get_auth.body.contains(r#"name="session_length""#));
-    assert!(get_auth.body.contains(r#"value="30d" selected"#));
+    assert!(get_auth.body.contains("#1B1815"));
+    assert!(!get_auth.body.contains("solid"));
+    assert!(get_auth.body.contains(r#"name="length""#));
+    assert!(get_auth.body.contains(r#"value="30d" checked"#));
     assert!(get_auth.body.contains(r#"value="until_revoked""#));
-    assert!(!get_auth.body.to_ascii_lowercase().contains("<script"));
+    assert!(get_auth.body.contains(r#"<style nonce=""#));
+    assert!(get_auth.body.contains(r#"<script nonce=""#));
+    assert!(get_auth.body.contains(">Approve</button>"));
+    assert!(get_auth.body.contains(">Deny</button>"));
+    assert_eq!(get_auth.header("Referrer-Policy"), Some("no-referrer"));
+    assert!(
+        get_auth.header("Content-Security-Policy").is_some_and(|c| {
+            c.contains("script-src 'nonce-")
+                && c.contains("style-src 'nonce-")
+                && c.contains("form-action 'self' https://chatgpt.com")
+        }),
+        "expected managed nonce CSP: {:?}",
+        get_auth.headers
+    );
 
-    // 4. Mint grant 1 (consent-code -> POST /oauth/authorize -> POST /oauth/token).
+    let verbs = home.owner("pack.list_verbs", Value::Null);
+    let public: Vec<_> = verbs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["name"].as_str().unwrap().starts_with("mcp.oauth."))
+        .collect();
+    assert_eq!(public.len(), 7);
+    for verb in public {
+        assert_eq!(verb["writes"], verb["name"] != "mcp.oauth.list");
+    }
+    let listed = home.owner("mcp.oauth.list", Value::Null);
+    let first = &listed["requests"][0];
+    assert_eq!(first["residents"], json!([alice.id]));
+    assert_eq!(listed["endpoint"], PUBLIC_ENDPOINT);
+    assert!(
+        home.owner("mcp.oauth.deny", json!({"request":first["request"]}))
+            .is_null()
+    );
+    let denied = raw_http(
+        oauth_addr,
+        "POST",
+        "/oauth/authorize",
+        &[
+            ("Host", PUBLIC_HOST),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        &form_encode(&[
+            ("response_type", "code"),
+            ("client_id", &client_id),
+            ("redirect_uri", REDIRECT_URI),
+            ("code_challenge", &challenge_1),
+            ("code_challenge_method", "S256"),
+            ("resource", PUBLIC_ENDPOINT),
+            ("scope", SCOPE_MCP),
+            ("state", "e2e-get"),
+            ("decision", "poll"),
+            ("ticket", browser_ticket(&get_auth.body)),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(denied.status, 200, "{}", denied.body);
+    let denial = parse_redirect_query(denied.json()["location"].as_str().unwrap());
+    assert_eq!(denial["error"], "access_denied");
+    assert_eq!(denial["state"], "e2e-get");
+
+    // 4. Use a project-bound, single-use consent code.
     let mut secrets = Vec::new();
-    let (access_1, refresh_1) = mint_grant(
+    let (access_1, refresh_1, connection_1) = mint_grant(
         &home,
         oauth_addr,
         &client_id,
         verifier_1,
         "e2e-state-1",
+        project,
         &mut secrets,
+        true,
     );
 
     // 5. Authenticated POST /mcp: tools/list returns ONLY granted notes_create/notes_list (+ reply_more).
@@ -723,6 +825,24 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     );
     assert_eq!(fresh_2b.status, 200, "{}", fresh_2b.body);
 
+    // Live mcp.oauth.update keeps the active connection working with updated length.
+    assert!(
+        home.owner(
+            "mcp.oauth.update",
+            json!({"connection":connection_1, "projects":[project], "length":"90d"})
+        )
+        .is_null()
+    );
+    assert_eq!(
+        post_mcp(
+            door_addr,
+            &access_2b,
+            &current_msg(600, "tools/list", json!({})),
+        )
+        .status,
+        200
+    );
+
     // 7b. A SECOND replay of refresh_1 (now strictly retired!) immediately returns 400 invalid_grant
     //     AND revokes the entire token family so access_2b immediately returns 401 invalid_token!
     let replay = raw_http(
@@ -758,14 +878,16 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
         revoked_2b.headers
     );
 
-    // 8. Mint fresh grant 2, verify 200 on POST /mcp, call POST /oauth/revoke -> immediate 401 invalid_token!
-    let (access_3, _refresh_3) = mint_grant(
+    // 8. Mint fresh grant 2 via in-app Check-in approve + poll, verify 200 on POST /mcp, call POST /oauth/revoke -> immediate 401 invalid_token!
+    let (access_3, _refresh_3, _connection_3) = mint_grant(
         &home,
         oauth_addr,
         &client_id,
         "e2e-verifier-three-with-plenty-of-unreserved-chars-01234567",
         "e2e-state-3",
+        project,
         &mut secrets,
+        false,
     );
     let ok_3 = post_mcp(
         door_addr,
@@ -799,15 +921,99 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
             .is_some_and(|w| w.contains("invalid_token"))
     );
 
-    // 9. Mint grant 3 and verify live grant.take_back + oneiron mcp-books revoke take effect immediately.
-    let (access_4, refresh_4) = mint_grant(
+    // 8b. Verify live mcp.oauth.revoke and mcp.oauth.rotate enforce immediately on HTTP /mcp and /oauth/token.
+    let tools = current_msg(55, "tools/list", json!({}));
+    let (rev_access, rev_refresh, rev_id) = mint_grant(
+        &home,
+        oauth_addr,
+        &client_id,
+        "e2e-verifier-revoke-with-plenty-of-unreserved-chars-012345",
+        "vault-revoke",
+        project,
+        &mut secrets,
+        false,
+    );
+    assert_eq!(post_mcp(door_addr, &rev_access, &tools).status, 200);
+    assert!(
+        home.owner("mcp.oauth.revoke", json!({"connection":rev_id}))
+            .is_null()
+    );
+    assert_eq!(post_mcp(door_addr, &rev_access, &tools).status, 401);
+    let rev_refresh_resp = raw_http(
+        oauth_addr,
+        "POST",
+        "/oauth/token",
+        &[
+            ("Host", PUBLIC_HOST),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        &form_encode(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &rev_refresh),
+            ("client_id", &client_id),
+            ("resource", PUBLIC_ENDPOINT),
+        ]),
+    )
+    .expect("POST /oauth/token after mcp.oauth.revoke");
+    assert_eq!(rev_refresh_resp.status, 400, "{}", rev_refresh_resp.body);
+
+    let (old_access, old_refresh, old_id) = mint_grant(
+        &home,
+        oauth_addr,
+        &client_id,
+        verifier_1,
+        "sign-out",
+        project,
+        &mut secrets,
+        false,
+    );
+    assert_eq!(post_mcp(door_addr, &old_access, &tools).status, 200);
+    assert!(
+        home.owner("mcp.oauth.rotate", json!({"connection":old_id}))
+            .is_null()
+    );
+    let after = home.owner("mcp.oauth.list", Value::Null);
+    let row = after["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["connection"] == old_id)
+        .unwrap();
+    assert_eq!(row["state"], "signed_out");
+    assert_eq!(row["projects"], json!([project]));
+    assert_eq!(row["length"], "30d");
+    assert_eq!(post_mcp(door_addr, &old_access, &tools).status, 401);
+    let old_refresh_resp = raw_http(
+        oauth_addr,
+        "POST",
+        "/oauth/token",
+        &[
+            ("Host", PUBLIC_HOST),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        &form_encode(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &old_refresh),
+            ("client_id", &client_id),
+            ("resource", PUBLIC_ENDPOINT),
+        ]),
+    )
+    .expect("POST /oauth/token after mcp.oauth.rotate");
+    assert_eq!(old_refresh_resp.status, 400, "{}", old_refresh_resp.body);
+
+    // 9. Fresh sign-in must not re-enable the signed-out family; verify live grant.take_back + mcp-books revoke.
+    let (access_4, refresh_4, connection_4) = mint_grant(
         &home,
         oauth_addr,
         &client_id,
         "e2e-verifier-four-with-plenty-of-unreserved-chars-012345678",
         "e2e-state-4",
+        project,
         &mut secrets,
+        false,
     );
+    assert_ne!(old_id, connection_4);
+    assert_eq!(post_mcp(door_addr, &old_access, &tools).status, 401);
     home.take_back(&create_grant);
     let denied_create = post_mcp(
         door_addr,
@@ -870,13 +1076,15 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     );
 
     // 9b. Exercise connection & client management CLI subcommands live against the MCP HTTP door.
-    let (access_5, _refresh_5) = mint_grant(
+    let (access_5, _refresh_5, _connection_5) = mint_grant(
         &home,
         oauth_addr,
         &client_id,
         "e2e-verifier-five-with-plenty-of-unreserved-chars-012345678",
         "e2e-state-5",
+        project,
         &mut secrets,
+        false,
     );
     let ok_5 = post_mcp(
         door_addr,
@@ -900,6 +1108,7 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
         .as_array()
         .expect("connections array")
         .iter()
+        .rev()
         .find(|c| c["revoked"] == json!(false))
         .expect("active family 5")["family_id"]
         .as_str()
@@ -967,13 +1176,15 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     );
 
     // Mint grant 6, inspect via client list, then remove client -> immediately revokes access_6!
-    let (access_6, _refresh_6) = mint_grant(
+    let (access_6, _refresh_6, _connection_6) = mint_grant(
         &home,
         oauth_addr,
         &client_id,
         "e2e-verifier-six-with-plenty-of-unreserved-chars-0123456789",
         "e2e-state-6",
+        project,
         &mut secrets,
+        false,
     );
     let ok_6 = post_mcp(
         door_addr,

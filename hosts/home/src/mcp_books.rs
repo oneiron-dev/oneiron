@@ -445,6 +445,7 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     };
 
     let entry = SeatEntry {
+        connection: None,
         digest,
         issuer: resolved_issuer.clone(),
         subject,

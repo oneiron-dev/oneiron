@@ -114,6 +114,7 @@ use crate::outside::Given;
 use crate::ws;
 mod batch;
 mod company_frame;
+mod consent;
 pub mod inherited;
 mod vault_ids;
 mod whole_count;
@@ -2931,7 +2932,8 @@ impl Host {
         let model = params.model_view();
         let omit_raw = params.omits_raw();
         let taken = params.taken == Some(true);
-        let (call, verb, input, place, presented) = self.call_parts(params, side)?;
+        let (call, verb, mut input, place, presented) = self.call_parts(params, side)?;
+        let consent = consent::Consent::prepare(&verb, &mut input);
         let called = verb.clone();
         let answer = self.with_report_intake(&called, |host| match presented {
             Some(presented) => Ok(host.call(CallReq {
@@ -2952,6 +2954,10 @@ impl Host {
                     )
                 }),
         })?;
+        let answer = match consent {
+            Some(code) => code.deliver(answer),
+            None => answer,
+        };
         // What this host knows of a native builder's model ask beside the Gate's own answer to it: the Gate answered
         // this caller for this very act, so it is told to nobody else, and nobody else's word lets it go.
         let told = match &answer {

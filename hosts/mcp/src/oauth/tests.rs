@@ -2007,6 +2007,7 @@ fn stored_clients_file_holds_redirect_uris_to_the_shared_shape() {
     let bx = TestBox::new("loopback-store");
     let path = oauth_clients_in(&bx.keys_dir);
     let client = |uri: &str| RegisteredClient {
+        name: String::new(),
         client_id: "dcr_stored".into(),
         client_secret_digest: None,
         redirect_uris: vec![uri.to_string()],
@@ -3040,3 +3041,6 @@ fn oauth_revoke_connection_and_remove_client_purge_books_immediately() {
         assert!(!on_disk.contains(secret), "raw secret leaked on disk");
     }
 }
+
+#[path = "lifecycle_tests.rs"]
+mod lifecycle_tests;

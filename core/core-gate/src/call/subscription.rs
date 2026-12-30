@@ -747,6 +747,49 @@ mod tests {
     }
 
     #[test]
+    fn oauth_list_tracks_even_the_first_issuer_commit_and_never_writes() {
+        use crate::core_body::part_b::oauth::{APPROVE, LIST};
+        let mut gate = open_gate();
+        let owner = bind_owner(&gate, b"oauth", 1_100);
+        let seq = gate.seq();
+        let place = core_vault::log::log_place();
+        let read = gate.eval_subscription_read(
+            &owner,
+            &LIST,
+            ActInput::default().encode(),
+            place,
+            at(1_200),
+        );
+        let SubscriptionEval::Done { deps, .. } = read else {
+            panic!("Owner cannot subscribe to OAuth connections: {read:?}");
+        };
+        let table = Name::new("mcp.oauth.ledger");
+        let first = FeedItem {
+            entry: FeedEntry {
+                seq: seq + 1,
+                key: RowKey::new(table.clone(), b"issuer".to_vec()),
+                kind: table,
+                deleted: false,
+            },
+            place,
+            written: Moment(1_300),
+        };
+        assert!(
+            deps.matches_item(&first),
+            "missing ledger dependency: {deps:?}"
+        );
+        let write = gate.eval_subscription_read(
+            &owner,
+            &APPROVE,
+            ActInput::default().encode(),
+            place,
+            at(1_400),
+        );
+        assert!(matches!(write, SubscriptionEval::NotSubscribable(_)));
+        assert_eq!(gate.seq(), seq);
+    }
+
+    #[test]
     fn subscription_eval_writes_nothing_captures_receipt_deps_and_refuses_writes() {
         let mut gate = open_gate();
         let owner = bind_owner(&gate, b"owner", 1_100);

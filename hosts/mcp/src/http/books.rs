@@ -55,6 +55,7 @@ pub fn valid_bearer(token: &str) -> bool {
 /// Domain-separated 32-byte BLAKE3 digest of `(issuer, bearer)`.
 /// Raw bearers are never kept in this type or serialized to disk.
 #[derive(Clone, Copy, PartialOrd, Ord, Hash)]
+#[allow(clippy::derived_hash_with_manual_eq)]
 pub struct BearerDigest([u8; 32]);
 
 impl BearerDigest {
@@ -151,6 +152,9 @@ fn lower_hex_nibble(b: u8) -> Option<u8> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeatEntry {
+    /// None only for manual HTTP credentials and pre-ledger tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
     pub digest: BearerDigest,
     pub issuer: String,
     pub subject: String,
@@ -239,11 +243,10 @@ impl Books {
             validate_public_endpoint(endpoint)?;
         }
         let mut seen_digests = BTreeSet::new();
-        let mut seat_bindings: BTreeMap<(&str, &str, &str), (&Path, &str)> = BTreeMap::new();
-        let mut active_projections: BTreeMap<
-            (&str, &str, &str),
-            (Option<&[String]>, Option<usize>, Option<&str>),
-        > = BTreeMap::new();
+        type SeatKey<'a> = (&'a str, &'a str, &'a str);
+        type ActiveProjection<'a> = (Option<&'a [String]>, Option<usize>, Option<&'a str>);
+        let mut seat_bindings: BTreeMap<SeatKey<'_>, (&Path, &str)> = BTreeMap::new();
+        let mut active_projections: BTreeMap<SeatKey<'_>, ActiveProjection<'_>> = BTreeMap::new();
         for entry in &self.entries {
             validate_entry(entry)?;
             if !seen_digests.insert(entry.digest) {
@@ -337,6 +340,7 @@ impl Books {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .mode(0o600)
             .open(&lock_path)?;
         lock.lock()?;
@@ -477,6 +481,16 @@ impl Books {
     /// Look up one presented bearer against `issuer` using constant-time digest comparison across
     /// every entry. Never short-circuits on match.
     pub fn lookup_token(&self, issuer: &str, bearer: &str, endpoint: &str) -> Option<Token> {
+        self.lookup_binding(issuer, bearer, endpoint)
+            .map(|(token, _)| token)
+    }
+
+    fn lookup_binding(
+        &self,
+        issuer: &str,
+        bearer: &str,
+        endpoint: &str,
+    ) -> Option<(Token, &SeatEntry)> {
         if self.issuer != issuer || !valid_bearer(bearer) {
             return None;
         }
@@ -489,7 +503,7 @@ impl Books {
             }
         }
         let entry = matched?;
-        Some(Token {
+        let token = Token {
             issuer: entry.issuer.clone(),
             subject: entry.subject.clone(),
             audience: endpoint.to_string(),
@@ -497,7 +511,8 @@ impl Books {
             expires_at: entry.expires_at.unwrap_or(u64::MAX),
             active: true,
             revoked: entry.revoked,
-        })
+        };
+        Some((token, entry))
     }
 
     /// Resolve the ONE active (non-revoked) seat binding for `(issuer, subject, scope)`.
@@ -597,9 +612,9 @@ pub fn validate_entry(entry: &SeatEntry) -> io::Result<()> {
     }
     let parsed_place = parse_json_unique(&entry.place)
         .map_err(|_| invalid_data("seat entry place must be valid JSON without duplicate keys"))?;
-    if !parsed_place
+    if parsed_place
         .as_object()
-        .is_some_and(|fields| !fields.is_empty())
+        .is_none_or(|fields| fields.is_empty())
     {
         return Err(invalid_data(
             "seat entry place must be a non-empty JSON object",
@@ -665,7 +680,7 @@ pub fn canonical_key_folder(raw: &Path) -> io::Result<PathBuf> {
 pub fn canonical_place_json(raw: &str) -> io::Result<String> {
     let parsed = parse_json_unique(raw)
         .map_err(|_| invalid_input("place must be valid JSON without duplicate keys"))?;
-    if !parsed.as_object().is_some_and(|fields| !fields.is_empty()) {
+    if parsed.as_object().is_none_or(|fields| fields.is_empty()) {
         return Err(invalid_input("place must be a non-empty JSON object"));
     }
     serde_json::to_string(&parsed).map_err(|e| invalid_input(format!("place JSON error: {e}")))
@@ -686,15 +701,27 @@ enum EndpointSource {
     FromBooks(SocketAddr),
 }
 
+/// Approved canonical project places for one verified bearer.
+struct ConsentScope {
+    id: String,
+    key: String,
+    places: Vec<serde_json::Value>,
+    selected: String,
+}
+
+/// Shared per-seat reply buffer pool keyed by `(issuer, subject, scope)`.
+pub type RepliesPool = Arc<Mutex<BTreeMap<(String, String, String), Replies>>>;
+
 /// Per-request [`Access`] backed by fresh disk reads of `<keys>/mcp-books.json`.
 /// Never caches bearers, digests, revoked flags, or seat keys across requests.
 pub struct BooksAccess {
+    consent: Option<ConsentScope>,
     books_path: PathBuf,
     owner_keys_dir: PathBuf,
     seat_door: PathBuf,
     forms: Forms,
     endpoint: EndpointSource,
-    replies_pool: Arc<Mutex<BTreeMap<(String, String, String), Replies>>>,
+    replies_pool: RepliesPool,
     active: Option<Seat>,
     /// Strictly single-request snapshot reused only between `resource_for` / `lookup` / `seat`
     /// of the SAME HTTP request (always reloaded fresh on a new `lookup` and consumed on `seat`).
@@ -709,13 +736,14 @@ impl BooksAccess {
         seat_door: PathBuf,
         forms: Forms,
         endpoint: String,
-        replies_pool: Arc<Mutex<BTreeMap<(String, String, String), Replies>>>,
+        replies_pool: RepliesPool,
     ) -> Self {
         Self {
             books_path,
             owner_keys_dir,
             seat_door,
             forms,
+            consent: None,
             endpoint: EndpointSource::Fixed(endpoint),
             replies_pool,
             active: None,
@@ -730,13 +758,14 @@ impl BooksAccess {
         seat_door: PathBuf,
         forms: Forms,
         bound: SocketAddr,
-        replies_pool: Arc<Mutex<BTreeMap<(String, String, String), Replies>>>,
+        replies_pool: RepliesPool,
     ) -> Self {
         Self {
             books_path,
             owner_keys_dir,
             seat_door,
             forms,
+            consent: None,
             endpoint: EndpointSource::FromBooks(bound),
             replies_pool,
             active: None,
@@ -761,6 +790,7 @@ impl BooksAccess {
         self.loaded = None;
         self.seeded_for_lookup = false;
         self.active = None;
+        self.consent = None;
     }
 
     /// Reclaims the owned [`Forms`] registry after a single HTTP request completes so a worker
@@ -773,6 +803,7 @@ impl BooksAccess {
 impl Access for BooksAccess {
     fn lookup(&mut self, issuer: &str, bearer: &str) -> Option<Token> {
         self.active = None;
+        self.consent = None;
         let books = if std::mem::take(&mut self.seeded_for_lookup) {
             self.loaded
                 .take()
@@ -785,7 +816,30 @@ impl Access for BooksAccess {
             EndpointSource::Fixed(endpoint) => Cow::Borrowed(endpoint.as_str()),
             EndpointSource::FromBooks(bound) => Cow::Owned(books.endpoint_for(*bound)),
         };
-        let token = books.lookup_token(issuer, bearer, &endpoint)?;
+        let (token, entry) = books.lookup_binding(issuer, bearer, &endpoint)?;
+        if let Some(id) = &entry.connection
+            && !token.revoked
+        {
+            use crate::oauth::bridge;
+            let folder = crate::oauth::verify_seat_key_folder(
+                &entry.key_folder,
+                &self.owner_keys_dir,
+                false,
+            )
+            .ok()?;
+            let key = OwnKey::open(&folder).ok()?;
+            let seat = bridge::binding(&entry.subject, &key, &entry.place).ok()?;
+            // No TTL cache: a vault revoke, edit or key removal applies to the next request
+            // even on a different worker with an old copy of the HTTP file.
+            let result = bridge::token(&self.owner_keys_dir, id, seat, "Use").ok()?;
+            let places = result["places"].as_array()?.clone();
+            self.consent = Some(ConsentScope {
+                id: id.clone(),
+                key: key.public().id().to_hex(),
+                selected: places.first()?.to_string(),
+                places,
+            });
+        }
         if token.revoked {
             // Drop any in-memory page buffer for a seat that has no remaining active bearer.
             for scope in &token.scopes {
@@ -806,6 +860,17 @@ impl Access for BooksAccess {
         Some(token)
     }
 
+    fn select_place(&mut self, requested: Option<&serde_json::Value>) -> bool {
+        if let (Some(scope), Some(place)) = (&mut self.consent, requested) {
+            // Exact canonical tuple, never a partial match, parent, or empty wildcard.
+            if !scope.places.contains(place) {
+                return false;
+            }
+            scope.selected = place.to_string();
+        }
+        true
+    }
+
     fn seat(&mut self, issuer: &str, subject: &str, scope: &str) -> Option<&Seat> {
         self.active = None;
         self.seeded_for_lookup = false;
@@ -818,11 +883,19 @@ impl Access for BooksAccess {
             return None;
         }
         let key = OwnKey::open(&entry.key_folder).ok()?;
-        let seat_key = (
-            entry.issuer.clone(),
-            entry.subject.clone(),
-            entry.scope.clone(),
-        );
+        let (pool_subject, place) = if let Some(consent) = &self.consent {
+            if key.public().id().to_hex() != consent.key {
+                return None;
+            }
+            // Never replay a cached page from another connection, project or selection.
+            (
+                format!("\0{}:{}:{:?}", consent.id, consent.selected, consent.places),
+                consent.selected.clone(),
+            )
+        } else {
+            (entry.subject.clone(), entry.place.clone())
+        };
+        let seat_key = (entry.issuer.clone(), pool_subject, entry.scope.clone());
         let budget = entry.reply_budget.unwrap_or(DEFAULT_BUDGET);
         let tools_slice = entry.tools.as_deref().unwrap_or(&[]);
         let view = entry
@@ -873,7 +946,7 @@ impl Access for BooksAccess {
             door: self.seat_door.clone(),
             key: Some(key),
             folder: Some(entry.key_folder.clone()),
-            place: Some(entry.place.clone()),
+            place: Some(place),
             forms: self.forms.clone(),
         };
         self.active = Some(Seat {
@@ -918,6 +991,7 @@ mod tests {
         key_folder: PathBuf,
     ) -> SeatEntry {
         SeatEntry {
+            connection: None,
             digest: BearerDigest::for_bearer(issuer, bearer),
             issuer: issuer.into(),
             subject: subject.into(),

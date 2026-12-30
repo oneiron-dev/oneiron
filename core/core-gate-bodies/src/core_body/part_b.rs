@@ -73,6 +73,8 @@ pub mod grant_pact_scoped;
 pub mod line;
 #[path = "machine.rs"]
 pub mod machine;
+#[path = "oauth.rs"]
+pub mod oauth;
 #[path = "opening_request.rs"]
 pub mod opening_request;
 #[path = "pack_tap.rs"]
@@ -102,6 +104,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     all.extend(secret::verbs());
     all.extend(line::verbs());
     all.extend(checkin::verbs());
+    all.extend(oauth::verbs());
     all.extend(opening_request::verbs());
     all.extend(replica::verbs());
     all.extend(replica_versions::verbs());
@@ -157,7 +160,9 @@ pub mod words {
 }
 
 pub fn words() -> Vec<Name> {
-    words::ALL.to_vec()
+    let mut all = words::ALL.to_vec();
+    all.push(oauth::REFUSED);
+    all
 }
 
 /// The effects part B's verbs reach that are no guarded act. Each write names at least one (a
@@ -173,6 +178,7 @@ pub mod effects {
     /// A request that leaves the vault with a kept value placed in it.
     pub const OUTSIDE_USE: Name = Name::new("secret.outside_use");
     pub const LINES: Name = Name::new("line.lines");
+    pub const OAUTH: Name = Name::new("mcp.connections");
     pub const ASKS: Name = Name::new("checkin.asks");
     pub const COPIES: Name = Name::new("replica.copies");
     /// The vault's rows leave as an archive. Both exports name it, so the door knows an export by what it reaches
@@ -191,6 +197,7 @@ pub mod effects {
         OUTSIDE_USE,
         LINES,
         ASKS,
+        OAUTH,
         COPIES,
         EXPORT,
         END,

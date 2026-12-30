@@ -28,7 +28,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// its session and fires as its armer: a standing act in the caller's name). A risky Setting is among
 /// Setting's writes: until a forward reads the mark per key, every Setting write is direct-only. Their reads stay
 /// forwardable; an erase anywhere is direct-only by its effect (`core_pack_api::VerbDecl::is_direct_only`).
-const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &["grant", "checkin", "pack", "people", "vault", "machine", "secret", "replica", "setting", "line", "scope", "project", "schedule"];
+const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &[
+    "grant", "checkin", "mcp", "pack", "people", "vault", "machine", "secret", "replica",
+    "setting", "line", "scope", "project", "schedule",
+];
 
 /// A write of the core's in one of [`CORE_DIRECT_ONLY_NOTIONS`]. The core's declaration keeps its bytes and its pin:
 /// the mark is set in the table of verbs alone.

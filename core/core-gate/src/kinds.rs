@@ -201,6 +201,7 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
         opening::declaration(),
+        crate::core_body::part_b::oauth::kind(),
         KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)
             .stays_on_one_machine("an act that waits on a held inner act is run again by the machine that keeps both"),
         KindDecl::new(KIND_MEASUREMENT, TABLE_MEASUREMENT, Shape::Table)
