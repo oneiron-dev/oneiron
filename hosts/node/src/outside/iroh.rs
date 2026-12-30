@@ -14,8 +14,8 @@
 //!   of its own; every other frame (units, their parts and ends, words) on the connection's interactive stream, in
 //!   order, compressed with zstd.
 //! - **Owner's read.** The machine's ticket stands in `<keys>/iroh-ticket` (one line, for the joining machine or its
-//!   QR code) and the path receipts, newest first, in `<keys>/iroh-path-receipts.json`, both readable by the owner
-//!   alone.
+//!   QR code), path receipts in `<keys>/iroh-path-receipts.json` and private relay home transitions in
+//!   `<keys>/iroh-relay-health.json`, all readable by the owner alone.
 
 use super::{DoorPath, FollowsRoster, Given};
 use core_base::register::Refusal;
@@ -24,7 +24,7 @@ use core_machine::MachineId;
 use core_replica::path::Port;
 pub use host_iroh_transport::{
     Judgement, LONGEST_TICKET, Lane, Mesh, MeshConfig, MeshCounts, Outcome, PathKind, PathReceipt,
-    PeerTicket, RelayChoice, Side, TransportIdentity, alpn, words,
+    PeerTicket, RelayChoice, RelayHealth, Side, TransportIdentity, alpn, words,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -37,6 +37,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub const TICKET_FILE: &str = "iroh-ticket";
 /// The file of the keys folder that holds the path receipts, newest first, as JSON.
 pub const RECEIPTS_FILE: &str = "iroh-path-receipts.json";
+/// The file of the keys folder that holds the sampled relay home transitions, newest first, as JSON.
+pub const RELAY_HEALTH_FILE: &str = "iroh-relay-health.json";
 
 /// The iroh path's choices, from the flags of `run` and `machine join`.
 #[derive(Clone, Debug)]
@@ -106,18 +108,28 @@ impl IrohOptions {
                 Err(_) => Err(format!("--iroh-listen takes an ip:port: {value}")),
             },
             "--iroh-relay" if value == "public-for-development" => {
+                if self.config.relay != RelayChoice::Disabled {
+                    return Some(Err("do not mix public and private relays".into()));
+                }
                 self.config.relay = RelayChoice::PublicForDevelopment;
                 Ok(())
             }
             "--iroh-relay" => {
-                if !value.starts_with("https://") && !value.starts_with("http://") {
-                    return Some(Err(format!(
-                        "--iroh-relay takes a relay's URL or public-for-development: {value}"
-                    )));
+                if !value.starts_with("https://")
+                    || self.config.relay == RelayChoice::PublicForDevelopment
+                {
+                    return Some(Err(
+                        "use private HTTPS origins only; do not mix relay modes".into(),
+                    ));
                 }
+                let prev = self.config.relay.clone();
                 match &mut self.config.relay {
                     RelayChoice::Private(urls) => urls.push(value.to_string()),
                     other => *other = RelayChoice::Private(vec![value.to_string()]),
+                }
+                if let Err(err) = self.config.check() {
+                    self.config.relay = prev;
+                    return Some(Err(err));
                 }
                 Ok(())
             }
@@ -184,19 +196,25 @@ fn read_roots(file: &Path) -> Result<Vec<Vec<u8>>, String> {
     let bytes = read_bounded_bytes(file, MAX_ROOT_CERT_FILE)
         .map_err(|e| format!("--iroh-relay-root cannot read {}: {e}", file.display()))?;
     let pem: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(&bytes)
-        .filter_map(Result::ok)
-        .map(|c| c.to_vec())
-        .collect();
-    if !pem.is_empty() {
-        return Ok(pem);
+        .map(|cert| {
+            cert.map(|c| c.to_vec())
+                .map_err(|_| "invalid relay certificate")
+        })
+        .collect::<Result<_, _>>()?;
+    let roots = if !pem.is_empty() {
+        pem
+    } else if bytes.first() == Some(&0x30) {
+        vec![bytes]
+    } else {
+        return Err("--iroh-relay-root holds no certificate (PEM or DER)".into());
+    };
+    let mut check = rustls::RootCertStore::empty();
+    for der in &roots {
+        check
+            .add(CertificateDer::from(der.as_slice()))
+            .map_err(|_| "invalid relay root DER")?;
     }
-    if bytes.first() == Some(&0x30) {
-        return Ok(vec![bytes]);
-    }
-    Err(format!(
-        "--iroh-relay-root holds no certificate (PEM or DER): {}",
-        file.display()
-    ))
+    Ok(roots)
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -211,6 +229,7 @@ struct Inner {
     /// The receipts of the meshes this path closed (newest first): a mesh that starts again carries them on.
     earlier_receipts: Mutex<Vec<PathReceipt>>,
     written_receipts: AtomicU64,
+    written_health: AtomicU64,
     written_ticket: Mutex<String>,
 }
 
@@ -256,6 +275,7 @@ impl IrohPath {
                 offline: Mutex::new(false),
                 earlier_receipts: Mutex::new(Vec::new()),
                 written_receipts: AtomicU64::new(0),
+                written_health: AtomicU64::new(0),
                 written_ticket: Mutex::new(String::new()),
             }),
         }
@@ -306,6 +326,10 @@ impl IrohPath {
     pub fn receipts(&self) -> Vec<PathReceipt> {
         self.with_mesh(Mesh::receipts)
             .unwrap_or_else(|| lock(&self.inner.earlier_receipts).clone())
+    }
+    /// Sampled local relay home transitions, newest first.
+    pub fn relay_health(&self) -> Vec<RelayHealth> {
+        self.with_mesh(Mesh::relay_health).unwrap_or_default()
     }
     pub fn counts(&self) -> MeshCounts {
         self.with_mesh(Mesh::counts).unwrap_or_default()
@@ -414,6 +438,7 @@ impl IrohPath {
                     k.join(TICKET_FILE).display()
                 )),
         );
+        self.inner.written_health.store(0, Ordering::Relaxed);
         *lock(&self.inner.mesh) = Some(mesh);
     }
 
@@ -430,6 +455,26 @@ impl IrohPath {
             *written = ticket;
         }
         drop(written);
+        let health = mesh.relay_health();
+        if let Some(head) = health.first()
+            && head.seq != self.inner.written_health.load(Ordering::Relaxed)
+        {
+            let rows: Vec<_> = health
+                .iter()
+                .map(|r| {
+                    json!({
+                        "seq": r.seq,
+                        "at_ms": r.at_ms,
+                        "relay": r.relay,
+                        "state": r.state,
+                    })
+                })
+                .collect();
+            let bytes = json!({ "receipts": rows }).to_string();
+            if write_private(&keys.join(RELAY_HEALTH_FILE), bytes.as_bytes()).is_ok() {
+                self.inner.written_health.store(head.seq, Ordering::Relaxed);
+            }
+        }
         let seq = mesh.receipts_seq();
         if self.inner.written_receipts.load(Ordering::Relaxed) != seq && write_receipts(keys, mesh)
         {
@@ -784,5 +829,66 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_flags_reject_mode_mixing_http_and_invalid_roots() {
+        let mut opts = IrohOptions::default();
+        assert!(
+            opts.read_flag("--iroh-relay", "http://relay.example.org")
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            opts.read_flag("--iroh-relay", "https://relay.example.org")
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            opts.read_flag("--iroh-relay", "https://relay.example.org:443/")
+                .unwrap()
+                .is_err(),
+            "duplicate normalized origin must be refused"
+        );
+        assert!(
+            opts.read_flag("--iroh-relay", "public-for-development")
+                .unwrap()
+                .is_err(),
+            "cannot mix private and public relay modes"
+        );
+        assert_eq!(
+            opts.config.relay,
+            RelayChoice::Private(vec!["https://relay.example.org".into()])
+        );
+
+        let mut pub_opts = IrohOptions::default();
+        assert!(
+            pub_opts
+                .read_flag("--iroh-relay", "public-for-development")
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            pub_opts
+                .read_flag("--iroh-relay", "https://relay.example.org")
+                .unwrap()
+                .is_err(),
+            "cannot add private relay after public mode"
+        );
+
+        let machine = proofs_host::Machine::new();
+        let dir = machine.folder();
+
+        let bad_der = dir.join("bad.der");
+        std::fs::write(&bad_der, [0x30u8, 0x03, 0x01, 0x02, 0x03]).unwrap();
+        assert!(read_roots(&bad_der).is_err());
+
+        let bad_pem = dir.join("bad.pem");
+        std::fs::write(
+            &bad_pem,
+            b"-----BEGIN CERTIFICATE-----\nnot-valid-base64!!!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(read_roots(&bad_pem).is_err());
     }
 }

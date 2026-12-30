@@ -804,6 +804,13 @@ impl Program {
         host.hear_at_door(path.given());
         host.use_door_path(path.clone());
         mesh.attach(&mut host, path.given());
+        #[cfg(feature = "iroh")]
+        if (!mesh.options.direct_paths
+            || mesh.options.config.relay != host_iroh_transport::RelayChoice::Disabled)
+            && let Some(fault) = mesh.path().and_then(|path| path.fault())
+        {
+            return bad(&format!("configured relay transport failed: {fault}"));
+        }
         for machine in peers {
             host.meet(machine);
         }

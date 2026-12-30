@@ -17,7 +17,9 @@ use iroh::endpoint::{
     PathList, QuicTransportConfig, RecvStream, VarInt, presets,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, Watcher};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr, Watcher,
+};
 use n0_future::StreamExt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -28,6 +30,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
+
+mod health;
+pub use health::RelayHealth;
 
 /// The largest binding a peer may present on [`alpn::BIND`].
 pub const LARGEST_BINDING: usize = 4096;
@@ -158,6 +163,9 @@ struct Shared {
     next_link: AtomicU64,
     /// The machines a link to came up since the host last asked ([`Mesh::take_new_links`]).
     new_links: Mutex<BTreeSet<MachineId>>,
+    health: Mutex<VecDeque<RelayHealth>>,
+    /// Shared with the endpoint: remove_relay and insert_relay change this map in place.
+    relays: RelayMap,
     /// Set when the mesh stops: nothing is dialed or installed any more.
     stopping: AtomicBool,
     stop: watch::Sender<bool>,
@@ -627,6 +635,23 @@ impl Shared {
             other => Err(close_word(&other)),
         }
     }
+    /// Keep direct addresses, but use only the operator's active private origins. Iroh races
+    /// the available paths on a fresh connection, under the one dial deadline.
+    fn active_addr(&self, mut addr: EndpointAddr) -> EndpointAddr {
+        match &self.config.relay {
+            RelayChoice::Private(_) => {
+                addr.addrs.retain(|a| !a.is_relay());
+                let active = self.relays.urls::<Vec<_>>();
+                addr.addrs
+                    .extend(active.into_iter().map(TransportAddr::Relay));
+            }
+            _ => addr.addrs.retain(|a| match a {
+                TransportAddr::Relay(url) => self.relays.contains(url),
+                _ => true,
+            }),
+        }
+        addr
+    }
     /// Dials a machine: presents the binding once, then opens the replica protocol and waits for the peer's first
     /// stream, the sign that its `on_accepting` admitted this machine (a refused dial ends in the peer's word).
     async fn dial(self: &Arc<Self>, to: MachineId) {
@@ -656,6 +681,7 @@ impl Shared {
             );
             return;
         };
+        let addr = self.active_addr(addr);
         let endpoint = short(&addr.id);
         let deadline = tokio::time::Instant::now() + self.config.dial_wait;
         if !lock(&self.presented).contains(&to) {
@@ -1276,7 +1302,11 @@ fn relay_mode(choice: &RelayChoice) -> Result<RelayMode, MeshFault> {
                         .map_err(|_| MeshFault(format!("not a relay URL: {u}")))
                 })
                 .collect();
-            RelayMode::custom(urls?)
+            let private = RelayMode::custom(urls?);
+            match health::token()? {
+                Some(token) => RelayMode::Custom(private.relay_map().with_auth_token(token)),
+                None => private,
+            }
         }
         RelayChoice::PublicForDevelopment => RelayMode::Default,
     })
@@ -1299,6 +1329,9 @@ impl Mesh {
         direct_paths: bool,
     ) -> Result<Mesh, MeshFault> {
         config.check().map_err(MeshFault)?;
+        if !direct_paths && config.relay == RelayChoice::Disabled {
+            return Err(MeshFault("relay-only requires at least one relay".into()));
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("iroh-mesh")
@@ -1322,8 +1355,18 @@ impl Mesh {
             .max_concurrent_uni_streams(VarInt::from_u32(max_uni_streams))
             .max_concurrent_bidi_streams(VarInt::from_u32(0))
             .datagram_receive_buffer_size(None)
-            .keep_alive_interval(Duration::from_secs(5))
-            .build();
+            .keep_alive_interval(Duration::from_secs(5));
+        // A peer's relay can die while our own home stays connected. With a spare
+        // relay, expire a silent connection after two missed keepalives so it
+        // cannot keep queuing traffic on the old path as the peer changes home.
+        let transport = if matches!(&config.relay, RelayChoice::Private(urls) if urls.len() > 1) {
+            transport.max_idle_timeout(Some(VarInt::from_u32(10_000).into()))
+        } else {
+            transport
+        }
+        .build();
+        let mode = relay_mode(&config.relay)?;
+        let relays = mode.relay_map();
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(identity.secret_key())
             .address_lookup(lookup.clone())
@@ -1332,7 +1375,7 @@ impl Mesh {
                 receipts: receipts.clone(),
             })
             .transport_config(transport)
-            .relay_mode(relay_mode(&config.relay)?);
+            .relay_mode(mode);
         if !direct_paths {
             builder = builder.clear_ip_transports();
         } else if !config.listen.is_empty() {
@@ -1375,10 +1418,15 @@ impl Mesh {
             max_bulk_streams: max_bulk_streams as usize,
             next_link: AtomicU64::new(1),
             new_links: Mutex::new(BTreeSet::new()),
+            health: Mutex::new(VecDeque::new()),
+            relays,
             stopping: AtomicBool::new(false),
             stop: watch::channel(false).0,
             config,
         });
+        if matches!(&shared.config.relay, RelayChoice::Private(_)) {
+            runtime.spawn(health::watch_home(shared.clone()));
+        }
         runtime.spawn(keep_connected(shared.clone()));
         let router = {
             let _inside = runtime.enter();
@@ -1453,12 +1501,12 @@ impl Mesh {
             }
         }
         direct.truncate(MAX_DIRECT_ADDRS);
-        let mut relays: Vec<String> = addr.relay_urls().map(|u| u.to_string()).collect();
-        if relays.is_empty()
-            && let RelayChoice::Private(urls) = &self.shared.config.relay
-        {
-            relays = urls.clone();
-        }
+        // Advertise candidates, not a promise that all are online. A copied ticket
+        // must remain usable when the preferred home changes.
+        let mut relays = match &self.shared.config.relay {
+            RelayChoice::Private(urls) => urls.clone(),
+            _ => addr.relay_urls().map(|u| u.to_string()).collect(),
+        };
         relays.truncate(MAX_RELAYS);
         PeerTicket {
             binding: self.shared.binding.clone(),
@@ -1469,8 +1517,18 @@ impl Mesh {
 
     /// Takes a peer's ticket: the machine becomes dialable and is offered to the roster's judgement. Its address
     /// enters the endpoint's one address lookup and any previous redial backoff is cleared.
-    pub fn add_peer(&self, ticket: PeerTicket) -> Result<MachineId, MeshFault> {
+    pub fn add_peer(&self, mut ticket: PeerTicket) -> Result<MachineId, MeshFault> {
+        // Validate the original binding and address bounds before replacing any unsigned hints.
         let addr = ticket.endpoint_addr()?;
+        // Keep all configured candidates in the ticket, even during a temporary quarantine.
+        match &self.shared.config.relay {
+            RelayChoice::Disabled => ticket.relays.clear(),
+            RelayChoice::Private(urls) => ticket.relays.clone_from(urls),
+            RelayChoice::PublicForDevelopment => ticket.relays.retain(|s| {
+                s.parse::<RelayUrl>()
+                    .is_ok_and(|url| self.shared.relays.contains(&url))
+            }),
+        }
         if ticket.machine() == self.shared.me {
             return Err(MeshFault("a machine's own ticket names no peer".into()));
         }
@@ -1482,8 +1540,13 @@ impl Mesh {
                 OfferFault::Binding(fault) => MeshFault(fault.to_string()),
                 OfferFault::DeskFull => MeshFault("roster desk is full".into()),
             })?;
-        self.shared.lookup.set_endpoint_info(addr);
-        lock(&self.shared.tickets).insert(machine, ticket);
+        {
+            let mut tickets = lock(&self.shared.tickets);
+            self.shared
+                .lookup
+                .set_endpoint_info(self.shared.active_addr(addr));
+            tickets.insert(machine, ticket);
+        }
         lock(&self.shared.redial).remove(&machine);
         self.shared.dial_wake.notify_one();
         self.shared.wake_host();
@@ -1682,6 +1745,10 @@ impl Mesh {
     /// the owner's history survives the machine leaving the network and coming back.
     pub fn carry_receipts(&self, earlier: Vec<PathReceipt>) {
         lock(&self.shared.receipts).carry(earlier);
+    }
+    /// Sampled local home transitions. An unselected candidate has unknown health.
+    pub fn relay_health(&self) -> Vec<RelayHealth> {
+        lock(&self.shared.health).iter().cloned().collect()
     }
     pub fn counts(&self) -> MeshCounts {
         let c = &self.shared.counters;

@@ -34,7 +34,7 @@ mod wire;
 
 pub use config::{MeshConfig, PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR, RelayChoice};
 pub use identity::{BindingFault, EndpointBinding, TransportIdentity};
-pub use mesh::{Lane, Mesh, MeshCounts, MeshFault};
+pub use mesh::{Lane, Mesh, MeshCounts, MeshFault, RelayHealth};
 pub use receipt::{Outcome, PathKind, PathReceipt, Side};
 pub use roster::Judgement;
 pub use ticket::{LONGEST_TICKET, MAX_DIRECT_ADDRS, MAX_RELAYS, PeerTicket, TicketFault};

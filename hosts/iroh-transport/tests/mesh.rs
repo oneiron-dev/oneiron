@@ -977,3 +977,136 @@ fn outbound_direct_dial_fails_closed_for_refused_and_revoked_machines() {
         Outcome::Refused(words::MACHINE_REVOKED.into())
     );
 }
+
+#[test]
+fn private_origins_are_distinct_and_not_controlled_by_tickets() {
+    for bad in [
+        "http://r.invalid",
+        "https://owner@r.invalid",
+        "https://r.invalid/path",
+        "https://r.invalid/path/..",
+        "https:///r.invalid",
+        "https://r.invalid/?token=x",
+        "https://r.invalid/#frag",
+        "https://r.invalid:0",
+    ] {
+        assert!(
+            MeshConfig {
+                relay: RelayChoice::Private(vec![bad.into()]),
+                ..loopback()
+            }
+            .check()
+            .is_err()
+        );
+    }
+    for alias in ["https://r.invalid:443/", "https://R.invalid."] {
+        assert!(
+            MeshConfig {
+                relay: RelayChoice::Private(vec!["https://r.invalid".into(), alias.into()]),
+                ..loopback()
+            }
+            .check()
+            .is_err()
+        );
+    }
+    assert!(
+        MeshConfig {
+            relay: RelayChoice::Private((1..=5).map(|i| format!("https://r{i}.invalid")).collect()),
+            ..loopback()
+        }
+        .check()
+        .is_err(),
+        "private relay map accepts at most 4 origins"
+    );
+    assert!(
+        MeshConfig {
+            relay: RelayChoice::Disabled,
+            relay_roots: vec![vec![0x30]],
+            ..loopback()
+        }
+        .check()
+        .is_err(),
+        "extra relay roots require a private relay map"
+    );
+    assert!(
+        Mesh::start(&identity(), loopback(), false).is_err(),
+        "relay-only requires at least one relay"
+    );
+    let a = Node::start(loopback(), true);
+    let b = Node::start(loopback(), true);
+    let mut ticket = b.mesh.ticket();
+    ticket.relays =
+        vec!["https://not-configured.invalid".into(); host_iroh_transport::MAX_RELAYS + 1];
+    assert!(a.mesh.add_peer(ticket.clone()).is_err());
+    ticket.relays.truncate(1);
+    a.mesh.add_peer(ticket).unwrap();
+    assert!(a.mesh.peer_tickets()[0].relays.is_empty());
+}
+
+#[test]
+fn both_relay_only_endpoints_recover_after_the_inviter_loses_its_home() {
+    let (r1, r2) = (local_relay(), local_relay());
+    let urls = vec![r1.url.clone(), r2.url.clone()];
+    let config = MeshConfig {
+        relay: RelayChoice::Private(urls.clone()),
+        relay_roots: vec![r1.root.clone(), r2.root.clone()],
+        ..loopback()
+    };
+    let (mut a, mut b) = (
+        Node::start(config.clone(), false),
+        Node::start(config, false),
+    );
+    let (ma, mb) = (a.mesh.machine(), b.mesh.machine());
+    let mut old = b.mesh.ticket();
+    assert_eq!(old.relays, urls);
+    old.relays.truncate(1);
+    old.relays.push("https://untrusted.invalid".into());
+    a.mesh.add_peer(old).unwrap();
+    assert_eq!(a.mesh.peer_tickets()[0].relays, urls);
+    a.admits.insert(mb);
+    b.admits.insert(ma);
+    send_when_connected(
+        "before outage",
+        &mut a,
+        &mut b,
+        mb,
+        vec![(Lane::Interactive, vec![1])],
+    );
+    assert_eq!(take_until("before", &mut b, &mut a, 1), vec![(ma, vec![1])]);
+    let home = |node: &Node| {
+        node.mesh
+            .relay_health()
+            .into_iter()
+            .find(|row| row.state == "connected")
+            .and_then(|row| row.relay)
+    };
+    turn_until("home observed", &mut [&mut a, &mut b], |n| {
+        home(n[1]).is_some()
+    });
+    let lost = home(&b).unwrap();
+    let (failed, _survivor) = if lost == 1 { (r1, r2) } else { (r2, r1) };
+    failed._runtime.block_on(failed._server.shutdown()).unwrap();
+    let end = Instant::now() + Duration::from_secs(180);
+    loop {
+        a.follow();
+        b.follow();
+        if home(&a) == Some(3 - lost) && home(&b) == Some(3 - lost) {
+            let _ = a.mesh.send(mb, vec![(Lane::Interactive, vec![2])]);
+            if b.mesh.take().contains(&(ma, vec![2])) {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < end,
+            "no delivery through surviving relay; lost={lost}, connected=({}, {}), health={:?} / {:?}, receipts={:?} / {:?}",
+            a.mesh.is_connected(mb),
+            b.mesh.is_connected(ma),
+            a.mesh.relay_health(),
+            b.mesh.relay_health(),
+            a.mesh.receipts().iter().take(6).collect::<Vec<_>>(),
+            b.mesh.receipts().iter().take(6).collect::<Vec<_>>(),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(a.mesh.path_to(mb), Some(PathKind::Relayed));
+}

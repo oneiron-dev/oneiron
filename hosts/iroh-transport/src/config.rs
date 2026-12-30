@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 /// Maximum number of relays accepted in a private relay map.
-const MAX_PRIVATE_RELAYS: usize = 16;
+const MAX_PRIVATE_RELAYS: usize = 4;
 
 /// The environment variable that lets a release build use n0's public relays. They are for development and local
 /// tests alone (cross-arch-0024 §4: production uses the house's own `iroh-relay` or Iroh Services).
@@ -19,7 +19,7 @@ pub enum RelayChoice {
     /// A private relay map: the house's or the self-hoster's own `iroh-relay` servers, by URL.
     Private(Vec<String>),
     /// n0's public relays, for development alone: a release build refuses it unless
-    /// [`PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR`] is set.
+    /// [`PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR`] is `1`.
     PublicForDevelopment,
 }
 
@@ -69,31 +69,56 @@ impl Default for MeshConfig {
 }
 
 impl MeshConfig {
-    /// Refuses n0's public relays in a release build unless the development variable is set, and rejects invalid
+    /// Refuses n0's public relays in a release build unless the development variable is `1`, and rejects invalid
     /// relay URLs or degenerate limits before the endpoint binds.
     pub fn check(&self) -> Result<(), String> {
         if self.relay == RelayChoice::PublicForDevelopment
             && !cfg!(debug_assertions)
-            && std::env::var_os(PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR).is_none_or(|v| v.is_empty())
+            && std::env::var_os(PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR).is_none_or(|v| v != "1")
         {
             return Err(format!(
                 "n0's public relays are for development alone; a release build uses a private relay map (set {PUBLIC_RELAYS_FOR_DEVELOPMENT_VAR}=1 to develop with them)"
             ));
         }
         if let RelayChoice::Private(urls) = &self.relay {
-            if urls.is_empty() {
-                return Err("a private relay map names at least one relay".into());
+            if !(1..=MAX_PRIVATE_RELAYS).contains(&urls.len()) {
+                return Err("a private relay map takes 1 to 4 HTTPS origins".into());
             }
-            if urls.len() > MAX_PRIVATE_RELAYS {
-                return Err(format!(
-                    "a private relay map names at most {MAX_PRIVATE_RELAYS} relays"
-                ));
-            }
-            for url in urls {
-                if url.parse::<RelayUrl>().is_err() {
-                    return Err(format!("not a relay URL: {url}"));
+            let mut seen = std::collections::BTreeSet::new();
+            for raw in urls {
+                // Reject path syntax before URL parsing can normalize dot segments away.
+                let authority = raw
+                    .strip_prefix("https://")
+                    .ok_or("expected an HTTPS origin")?;
+                let authority = authority.strip_suffix('/').unwrap_or(authority);
+                if raw.len() > 256
+                    || authority.contains(['/', '@', '\\'])
+                    || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err("expected a private HTTPS origin".into());
+                }
+                let url = raw
+                    .parse::<RelayUrl>()
+                    .map_err(|_| "invalid private relay URL")?;
+                let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+                if url.scheme() != "https"
+                    || host.is_empty()
+                    || url.port() == Some(0)
+                    || url.path() != "/"
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || !seen.insert((host.to_owned(), url.port_or_known_default()))
+                {
+                    return Err(
+                        "private relays must be distinct HTTPS origins without credentials, path, query or fragment"
+                            .into(),
+                    );
                 }
             }
+        } else if !self.relay_roots.is_empty() {
+            return Err("extra relay roots require a private relay map".into());
         }
         if self.largest_frame == 0 {
             return Err("the largest frame must be at least one byte".into());
