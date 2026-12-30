@@ -450,3 +450,22 @@ compared cases a member shares a shingle with by an index, so a cut of any size 
 - `SHINGLE_SIZE_MAX` = 32 tokens. The old size was the constant 5; as a Setting it could grow until the shingling
   is quadratic in a text's tokens (each window is joined once). A size of 0 or above 32 is refused
   (`ShingleSizeOutOfRange`), as is a threshold above 1000 per mille, which could flag no pair (`ThresholdAboveWhole`).
+
+## Campaign selection and paired confirmation
+
+The following supersedes the earlier build notes on selection and paired estimates. `experiment.select`
+and the job rank the eligible Pareto frontier by an upper confidence bound on each branch's chance of a win.
+Only development measurements stop early: after the live pass limit, even winning every remaining point
+must leave the candidate dominated. The mark is `Pruned` with reason `Lost`. Undo restores the prior state,
+not a qualification based on the incomplete run.
+
+Confirmation always runs the whole visible cohort. The published averages stay case-weighted. A gain on
+matched cases or run measures also needs support across equally weighted families. An interval spanning zero
+leaves the verdict unknown. Without a bootstrap interval due to constant deltas or a small cohort, the pinned
+family minimum still applies: require unanimous family gains or a Wilson upper bound below half for non-wins.
+The blind audit samples pairs of kept runs, not the cohort used to estimate the interval.
+
+## Five-Loss Guard List
+
+- **secret leaves**: Once the live pass limit and strict dominance establish a loss, the target gets no more development case sources for that measurement. Guard: `tests/experiment/main.rs::selection::experiment_campaign_uses_parent_selection_and_live_give_up`. Break: in `src/body/campaign.rs`, `dominated_run`, `live_give_up::INCONCLUSIVE_GIVE_UP_PASSES` becomes `u32::MAX`.
+- **read/write beyond grant**: The loop writes no better verdict for a target to admit on a point gain whose paired interval spans zero. Guard: `tests/experiment/main.rs::selection::experiment_scoring_verdict_uses_paired_estimate_intervals`. Break: in `src/body/scoring.rs`, `supported`, `campaign::sufficient_gain(interval)` becomes `interval.1 > 0.0`.

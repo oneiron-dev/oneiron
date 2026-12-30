@@ -391,8 +391,8 @@ pub struct CandidateShown {
     pub made_at: Moment,
 }
 
-/// The output of `experiment.select`: the campaign and its candidates, the best measured first (by the primary
-/// axis, then the older). A pruned, a lost and an invalid candidate is listed: it can be a parent.
+/// The output of `experiment.select`: measured candidates on the Pareto frontier first, ranked by
+/// the branch's upper confidence bound. Pruned, lost and invalid candidates remain possible parents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub campaign: CampaignState,

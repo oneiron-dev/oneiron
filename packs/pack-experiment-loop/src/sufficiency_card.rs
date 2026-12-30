@@ -110,6 +110,18 @@ fn non_negative(value: Option<f64>) -> Result<(), SufficiencyRefusal> {
     Ok(())
 }
 
+/// The interval step alone, also used for fixed paired scores with a strict zero margin. A live
+/// seat additionally needs the independent retest and canary checks of the full card below.
+pub(crate) fn interval_verdict((low, high): (f64, f64), margin: f64) -> SufficiencyVerdict {
+    if high <= -margin {
+        SufficiencyVerdict::Worse
+    } else if low <= -margin {
+        SufficiencyVerdict::Unknown(vec![UnknownReason::IntervalSpansMargin])
+    } else {
+        SufficiencyVerdict::NotWorse
+    }
+}
+
 /// The card read from its measurements. A comparison that is not like for like (the set or rubric moved, or the
 /// canary diverged) reads unknown even when the interval falls below the margin (FIX 4732).
 pub fn sufficiency_card(input: SufficiencyInput) -> Result<SufficiencyCard, SufficiencyRefusal> {
@@ -152,13 +164,11 @@ pub fn sufficiency_card(input: SufficiencyInput) -> Result<SufficiencyCard, Suff
     match (margin, input.paired_interval) {
         (None, _) => unknown.push(UnknownReason::NoRetestNoise),
         (_, None) => unknown.push(UnknownReason::NoInterval),
-        (Some(margin), Some((low, high))) => {
-            if high <= -margin {
-                worse = true;
-            } else if low <= -margin {
-                unknown.push(UnknownReason::IntervalSpansMargin);
-            }
-        }
+        (Some(margin), Some(interval)) => match interval_verdict(interval, margin) {
+            SufficiencyVerdict::Worse => worse = true,
+            SufficiencyVerdict::Unknown(reasons) => unknown.extend(reasons),
+            SufficiencyVerdict::NotWorse => {}
+        },
     }
     let like_for_like =
         !input.set_changed && !input.rubric_changed && input.canary_diverged != Some(true);

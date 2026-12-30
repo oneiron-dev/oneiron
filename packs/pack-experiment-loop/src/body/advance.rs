@@ -179,14 +179,29 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
     // What there is to do, each piece with how its next step stands.
     let mut work = Vec::new();
     for (id, stored_campaign, place) in &campaigns {
-        for candidate in campaign::candidates(call, *id)? {
+        let tree = campaign::candidates(call, *id)?;
+        let mut due = std::collections::BTreeMap::new();
+        for candidate in &tree {
             if candidate.state != CandidateStateWord::Ready {
                 continue;
             }
             let of = CandidateRef { campaign: *id, hash: candidate.hash };
-            if let Some((cohort, cohort_place, exposed)) = next_serving(call, &of, &candidate, stored_campaign, *place, &cohorts)? {
-                work.push((*id, *place, Work::Serve { args: ScoreArgs { candidate: of, cohort }, cohort_place, exposed }));
+            if let Some((cohort, cohort_place, exposed)) =
+                next_serving(call, &of, candidate, stored_campaign, *place, &cohorts)?
+            {
+                let args = ScoreArgs { candidate: of, cohort };
+                let serving = Work::Serve { args, cohort_place, exposed };
+                if exposed {
+                    // Finish an outstanding serving before spending a new one.
+                    work.push((*id, *place, serving));
+                } else {
+                    due.insert(candidate.hash, serving);
+                }
             }
+        }
+        for row in campaign::ranked(stored_campaign, &tree, |row| due.contains_key(&row.hash))? {
+            let serving = due.remove(&row.hash).expect("ranked a due serving");
+            work.push((*id, *place, serving));
         }
         // A standing verdict "trade-off" that has no pick goes to the pack's own act: with no ask yet, to the
         // ladder; with an ask, to the read of its settlement, which records the pick once one asked has answered.

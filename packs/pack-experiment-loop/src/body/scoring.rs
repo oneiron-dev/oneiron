@@ -4,27 +4,31 @@
 //! a commit of its own before any sealed case is read, so a crash after it still counts as a serving; the confirm
 //! is refused with no exposure. The verdict is ruled in the order of old `skill_optimize/gate/decision/commit.rs`
 //! (`goal_vector::rule_on_vector`): a floor that got worse, a tie and a dominated vector are not better; then an
-//! unknown axis or too few families is unknown; a gain against a loss is a trade-off; else it is better.
+//! unknown axis or too few families is unknown. A paired gain that lacks support also stays unknown;
+//! a supported gain against a loss is a trade-off; else it is better.
 
 use super::rows::{self, CampaignRow, ExposureRow, PickRow, VerdictRow};
-use super::{Call, Step, campaign, cases, done, draft, stored};
+use super::{Call, Step, campaign, cases, done, draft, stored, unreadable};
+use crate::campaign_verdict::{self, ArmHeldOut, ExperimentVerdict};
 use crate::forms::{
     AxisFrom, AxisMeasured, AxisRequest, AxisSubject, AxisValue, CandidateStateWord, CasePurpose,
-    Confirmed, Exposed, MILLION, Measured, PartsPerMillion, PickArgs, Picked, PickedBy, Ran,
-    RunRequest, ScoreArgs, Scorer, TradeoffSettled, VerdictAsk, VerdictRef, VerdictShown,
-    VerdictWord, Verdicts, VersionHash,
+    Confirmed, Exposed, GoalAxis, MILLION, MarkReason, Measured, PartsPerMillion, PickArgs, Picked,
+    PickedBy, Ran, RunRequest, ScoreArgs, Scorer, TradeoffSettled, VerdictAsk, VerdictRef,
+    VerdictShown, VerdictWord, Verdicts, VersionHash,
 };
 use crate::goal_vector::{
     AxisKind, AxisScore, Disposition, GOAL_AXES_MAX, GoalVector, VectorContext, gains_and_losses,
     rule_on_vector,
 };
+use crate::judge_statistics;
+use crate::paired_estimate::{self, EstimateGap, PairedEstimate, PairedScores};
 use crate::parent_selection::TREE_NODES_MAX;
 use crate::tradeoff_steps::{
     TradeoffChoice, TradeoffInputs, TradeoffPlan, TradeoffRule, plan_tradeoff,
 };
 use crate::{axis, keys, kinds, target, words};
 use core_pack_api::Answer;
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Row};
@@ -247,141 +251,308 @@ pub(crate) fn run_keep(call: &Call, args: rows::RunKeepArgs) -> Result<Answer, R
     done(&kept, batch)
 }
 
-fn share(part: u64, of: u64) -> PartsPerMillion {
-    ((part * u64::from(MILLION)) / of.max(1)).min(u64::from(MILLION)) as PartsPerMillion
+/// The public point scores still average matched cases. Confirmation also keeps the individual
+/// pairs in memory: rounding two means first would destroy their covariance and family membership.
+#[derive(Default)]
+pub(super) struct Samples {
+    pub sums: [u64; 2],
+    pub count: u64,
+    pairs: Vec<PairedScores<'static>>,
+    matched: Vec<usize>,
 }
 
-/// Runs the incumbent and the candidate on every case of the cohort this act is shown, through the target's
-/// filler, and scores each axis of the goal for both. Fixed code, bound to what ran: a labelled case passes when
-/// the fingerprint of the output's OWN ROW, read here, equals its label (the filler's word for the digest is not
-/// read); an axis the runs report is scored on the cases where BOTH versions reported it, each once.
-fn score(
+impl Samples {
+    fn add(&mut self, values: [PartsPerMillion; 2], task: Option<usize>, family: [u8; 16]) {
+        self.sums[0] += u64::from(values[0]);
+        self.sums[1] += u64::from(values[1]);
+        self.count += 1;
+        if let Some(task) = task {
+            let [incumbent, candidate] = values.map(|v| f64::from(v) / f64::from(MILLION));
+            self.matched.push(task);
+            self.pairs.push(PairedScores {
+                family,
+                stratum: None,
+                incumbent,
+                candidate,
+                // Replaying the kept incumbent grades exactly the same output. No extra run.
+                retest: incumbent,
+            });
+        }
+    }
+
+    fn means(&self) -> Option<[PartsPerMillion; 2]> {
+        (self.count > 0).then(|| self.sums.map(|sum| (sum / self.count) as PartsPerMillion))
+    }
+}
+
+struct Evaluation {
+    scored: Scored,
+    samples: Vec<Samples>,
+    tasks: Vec<campaign::BlindTask>,
+    stopped: bool,
+}
+
+/// Read both arms of one case before counting any part of it. A held nested act can replay the
+/// same prefix of kept runs in the same order, including the decision to stop.
+fn score_case(
     call: &Call,
-    id: Id,
     place: Place,
     campaign: &CampaignRow,
-    candidate: &VersionHash,
-    cohort: Id,
-) -> Result<Step<Scored>, Refusal> {
-    let Scorer::Digest = campaign.scorer;
-    let goal_axes = campaign::goal_axes(call, id, campaign)?;
-    let found = cases::cases_of(call, cohort)?;
+    args: ScoreArgs,
+    case: &rows::CaseRow,
+    samples: &mut [Samples],
+    family: [u8; 16],
+    task: Option<usize>,
+) -> Result<Step<()>, Refusal> {
+    let arms = [campaign.incumbent, args.candidate.hash];
+    let mut passed = [0; 2];
+    let mut of_the_case: [BTreeMap<Id, PartsPerMillion>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    for (arm, version) in arms.iter().enumerate() {
+        let request = RunRequest {
+            campaign: args.candidate.campaign,
+            thing: campaign.target.thing.clone(),
+            version: *version,
+            case: case.source.clone(),
+        };
+        // A run is made once: kept by the act that made it, and read here before the filler is asked.
+        let ran = match kept_run(call, place, args.cohort, request, &args.candidate.hash)? {
+            Step::Got(ran) => ran,
+            Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
+        };
+        // Only a labelled case is graded: its output's row is read, by a nested act of the pack's own.
+        // The fingerprint the run was kept with is the output's as the run made it; without one the row is read.
+        if let Some(label) = case.label {
+            let digest = match ran.digest {
+                Some(digest) => digest,
+                None => match graded_output(call, place, &ran.output)? {
+                    Step::Got(digest) => digest,
+                    Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
+                },
+            };
+            passed[arm] = if digest == label { MILLION } else { 0 };
+        }
+        of_the_case[arm] = ran.measures.into_iter().collect();
+    }
+    let [before, after] = of_the_case;
+    for (axis, sample) in campaign.axes.iter().zip(samples) {
+        let pair = match axis.from {
+            AxisFrom::Cases => case.label.map(|_| passed),
+            AxisFrom::Run => before
+                .get(&axis.axis)
+                .zip(after.get(&axis.axis))
+                .map(|(&a, &b)| [a, b]),
+            AxisFrom::Filler => None,
+        };
+        if let Some(pair) = pair {
+            sample.add(pair, task, family);
+        }
+    }
+    Ok(Step::Got(()))
+}
+
+fn filler_scores(
+    call: &Call,
+    place: Place,
+    campaign: &CampaignRow,
+    args: ScoreArgs,
+    goal_axis: &GoalAxis,
+) -> Result<Step<Option<[PartsPerMillion; 2]>>, Refusal> {
+    let id = args.candidate.campaign;
     let thing = &campaign.target.thing;
-    let arms = [campaign.incumbent, *candidate];
-    let (mut labelled, mut passed) = (0u64, [0u64; 2]);
-    // For each axis the runs report: the sums of both versions over the matched pairs, and their count.
-    let mut measures: BTreeMap<Id, ([u64; 2], u64)> = BTreeMap::new();
-    for case in &found {
-        let mut of_the_case: [BTreeMap<Id, PartsPerMillion>; 2] =
-            [BTreeMap::new(), BTreeMap::new()];
-        for (arm, version) in arms.iter().enumerate() {
-            let request = RunRequest {
-                campaign: id,
+    let arms = [campaign.incumbent, args.candidate.hash];
+    let Some(axis_filler) = &campaign.axis_filler else {
+        return Err(Refusal::new(
+            words::GOAL_AXES_INVALID,
+            "an axis comes from a filler and the campaign names none",
+        ));
+    };
+    let mut values = [None, None];
+    for (arm, version) in arms.iter().enumerate() {
+        let request = AxisRequest {
+            axis: goal_axis.name.clone(),
+            subject: AxisSubject::Version {
                 thing: thing.clone(),
                 version: *version,
-                case: case.source.clone(),
-            };
-            // A run is made once: kept by the act that made it, and read here before the filler is asked.
-            let ran = match kept_run(call, place, cohort, request, candidate)? {
-                Step::Got(ran) => ran,
-                Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
-            };
-            // Only a labelled case is graded: its output's row is read, by a nested act of the pack's own.
-            // The fingerprint the run was kept with is the output's as the run made it; without one the row is read.
-            if let Some(label) = case.label {
-                let digest = match ran.digest {
-                    Some(digest) => digest,
-                    None => match graded_output(call, place, &ran.output)? {
-                        Step::Got(digest) => digest,
-                        Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
-                    },
-                };
-                passed[arm] += u64::from(digest == label);
+            },
+            from: campaign.opened_at,
+            until: call.cx.at,
+        };
+        // The request is made from the campaign's row (its thing, its opening, its axis filler): bound to it.
+        match call.fill::<_, AxisValue>(
+            axis::PORT,
+            axis::VALUE,
+            axis_filler,
+            place,
+            &request,
+            Some(&rows::campaign_key(id)),
+        )? {
+            Step::Got(answer) => {
+                answer
+                    .value
+                    .map_or(Ok(()), |value| in_range(value, axis_filler))?;
+                values[arm] = answer.value;
             }
-            of_the_case[arm] = ran.measures.into_iter().collect();
+            Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
         }
-        let [before, after] = of_the_case;
-        for (axis, before) in before {
-            if let Some(after) = after.get(&axis) {
-                let (sums, pairs) = measures.entry(axis).or_insert(([0, 0], 0));
-                *sums = [sums[0] + u64::from(before), sums[1] + u64::from(*after)];
-                *pairs += 1;
-            }
+    }
+    Ok(Step::Got(
+        values[0]
+            .zip(values[1])
+            .map(|(before, after)| [before, after]),
+    ))
+}
+
+fn score(
+    call: &Call,
+    place: Place,
+    campaign: &CampaignRow,
+    args: ScoreArgs,
+    purpose: CasePurpose,
+) -> Result<Step<Evaluation>, Refusal> {
+    let Scorer::Digest = campaign.scorer;
+    let goal = campaign::goal_axes(call, args.candidate.campaign, campaign)?;
+    let found = cases::cases_of(call, args.cohort)?;
+    let mut samples: Vec<_> = goal.iter().map(|_| Samples::default()).collect();
+    let mut families = BTreeMap::new();
+    let mut tasks = Vec::new();
+    let mut trailing = 0;
+    let mut cases = 0;
+    let mut stopped = false;
+    for (index, case) in found.iter().enumerate() {
+        // Intern full family ids without truncating them to the estimator's 16 bytes.
+        let next = (families.len() as u128).to_be_bytes();
+        let family = *families.entry(case.family).or_insert(next);
+        let task = (purpose != CasePurpose::Development).then(|| {
+            tasks.push(campaign::blind_task(args, campaign.incumbent, &case.source));
+            index
+        });
+        if let Step::Wait(waiting) = score_case(
+            call,
+            place,
+            campaign,
+            args,
+            case,
+            &mut samples,
+            family,
+            task,
+        )? {
+            return Ok(Step::Wait(waiting));
         }
-        labelled += u64::from(case.label.is_some());
+        cases += 1;
+        // A confirmation always finishes the sealed sample; no optional stopping on a verdict.
+        if purpose == CasePurpose::Development
+            && campaign::dominated_run(&goal, &samples, found.len() - index - 1, &mut trailing)
+        {
+            stopped = true;
+            break;
+        }
     }
     let mut axes = Vec::new();
     let mut unknown = Vec::new();
-    for goal_axis in &goal_axes {
-        let pair = match goal_axis.from {
-            AxisFrom::Cases => {
-                (labelled > 0).then(|| [share(passed[0], labelled), share(passed[1], labelled)])
-            }
-            AxisFrom::Run => measures
-                .get(&rows::axis_id(&goal_axis.name))
-                .map(|(sums, pairs)| sums.map(|sum| share(sum, pairs * u64::from(MILLION)))),
-            AxisFrom::Filler => {
-                let Some(axis_filler) = &campaign.axis_filler else {
-                    return Err(Refusal::new(
-                        words::GOAL_AXES_INVALID,
-                        "an axis comes from a filler and the campaign names none",
-                    ));
-                };
-                let mut values = [None, None];
-                for (arm, version) in arms.iter().enumerate() {
-                    let request = AxisRequest {
-                        axis: goal_axis.name.clone(),
-                        subject: AxisSubject::Version {
-                            thing: thing.clone(),
-                            version: *version,
-                        },
-                        from: campaign.opened_at,
-                        until: call.cx.at,
-                    };
-                    // The request is made from the campaign's row (its thing, its opening, its axis filler): bound to it.
-                    match call.fill::<_, AxisValue>(
-                        axis::PORT,
-                        axis::VALUE,
-                        axis_filler,
-                        place,
-                        &request,
-                        Some(&rows::campaign_key(id)),
-                    )? {
-                        Step::Got(answer) => {
-                            answer
-                                .value
-                                .map_or(Ok(()), |value| in_range(value, axis_filler))?;
-                            values[arm] = answer.value;
-                        }
-                        Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
-                    }
-                }
-                values[0]
-                    .zip(values[1])
-                    .map(|(before, after)| [before, after])
-            }
+    for (axis, sample) in goal.iter().zip(&samples) {
+        let pair = match axis.from {
+            AxisFrom::Cases | AxisFrom::Run => sample.means(),
+            AxisFrom::Filler => match filler_scores(call, place, campaign, args, axis)? {
+                Step::Got(pair) => pair,
+                Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
+            },
         };
         match pair {
             Some([before, after]) => axes.push(AxisMeasured {
-                name: goal_axis.name.clone(),
-                kind: goal_axis.kind,
+                name: axis.name.clone(),
+                kind: axis.kind,
                 before,
                 after,
             }),
-            None => unknown.push((goal_axis.name.clone(), goal_axis.kind)),
+            None => unknown.push((axis.name.clone(), axis.kind)),
         }
     }
-    let families = found
-        .iter()
-        .map(|case| case.family)
-        .collect::<BTreeSet<_>>()
-        .len() as u32;
-    Ok(Step::Got(Scored {
-        cases: found.len() as u32,
-        families,
-        axes,
-        unknown,
+    Ok(Step::Got(Evaluation {
+        scored: Scored {
+            cases,
+            families: families.len() as u32,
+            axes,
+            unknown,
+        },
+        samples,
+        tasks,
+        stopped,
     }))
+}
+
+/// For a fixed digest the same held-out case is graded once per arm. The seed binds the
+/// bootstrap to the request (campaign, candidate and cohort), never the scores or the clock.
+fn resample_seed(verdict: Id) -> u64 {
+    const PURPOSE: Purpose = Purpose::new(paired_estimate::SEED_DOMAIN);
+    let digest = Id::of(PURPOSE, &[&verdict.to_stored()]);
+    u64::from_be_bytes(digest.as_bytes()[..8].try_into().expect("eight bytes"))
+}
+
+/// With no spread, or a pinned bar below the bootstrap minimum, use the signs of independent
+/// family deltas. Preserve unanimous wins even on an explicitly small cohort. Otherwise the
+/// Wilson upper bound on the non-winning share must be below half. Never waive the pinned bar.
+fn supported(estimate: &PairedEstimate, min_families: u64) -> bool {
+    let families = estimate.families.len() as u32;
+    if u64::from(families) < min_families || families == 0 {
+        return false;
+    }
+    match (estimate.interval, estimate.gap) {
+        (Some(interval), None) => campaign::sufficient_gain(interval),
+        (None, Some(EstimateGap::ZeroDeltaVariance | EstimateGap::TooFewFamilies)) => {
+            let non_wins = estimate
+                .families
+                .iter()
+                .filter(|family| family.mean_delta <= 0.0)
+                .count() as u32;
+            non_wins == 0 || judge_statistics::wilson_upper(non_wins, families) < 0.5
+        }
+        _ => false,
+    }
+}
+
+/// The ladder compares the equal-family gain against the incumbent (the zero of this scale).
+/// Costs are already axes of the goal; there is no additional dollar penalty or smoke test.
+fn held_out_win(delta: f64) -> Result<bool, Refusal> {
+    let arm = |effective_score| ArmHeldOut {
+        effective_score,
+        cost_usd: 0.0,
+        smoke_killed: false,
+    };
+    let (before, after) = (arm(0.0), arm(delta));
+    let verdict = campaign_verdict::held_out_decision(&before, &after, 0.0)
+        .and_then(|decision| campaign_verdict::campaign_verdict(&before, &after, &decision, 0.0))
+        .map_err(|_| unreadable("the held-out decision"))?;
+    Ok(verdict.verdict == ExperimentVerdict::Keep)
+}
+
+/// Keep the vector's floor veto, tie, dominance and missing-axis rules. Every gain proposed for
+/// adoption or trade-off also needs paired support. A filler reports one window, not case pairs.
+fn paired_word(
+    evaluation: &Evaluation,
+    min_families: u64,
+    verdict: Id,
+) -> Result<VerdictWord, Refusal> {
+    let word = word_of(&evaluation.scored, min_families);
+    if !matches!(word, VerdictWord::Better | VerdictWord::Tradeoff) {
+        return Ok(word);
+    }
+    let seed = resample_seed(verdict);
+    // At this point all axes are known, in the pinned order of the samples.
+    for (axis, sample) in evaluation.scored.axes.iter().zip(&evaluation.samples) {
+        if axis.after <= axis.before || sample.pairs.is_empty() {
+            continue;
+        }
+        campaign::audit_pairs(&evaluation.tasks, &sample.matched, &sample.pairs)?;
+        let estimate =
+            paired_estimate::estimate(&sample.pairs, &BTreeSet::new(), min_families as u32, seed);
+        let Some(delta) = estimate.mean_delta else {
+            return Ok(VerdictWord::Unknown);
+        };
+        if !held_out_win(delta)? || !supported(&estimate, min_families) {
+            return Ok(VerdictWord::Unknown);
+        }
+    }
+    Ok(word)
 }
 
 /// The word of a scored vector, in the old order of the ruling. An axis with no value is carried as a tie (old
@@ -462,20 +633,26 @@ pub(crate) fn measure(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
             "a measure runs on development cases; a held-out cohort is served by experiment.expose and experiment.confirm",
         ));
     }
-    let scored = match score(
+    let evaluation = match score(
         call,
-        args.candidate.campaign,
         row.place,
         &stored_campaign,
-        &args.candidate.hash,
-        args.cohort,
+        args,
+        CasePurpose::Development,
     )? {
-        Step::Got(scored) => scored,
+        Step::Got(evaluation) => evaluation,
         Step::Wait(waiting) => return Ok(waiting),
     };
-    candidate.axes = rows::scored(&scored.axes);
-    if candidate.state == CandidateStateWord::Made {
-        candidate.state = CandidateStateWord::Measured;
+    let scored = evaluation.scored;
+    if evaluation.stopped {
+        // Report the actual prefix. Undo restores the previous state and complete measurement;
+        // a partial run must never qualify an unmeasured candidate for confirmation.
+        campaign::set_mark(&mut candidate, CandidateStateWord::Pruned, MarkReason::Lost);
+    } else {
+        candidate.axes = rows::scored(&scored.axes);
+        if candidate.state == CandidateStateWord::Made {
+            candidate.state = CandidateStateWord::Measured;
+        }
     }
     done(
         &Measured {
@@ -637,19 +814,17 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
             )
         })?;
     let exposure: ExposureRow = stored(&exposure, "the exposure's row")?;
-    let scored = match score(
-        call,
-        args.candidate.campaign,
-        row.place,
-        &stored_campaign,
-        &args.candidate.hash,
-        args.cohort,
-    )? {
-        Step::Got(scored) => scored,
+    let evaluation = match score(call, row.place, &stored_campaign, args, cohort.purpose)? {
+        Step::Got(evaluation) => evaluation,
         Step::Wait(waiting) => return Ok(waiting),
     };
-    let word = word_of(&scored, confirm_min_families(call, &stored_campaign));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
+    let word = paired_word(
+        &evaluation,
+        confirm_min_families(call, &stored_campaign),
+        verdict,
+    )?;
+    let scored = evaluation.scored;
     let stored_verdict = VerdictRow {
         verdict,
         candidate: args.candidate.hash,

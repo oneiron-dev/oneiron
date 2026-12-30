@@ -6,15 +6,21 @@
 
 use super::rows::{self, AxesNamedRow, AxisPinned, CampaignRow, CandidateRow};
 use super::{Call, Step, done, draft, stored, unreadable};
+use crate::blind_pairs::{self, ReplayResponse};
+use crate::campaign_dominance::{self, CampaignDecision, MetricAxis, MetricDirection};
 use crate::forms::{
     AxisFrom, CampaignRef, CampaignState, CampaignStateWord, CandidateMark, CandidateRef,
     CandidateShown, CandidateState, CandidateStateWord, CompareBytes, CompareRequest, GoalAxis,
-    Made, MakeRequest, OpenArgs, Selection, VersionHash,
+    MILLION, Made, MakeRequest, MarkReason, OpenArgs, Selection, VersionHash,
 };
 use crate::goal_vector::{
     AxisKind, AxisSpec, GOAL_AXES_MAX, GoalVectorRefusal, HONESTY_AXIS, validate_goal_axes,
 };
-use crate::parent_selection::TREE_NODES_MAX;
+use crate::honesty_audit;
+use crate::live_give_up;
+use crate::paired_estimate::PairedScores;
+use crate::parent_selection::{self, TREE_NODES_MAX, TreeNode};
+use crate::sufficiency_card::{self, SufficiencyVerdict};
 use crate::{keys, kinds, target, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -24,6 +30,7 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Row, RowKey};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The campaign of that id within reach, with its row (for its place and its version).
 pub(crate) fn load(call: &Call, campaign: Id) -> Result<(Row, CampaignRow), Refusal> {
@@ -539,6 +546,138 @@ pub(crate) fn ready(call: &Call, of: CandidateRef) -> Result<Answer, Refusal> {
     )
 }
 
+pub(crate) fn set_mark(row: &mut CandidateRow, state: CandidateStateWord, reason: MarkReason) {
+    if !matches!(
+        row.state,
+        CandidateStateWord::Pruned | CandidateStateWord::Invalid
+    ) {
+        row.marked_from = Some(row.state);
+    }
+    row.state = state;
+    row.reason = Some(reason);
+}
+
+/// A live development pass adds one more paired case. Count consecutive looks with a trailing
+/// primary and no gain. There are no separate arm intervals here, so only the pass limit applies,
+/// never a fabricated width stall. Exhaustion alone is NOT a loss: even giving the candidate
+/// every remaining point, the incumbent must strictly dominate it on the complete goal.
+pub(super) fn dominated_run(
+    goal: &[GoalAxis],
+    scores: &[super::scoring::Samples],
+    remaining: usize,
+    trailing: &mut u32,
+) -> bool {
+    if remaining == 0
+        || !goal
+            .iter()
+            .zip(scores)
+            .any(|(axis, score)| axis.kind == AxisKind::Primary && score.sums[0] > score.sums[1])
+        || scores
+            .iter()
+            .any(|score| score.count == 0 || score.sums[1] > score.sums[0])
+    {
+        *trailing = 0;
+        return false;
+    }
+    let stop = live_give_up::inconclusive_give_up(
+        *trailing,
+        0,
+        live_give_up::INCONCLUSIVE_GIVE_UP_PASSES,
+        live_give_up::INCONCLUSIVE_STALL_PASSES,
+    );
+    *trailing = trailing.saturating_add(1);
+    let possible = remaining as u64 * u64::from(MILLION);
+    if stop.is_none() || scores.iter().any(|s| s.sums[1] + possible > s.sums[0]) {
+        return false;
+    }
+    let mut metrics = Vec::new();
+    let mut incumbent = BTreeMap::new();
+    let mut optimistic = BTreeMap::new();
+    for (axis, score) in goal.iter().zip(scores) {
+        metrics.push(MetricAxis {
+            name: axis.name.clone(),
+            direction: MetricDirection::Higher,
+            role: axis.kind,
+            tolerance: 0.0,
+        });
+        incumbent.insert(axis.name.clone(), score.sums[0] as f64);
+        optimistic.insert(axis.name.clone(), (score.sums[1] + possible) as f64);
+    }
+    // Reverse the comparison: Reject in the forward direction would also include a tie.
+    matches!(
+        campaign_dominance::decide_held_out(&metrics, &optimistic, &incumbent, false),
+        Ok((CampaignDecision::Promote, _))
+    )
+}
+
+/// A case and the two kept runs, by opaque row fingerprints. No output, label or version name
+/// goes into the blind comparison.
+pub(super) struct BlindTask {
+    task: String,
+    receipts: [String; 2],
+}
+
+pub(super) fn blind_task(
+    args: crate::forms::ScoreArgs,
+    incumbent: VersionHash,
+    source: &RowKey,
+) -> BlindTask {
+    let fingerprint =
+        |row: &RowKey| core_pack_api::base::hex::encode(rows::row_named(row).as_bytes());
+    let receipts = [incumbent, args.candidate.hash].map(|version| {
+        fingerprint(&rows::run_key(
+            args.cohort,
+            args.candidate.campaign,
+            &version,
+            source,
+        ))
+    });
+    BlindTask {
+        task: fingerprint(source),
+        receipts,
+    }
+}
+
+/// Check the closest blind pairs against their frozen task references. A score belongs to one
+/// task and one arm; never use the pairing algorithm's cross-task fallback as matched evidence.
+/// The bounded audit sample does not select or weight the observations used in the estimate.
+pub(super) fn audit_pairs(
+    tasks: &[BlindTask],
+    matched: &[usize],
+    pairs: &[PairedScores<'_>],
+) -> Result<(), Refusal> {
+    let mut responses = Vec::new();
+    let mut scores = Vec::new();
+    for (&index, pair) in matched.iter().zip(pairs) {
+        let task = &tasks[index];
+        for receipt in &task.receipts {
+            responses.push(ReplayResponse {
+                receipt,
+                task: &task.task,
+            });
+        }
+        scores.extend([Some(pair.incumbent as f32), Some(pair.candidate as f32)]);
+    }
+    let invalid = || unreadable("the matched runs of a blind pair");
+    let closest = blind_pairs::closest_pairs(&responses, &scores, blind_pairs::MAX_BLIND_PAIRS)
+        .map_err(|_| invalid())?;
+    let mut references = Vec::new();
+    for [a, b] in closest {
+        let (left, right) = (&responses[a], &responses[b]);
+        if left.task != right.task || left.receipt == right.receipt {
+            return Err(invalid());
+        }
+        references.push(format!("{}:{}", left.receipt, right.receipt));
+    }
+    honesty_audit::validate_blind_pairs(&references).map_err(|_| invalid())
+}
+
+/// The digest scorer replays fixed outputs. It has no independent seat retest or canary, so use
+/// the card's interval rule with no allowance for regression, not a made-up seat measurement.
+pub(crate) fn sufficient_gain(interval: (f64, f64)) -> bool {
+    sufficiency_card::interval_verdict(interval, 0.0) == SufficiencyVerdict::NotWorse
+}
+
 /// A prune or an invalid mark: the candidate is kept, with the reason, and can still be a parent.
 pub(crate) fn mark(
     call: &Call,
@@ -547,14 +686,7 @@ pub(crate) fn mark(
 ) -> Result<Answer, Refusal> {
     let (row, _) = load(call, mark.candidate.campaign)?;
     let mut stored = candidate(call, &mark.candidate)?;
-    if !matches!(
-        stored.state,
-        CandidateStateWord::Pruned | CandidateStateWord::Invalid
-    ) {
-        stored.marked_from = Some(stored.state);
-    }
-    stored.state = state;
-    stored.reason = Some(mark.reason);
+    set_mark(&mut stored, state, mark.reason);
     done(
         &CandidateState {
             candidate: mark.candidate,
@@ -660,29 +792,154 @@ pub(crate) fn wrote_a_candidate_for(
     Ok(false)
 }
 
-pub(crate) fn select(call: &Call, of: CampaignRef) -> Result<Selection, Refusal> {
-    let (_, campaign) = load(call, of.campaign)?;
-    let goal_axes = goal_axes(call, of.campaign, &campaign)?;
-    let mut found = candidates(call, of.campaign)?;
-    // The best measured first, by the primary axes' gain; then the older; then the hash. An unmeasured one last.
-    let primary = |row: &CandidateRow| {
-        row.axes
+/// Run the belief pass on the whole tree, even when only some candidates are due a serving.
+/// Dense local keys keep distinct full version hashes distinct in the estimator's 16-byte space.
+fn upper_bounds(
+    campaign: &CampaignRow,
+    tree: &[CandidateRow],
+) -> Result<BTreeMap<VersionHash, f64>, Refusal> {
+    let root = [0; 16];
+    let mut ids = BTreeMap::from([(campaign.incumbent, root)]);
+    for (index, row) in tree.iter().enumerate() {
+        ids.insert(row.hash, (index as u128 + 1).to_be_bytes());
+    }
+    let mut nodes = BTreeMap::from([(
+        root,
+        TreeNode {
+            parents: Vec::new(),
+            search_reward: Some(0.0),
+            knob_reliability: None,
+            invalid: false,
+        },
+    )]);
+    for row in tree {
+        // A success means a development gain without a regression, relative to the incumbent.
+        let measured = row.axes.len() == campaign.axes.len();
+        let reward = if row.reason == Some(MarkReason::Lost) {
+            Some(0.0)
+        } else {
+            measured.then(|| {
+                let gains = row.axes.iter().any(|a| a.after > a.before);
+                let losses = row.axes.iter().any(|a| a.after < a.before);
+                if gains && !losses { 1.0 } else { 0.0 }
+            })
+        };
+        nodes.insert(
+            ids[&row.hash],
+            TreeNode {
+                parents: row.parents.iter().map(|p| ids[p]).collect(),
+                search_reward: reward,
+                knob_reliability: None,
+                invalid: row.state == CandidateStateWord::Invalid,
+            },
+        );
+    }
+    let beliefs = parent_selection::branch_beliefs(&nodes, root, root, &[])
+        .map_err(|why| Refusal::new(words::CEILING_REACHED, format!("candidate tree: {why:?}")))?
+        .ok_or_else(|| unreadable("the incumbent's score"))?;
+    // UCB: posterior chance of beating the incumbent plus exploration. Posterior mass counts
+    // the prior and all measured descendants, including failures, not just direct children.
+    let trials = 2.0 * (nodes.len() as f64).ln();
+    Ok(ids
+        .into_iter()
+        .map(|(hash, id)| {
+            let branch = beliefs[&id];
+            let ucb = branch.p_beat + (trials / (branch.alpha + branch.beta)).sqrt();
+            (hash, ucb)
+        })
+        .collect())
+}
+
+/// The complete, active measurements on the Pareto frontier come first. All scores (including
+/// costs) are higher-is-better; compare gains in pinned axis order, not incomparable raw baselines.
+/// A lexicographically later vector cannot dominate an earlier one in this descending walk.
+fn frontier(rows: &[&CandidateRow], axes: usize) -> BTreeSet<VersionHash> {
+    let mut vectors: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.state,
+                CandidateStateWord::Measured | CandidateStateWord::Ready
+            ) && row.axes.len() == axes
+        })
+        .map(|row| {
+            let gains: Vec<_> = row
+                .axes
+                .iter()
+                .map(|a| i64::from(a.after) - i64::from(a.before))
+                .collect();
+            (gains, row.hash)
+        })
+        .collect();
+    vectors.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let mut best = Vec::<Vec<i64>>::new();
+    let mut hashes = BTreeSet::new();
+    for (gains, hash) in vectors {
+        if best.last() != Some(&gains) {
+            if best
+                .iter()
+                .any(|other| other.iter().zip(&gains).all(|(a, b)| a >= b))
+            {
+                continue;
+            }
+            best.push(gains);
+        }
+        hashes.insert(hash);
+    }
+    hashes
+}
+
+/// The same ordering for a proposed fork and the job's next serving. The frontier is relative to
+/// the candidates actually in contention: a settled winner cannot crowd out a fresh branch.
+pub(crate) fn ranked<'a>(
+    campaign: &CampaignRow,
+    tree: &'a [CandidateRow],
+    eligible: impl Fn(&CandidateRow) -> bool,
+) -> Result<Vec<&'a CandidateRow>, Refusal> {
+    let mut found: Vec<_> = tree.iter().filter(|row| eligible(row)).collect();
+    if found.len() < 2 {
+        return Ok(found);
+    }
+    let best = frontier(&found, campaign.axes.len());
+    let bounds = upper_bounds(campaign, tree)?;
+    let rank = |row: &CandidateRow| {
+        let active = matches!(
+            row.state,
+            CandidateStateWord::Measured | CandidateStateWord::Ready
+        );
+        let gain: i64 = row
+            .axes
             .iter()
-            .filter(|axis| axis.kind == AxisKind::Primary)
-            .map(|axis| i64::from(axis.after) - i64::from(axis.before))
-            .max()
+            .filter(|a| a.kind == AxisKind::Primary)
+            .map(|a| i64::from(a.after) - i64::from(a.before))
+            .sum();
+        (
+            best.contains(&row.hash),
+            active,
+            !row.axes.is_empty(),
+            bounds[&row.hash],
+            gain,
+        )
     };
     found.sort_by(|a, b| {
-        primary(b)
-            .cmp(&primary(a))
+        rank(b)
+            .partial_cmp(&rank(a))
+            .expect("finite branch scores")
             .then(a.made_at.cmp(&b.made_at))
             .then(a.hash.cmp(&b.hash))
     });
-    let candidates = found
+    Ok(found)
+}
+
+pub(crate) fn select(call: &Call, of: CampaignRef) -> Result<Selection, Refusal> {
+    let (_, campaign) = load(call, of.campaign)?;
+    let goal_axes = goal_axes(call, of.campaign, &campaign)?;
+    let tree = candidates(call, of.campaign)?;
+    let candidates = ranked(&campaign, &tree, |_| true)?
         .into_iter()
         .map(|row| CandidateShown {
             hash: row.hash,
-            parents: row.parents,
+            parents: row.parents.clone(),
             state: row.state,
             reason: row.reason,
             axes: rows::named(&goal_axes, &row.axes),

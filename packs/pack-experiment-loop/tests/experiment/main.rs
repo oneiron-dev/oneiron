@@ -6,6 +6,7 @@ mod gate;
 mod model_seat;
 mod owed;
 mod second_reading;
+mod selection;
 mod set_up;
 mod third_reading;
 mod trained_target;
