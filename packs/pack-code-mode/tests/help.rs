@@ -310,11 +310,31 @@ fn help_is_the_tool_s(door: &Live) {
     let find = find.unwrap();
     for said in [
         "notes.find (reads): \"notes.form.find_args\" -> \"notes.form.found\" input: {",
-        "\"words\":{\"type\":\"string\"}",
         "Its args are an object of the fields count, kind, words; required: words.",
         "await notes.find(input)",
     ] {
         assert!(find.contains(said), "{said}: {find}");
+    }
+    let first_line = find.lines().next().expect("help output has a first line");
+    let (_, schema_json) = first_line
+        .split_once(" input: ")
+        .expect("help first line carries input schema");
+    let schema = serde_json::from_str::<Value>(schema_json)
+        .unwrap_or_else(|err| panic!("invalid input schema JSON ({err}): {schema_json}"));
+    assert_eq!(schema["type"], json!("object"), "{schema}");
+    assert_eq!(schema["required"], json!(["words"]), "{schema}");
+    assert_eq!(
+        schema["properties"]["words"]["type"],
+        json!("string"),
+        "{schema}"
+    );
+    for field in ["words", "count", "kind"] {
+        assert!(
+            schema["properties"][field]["description"]
+                .as_str()
+                .is_some_and(|d| !d.trim().is_empty()),
+            "missing description for {field}: {schema}"
+        );
     }
 
     // The two calls the guide tells a program, as they stand in it.
