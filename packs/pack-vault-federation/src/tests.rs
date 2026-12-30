@@ -5,7 +5,14 @@
 
 use crate::declaration;
 use crate::delivery_ledger::{Delivery, peer_delete_admitted};
-use crate::pact_terms::{TermsFault, check_narrow, check_rescope, check_terms, offer_id};
+use crate::guest_envelope::{
+    EnvelopeBody, SIGNATURE_ALGORITHM_MAX_BYTES, SIGNATURE_BYTES_MAX, SIGNATURE_PARTS_MAX,
+    SignaturePart, SignedEnvelope, decode_envelope, encode_body, encode_envelope,
+};
+use crate::pact_terms::{
+    CeilingIndex, TermsFault, check_narrow, check_rescope, check_terms, covered, offer_id,
+};
+use crate::received_place::{PactPlaces, StaleMark, StaleReason, marks_due};
 use crate::unsend::{Arrival, Choice, DeliveryState, ReplySetting, check_answer, land_reply};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{GuestPower, PactParty, PactShare, PactState, PactTerms};
@@ -144,6 +151,306 @@ proptest! {
         base.insert(PactShare { place: Place::whole_world(id("world")), powers: [GuestPower::Read].into() });
         prop_assert!(matches!(check_terms(&terms_of(epoch, base, b)), Err(TermsFault::Malformed(_))));
     }
+
+    /// Indexed lattice lookup matches reference scan over arbitrary 4-axis places and power sets.
+    #[test]
+    fn ceiling_index_matches_reference_covered_across_all_four_axes(
+        ceiling in proptest::collection::btree_set(four_axis_share(), 0..16),
+        queries in proptest::collection::vec(four_axis_share(), 1..16),
+    ) {
+        let index = CeilingIndex::from_shares(&ceiling);
+        for query in &queries {
+            prop_assert_eq!(index.covers(query), covered(query, &ceiling));
+        }
+    }
+
+    /// `marks_due` is strictly permutation-invariant over arbitrary pact slices and place orders.
+    #[test]
+    fn marks_due_is_invariant_under_arbitrary_pact_permutations(
+        pacts in proptest::collection::vec(arb_pact_places(), 0..8),
+        marked in proptest::collection::btree_set(0u8..8, 0..4),
+        seed in any::<u64>(),
+    ) {
+        let baseline = marks_due(&pacts, &marked);
+        let mut permuted = pacts;
+        let mut state = seed;
+        for i in (1..permuted.len()).rev() {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let j = (state as usize) % (i + 1);
+            permuted.swap(i, j);
+        }
+        for pact in &mut permuted {
+            pact.places.reverse();
+        }
+        prop_assert_eq!(marks_due(&permuted, &marked), baseline);
+    }
+}
+
+fn axis_opt(tag: &'static str) -> impl Strategy<Value = Axis> {
+    proptest::option::of(0u8..3).prop_map(move |v| match v {
+        None => Axis::Whole,
+        Some(n) => Axis::One(id(&format!("{tag}-{n}"))),
+    })
+}
+
+fn four_axis_share() -> impl Strategy<Value = PactShare> {
+    let power_set = prop_oneof![
+        Just(BTreeSet::new()),
+        Just([GuestPower::Read].into()),
+        Just([GuestPower::Propose].into()),
+        Just([GuestPower::Read, GuestPower::Propose].into()),
+    ];
+    (
+        0u8..2,
+        axis_opt("f"),
+        axis_opt("r"),
+        axis_opt("p"),
+        power_set,
+    )
+        .prop_map(|(w, facet, relationship, project, powers)| PactShare {
+            place: Place {
+                world: id(&format!("w-{w}")),
+                facet,
+                relationship,
+                project,
+            },
+            powers,
+        })
+}
+
+fn arb_pact_places() -> impl Strategy<Value = PactPlaces<u8>> {
+    let state = prop_oneof![
+        Just(PactState::Offered),
+        Just(PactState::Live),
+        Just(PactState::Suspended),
+        Just(PactState::Disconnected),
+        Just(PactState::Dissolved),
+    ];
+    (state, 0u64..5, proptest::collection::vec(0u8..8, 0..6)).prop_map(
+        |(state, last_epoch, places)| PactPlaces {
+            state,
+            last_epoch,
+            places,
+        },
+    )
+}
+
+fn all_permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut out = Vec::new();
+    for i in 0..items.len() {
+        let mut rest = items.to_vec();
+        let head = rest.remove(i);
+        for mut tail in all_permutations(&rest) {
+            tail.insert(0, head.clone());
+            out.push(tail);
+        }
+    }
+    out
+}
+
+#[test]
+fn received_place_marks_due_is_permutation_invariant_and_envelope_bounds_signatures() {
+    // 1. Split-brain order-independent StaleMark across ALL 4! = 24 permutations.
+    let pacts = vec![
+        PactPlaces {
+            state: PactState::Live,
+            last_epoch: 1,
+            places: vec![1, 2, 3],
+        },
+        PactPlaces {
+            state: PactState::Dissolved,
+            last_epoch: 3,
+            places: vec![2, 3, 4],
+        },
+        PactPlaces {
+            state: PactState::Disconnected,
+            last_epoch: 3,
+            places: vec![3, 4, 5],
+        },
+        PactPlaces {
+            state: PactState::Dissolved,
+            last_epoch: 7,
+            places: vec![5, 6],
+        },
+    ];
+    let marked: BTreeSet<u8> = [6].into();
+    let expected = vec![
+        (
+            2,
+            StaleMark {
+                reason: StaleReason::Dissolved,
+                epoch: 3,
+            },
+        ),
+        (
+            3,
+            StaleMark {
+                reason: StaleReason::Disconnected,
+                epoch: 3,
+            },
+        ),
+        (
+            4,
+            StaleMark {
+                reason: StaleReason::Disconnected,
+                epoch: 3,
+            },
+        ),
+        (
+            5,
+            StaleMark {
+                reason: StaleReason::Disconnected,
+                epoch: 3,
+            },
+        ),
+    ];
+
+    let perms = all_permutations(&pacts);
+    assert_eq!(perms.len(), 24);
+    for mut perm in perms {
+        assert_eq!(marks_due(&perm, &marked), expected);
+        for pact in &mut perm {
+            pact.places.reverse();
+        }
+        assert_eq!(marks_due(&perm, &marked), expected);
+    }
+
+    // 2. Bounded signature metadata and zero-allocation canonical check in guest_envelope.
+    let body = EnvelopeBody {
+        version: 1,
+        pact: [1; 32],
+        recipient: "g".into(),
+        selector: vec![],
+        place: "p".into(),
+        update: vec![],
+    };
+    let canon_body = encode_body(&body).expect("canonical body");
+
+    // Boundary valid case: algorithm len == 32, bytes len == 4_096, and distinct multi-part algos.
+    let max_part = SignaturePart {
+        algorithm: "a".repeat(SIGNATURE_ALGORITHM_MAX_BYTES),
+        bytes: vec![0x5a; SIGNATURE_BYTES_MAX],
+    };
+    let second_part = SignaturePart {
+        algorithm: "b".into(),
+        bytes: vec![1],
+    };
+    let valid_env = SignedEnvelope {
+        body: canon_body.clone(),
+        signature: vec![max_part.clone(), second_part],
+    };
+    let valid_wire =
+        encode_envelope(&valid_env).expect("max-bounded distinct signature parts pass");
+    assert_eq!(decode_envelope(&valid_wire), Ok((valid_env, body.clone())));
+
+    // Both encode_envelope and raw-wire decode_envelope must reject invalid signature parts.
+    let assert_rejected = |sig: Vec<SignaturePart>, label: &str| {
+        let bad = SignedEnvelope {
+            body: canon_body.clone(),
+            signature: sig,
+        };
+        assert!(
+            encode_envelope(&bad).is_err(),
+            "encode_envelope must reject {label}"
+        );
+        let raw = postcard::to_allocvec(&bad).expect("raw postcard");
+        assert!(
+            decode_envelope(&raw).is_err(),
+            "decode_envelope must reject {label}"
+        );
+    };
+
+    assert_rejected(
+        vec![SignaturePart {
+            algorithm: String::new(),
+            bytes: vec![1],
+        }],
+        "empty algorithm",
+    );
+    assert_rejected(
+        vec![SignaturePart {
+            algorithm: "a".repeat(SIGNATURE_ALGORITHM_MAX_BYTES + 1),
+            bytes: vec![1],
+        }],
+        "algorithm over 32 bytes",
+    );
+    assert_rejected(
+        vec![SignaturePart {
+            algorithm: "ed25519".into(),
+            bytes: vec![],
+        }],
+        "empty signature bytes",
+    );
+    assert_rejected(
+        vec![SignaturePart {
+            algorithm: "ed25519".into(),
+            bytes: vec![7; SIGNATURE_BYTES_MAX + 1],
+        }],
+        "signature bytes over 4,096 bytes",
+    );
+    assert_rejected(
+        vec![
+            SignaturePart {
+                algorithm: "ed25519".into(),
+                bytes: vec![1; 64],
+            },
+            SignaturePart {
+                algorithm: "ed25519".into(),
+                bytes: vec![2; 64],
+            },
+        ],
+        "duplicate signature algorithm",
+    );
+    assert_rejected(
+        (0..=SIGNATURE_PARTS_MAX)
+            .map(|i| SignaturePart {
+                algorithm: format!("alg-{i}"),
+                bytes: vec![1],
+            })
+            .collect(),
+        "more than 8 signature parts",
+    );
+
+    // Non-canonical EnvelopeBody (overlong varint [0x80, 0x00] for empty selector) is rejected.
+    let mut non_canon_body = Vec::new();
+    non_canon_body.push(1u8); // version = 1
+    non_canon_body.extend_from_slice(&[1u8; 32]); // pact
+    non_canon_body.extend_from_slice(&[1, b'g']); // recipient = "g"
+    non_canon_body.extend_from_slice(&[0x80, 0x00]); // selector = [] with overlong varint 0
+    non_canon_body.extend_from_slice(&[1, b'p']); // place = "p"
+    non_canon_body.push(0); // update = []
+    assert_eq!(
+        postcard::take_from_bytes::<EnvelopeBody>(&non_canon_body),
+        Ok((body, &[][..]))
+    );
+    let non_canon_inner_env = SignedEnvelope {
+        body: non_canon_body,
+        signature: vec![max_part],
+    };
+    let non_canon_inner_wire = postcard::to_allocvec(&non_canon_inner_env).unwrap();
+    assert!(
+        decode_envelope(&non_canon_inner_wire).is_err(),
+        "overlong varint in EnvelopeBody must be rejected as non-canonical",
+    );
+
+    // Non-canonical outer SignedEnvelope (overlong varint for body length) is rejected too.
+    let mut non_canon_outer = Vec::new();
+    let body_len = canon_body.len();
+    assert!(body_len < 128);
+    non_canon_outer.push((body_len as u8) | 0x80);
+    non_canon_outer.push(0x00); // overlong varint for body.len()
+    non_canon_outer.extend_from_slice(&canon_body);
+    non_canon_outer.push(1); // 1 signature part
+    non_canon_outer.extend_from_slice(&[1, b'a']); // algorithm = "a"
+    non_canon_outer.extend_from_slice(&[1, 9]); // bytes = [9]
+    assert!(postcard::take_from_bytes::<SignedEnvelope>(&non_canon_outer).is_ok());
+    assert!(
+        decode_envelope(&non_canon_outer).is_err(),
+        "overlong varint in SignedEnvelope must be rejected as non-canonical",
+    );
 }
 
 fn delivered(record: u32, sender: u8, grant: u8) -> Delivery<u8, u32, u8> {

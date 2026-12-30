@@ -16,7 +16,7 @@ use core_pack_api::rows::scope::Place;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a received place stopped refreshing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum StaleReason {
     Disconnected,
     Dissolved,
@@ -53,16 +53,24 @@ pub struct PactPlaces<P> {
     pub places: Vec<P>,
 }
 
-/// The marks to write now: one for each place an ended pact registered that holds no mark yet. The
-/// FIRST mark wins: a place already marked is never marked again, not even by a later end, and a
-/// place two ended pacts registered takes the mark of the first pact in `pacts`' order (the log's).
+/// The marks to write now: one for each place an ended pact registered that holds no mark yet. A
+/// place already marked is never marked again, not even by a later end. When multiple ended pacts
+/// register the same unmarked place, the winner is chosen canonically by minimum `(epoch, reason)`
+/// so any permutation of `pacts` (or of each pact's `places`) produces the exact same marks.
 #[must_use]
 pub fn marks_due<P: Ord + Clone>(pacts: &[PactPlaces<P>], marked: &BTreeSet<P>) -> Vec<(P, StaleMark)> {
-    let mut due = BTreeMap::new();
+    let mut due = BTreeMap::<P, StaleMark>::new();
     for pact in pacts {
         let Some(reason) = StaleReason::of_state(pact.state) else { continue };
+        let candidate = StaleMark { reason, epoch: pact.last_epoch };
         for place in pact.places.iter().filter(|p| !marked.contains(*p)) {
-            due.entry(place.clone()).or_insert(StaleMark { reason, epoch: pact.last_epoch });
+            due.entry(place.clone())
+                .and_modify(|existing| {
+                    if (candidate.epoch, candidate.reason) < (existing.epoch, existing.reason) {
+                        *existing = candidate;
+                    }
+                })
+                .or_insert(candidate);
         }
     }
     due.into_iter().collect()

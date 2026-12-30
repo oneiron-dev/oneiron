@@ -20,6 +20,12 @@ pub const REASON_CODE_MAX_BYTES: usize = 48;
 pub const RETRY_UNTIL_S_DEFAULT: u64 = 7 * 24 * 60 * 60;
 /// The bound on one signed body read whole: an ask or a reply (old `COOP_DELETION_BODY_MAX_BYTES`).
 pub const BODY_MAX_BYTES: usize = 32_768;
+/// The most places one ask may name: a ceiling in code.
+pub const ASK_PLACES_MAX: usize = 256;
+/// Default initial delay (in seconds) before retrying a failed delivery try.
+pub const RETRY_BASE_DELAY_S: u64 = 30;
+/// Default maximum delay (in seconds) between retry tries.
+pub const RETRY_MAX_DELAY_S: u64 = 6 * 60 * 60;
 /// The reason code of a decline under the standing Setting.
 pub const SETTING_DECLINE_CODE: &str = "owner_setting_decline";
 /// The reason code of an honour under the standing Setting; the Owner's own delete choice has none.
@@ -53,6 +59,20 @@ pub enum DeliveryState {
 }
 
 impl DeliveryState {
+    /// Whether this leg's delivery tries have settled: no retry may start on or regress a leg in
+    /// `Delivered`, `Acknowledged`, `Declined`, `Unreachable`, or `Unknown`.
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        matches!(
+            self,
+            Self::Delivered
+                | Self::Acknowledged
+                | Self::Declined
+                | Self::Unreachable
+                | Self::Unknown
+        )
+    }
+
     /// The state `next` leaves this one in, or `None` when the move is not one the ledger makes:
     /// an answer is final, nothing goes back to `queued`, a try starts only from `queued` or
     /// `sent`, and a try's result lands only on `sent`.
@@ -183,7 +203,8 @@ pub fn first_occurrences<R: Ord + Clone>(records: &[R]) -> Vec<R> {
     records.iter().filter(|r| seen.insert(*r)).cloned().collect()
 }
 
-/// The answer's own shape, at the moment `now`: a delete carries no reason code or review date;
+/// The answer's own shape, at the moment `now`: a delete carries no review date and carries no
+/// reason code unless it is the standing Setting's honour ([`is_setting_honour`]);
 /// every other choice has a reason code, a review date after `now` and deletes nothing; only a
 /// legal hold holds, and it names each record once; only a redact selects fields, each selection
 /// at least one; only a restrict restricts, and it names at least one copy; only a retain carries
@@ -193,7 +214,10 @@ pub fn first_occurrences<R: Ord + Clone>(records: &[R]) -> Vec<R> {
 /// The rule the answer breaks, in plain words.
 pub fn check_answer<R: Ord>(answer: &Answer<R>, now: u64) -> Result<(), &'static str> {
     if answer.choice == Choice::Delete {
-        if answer.reason_code.is_some() || answer.review_at.is_some() {
+        if answer.review_at.is_some() {
+            return Err("a delete choice carries no review date");
+        }
+        if answer.reason_code.is_some() && !is_setting_honour(answer) {
             return Err("a delete choice carries no reason code or review date");
         }
     } else {
@@ -332,6 +356,125 @@ pub const fn state_after_try(result: PeerTry, leg_age_s: u64, retry_until_s: u64
         PeerTry::Failed if leg_age_s < retry_until_s => DeliveryState::Sent,
         PeerTry::Failed => DeliveryState::Unreachable,
     }
+}
+
+/// A fencing lease for one in-flight delivery try of a leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TryLease {
+    /// Monotonic fencing token identifying this try; a stale worker never matches a newer lease.
+    pub token: u64,
+    /// The moment (in seconds) when the lease was claimed.
+    pub claimed_at_s: u64,
+    /// The moment (in seconds) at or after which another worker may reclaim the leg.
+    pub expires_at_s: u64,
+}
+
+/// Claims a fencing lease for one try on a leg, advancing `Queued | Sent` to `Sent`. Refuses if
+/// the leg is already settled (`Delivered | Acknowledged | Declined | Unreachable | Unknown`), if
+/// an unexpired lease is currently held, if `lease_ttl_s == 0`, or if the fencing token overflows.
+///
+/// # Errors
+/// The rule that refuses the claim.
+pub fn claim_try_lease(
+    current: DeliveryState,
+    active_lease: Option<TryLease>,
+    last_token: u64,
+    now_s: u64,
+    lease_ttl_s: u64,
+) -> Result<(DeliveryState, TryLease), &'static str> {
+    if current.is_settled() {
+        return Err("a settled delivery leg cannot be tried again");
+    }
+    if lease_ttl_s == 0 {
+        return Err("a try lease needs a positive duration");
+    }
+    if active_lease.is_some_and(|held| now_s < held.expires_at_s) {
+        return Err("a delivery leg already holds an active try lease");
+    }
+    let next_state = current
+        .advance(DeliveryState::Sent)
+        .ok_or("a delivery leg cannot start a try from this state")?;
+    let floor = active_lease.map_or(last_token, |held| last_token.max(held.token));
+    let token = floor
+        .checked_add(1)
+        .ok_or("try lease fencing token overflowed")?;
+    let expires_at_s = now_s.saturating_add(lease_ttl_s);
+    Ok((
+        next_state,
+        TryLease {
+            token,
+            claimed_at_s: now_s,
+            expires_at_s,
+        },
+    ))
+}
+
+/// Settles an in-flight try under a fencing lease. Refuses to re-try or regress an already settled
+/// leg (`Delivered | Acknowledged | Declined | Unreachable | Unknown`), a leg not in `Sent`, or a
+/// try whose `lease` does not match `active_lease`.
+///
+/// # Errors
+/// The rule that refuses settlement.
+pub fn settle_try_fenced(
+    current: DeliveryState,
+    active_lease: Option<TryLease>,
+    lease: TryLease,
+    result: PeerTry,
+    leg_age_s: u64,
+    retry_until_s: u64,
+) -> Result<DeliveryState, &'static str> {
+    if current.is_settled() {
+        return Err("a settled delivery leg cannot be settled again or regressed");
+    }
+    if current != DeliveryState::Sent {
+        return Err("a try settles only a leg in the sent state");
+    }
+    if active_lease != Some(lease) {
+        return Err("try lease does not match the active lease");
+    }
+    let next = state_after_try(result, leg_age_s, retry_until_s);
+    current
+        .advance(next)
+        .ok_or("try settlement is not a valid delivery transition")
+}
+
+/// Deterministic jittered exponential retry delay (in seconds) for `attempt` and `seed`.
+/// Doubles from `base_delay_s` up to `max_delay_s` and applies deterministic equal jitter in
+/// `[cap / 2, cap]` (at least `1` when both bounds are positive), avoiding synchronized retries
+/// while remaining reproducible across restarts.
+#[must_use]
+pub fn next_retry_delay_s(
+    attempt: u32,
+    seed: &[u8],
+    base_delay_s: u64,
+    max_delay_s: u64,
+) -> u64 {
+    if base_delay_s == 0 || max_delay_s == 0 {
+        return 0;
+    }
+    let base = base_delay_s.min(max_delay_s);
+    let shift = attempt.min(63);
+    let ceiling = base.saturating_mul(1u64 << shift).min(max_delay_s);
+    let low = (ceiling / 2).max(1);
+    let span = ceiling - low;
+    if span == 0 {
+        return low;
+    }
+    let mix = deterministic_retry_mix(attempt, seed);
+    low + (mix % (span + 1))
+}
+
+fn deterministic_retry_mix(attempt: u32, seed: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in attempt.to_le_bytes().into_iter().chain(seed.iter().copied()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
 }
 
 /// Where an arriving ask or reply landed.
@@ -486,14 +629,29 @@ pub fn signing_transcript(domain: &[u8], body: &[u8]) -> Vec<u8> {
     [domain, body].concat()
 }
 
-/// The canonical bytes of an ask's body. A zero id or nonce is refused.
+fn check_ask_places(places: &[String]) -> Result<(), &'static str> {
+    if places.len() > ASK_PLACES_MAX {
+        return Err("an ask names more than 256 places");
+    }
+    if places.iter().any(String::is_empty) {
+        return Err("an ask names no empty place");
+    }
+    if places.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err("an ask's places are strictly ascending and unique");
+    }
+    Ok(())
+}
+
+/// The canonical bytes of an ask's body. A zero id or nonce, an empty place, more than
+/// [`ASK_PLACES_MAX`] places, or non-strictly-ascending places are refused.
 ///
 /// # Errors
-/// A zero id, a wrong version, or a body over [`BODY_MAX_BYTES`].
+/// A zero id, invalid places, or a body over [`BODY_MAX_BYTES`].
 pub fn encode_ask(body: &AskBody) -> Result<Vec<u8>, &'static str> {
     if body.pact == [0; 32] || body.asker_vault == [0; 32] || body.peer_vault == [0; 32] || body.nonce == [0; 16] {
         return Err("an ask names no zero id or nonce");
     }
+    check_ask_places(&body.places)?;
     encode_bounded(body)
 }
 
@@ -508,14 +666,18 @@ pub fn encode_reply(body: &ReplyBody) -> Result<Vec<u8>, &'static str> {
     encode_bounded(body)
 }
 
-/// An ask's body read back: at most [`BODY_MAX_BYTES`], nothing after it, version 1, and the bytes
-/// its canonical form gives (a body that encodes otherwise is refused).
+/// An ask's body read back: at most [`BODY_MAX_BYTES`], nothing after it, version 1, canonical
+/// bounded places, and its canonical wire bytes (a body that encodes otherwise is refused).
 ///
 /// # Errors
 /// The rule the bytes break.
 pub fn decode_ask(bytes: &[u8]) -> Result<AskBody, &'static str> {
     let body: AskBody = decode_bounded(bytes)?;
-    if body.version != BODY_VERSION || encode_ask(&body)? != bytes {
+    if body.version != BODY_VERSION {
+        return Err("an ask's body is not in its canonical form");
+    }
+    check_ask_places(&body.places)?;
+    if encode_ask(&body)? != bytes {
         return Err("an ask's body is not in its canonical form");
     }
     Ok(body)
@@ -693,5 +855,211 @@ mod tests {
         assert_eq!(decode_reply(&encode_reply(&reply).unwrap()), Ok(reply.clone()));
         assert!(reply_names_the_pact(&reply, &[1; 32], &[3; 32], &[2; 32]));
         assert_eq!(signing_transcript(REPLY_SIGNING_DOMAIN, b"x").len(), REPLY_SIGNING_DOMAIN.len() + 1);
+    }
+
+    #[test]
+    fn unsend_standing_honour_passes_check_answer_and_lease_fences_settled_legs() {
+        let now = 5_000;
+
+        // 1. Live bug fix: standing honour passes check_answer; review_at on Delete fails;
+        //    any other reason_code on Delete is rejected.
+        let honour = ReplySetting::Honour.standing_answer::<u32>(now).expect("standing honour");
+        assert!(is_setting_honour(&honour));
+        assert_eq!(check_answer(&honour, now), Ok(()));
+
+        let mut honour_with_review = honour.clone();
+        honour_with_review.review_at = Some(now + 60);
+        assert!(check_answer(&honour_with_review, now).is_err());
+
+        let bare_delete = Answer::<u32>::bare(Choice::Delete, None, None);
+        assert!(!is_setting_honour(&bare_delete));
+        assert_eq!(check_answer(&bare_delete, now), Ok(()));
+        assert!(
+            check_answer(&Answer::<u32>::bare(Choice::Delete, None, Some(now + 60)), now).is_err()
+        );
+        assert!(
+            check_answer(
+                &Answer::<u32>::bare(Choice::Delete, Some("custom_reason".into()), None),
+                now,
+            )
+            .is_err()
+        );
+
+        // 2. Canonical AskBody.places bounds and ordering in encode_ask / decode_ask.
+        assert_eq!(ASK_PLACES_MAX, 256);
+        assert_eq!(ASK_SIGNING_DOMAIN, b"oneiron/deletion/coop-request/v1");
+        assert_eq!(REPLY_SIGNING_DOMAIN, b"oneiron/deletion/coop-reply/v1");
+        assert_eq!(BODY_VERSION, 1);
+
+        let exact_max_places: Vec<String> =
+            (0..ASK_PLACES_MAX).map(|i| format!("p/{i:03}")).collect();
+        let max_ask = AskBody { places: exact_max_places.clone(), ..ask() };
+        let max_encoded = encode_ask(&max_ask).expect("256 sorted unique places encode");
+        assert_eq!(decode_ask(&max_encoded), Ok(max_ask));
+        assert_eq!(file_arriving_ask(Some(&max_encoded), &max_encoded), Arrival::AlreadyFiled);
+
+        let mut too_many_places = exact_max_places;
+        too_many_places.push("p/256".into());
+        let too_many_ask = AskBody { places: too_many_places, ..ask() };
+        assert!(encode_ask(&too_many_ask).is_err());
+        assert!(decode_ask(&encode_bounded(&too_many_ask).unwrap()).is_err());
+
+        let empty_place_ask = AskBody { places: vec![String::new()], ..ask() };
+        assert!(encode_ask(&empty_place_ask).is_err());
+        assert!(decode_ask(&encode_bounded(&empty_place_ask).unwrap()).is_err());
+
+        let unsorted_ask = AskBody { places: vec!["shared/b".into(), "shared/a".into()], ..ask() };
+        assert!(encode_ask(&unsorted_ask).is_err());
+        assert!(decode_ask(&encode_bounded(&unsorted_ask).unwrap()).is_err());
+
+        let dup_ask = AskBody { places: vec!["shared/a".into(), "shared/a".into()], ..ask() };
+        assert!(encode_ask(&dup_ask).is_err());
+        assert!(decode_ask(&encode_bounded(&dup_ask).unwrap()).is_err());
+
+        let whole_pact_ask = AskBody { places: vec![], ..ask() };
+        let whole_bytes =
+            encode_ask(&whole_pact_ask).expect("whole-pact empty places list encodes");
+        assert_eq!(decode_ask(&whole_bytes), Ok(whole_pact_ask));
+
+        // 3. DeliveryState::is_settled and lease-fenced retry claim/settlement.
+        assert!(!DeliveryState::Queued.is_settled());
+        assert!(!DeliveryState::Sent.is_settled());
+        let settled_states = [
+            DeliveryState::Delivered,
+            DeliveryState::Acknowledged,
+            DeliveryState::Declined,
+            DeliveryState::Unreachable,
+            DeliveryState::Unknown,
+        ];
+        for state in settled_states {
+            assert!(state.is_settled(), "{state:?} must be settled");
+        }
+
+        let (state1, lease1) = claim_try_lease(DeliveryState::Queued, None, 0, 100, 30).unwrap();
+        assert_eq!(state1, DeliveryState::Sent);
+        assert_eq!(lease1, TryLease { token: 1, claimed_at_s: 100, expires_at_s: 130 });
+
+        // Active unexpired lease blocks concurrent claim; 0 TTL and token overflow are refused.
+        assert!(claim_try_lease(state1, Some(lease1), lease1.token, 129, 30).is_err());
+        assert!(claim_try_lease(DeliveryState::Queued, None, 0, 100, 0).is_err());
+        assert!(claim_try_lease(DeliveryState::Queued, None, u64::MAX, 100, 30).is_err());
+
+        // Expired lease may be reclaimed with a strictly higher fencing token.
+        let (state2, lease2) =
+            claim_try_lease(state1, Some(lease1), lease1.token, 130, 30).unwrap();
+        assert_eq!(state2, DeliveryState::Sent);
+        assert_eq!(lease2, TryLease { token: 2, claimed_at_s: 130, expires_at_s: 160 });
+
+        // Stale lease1 and missing active lease are refused by settle_try_fenced.
+        assert!(
+            settle_try_fenced(
+                state2,
+                Some(lease2),
+                lease1,
+                PeerTry::Delivered,
+                10,
+                RETRY_UNTIL_S_DEFAULT,
+            )
+                .is_err()
+        );
+        assert!(
+            settle_try_fenced(state2, None, lease2, PeerTry::Delivered, 10, RETRY_UNTIL_S_DEFAULT)
+                .is_err()
+        );
+        assert!(
+            settle_try_fenced(
+                DeliveryState::Queued,
+                Some(lease2),
+                lease2,
+                PeerTry::Delivered,
+                10,
+                RETRY_UNTIL_S_DEFAULT,
+            )
+            .is_err()
+        );
+
+        // Matching lease settles retryable failure -> Sent, expired budget -> Unreachable,
+        // 4xx refusal -> Unknown, and 2xx -> Delivered.
+        assert_eq!(
+            settle_try_fenced(
+                state2,
+                Some(lease2),
+                lease2,
+                PeerTry::Failed,
+                10,
+                RETRY_UNTIL_S_DEFAULT,
+            ),
+            Ok(DeliveryState::Sent),
+        );
+        assert_eq!(
+            settle_try_fenced(
+                state2,
+                Some(lease2),
+                lease2,
+                PeerTry::Failed,
+                RETRY_UNTIL_S_DEFAULT,
+                RETRY_UNTIL_S_DEFAULT,
+            ),
+            Ok(DeliveryState::Unreachable),
+        );
+        assert_eq!(
+            settle_try_fenced(
+                state2,
+                Some(lease2),
+                lease2,
+                PeerTry::Refused(403),
+                10,
+                RETRY_UNTIL_S_DEFAULT,
+            ),
+            Ok(DeliveryState::Unknown),
+        );
+        let delivered =
+            settle_try_fenced(
+                state2,
+                Some(lease2),
+                lease2,
+                PeerTry::Delivered,
+                10,
+                RETRY_UNTIL_S_DEFAULT,
+            )
+                .unwrap();
+        assert_eq!(delivered, DeliveryState::Delivered);
+
+        // No settled state may ever be re-leased or regressed by a late settlement.
+        for settled in settled_states {
+            assert!(claim_try_lease(settled, None, 2, 200, 30).is_err());
+            for try_outcome in [PeerTry::Failed, PeerTry::Delivered, PeerTry::Refused(400)] {
+                assert!(
+                    settle_try_fenced(
+                        settled,
+                        Some(lease2),
+                        lease2,
+                        try_outcome,
+                        1,
+                        RETRY_UNTIL_S_DEFAULT,
+                    )
+                        .is_err(),
+                    "{settled:?} must not settle/regress on {try_outcome:?}",
+                );
+            }
+        }
+
+        // 4. Deterministic jittered retry delay: reproducible, bounded, capped, and spread.
+        let d0_a = next_retry_delay_s(0, b"nonce-a", RETRY_BASE_DELAY_S, RETRY_MAX_DELAY_S);
+        let d0_a_again = next_retry_delay_s(0, b"nonce-a", RETRY_BASE_DELAY_S, RETRY_MAX_DELAY_S);
+        assert_eq!(d0_a, d0_a_again);
+        assert!((RETRY_BASE_DELAY_S / 2..=RETRY_BASE_DELAY_S).contains(&d0_a));
+
+        let d_high =
+            next_retry_delay_s(u32::MAX, b"nonce-a", RETRY_BASE_DELAY_S, RETRY_MAX_DELAY_S);
+        assert!((RETRY_MAX_DELAY_S / 2..=RETRY_MAX_DELAY_S).contains(&d_high));
+        assert_eq!(next_retry_delay_s(0, b"nonce-a", 0, RETRY_MAX_DELAY_S), 0);
+        assert_eq!(next_retry_delay_s(0, b"nonce-a", RETRY_BASE_DELAY_S, 0), 0);
+        assert!(next_retry_delay_s(u32::MAX, b"nonce-a", u64::MAX, u64::MAX) >= u64::MAX / 2);
+
+        let distinct: std::collections::BTreeSet<u64> = (0u8..16)
+            .map(|i| next_retry_delay_s(4, &[i; 16], RETRY_BASE_DELAY_S, RETRY_MAX_DELAY_S))
+            .collect();
+        assert!(distinct.len() > 1, "jitter should spread distinct seeds across the window");
     }
 }

@@ -17,6 +17,10 @@ pub const SIGNING_DOMAIN: &[u8] = b"oneiron/federation/guest-envelope/v1";
 pub const ENVELOPE_MAX_BYTES: usize = 64 << 20;
 /// A ceiling in code on the parts of one signature.
 pub const SIGNATURE_PARTS_MAX: usize = 8;
+/// A ceiling in code on one signature part's algorithm identifier (in bytes).
+pub const SIGNATURE_ALGORITHM_MAX_BYTES: usize = 32;
+/// A ceiling in code on one signature part's raw bytes.
+pub const SIGNATURE_BYTES_MAX: usize = 4_096;
 
 /// The body of an envelope, signed as it is encoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,14 +70,73 @@ pub fn signing_bytes(body: &[u8]) -> Vec<u8> {
     [SIGNING_DOMAIN, body].concat()
 }
 
+fn check_signature_parts(parts: &[SignaturePart]) -> Result<(), &'static str> {
+    if parts.is_empty() || parts.len() > SIGNATURE_PARTS_MAX {
+        return Err("an envelope is signed in 1 to 8 parts");
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        if part.algorithm.is_empty() || part.algorithm.len() > SIGNATURE_ALGORITHM_MAX_BYTES {
+            return Err("a signature part algorithm is 1 to 32 bytes");
+        }
+        if part.bytes.is_empty() || part.bytes.len() > SIGNATURE_BYTES_MAX {
+            return Err("a signature part carries 1 to 4,096 bytes");
+        }
+        if parts[..idx].iter().any(|prev| prev.algorithm == part.algorithm) {
+            return Err("an envelope carries each signature algorithm at most once");
+        }
+    }
+    Ok(())
+}
+
+struct MatchSlice<'a> {
+    expected: &'a [u8],
+    pos: usize,
+}
+
+impl postcard::ser_flavors::Flavor for MatchSlice<'_> {
+    type Output = bool;
+
+    #[inline]
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        let Some(rest) = self.expected.get(self.pos..) else {
+            return Err(postcard::Error::SerializeBufferFull);
+        };
+        if !rest.starts_with(data) {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        self.pos += data.len();
+        Ok(())
+    }
+
+    #[inline]
+    fn try_push(&mut self, data: u8) -> postcard::Result<()> {
+        if self.expected.get(self.pos) == Some(&data) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(postcard::Error::SerializeBufferFull)
+        }
+    }
+
+    #[inline]
+    fn finalize(self) -> postcard::Result<Self::Output> {
+        Ok(self.pos == self.expected.len())
+    }
+}
+
+fn is_canonical_postcard<T: Serialize>(value: &T, expected: &[u8]) -> bool {
+    matches!(
+        postcard::serialize_with_flavor(value, MatchSlice { expected, pos: 0 }),
+        Ok(true)
+    )
+}
+
 /// The envelope's bytes as they cross.
 ///
 /// # Errors
-/// No signature part, too many, or an envelope over the ceiling.
+/// Invalid signature parts or an envelope over the ceiling.
 pub fn encode_envelope(envelope: &SignedEnvelope) -> Result<Vec<u8>, &'static str> {
-    if envelope.signature.is_empty() || envelope.signature.len() > SIGNATURE_PARTS_MAX {
-        return Err("an envelope is signed in 1 to 8 parts");
-    }
+    check_signature_parts(&envelope.signature)?;
     let bytes = postcard::to_allocvec(envelope).map_err(|_| "an envelope does not encode")?;
     if bytes.len() > ENVELOPE_MAX_BYTES {
         return Err("an envelope is over its ceiling");
@@ -81,9 +144,10 @@ pub fn encode_envelope(envelope: &SignedEnvelope) -> Result<Vec<u8>, &'static st
     Ok(bytes)
 }
 
-/// An arriving envelope read back: within the ceiling, nothing after it, 1 to 8 signature parts, a
-/// body of version 1 in its canonical form. The signature is checked against the key the pact pins
-/// by the core, over [`signing_bytes`] of `body`, before the body is trusted.
+/// An arriving envelope read back: within the ceiling, nothing after it, 1 to 8 bounded signature
+/// parts with distinct algorithms, and a body of version 1 in its canonical form (checked without
+/// re-allocating the body). The signature is checked against the key the pact pins by the core,
+/// over [`signing_bytes`] of `body`, before the body is trusted.
 ///
 /// # Errors
 /// The rule the bytes break.
@@ -96,14 +160,15 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<(SignedEnvelope, EnvelopeBody), &
         Ok(_) => return Err("an envelope has bytes after its end"),
         Err(_) => return Err("an envelope does not decode"),
     };
-    if envelope.signature.is_empty() || envelope.signature.len() > SIGNATURE_PARTS_MAX {
-        return Err("an envelope is signed in 1 to 8 parts");
+    check_signature_parts(&envelope.signature)?;
+    if !is_canonical_postcard(&envelope, bytes) {
+        return Err("an envelope is not in its canonical form");
     }
     let body: EnvelopeBody = match postcard::take_from_bytes(&envelope.body) {
         Ok((body, [])) => body,
         _ => return Err("an envelope's body does not decode"),
     };
-    if body.version != BODY_VERSION || encode_body(&body)? != envelope.body {
+    if body.version != BODY_VERSION || !is_canonical_postcard(&body, &envelope.body) {
         return Err("an envelope's body is not in its canonical form");
     }
     Ok((envelope, body))
