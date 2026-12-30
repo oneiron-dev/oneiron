@@ -76,6 +76,7 @@ impl Dispatch {
                 from: None,
                 at: cx.at,
                 place: cx.place,
+                job: None,
             };
             pending.push((request.agent, shown));
         }
