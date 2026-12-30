@@ -571,3 +571,260 @@ fn aged_and_read_record_declare_readers_of_sources_and_isolate_across_places() {
         "restored private note must stay active and not fail or re-archive prematurely"
     );
 }
+
+#[test]
+fn scheduled_tombstone_review_proposes_archived_private_note_under_own_job() {
+    use core_pack_api::rows::readers::Readers;
+
+    let mut n = Notes::open();
+    let bea = n.member("Bea");
+    let cal = n.member("Cal");
+
+    for person in [bea.person, cal.person] {
+        n.v.give(
+            Holder::person(person),
+            None,
+            &[verbs::TOMBSTONE_PROPOSED],
+            Reach::At(home()),
+        );
+    }
+
+    let ordinary = n.write(
+        None,
+        &note("handoff", "Public Shift", "regular handoff words"),
+    );
+    let bea_private = n.write(
+        Some(bea),
+        &aging(locked("diary", "Bea Secret", "private thoughts")),
+    );
+
+    // Scheduled `notes.age` archives both notes.
+    n.days(68);
+    assert_eq!(n.rows(kinds::AGED), 2);
+    let before: Vec<Proposed> = n.call(None, verbs::TOMBSTONE_PROPOSED, &Nothing {});
+    assert!(
+        before.is_empty(),
+        "neither note is proposed before 2x age window"
+    );
+
+    // Advance past 2x aging window and the scheduled `notes.tombstone.review` tick
+    // (OwnJob, no manual call).
+    n.days(130);
+
+    // Raw AGED rows: `bea_private` keeps `readers = Some(writer)`;
+    // `ordinary` stays untainted.
+    let rows = n.v.rows_and_reopen();
+    let bea_aged = rows
+        .iter()
+        .find(|(k, _)| {
+            k.table == kinds::AGED && k.key.starts_with(bea_private.to_stored().as_slice())
+        })
+        .expect("bea_private AGED row stands");
+    assert_eq!(
+        bea_aged.1.readers,
+        Some(Readers::named([bea.person.0])),
+        "scheduled OwnJob proposal must keep readers = Some(writer)"
+    );
+    let ordinary_aged = rows
+        .iter()
+        .find(|(k, _)| k.table == kinds::AGED && k.key.starts_with(ordinary.to_stored().as_slice()))
+        .expect("ordinary AGED row stands");
+    assert!(
+        ordinary_aged.1.readers.is_none(),
+        "ordinary AGED row must stay untainted"
+    );
+
+    let mut proposals = |who: Who| -> Vec<(Id, Option<String>)> {
+        let mut out: Vec<_> = n
+            .call::<_, Vec<Proposed>>(who, verbs::TOMBSTONE_PROPOSED, &Nothing {})
+            .into_iter()
+            .map(|p| (p.note, p.title))
+            .collect();
+        out.sort();
+        out
+    };
+
+    // Writer `bea` sees both `ordinary` and her own proposed `bea_private`.
+    let mut expected_bea = vec![
+        (ordinary, Some("Public Shift".into())),
+        (bea_private, Some("Bea Secret".into())),
+    ];
+    expected_bea.sort();
+    assert_eq!(proposals(Some(bea)), expected_bea);
+
+    // Owner sees both (with `title: None` on Bea's private note).
+    let mut expected_owner = vec![(ordinary, Some("Public Shift".into())), (bea_private, None)];
+    expected_owner.sort();
+    assert_eq!(proposals(None), expected_owner);
+
+    // Non-Owner admin `cal` sees ONLY `ordinary`, never `bea_private`.
+    assert_eq!(
+        proposals(Some(cal)),
+        vec![(ordinary, Some("Public Shift".into()))]
+    );
+}
+
+#[test]
+fn archived_view_of_private_note_returns_full_text_and_refuses_when_document_withheld() {
+    use core_gate::core_body::part_a::memory::{
+        self, DocumentEditForm, DocumentEdited, PutRecordInput,
+    };
+    use core_pack_api::ActInput;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::grant::{pack_holder, powers};
+    use core_pack_api::document::Version;
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use core_pack_api::rows::scope::level;
+    use pack_notes::words;
+    use proofs_host::{Build, calling_pack, decode, done};
+
+    let (caller_decl, caller_body) = calling_pack::calling(verbs::ARCHIVED_VIEW);
+    let mut n = Notes::beside(Build::default().with_pack(caller_decl, caller_body));
+    n.v.never_ask_for_reversible_work();
+
+    let bea = n.member("Bea");
+    let cal = n.member("Cal");
+    n.v.give(
+        pack_holder(&calling_pack::PACK),
+        None,
+        &[calling_pack::CALL, verbs::ARCHIVED_VIEW, powers::READ],
+        Reach::At(home()),
+    );
+    for person in [bea.person, cal.person] {
+        n.v.give(
+            Holder::person(person),
+            None,
+            &[calling_pack::CALL],
+            Reach::At(home()),
+        );
+    }
+
+    let secret_body = "bea private archived body text";
+    let bea_private = n.write(
+        Some(bea),
+        &locked("diary", "Bea Archived Private", secret_body),
+    );
+    assert_eq!(
+        n.status(Some(bea), verbs::ARCHIVE, bea_private),
+        Status::Archived
+    );
+    assert_eq!(n.rows(kinds::READ_RECORD), 0);
+
+    // (b) Another non-writer cannot view Bea's archived private note
+    // (direct or via pack); zero READ_RECORD.
+    assert_eq!(
+        n.no(Some(cal), verbs::ARCHIVED_VIEW, &named(bea_private)),
+        words::NO_SUCH_NOTE
+    );
+    n.v.machine.later(1);
+    let cal_via_pack: calling_pack::Called =
+        n.call(Some(cal), calling_pack::CALL, &named(bea_private));
+    assert_eq!(
+        cal_via_pack.refused.as_deref(),
+        Some(words::NO_SUCH_NOTE.as_str())
+    );
+    assert!(cal_via_pack.done.is_none());
+    assert_eq!(n.rows(kinds::READ_RECORD), 0);
+
+    // (c) Archived note whose document has an edit withheld from the caller refuses `no_such_note`
+    // and writes ZERO `READ_RECORD` rows (never fabricates `text: ""`).
+    let created: Created = n.call(
+        Some(bea),
+        verbs::CREATE,
+        &note("observation", "Shared Note", "public opening text"),
+    );
+    let shared_note = created.note;
+    let birth_pin = created.pin.expect("birth pin");
+
+    let owner_frame = |n: &mut Notes, verb: Name, args: Vec<u8>| -> Vec<u8> {
+        let frame = ActInput {
+            place: Some(n.at),
+            args,
+            ..ActInput::default()
+        };
+        let answer = n.v.owner_frame(verb.clone(), frame, n.at);
+        done(answer, &verb).0
+    };
+    let sealed_src: RowKey = decode(&owner_frame(
+        &mut n,
+        memory::PUT_RECORD,
+        postcard::to_allocvec(&PutRecordInput {
+            kind: Name::new("memory.record"),
+            text: "sealed owner secret".into(),
+            fields: Default::default(),
+            source: Source::UserStated,
+            level: level::SEALED,
+            written_from: Vec::new(),
+            origin: b"archived-view/sealed-source".to_vec(),
+            occurred: None,
+        })
+        .expect("put_record encodes"),
+    ));
+    let _edited: DocumentEdited = decode(&owner_frame(
+        &mut n,
+        memory::EDIT_DOCUMENT,
+        postcard::to_allocvec(&DocumentEditForm::replace(
+            EntityId(shared_note),
+            "public opening text plus sealed addendum".into(),
+            Some(Version::of([birth_pin])),
+            Source::UserStated,
+            vec![sealed_src],
+        ))
+        .expect("edit_document encodes"),
+    ));
+    assert_eq!(
+        n.status(None, verbs::ARCHIVE, shared_note),
+        Status::Archived
+    );
+    assert_eq!(n.rows(kinds::READ_RECORD), 0);
+
+    for who in [Some(bea), Some(cal)] {
+        assert_eq!(
+            n.no(who, verbs::ARCHIVED_VIEW, &named(shared_note)),
+            words::NO_SUCH_NOTE
+        );
+    }
+    n.v.machine.later(1);
+    let bea_withheld_via_pack: calling_pack::Called =
+        n.call(Some(bea), calling_pack::CALL, &named(shared_note));
+    assert_eq!(
+        bea_withheld_via_pack.refused.as_deref(),
+        Some(words::NO_SUCH_NOTE.as_str())
+    );
+    assert!(bea_withheld_via_pack.done.is_none());
+    assert_eq!(
+        n.rows(kinds::READ_RECORD),
+        0,
+        "withheld archived document must write zero READ_RECORD rows"
+    );
+
+    // Owner still reads the archived note and receives the full edited text.
+    let owner_view: BriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(shared_note));
+    assert_eq!(owner_view.text, "public opening text plus sealed addendum");
+    let rr_after_owner = n.rows(kinds::READ_RECORD);
+    assert_eq!(rr_after_owner, 1);
+
+    // (a) Writer calling `notes.archived.view` on her own archived `notes.private_note` receives
+    // exact original body text both directly (`values = [bea, pack-notes]`)
+    // and through another pack
+    // on the call path (`values = [bea, caller, pack-notes]`).
+    let direct: BriefView = n.call(Some(bea), verbs::ARCHIVED_VIEW, &named(bea_private));
+    assert_eq!(direct.text, secret_body);
+    assert_eq!(direct.note.status, Status::Archived);
+    assert!(direct.note.writer_only);
+    assert_eq!(n.rows(kinds::READ_RECORD), rr_after_owner + 1);
+
+    n.v.machine.later(1);
+    let via_pack: calling_pack::Called = n.call(Some(bea), calling_pack::CALL, &named(bea_private));
+    assert!(
+        via_pack.refused.is_none(),
+        "writer via pack must succeed: {:?}",
+        via_pack.refused
+    );
+    let nested: BriefView =
+        postcard::from_bytes(&via_pack.done.expect("BriefView bytes")).expect("BriefView decodes");
+    assert_eq!(nested.text, secret_body);
+    assert_eq!(nested.note.status, Status::Archived);
+    assert!(nested.note.writer_only);
+    assert_eq!(n.rows(kinds::READ_RECORD), rr_after_owner + 2);
+}

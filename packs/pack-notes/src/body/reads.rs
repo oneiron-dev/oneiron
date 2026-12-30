@@ -863,8 +863,9 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
             let text = act
                 .core
                 .memory()
-                .read_archived_document(act.view, EntityId(note.id));
-            (text.unwrap_or_default(), None)
+                .read_archived_document(act.view, EntityId(note.id))
+                .ok_or_else(no_such_note)?;
+            (text, None)
         }
         (None, None) => (act.text_of(note.id)?, None),
     };

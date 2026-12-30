@@ -257,6 +257,17 @@ pub fn read_row_ignoring_archive_for_its_caller(
     one_reader_at(view, &rosters, own, key, HoldersOf::Caller(caller), true)
 }
 
+/// [`read_row_ignoring_archive`] for a pack's own Grant in its own act over a row of its own pack's
+/// kind (matches [`read_row_acting_for_its_holder`] with the archive mark ignored).
+pub fn read_row_ignoring_archive_acting_for_its_holder(
+    view: &dyn View,
+    own: &ScopeValue,
+    key: &RowKey,
+) -> Option<Row> {
+    let rosters = Rosters::of(view, own.reader);
+    one_reader_at(view, &rosters, own, key, HoldersOf::OwnJob, true)
+}
+
 /// The rows of a table the filter selects and the reader may see, in key order, cut at `limit`
 /// (0: no cut). The narrowing comes first; the cut after it.
 // CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
@@ -669,6 +680,27 @@ pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entit
     })
 }
 
+/// [`read_document_ignoring_archive`] for a pack's Grant on the way of a caller's act
+/// (matches [`read_document_for_its_caller`] with the archive mark ignored).
+pub fn read_document_ignoring_archive_for_its_caller(
+    view: &dyn View,
+    own: &ScopeValue,
+    caller: &ScopeValue,
+    entity: EntityId,
+) -> Option<String> {
+    document_by_one_reader_at(view, own, entity, HoldersOf::Caller(caller), true)
+}
+
+/// [`read_document_ignoring_archive`] for a pack's own Grant in its own act over an entity of its
+/// own pack's kind (matches [`read_document_acting_for_its_holder`] with the archive mark ignored).
+pub fn read_document_ignoring_archive_acting_for_its_holder(
+    view: &dyn View,
+    own: &ScopeValue,
+    entity: EntityId,
+) -> Option<String> {
+    document_by_one_reader_at(view, own, entity, HoldersOf::OwnJob, true)
+}
+
 /// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of
 /// an entity that reader is given, a sealed entity of their own writing included, where every edit admits them.
 /// It can NOT reach more than that read: an edit of a sealed entity that ANOTHER person wrote withholds the
@@ -739,12 +771,29 @@ fn document_by_one_reader(
     entity: EntityId,
     of: HoldersOf<'_>,
 ) -> Option<String> {
+    document_by_one_reader_at(view, own, entity, of, false)
+}
+
+fn document_by_one_reader_at(
+    view: &dyn View,
+    own: &ScopeValue,
+    entity: EntityId,
+    of: HoldersOf<'_>,
+    ignoring_archive: bool,
+) -> Option<String> {
     let roster_who = match of {
         HoldersOf::Caller(caller) => caller,
         HoldersOf::Itself | HoldersOf::OwnJob => own,
     };
     let rosters = Rosters::of(view, roster_who.reader);
-    let given = one_reader(view, &rosters, own, &crate::entity_key(entity), of);
+    let given = one_reader_at(
+        view,
+        &rosters,
+        own,
+        &crate::entity_key(entity),
+        of,
+        ignoring_archive,
+    );
     document_where(view, entity, given, &|edit, level, lineage| {
         edit_admits_one_reader(&rosters, own, roster_who, edit, level, lineage)
     })
@@ -1217,5 +1266,464 @@ mod scoped_reads {
         .map(|seen| seen.key)
         .collect();
         assert_eq!(recs, vec![record_key(rec)]);
+    }
+
+    #[test]
+    fn read_row_and_document_ignoring_archive_honor_caller_and_own_job_and_fail_closed() {
+        use crate::holders::holders_key;
+        use crate::marks::{Mark, mark_key};
+        use crate::shapes::KIND_DELETE_MARK;
+        use core_rows::memory::{Holders, KIND_HOLDERS};
+        use core_rows::readers::Readers;
+        use core_rows::scope::Sight;
+
+        let id = |s: &str| Id::of(Purpose::new("test.memory.archived_held"), &[s.as_bytes()]);
+        let place = Place::whole_world(id("world"));
+        let other_place = Place::whole_world(id("other-world"));
+        let writer = Actor { who: id("writer"), kind: ActorKind::Human };
+        let other = Actor { who: id("other"), kind: ActorKind::Human };
+        let pack_id = id("pack");
+
+        let room = RoomRoster::make_at(place, RoomRoles::shipped(), &writer, Moment(1))
+            .unwrap()
+            .roster;
+        let writer_sights = room.sights_of(&writer.who);
+        let writer_scope = reader_scope(writer.who, Moment(10), Proved::Sights(&writer_sights));
+        let other_scope = ScopeValue {
+            reader: other.who,
+            ..writer_scope.clone()
+        };
+        let owner_scope =
+            reader_scope(id("owner"), Moment(10), Proved::Owner { worlds: &[place.world] });
+        let pack_scope = ScopeValue {
+            reader: pack_id,
+            at: Moment(10),
+            sights: vec![Sight {
+                place,
+                window: Window::ALWAYS,
+                floor: level::PRIVATE,
+            }],
+        };
+        let pack_other_world = ScopeValue {
+            reader: pack_id,
+            at: Moment(10),
+            sights: vec![Sight {
+                place: other_place,
+                window: Window::ALWAYS,
+                floor: level::PRIVATE,
+            }],
+        };
+        let stamp = Stamp {
+            who: writer.who,
+            when: Moment(2),
+            basis: id("act"),
+            machine: id("machine"),
+        };
+
+        let make_held = |label: &str| -> EntityBody {
+            let mut body = EntityBody::new(HELD, label);
+            body.level = level::PRIVATE;
+            body
+        };
+        let [
+            archived_held,
+            withheld_edit,
+            roster_edit,
+            deleted_held,
+            sealed_archived,
+            missing_doc,
+        ] = [
+            "archived_held",
+            "withheld_edit",
+            "roster_edit",
+            "deleted_held",
+            "sealed_archived",
+            "missing_doc",
+        ]
+        .map(|origin| crate::entity_id(&HELD, origin.as_bytes()));
+
+        let mut batch = Batch::new();
+        let room_key = RowKey::by_id(TABLE_ROOM, room.room());
+        batch = batch.put(Draft::new(room_key, KIND_ROOM_ROSTER, place, room.to_bytes()));
+
+        let writer_readers = Some(Readers::named([writer.who]));
+        for (entity, label) in [
+            (archived_held, "archived held"),
+            (withheld_edit, "withheld edit"),
+            (roster_edit, "roster edit"),
+            (deleted_held, "deleted held"),
+            (sealed_archived, "sealed archived"),
+            (missing_doc, "missing doc"),
+        ] {
+            let ekey = entity_key(entity);
+            batch = batch
+                .put(
+                    entity_draft(entity, place, &make_held(label))
+                        .with_readers(writer_readers.clone()),
+                )
+                .put(
+                    crate::stored::draft(
+                        holders_key(&ekey),
+                        KIND_HOLDERS,
+                        place,
+                        &Holders::of_writer(writer.who),
+                    )
+                    .with_readers(writer_readers.clone()),
+                )
+                .put(archive_draft(&ekey, place, stamp.when));
+        }
+
+        let put_edit = |batch: Batch,
+                        entity: EntityId,
+                        number: u64,
+                        offset: usize,
+                        insert: &str,
+                        follows: Option<u64>,
+                        lin: Option<&Lineage>|
+         -> Batch {
+            let dkey = document_key(entity, number, writer.who);
+            let edit = DocumentEdit {
+                entity,
+                offset,
+                remove: 0,
+                insert: insert.into(),
+                writer: Writer {
+                    id: writer.who,
+                    class: WriterClass::Human,
+                },
+                source: Source::UserStated,
+                follows,
+            };
+            let batch = batch.put(crate::stored::draft(
+                dkey.clone(),
+                KIND_DOCUMENT_EDIT,
+                place,
+                &edit,
+            ));
+            match lin {
+                Some(lineage) => batch.put(lineage_draft(&dkey, place, lineage)),
+                None => batch,
+            }
+        };
+
+        // 1. Clean archived held entity + document.
+        batch = put_edit(batch, archived_held, 1, 0, "private archived body", None, None);
+
+        // 2. Archived held entity with a second edit citing an out-of-place source.
+        let outside_src = entity_key(crate::entity_id(&HELD, b"outside"));
+        let mut outside_lin = Lineage::default();
+        outside_lin.written_from.insert(outside_src.clone());
+        outside_lin.sources.insert(
+            outside_src,
+            SourceMark::Seen {
+                place: other_place,
+                written: stamp.when,
+                level: level::PRIVATE,
+            },
+        );
+        batch = put_edit(batch, withheld_edit, 1, 0, "clean ", None, None);
+        batch = put_edit(
+            batch,
+            withheld_edit,
+            2,
+            6,
+            "secret",
+            Some(1),
+            Some(&outside_lin),
+        );
+
+        // 3. Archived held entity whose edit cites a room turn
+        // (writer is on roster; pack/other are not).
+        let turn = turn_key(ConversationId::of(&[b"chat"]), TurnId::of(&[b"turn"]));
+        let mut from_turn = Lineage::default();
+        from_turn.written_from.insert(turn.clone());
+        from_turn.sources.insert(
+            turn,
+            SourceMark::Seen {
+                place,
+                written: stamp.when,
+                level: level::PRIVATE,
+            },
+        );
+        batch = put_edit(batch, roster_edit, 1, 0, "room words", None, Some(&from_turn));
+
+        // 4. Deleted held entity (must fail closed even with ignoring_archive).
+        batch = put_edit(batch, deleted_held, 1, 0, "deleted body", None, None).put(
+            crate::stored::draft(
+                mark_key(&entity_key(deleted_held)),
+                KIND_DELETE_MARK,
+                place,
+                &Mark::Deleted {
+                    at: stamp.when,
+                    by_retention: false,
+                    parts: Vec::new(),
+                    kind: Some(HELD),
+                },
+            ),
+        );
+
+        // 5. Sealed + archived held entity
+        // (pack must never open sealed rows under Caller or OwnJob).
+        let mut redacted = Lineage::default();
+        redacted.seal(SealCause::SourceRedacted);
+        batch = put_edit(batch, sealed_archived, 1, 0, "sealed body", None, None).put(
+            lineage_draft(&entity_key(sealed_archived), place, &redacted),
+        );
+
+        // 6. Archived held entity with an unreadable edit lineage (must withhold document whole).
+        let broken_edit_key = document_key(missing_doc, 1, writer.who);
+        batch = put_edit(batch, missing_doc, 1, 0, "unreadable edit", None, None).put(
+            Draft::new(
+                lineage_key(&broken_edit_key),
+                KIND_LINEAGE,
+                place,
+                Vec::new(),
+            ),
+        );
+
+        let (store, mut handle) = Store::open_in_memory();
+        handle.apply(Change::from_batch(batch, &stamp)).unwrap();
+        let snapshot = store.snapshot();
+        let view = CountingView {
+            inner: &snapshot,
+            gets: RefCell::default(),
+            room_scans: Cell::new(0),
+        };
+
+        // --- Archived held entity with readable document ---
+        let ah_key = entity_key(archived_held);
+        assert!(read_row(&view, &writer_scope, &ah_key).is_none());
+        assert!(read_document(&view, &writer_scope, archived_held).is_none());
+
+        // Plain `ignoring_archive` (`Itself`): writer and owner read; other and pack fail closed.
+        assert!(read_row_ignoring_archive(&view, &writer_scope, &ah_key).is_some());
+        assert!(read_row_ignoring_archive(&view, &owner_scope, &ah_key).is_some());
+        assert!(read_row_ignoring_archive(&view, &other_scope, &ah_key).is_none());
+        assert!(read_row_ignoring_archive(&view, &pack_scope, &ah_key).is_none());
+        assert_eq!(
+            read_document_ignoring_archive(&view, &writer_scope, archived_held).as_deref(),
+            Some("private archived body")
+        );
+        assert_eq!(
+            read_document_ignoring_archive(&view, &owner_scope, archived_held).as_deref(),
+            Some("private archived body")
+        );
+        assert!(read_document_ignoring_archive(&view, &other_scope, archived_held).is_none());
+        assert!(read_document_ignoring_archive(&view, &pack_scope, archived_held).is_none());
+
+        // `Caller`: pack acting for writer/owner reads;
+        // pack for non-holder or out-of-place pack fails closed.
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &writer_scope, &ah_key)
+                .is_some()
+        );
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &owner_scope, &ah_key)
+                .is_some()
+        );
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &other_scope, &ah_key)
+                .is_none()
+        );
+        assert!(
+            read_row_ignoring_archive_for_its_caller(
+                &view,
+                &pack_other_world,
+                &writer_scope,
+                &ah_key
+            )
+            .is_none()
+        );
+        assert_eq!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &writer_scope,
+                archived_held
+            )
+            .as_deref(),
+            Some("private archived body")
+        );
+        assert_eq!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &owner_scope,
+                archived_held
+            )
+            .as_deref(),
+            Some("private archived body")
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &other_scope,
+                archived_held
+            )
+            .is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_other_world,
+                &writer_scope,
+                archived_held
+            )
+            .is_none()
+        );
+
+        // `OwnJob`: pack in-place reads; out-of-place pack still fails closed.
+        assert!(
+            read_row_ignoring_archive_acting_for_its_holder(&view, &pack_scope, &ah_key).is_some()
+        );
+        assert!(
+            read_row_ignoring_archive_acting_for_its_holder(&view, &pack_other_world, &ah_key)
+                .is_none()
+        );
+        assert_eq!(
+            read_document_ignoring_archive_acting_for_its_holder(&view, &pack_scope, archived_held)
+                .as_deref(),
+            Some("private archived body")
+        );
+        assert!(
+            read_document_ignoring_archive_acting_for_its_holder(
+                &view,
+                &pack_other_world,
+                archived_held
+            )
+            .is_none()
+        );
+
+        // --- Withheld edit withholds the document whole under Caller and OwnJob ---
+        let we_key = entity_key(withheld_edit);
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &writer_scope, &we_key)
+                .is_some()
+        );
+        assert!(
+            read_row_ignoring_archive_acting_for_its_holder(&view, &pack_scope, &we_key).is_some()
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &writer_scope,
+                withheld_edit
+            )
+            .is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_acting_for_its_holder(&view, &pack_scope, withheld_edit)
+                .is_none()
+        );
+
+        // --- Edit citing room turn honors caller roster under Caller, fails under OwnJob ---
+        assert_eq!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &writer_scope,
+                roster_edit
+            )
+            .as_deref(),
+            Some("room words")
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &other_scope,
+                roster_edit
+            )
+            .is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_acting_for_its_holder(&view, &pack_scope, roster_edit)
+                .is_none()
+        );
+
+        // --- Deleted row fails closed everywhere ---
+        let del_key = entity_key(deleted_held);
+        assert!(read_row_ignoring_archive(&view, &owner_scope, &del_key).is_none());
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &writer_scope, &del_key)
+                .is_none()
+        );
+        assert!(
+            read_row_ignoring_archive_acting_for_its_holder(&view, &pack_scope, &del_key).is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &writer_scope,
+                deleted_held
+            )
+            .is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_acting_for_its_holder(&view, &pack_scope, deleted_held)
+                .is_none()
+        );
+
+        // --- Sealed + archived row stays sealed from pack under Caller and OwnJob ---
+        let sa_key = entity_key(sealed_archived);
+        assert!(read_row_ignoring_archive(&view, &owner_scope, &sa_key).is_some());
+        assert_eq!(
+            read_document_ignoring_archive(&view, &owner_scope, sealed_archived).as_deref(),
+            Some("sealed body")
+        );
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &writer_scope, &sa_key)
+                .is_none()
+        );
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &owner_scope, &sa_key)
+                .is_none()
+        );
+        assert!(
+            read_row_ignoring_archive_acting_for_its_holder(&view, &pack_scope, &sa_key).is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &writer_scope,
+                sealed_archived
+            )
+            .is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_acting_for_its_holder(
+                &view,
+                &pack_scope,
+                sealed_archived
+            )
+            .is_none()
+        );
+
+        // --- Unreadable edit lineage withholds archived document whole ---
+        let md_key = entity_key(missing_doc);
+        assert!(
+            read_row_ignoring_archive_for_its_caller(&view, &pack_scope, &writer_scope, &md_key)
+                .is_some()
+        );
+        assert!(
+            read_row_ignoring_archive_acting_for_its_holder(&view, &pack_scope, &md_key).is_some()
+        );
+        assert!(
+            read_document_ignoring_archive_for_its_caller(
+                &view,
+                &pack_scope,
+                &writer_scope,
+                missing_doc
+            )
+            .is_none()
+        );
+        assert!(
+            read_document_ignoring_archive_acting_for_its_holder(&view, &pack_scope, missing_doc)
+                .is_none()
+        );
     }
 }

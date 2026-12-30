@@ -33,6 +33,13 @@ use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 use core_rows::time::ReadKind;
 
+#[derive(Clone, Copy)]
+enum ArchivedHeldFor {
+    Itself,
+    Caller,
+    OwnJob,
+}
+
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
 /// to judge an import admission ([`ImportFacts`]; none: every imported claim is held, as by default).
 pub struct ActMemory<'a>(&'a NarrowedView, Option<ImportFacts>);
@@ -313,34 +320,59 @@ impl ActMemory<'_> {
         self.0.get(key).is_some()
     }
 
-    /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act would be given but for
-    /// its archive, each with that reader's own value (`core_memory::read::read_row_ignoring_archive`), read from the
-    /// whole view: the act's view gives no archived row (needs ENTRES-N5, LENS-N5).
+    /// Mirrors `NarrowedView::held_for` for an archived row/document already verified to belong to
+    /// the calling pack's own kind.
+    fn archived_held_for(&self, at: usize, alone: bool) -> ArchivedHeldFor {
+        if at > 0 && self.0.is_pack(at) && !self.0.is_pack(0) {
+            ArchivedHeldFor::Caller
+        } else if self.0.is_pack(at) && alone {
+            ArchivedHeldFor::OwnJob
+        } else {
+            ArchivedHeldFor::Itself
+        }
+    }
+
+    /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act
+    /// would be given but for its archive, each with that reader's own value
+    /// (`core_memory::read::read_row_ignoring_archive`, with `HeldFor::Caller` and
+    /// `HeldFor::OwnJob` mirroring `NarrowedView::held_for`), read from the whole view: the
+    /// act's view gives no archived row (needs ENTRES-N5, LENS-N5).
     fn archived_of_own_kind(
         &self,
         key: &RowKey,
     ) -> Option<(Row, Vec<core_rows::scope::ScopeValue>)> {
         let whole = &self.0.whole();
         let row = whole.get(key)?;
-        if !self.0.run_sight_admits_archived(key, &row) {
+        let own_archived = core_memory::is_archived(whole, key)
+            && self.own_kind_named(&row.kind)
+            && self.0.run_sight_admits_archived(key, &row);
+        if !own_archived {
             return None;
         }
         let values = self.0.values_for_row(key, &row);
+        let alone = !values.is_empty() && (0..values.len()).all(|i| self.0.is_pack(i));
         let given = !values.is_empty()
             && values.iter().enumerate().all(|(at, scope)| {
-                if at > 0 && self.0.is_pack(at) && !self.0.is_pack(0) {
-                    core_memory::read::read_row_ignoring_archive_for_its_caller(
-                        whole,
-                        scope,
-                        &values[0],
-                        key,
-                    )
-                    .is_some()
-                } else {
-                    core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some()
-                }
+                let row = match self.archived_held_for(at, alone) {
+                    ArchivedHeldFor::Caller => {
+                        core_memory::read::read_row_ignoring_archive_for_its_caller(
+                            whole,
+                            scope,
+                            &values[0],
+                            key,
+                        )
+                    }
+                    ArchivedHeldFor::OwnJob => {
+                        core_memory::read::read_row_ignoring_archive_acting_for_its_holder(
+                            whole, scope, key,
+                        )
+                    }
+                    ArchivedHeldFor::Itself => {
+                        core_memory::read::read_row_ignoring_archive(whole, scope, key)
+                    }
+                };
+                row.is_some()
             });
-        let given = given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind);
         given.then(|| self.0.record_given(key, &row));
         given.then_some((row, values))
     }
@@ -907,11 +939,29 @@ impl MemoryCalls for ActMemory<'_> {
             return None;
         }
         let (_, values) = self.archived_of_own_kind(&core_memory::entity_key(entity))?;
+        let whole = &self.0.whole();
+        let alone = !values.is_empty() && (0..values.len()).all(|i| self.0.is_pack(i));
         // As `read_document`: every reader of the act reads the same text, or the act is answered none.
         let texts = values
             .iter()
-            .map(|scope| {
-                core_memory::read::read_document_ignoring_archive(&self.0.whole(), scope, entity)
+            .enumerate()
+            .map(|(at, scope)| match self.archived_held_for(at, alone) {
+                ArchivedHeldFor::Caller => {
+                    core_memory::read::read_document_ignoring_archive_for_its_caller(
+                        whole,
+                        scope,
+                        &values[0],
+                        entity,
+                    )
+                }
+                ArchivedHeldFor::OwnJob => {
+                    core_memory::read::read_document_ignoring_archive_acting_for_its_holder(
+                        whole, scope, entity,
+                    )
+                }
+                ArchivedHeldFor::Itself => {
+                    core_memory::read::read_document_ignoring_archive(whole, scope, entity)
+                }
             })
             .collect::<Option<Vec<String>>>()?;
         texts
@@ -2163,5 +2213,260 @@ mod tests {
         let unsighted_door = unsighted_view.memory();
         assert!(unsighted_door.erase_recorded(&unsighted_view, &erased_in_b, None));
         assert!(!unsighted_door.erase_recorded(&unsighted_view, &erased_in_b, Some(visible_place)));
+    }
+
+    #[test]
+    fn act_memory_archived_row_and_document_honor_own_job_and_caller_and_never_cross_packs() {
+        use core_pack_api::BodyForm;
+        use core_rows::memory::{EntityBody, Source, TABLE_ENTITY};
+        use core_rows::readers::Readers;
+        use core_rows::scope::{Sight, Window, level};
+        use core_rows::store::{Change, DocumentForm, ReaderRule, Stamp, Want};
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+
+        let notes_held = n("notes.private_note");
+        let mail_held = n("mail.private_msg");
+
+        let mut notes = Declaration::new(n("notes"), Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        notes.kinds = vec![
+            KindDecl::new(
+                notes_held.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            )
+            .read_by(ReaderRule::Holders),
+        ];
+
+        let mut mail = Declaration::new(n("mail"), Version::new(1, 0, 0));
+        mail.body = BodyForm::Compiled;
+        mail.kinds = vec![
+            KindDecl::new(
+                mail_held.clone(),
+                TABLE_ENTITY,
+                Shape::Entity {
+                    document: Some(DocumentForm::Text),
+                },
+            )
+            .read_by(ReaderRule::Holders),
+        ];
+
+        let tables = Arc::new(
+            core_pack::put_together(&core, &[notes, mail]).expect("declarations assemble"),
+        );
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds registered");
+
+        let place = Place::whole_world(id("world"));
+        let writer_id = id("writer");
+        let other_id = id("other");
+        let pack_id = id("pack-notes");
+        let machine_id = id("this machine");
+        let writer_readers = Some(Readers::named([writer_id]));
+
+        let mut seed_archived_held =
+            |kind_name: &Name, tag: &str, text: &str, when: u64| -> EntityId {
+            let kind_decl = tables.kinds.get(kind_name).expect("kind declared").clone();
+            let entity = core_memory::entity_id(kind_name, format!("origin-{tag}").as_bytes());
+            let mut body = EntityBody::new(kind_name.clone(), format!("note-{tag}"));
+            body.level = level::PRIVATE;
+            let cx = WriteContext {
+                writer: Writer {
+                    id: writer_id,
+                    class: WriterClass::Human,
+                },
+                at: Moment(when),
+            };
+            let stamp = Stamp {
+                who: writer_id,
+                when: Moment(when),
+                basis: id(&format!("put-{tag}")),
+                machine: machine_id,
+            };
+            let base = store.snapshot();
+            let mut batch =
+                core_memory::put_entity(&base, &kind_decl, &cx, entity, place, &body, &[])
+                .expect("put_entity");
+            for want in &mut batch.wants {
+                if let Want::Put(draft) = want {
+                    draft.readers = writer_readers.clone();
+                }
+            }
+            write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply entity");
+
+            let base = store.snapshot();
+            let edit_batch = core_memory::edit_document(
+                &base,
+                &kind_decl,
+                &WriteContext {
+                    at: Moment(when + 1),
+                    ..cx
+                },
+                entity,
+                core_memory::DocumentChange {
+                    offset: 0,
+                    remove: 0,
+                    insert: text.into(),
+                    source: Source::UserStated,
+                    written_from: Vec::new(),
+                },
+            )
+            .expect("edit_document");
+            write
+                .apply(Change::from_batch(
+                    edit_batch,
+                    &Stamp {
+                        when: Moment(when + 1),
+                        basis: id(&format!("edit-{tag}")),
+                        ..stamp
+                    },
+                ))
+                .expect("apply edit");
+
+            let base = store.snapshot();
+            let arch_batch = core_memory::archive(
+                &base,
+                &WriteContext {
+                    at: Moment(when + 2),
+                    ..cx
+                },
+                &core_memory::entity_key(entity),
+            )
+            .expect("archive");
+            write
+                .apply(Change::from_batch(
+                    arch_batch,
+                    &Stamp {
+                        when: Moment(when + 2),
+                        basis: id(&format!("arch-{tag}")),
+                        ..stamp
+                    },
+                ))
+                .expect("apply archive");
+            entity
+        };
+
+        let own_entity = seed_archived_held(&notes_held, "own-private", "notes archived body", 10);
+        let foreign_entity =
+            seed_archived_held(&mail_held, "foreign-private", "mail archived body", 20);
+        drop(write);
+
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(Folded::empty()),
+            tables,
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: machine_id,
+            times: Times {
+                recording: Moment(100),
+                authority: Moment(100),
+            },
+        };
+        let scope_for = |who: Id| {
+            Reader::Value(core_rows::scope::ScopeValue {
+                reader: who,
+                at: Moment(100),
+                sights: vec![Sight {
+                    place,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                }],
+            })
+        };
+
+        // 1. OwnJob (sole pack reader): reads own archived held row & document;
+        // refuses foreign pack's kind.
+        let own_job_view = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(pack_id),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        let own_job_door = own_job_view.memory();
+        assert!(
+            own_job_door
+                .read_archived_row(&own_job_view, &core_memory::entity_key(own_entity))
+                .is_some()
+        );
+        assert_eq!(
+            own_job_door
+                .read_archived_document(&own_job_view, own_entity)
+                .as_deref(),
+            Some("notes archived body")
+        );
+        assert!(
+            own_job_door
+                .read_archived_row(&own_job_view, &core_memory::entity_key(foreign_entity))
+                .is_none(),
+            "OwnJob must never grant access to another pack's archived kind"
+        );
+        assert!(
+            own_job_door
+                .read_archived_document(&own_job_view, foreign_entity)
+                .is_none(),
+            "OwnJob must never read another pack's archived document"
+        );
+
+        // 2. Caller (writer + pack): reads own archived held row & document;
+        // non-holder + pack fails closed.
+        let caller_ok = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(writer_id),
+            vec![scope_for(pack_id)],
+        )
+        .with_packs_on_the_way(&[false, true]);
+        let caller_ok_door = caller_ok.memory();
+        assert!(
+            caller_ok_door
+                .read_archived_row(&caller_ok, &core_memory::entity_key(own_entity))
+                .is_some()
+        );
+        assert_eq!(
+            caller_ok_door
+                .read_archived_document(&caller_ok, own_entity)
+                .as_deref(),
+            Some("notes archived body")
+        );
+        assert!(
+            caller_ok_door
+                .read_archived_row(&caller_ok, &core_memory::entity_key(foreign_entity))
+                .is_none()
+        );
+        assert!(
+            caller_ok_door
+                .read_archived_document(&caller_ok, foreign_entity)
+                .is_none()
+        );
+
+        let caller_denied = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            scope_for(other_id),
+            vec![scope_for(pack_id)],
+        )
+        .with_packs_on_the_way(&[false, true]);
+        let caller_denied_door = caller_denied.memory();
+        assert!(
+            caller_denied_door
+                .read_archived_row(&caller_denied, &core_memory::entity_key(own_entity))
+                .is_none()
+        );
+        assert!(
+            caller_denied_door
+                .read_archived_document(&caller_denied, own_entity)
+                .is_none()
+        );
     }
 }
