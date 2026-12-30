@@ -12,8 +12,8 @@ use crate::history::slack::{self, SlackExport, SlackExportFile};
 use crate::history::{self, HistoryConversation, HistoryRole};
 use crate::normalized::{
     AgUiSource, AntigravitySource, DocsExport, ExportSource, IngestSource, JsonlTranscriptSource,
-    MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse,
-    parse_file_drop_transcript,
+    MeetingTranscriptSource, NormalizedIngestBatch, ParsedTranscriptTurn, ProviderSource,
+    ProviderWire, TranscriptParse, parse_file_drop_transcript,
 };
 use crate::note_markdown::{Link, frontmatter, split_frontmatter, wikilinks_bounded};
 use crate::{keys, pdf, words};
@@ -211,15 +211,20 @@ pub(crate) fn gather(
             single_document(stem.unwrap_or("pdf"), text, bytes, bounds)
         }
         Format::AgUiEvents => normalized(&AgUiSource, bytes, stem, bounds)?,
-        Format::Export(layout) => normalized(
-            &ExportSource {
+        Format::Export(layout) => {
+            let source = ExportSource {
                 source_id: "export",
                 layout,
-            },
-            bytes,
-            stem,
-            bounds,
-        )?,
+            };
+            let input = text_of(bytes, bounds.record_bytes)?;
+            let (parsed, skipped) = source
+                .parse_with_skips(input, 0)
+                .map_err(unreadable_format)?;
+            let mut gathered = batch_documents(parsed.normalized, input, stem, bounds);
+            count_skips(&mut gathered.not_landed, &skipped);
+            gathered.complete = gathered.not_landed == NotLanded::default();
+            gathered
+        }
         Format::Transcript => transcript(
             text_of(bytes, bounds.note_bytes)?,
             stem.unwrap_or("transcript"),
@@ -567,6 +572,19 @@ fn history(
     Ok(threads(conversations, bounds, &BTreeMap::new()))
 }
 
+fn count_skips(counts: &mut NotLanded, skips: &history::HistorySkips) {
+    counts.tool_calls += skips.tool_calls;
+    counts.tool_results += skips.tool_results;
+    counts.other += skips.thinking
+        + skips.system
+        + skips.injected
+        + skips.attachments
+        + skips.empty
+        + skips.duplicates
+        + skips.other
+        + skips.unreadable;
+}
+
 /// One document of turns for each conversation, earliest first. The speaker is as the source states it: who the
 /// source says spoke on the user side (by the name `named` gives that speaker, when it gives one), else the role.
 fn threads(
@@ -598,17 +616,7 @@ fn threads(
     };
     for (ordinal, conversation) in conversations.into_iter().enumerate() {
         let ordinal = ordinal as u32;
-        let skips = &conversation.skipped;
-        gathered.not_landed.tool_calls += skips.tool_calls;
-        gathered.not_landed.tool_results += skips.tool_results;
-        gathered.not_landed.other += skips.thinking
-            + skips.system
-            + skips.injected
-            + skips.attachments
-            + skips.empty
-            + skips.duplicates
-            + skips.other
-            + skips.unreadable;
+        count_skips(&mut gathered.not_landed, &conversation.skipped);
         let turns: Vec<Turn> = conversation.messages.iter().map(turn_of).collect();
         if turns.is_empty() {
             gathered
@@ -760,6 +768,13 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
     })
 }
 
+fn unreadable_format(_: crate::normalized::IngestError) -> Refusal {
+    Refusal::new(
+        words::EXPORT_UNREADABLE,
+        "the upload does not read as its format",
+    )
+}
+
 /// A source the normalisers read (a provider's conversation, a transcript): one document of turns for each thread,
 /// keyed by the thread's id (the file's stem for records that name no thread); a note when it holds no turn.
 fn normalized(
@@ -769,21 +784,25 @@ fn normalized(
     bounds: &Bounds,
 ) -> Result<Gathered, Refusal> {
     let input = text_of(bytes, bounds.record_bytes)?;
-    let batch = source.normalize(input).or_else(|_| {
-        refuse(
-            words::EXPORT_UNREADABLE,
-            "the upload does not read as its format",
-        )
-    })?;
+    let batch = source.normalize(input).map_err(unreadable_format)?;
+    Ok(batch_documents(batch, input, stem, bounds))
+}
+
+fn batch_documents(
+    batch: NormalizedIngestBatch,
+    input: &str,
+    stem: Option<&str>,
+    bounds: &Bounds,
+) -> Gathered {
     // Knowledge exports supply concepts instead of messages. Keep the validated document as
     // evidence; never admit the claims or resolve its resource URIs on the importer's behalf.
     if batch.records.is_empty() && !batch.claims.is_empty() {
-        return Ok(single_document(
+        return single_document(
             stem.unwrap_or("knowledge"),
             input.to_owned(),
-            bytes,
+            input.as_bytes(),
             bounds,
-        ));
+        );
     }
     let whole = stem.unwrap_or("conversation");
     // The threads in the order the records first name them; each thread's place is looked up, not searched for.
@@ -830,7 +849,7 @@ fn normalized(
             wikilinks: Vec::new(),
         });
     }
-    Ok(gathered)
+    gathered
 }
 
 /// A documents export: one document for each page, keyed by the page's id. An export with a blank page or a page

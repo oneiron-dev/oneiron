@@ -220,6 +220,78 @@ fn import_wires_all_export_layouts_and_ag_ui_source() {
 }
 
 #[test]
+fn export_imports_count_skipped_bytes_keep_upload_and_store_ms_timestamps() {
+    use pack_source_import::forms::NotLanded;
+    use pack_source_import::normalized::ExportLayout as Layout;
+
+    let directory = |content: &str| {
+        serde_json::json!({"files": [{"path": "birds.jsonl", "content": content}]}).to_string()
+    };
+    let hook = directory(concat!(
+        r#"{"type":"assistant.message","id":"a","timestamp":"2023-11-14T22:13:20.123Z","#,
+        r#""data":{"content":"heron","toolRequests":[{"name":"find","arguments":"marsh"}]}}"#,
+        "\n",
+        r#"{"type":"tool.execution_complete","data":{"result":"a nest"}}"#,
+        "\n",
+        r#"{"type":"assistant.reasoning","data":{"text":"near water"}}"#,
+    ));
+    let memory = directory(
+        r#"{"message":{"text":"heron","timestamp":1700000000}}
+{"payload":{"location":"marsh"}}"#,
+    );
+    let log = r#"{"user_name":"reader","chat_metadata":{"location":"marsh"}}
+{"is_user":true,"mes":"heron","send_date":"2023-11-14T22:13:20.456Z"}"#;
+    let card = r#"{"spec":"chara_card_v2","data":{
+        "name":"guide","description":"heron","personality":"quiet","scenario":"marsh"}}"#;
+    let mut vault = installed();
+    for (layout, input, counts, at_ms) in [
+        (
+            Layout::HookTranscript,
+            hook.as_str(),
+            (1, 1, 1),
+            Some(1_700_000_000_123),
+        ),
+        (
+            Layout::MemoryDirectory,
+            memory.as_str(),
+            (0, 0, 1),
+            Some(1_700_000_000_000),
+        ),
+        (
+            Layout::CharacterLog,
+            log,
+            (0, 0, 1),
+            Some(1_700_000_000_456),
+        ),
+        (Layout::CharacterLog, card, (0, 0, 2), None),
+    ] {
+        let source = attach(&mut vault, Adapter::Shipped(Format::Export(layout)), false);
+        let ran = run(&mut vault, source, input.as_bytes(), None);
+        let NotLanded {
+            tool_calls,
+            tool_results,
+            other,
+        } = ran.not_landed;
+        assert_eq!((tool_calls, tool_results, other), counts, "{layout:?}");
+        assert!(
+            !ran.complete && ran.upload_kept && !ran.upload_lost,
+            "{layout:?}"
+        );
+        assert!(
+            !vault.large_bytes_holding(input.as_bytes()).is_empty(),
+            "{layout:?}"
+        );
+        vault.reopen();
+        assert_eq!(ran.counts.landed, 1);
+        let doc = documents_of(&mut vault, ran.batch)[0];
+        let seen = turns(&mut vault, doc);
+        assert_eq!(seen.turns.len(), 1);
+        assert_eq!(seen.turns[0].text, "heron");
+        assert_eq!(seen.turns[0].at_ms, at_ms, "{layout:?}");
+    }
+}
+
+#[test]
 fn import_obsidian_markdown_records_frontmatter_type_and_wikilinks() {
     use core_pack_api::rows::memory::EntityBody;
     use pack_source_import::kinds;

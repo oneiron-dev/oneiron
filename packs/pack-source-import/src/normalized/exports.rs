@@ -5,6 +5,7 @@ use super::parsed::{ParsedImport, ParsedMessage};
 use super::{
     IngestError, IngestResult, IngestSource, NormalizedIngestBatch, NormalizedIngestClaim,
 };
+use crate::history::HistorySkips;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -42,6 +43,18 @@ impl IngestSource for ExportSource {
         Ok(self.parse_import(input, 0)?.normalized)
     }
     fn parse_import(&self, input: &str, recorded_at: u64) -> IngestResult<ParsedImport> {
+        Ok(self.parse_with_skips(input, recorded_at)?.0)
+    }
+}
+
+impl ExportSource {
+    /// The upload may be the only copy of what the normalized records leave out.
+    pub(crate) fn parse_with_skips(
+        &self,
+        input: &str,
+        recorded_at: u64,
+    ) -> IngestResult<(ParsedImport, HistorySkips)> {
+        let mut skipped = HistorySkips::default();
         let mut out = ParsedImport {
             messages: Vec::new(),
             resource_uris: Vec::new(),
@@ -56,10 +69,10 @@ impl IngestSource for ExportSource {
         match self.layout {
             ExportLayout::Markdown => self.parse_markdown_layout(&mut out, recorded_at, input)?,
             ExportLayout::CharacterLog => {
-                self.parse_character_log_layout(&mut out, recorded_at, input)?
+                self.parse_character_log_layout(&mut out, recorded_at, input, &mut skipped)?
             }
             ExportLayout::MemoryDirectory | ExportLayout::HookTranscript => {
-                self.parse_memory_directory_layout(&mut out, recorded_at, input)?
+                self.parse_memory_directory_layout(&mut out, recorded_at, input, &mut skipped)?
             }
             ExportLayout::SlackWorkspace => return Err(IngestError::UnsupportedInput),
             layout => {
@@ -101,11 +114,9 @@ impl IngestSource for ExportSource {
             }
         }
         out.normalized.records = out.messages.iter().map(ParsedMessage::record).collect();
-        Ok(out)
+        Ok((out, skipped))
     }
-}
 
-impl ExportSource {
     fn parse_markdown_layout(
         &self,
         out: &mut ParsedImport,
@@ -126,13 +137,14 @@ impl ExportSource {
         out: &mut ParsedImport,
         recorded_at: u64,
         input: &str,
+        skipped: &mut HistorySkips,
     ) -> IngestResult<()> {
         if let Ok(card) = serde_json::from_str::<Value>(input)
             && card.get("spec").and_then(Value::as_str) == Some("chara_card_v2")
         {
-            self.card(&card, out, recorded_at)?;
+            self.card(&card, out, recorded_at, skipped)?;
         } else {
-            self.log(input, out, recorded_at)?;
+            self.log(input, out, recorded_at, skipped)?;
         }
         Ok(())
     }
@@ -142,6 +154,7 @@ impl ExportSource {
         out: &mut ParsedImport,
         recorded_at: u64,
         input: &str,
+        skipped: &mut HistorySkips,
     ) -> IngestResult<()> {
         let doc = self.json(input)?;
         let files = doc
@@ -165,7 +178,7 @@ impl ExportSource {
                 .ok_or_else(|| self.bad("files.content"))?;
             // The host supplies a file snapshot; the parser never traverses a filesystem.
             if path.ends_with(".jsonl") && matches!(self.layout, ExportLayout::HookTranscript) {
-                self.parse_hook_transcript(out, recorded_at, path, text)?;
+                self.parse_hook_transcript(out, recorded_at, path, text, skipped)?;
             } else if path.ends_with(".jsonl") {
                 for line in text.lines().filter(|line| !line.trim().is_empty()) {
                     let value = self.json(line)?;
@@ -175,6 +188,8 @@ impl ExportSource {
                         .unwrap_or(&value);
                     if message.get("content").is_some() || message.get("text").is_some() {
                         self.push(out, message, path, recorded_at)?;
+                    } else {
+                        skipped.other += 1;
                     }
                 }
             } else {
@@ -195,6 +210,7 @@ impl ExportSource {
         recorded_at: u64,
         path: &str,
         text: &str,
+        skipped: &mut HistorySkips,
     ) -> IngestResult<()> {
         use crate::history::{HistoryFile, HistoryRole, decode_hook_transcript};
 
@@ -219,6 +235,7 @@ impl ExportSource {
             parent: None,
         };
         for conversation in decode_hook_transcript(text, &file, usize::MAX)? {
+            skipped.add(&conversation.skipped);
             for message in conversation.messages {
                 out.messages.push(ParsedMessage {
                     message_id: message.native_id,
@@ -231,7 +248,7 @@ impl ExportSource {
                     .into(),
                     content: message.text,
                     speaker_id: message.said_by,
-                    occurred_at: message.at_ms.map(|ms| ms / 1000),
+                    occurred_at: message.at_ms,
                     recorded_at,
                     character_card: None,
                     is_group_chat: false,
@@ -493,25 +510,41 @@ impl ExportSource {
         }
         Ok(())
     }
-    fn log(&self, input: &str, out: &mut ParsedImport, at: u64) -> IngestResult<()> {
+    fn log(
+        &self,
+        input: &str,
+        out: &mut ParsedImport,
+        at: u64,
+        skipped: &mut HistorySkips,
+    ) -> IngestResult<()> {
         for line in input.lines().filter(|line| !line.trim().is_empty()) {
             let message = self.json(line)?;
             if message.get("chat_metadata").is_some() || message.get("user_name").is_some() {
+                skipped.other += 1;
                 continue;
             }
             self.push(out, &message, "chat", at)?;
         }
         Ok(())
     }
-    fn card(&self, card: &Value, out: &mut ParsedImport, at: u64) -> IngestResult<()> {
-        let data = card
-            .get("data")
-            .filter(|d| d.is_object())
-            .ok_or_else(|| self.bad("card.data"))?;
+    fn card(
+        &self,
+        card: &Value,
+        out: &mut ParsedImport,
+        at: u64,
+        skipped: &mut HistorySkips,
+    ) -> IngestResult<()> {
+        let data = &card["data"];
+        let fields = data.as_object().ok_or_else(|| self.bad("card.data"))?;
         let name = self.id(data, "name").ok_or_else(|| self.bad("card.name"))?;
         let description = self
             .id(data, "description")
             .ok_or_else(|| self.bad("card.description"))?;
+        // The title and turn keep the name and description, but not the other persona fields.
+        skipped.other += fields
+            .keys()
+            .filter(|key| !matches!(key.as_str(), "name" | "description"))
+            .count() as u32;
         // A persona candidate, never an ordinary-world fact or an edited live persona.
         out.normalized.claims.push(NormalizedIngestClaim {
             source_record_id: name.into(),
@@ -573,7 +606,7 @@ impl ExportSource {
         .find_map(|key| value.get(*key))
         .filter(|v| !v.is_null());
         let occurred_at = timestamp
-            .map(|v| timestamp_seconds(v).ok_or_else(|| self.bad("timestamp")))
+            .map(|v| timestamp_ms(v).ok_or_else(|| self.bad("timestamp")))
             .transpose()?;
         let id = ["id", "uuid", "message_id"]
             .iter()
@@ -620,17 +653,16 @@ fn content_text(value: &Value) -> Option<String> {
         _ => None,
     }
 }
-fn timestamp_seconds(value: &Value) -> Option<u64> {
-    if let Some(n) = value.as_u64() {
-        return Some(n);
+
+fn timestamp_ms(value: &Value) -> Option<u64> {
+    if let Some(seconds) = value.as_u64() {
+        return seconds.checked_mul(1000);
     }
-    if let Some(n) = value
-        .as_f64()
-        .filter(|n| n.is_finite() && *n >= 0.0 && *n < u64::MAX as f64)
-    {
-        return Some(n as u64);
+    if let Some(seconds) = value.as_f64() {
+        let ms = (seconds * 1000.0).round();
+        return (seconds >= 0.0 && ms < u64::MAX as f64).then_some(ms as u64);
     }
     chrono::DateTime::parse_from_rfc3339(value.as_str()?)
         .ok()
-        .and_then(|time| u64::try_from(time.timestamp()).ok())
+        .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
 }
