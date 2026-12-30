@@ -418,3 +418,270 @@ fn slater_pauli_order_monotonic_and_deterministic() {
     assert!(hits.windows(2).all(|pair| pair[0].1 > pair[1].1));
     assert_eq!(bits(hits), bits(search()));
 }
+
+#[test]
+fn slater_small_held_overlay_ranks_on_same_scale_as_large_public_partition() {
+    let question = "spectrograph prism quartz aperture diffraction";
+    let public_viewer = viewer();
+    let holder = PhysicsViewerSight {
+        reader_id: id("holder"),
+        ..public_viewer.clone()
+    };
+    let higher = PhysicsViewerSight {
+        max_level: 1,
+        ..public_viewer.clone()
+    };
+
+    let public: Vec<_> = (0..14)
+        .map(|n| {
+            row(
+                n,
+                &format!("spectrograph prism station_{n} mirror_{}", n * 7 + 3),
+            )
+        })
+        .collect();
+    let mut index = PartitionedPhysicsIndex::build(&public, 64, 3);
+    let (public_embed, _) = index.search_phys_embed(&public_viewer, question, 64);
+    assert!(
+        public_embed.len() >= 12,
+        "expected >= 12 positive public hits, got {}",
+        public_embed.len()
+    );
+    let public_top_cos = public_embed[0].1;
+
+    // 1-hit held overlay: ranks first on the same > 10.0 scale and stays hidden from viewer().
+    let mut held_1 = row(100, question);
+    held_1.held = true;
+    held_1.readers.insert(holder.reader_id);
+    index.upsert_row(held_1.clone());
+
+    let idf = BTreeMap::new();
+    let one_model = PhysicsEmbedder::build(0, std::slice::from_ref(&held_1.text), &idf, 64, 3);
+    assert!(
+        one_model
+            .search_phys_embed_slater(question, &idf, 0, 0.45)
+            .is_empty()
+    );
+    let (one_embed, _) = one_model.search_phys_embed(question, &idf, 1);
+    assert_eq!(one_embed.len(), 1);
+    assert!(one_embed[0].1 > public_top_cos);
+    let one_slater = one_model.search_phys_embed_slater(question, &idf, 1, 0.45);
+    assert_eq!(one_slater.len(), 1);
+    assert_eq!(
+        one_slater[0].1,
+        (10.0 + 0.35 * f64::from(one_embed[0].1)) as f32
+    );
+
+    let (embed_1, _) = index.search_phys_embed(&holder, question, 10);
+    assert_eq!(embed_1[0].0, held_1.key);
+    let hits_1 = index.search_phys_embed_slater(&holder, question, 10, 0.45);
+    assert_eq!(hits_1.len(), 10);
+    assert_eq!(hits_1[0].0, held_1.key);
+    let score_1 = hits_1[0].1;
+    assert!(score_1.is_finite() && score_1 > 10.0 && score_1 < 11.0);
+    assert!(
+        index
+            .search_phys_embed(&public_viewer, question, 64)
+            .0
+            .iter()
+            .all(|(k, _)| *k != held_1.key)
+    );
+    assert!(
+        index
+            .search_phys_embed_slater(&public_viewer, question, 64, 0.45)
+            .iter()
+            .all(|(k, _)| *k != held_1.key)
+    );
+
+    // 2-unequal-hit held overlay (plus tied 2-doc check): Pauli penalty and unified scale.
+    let mut held_2 = row(101, "spectrograph prism quartz observatory calibration");
+    held_2.held = true;
+    held_2.readers.insert(holder.reader_id);
+    let two_docs = [held_1.text.clone(), held_2.text.clone()];
+    let two_model = PhysicsEmbedder::build(0, &two_docs, &idf, 64, 3);
+    let (two_embed, _) = two_model.search_phys_embed(question, &idf, 2);
+    assert_eq!(two_embed.len(), 2);
+    assert!(two_embed[0].1 > two_embed[1].1 && two_embed[1].1 > 0.0);
+    let two_slater = two_model.search_phys_embed_slater(question, &idf, 2, 0.45);
+    let two_slater_no_pauli = two_model.search_phys_embed_slater(question, &idf, 2, 0.0);
+    assert_eq!(two_slater.len(), 2);
+    assert!(two_slater[0].1 > two_slater[1].1 && two_slater[1].1 > 0.0);
+    assert!(two_slater[1].1 < two_slater_no_pauli[1].1);
+
+    let tied_docs = [held_1.text.clone(), held_1.text.clone()];
+    let tied_model = PhysicsEmbedder::build(0, &tied_docs, &idf, 64, 3);
+    let (tied_embed, _) = tied_model.search_phys_embed(question, &idf, 2);
+    assert_eq!(tied_embed.len(), 2);
+    assert_eq!(tied_embed[0].1, tied_embed[1].1);
+    let tied_slater = tied_model.search_phys_embed_slater(question, &idf, 2, 0.45);
+    let tied_slater_no_pauli = tied_model.search_phys_embed_slater(question, &idf, 2, 0.0);
+    assert_eq!(tied_slater.len(), 2);
+    assert!(tied_slater[0].1 > tied_slater[1].1 && tied_slater[1].1 > 0.0);
+    assert!(tied_slater[1].1 < tied_slater_no_pauli[1].1);
+
+    index.upsert_row(held_2.clone());
+    let hits_2 = index.search_phys_embed_slater(&holder, question, 10, 0.45);
+    assert_eq!(hits_2.len(), 10);
+    assert_eq!(hits_2[0].0, held_1.key);
+    let held_2_score = hits_2
+        .iter()
+        .find(|(k, _)| *k == held_2.key)
+        .map(|(_, s)| *s)
+        .expect("second held row must appear in top 10");
+    let score_2 = hits_2[0].1;
+    assert!(hits_2.iter().all(|(_, s)| s.is_finite() && *s > 0.0));
+    assert!(score_2 > 9.0 && score_2 < 11.0);
+    assert!(held_2_score > 9.0 && held_2_score < score_2);
+    assert!(
+        index
+            .search_phys_embed_slater(&public_viewer, question, 64, 0.45)
+            .iter()
+            .all(|(k, _)| *k != held_1.key && *k != held_2.key)
+    );
+
+    // 3-hit held overlay: no 2->3 scale jump and zero-limit returns empty.
+    let mut held_3 = row(102, "spectrograph quartz diffraction collimator flange");
+    held_3.held = true;
+    held_3.readers.insert(holder.reader_id);
+    index.upsert_row(held_3);
+    let hits_3 = index.search_phys_embed_slater(&holder, question, 10, 0.45);
+    assert_eq!(hits_3.len(), 10);
+    assert_eq!(hits_3[0].0, held_1.key);
+    let score_3 = hits_3[0].1;
+    for score in [score_1, score_2, score_3] {
+        assert!(score.is_finite() && score > 9.0 && score < 11.0);
+    }
+    assert!((score_2 - score_1).abs() < 0.5 && (score_3 - score_2).abs() < 0.5);
+    assert!(
+        index
+            .search_phys_embed_slater(&holder, question, 0, 0.45)
+            .is_empty()
+    );
+
+    // Small higher-level partition: 1-hit level=1 row ranks in top 10 alongside >=12 level-0 rows.
+    let mut level1_row = row(103, question);
+    level1_row.level = 1;
+    index.upsert_row(level1_row.clone());
+    let higher_hits = index.search_phys_embed_slater(&higher, question, 10, 0.45);
+    assert_eq!(higher_hits.len(), 10);
+    assert_eq!(higher_hits[0].0, level1_row.key);
+    assert!(higher_hits[0].1 > 10.0 && higher_hits[0].1 < 11.0);
+    assert!(
+        higher_hits
+            .iter()
+            .any(|(k, _)| public.iter().any(|p| p.key == *k))
+    );
+    assert!(
+        index
+            .search_phys_embed_slater(&public_viewer, question, 64, 0.45)
+            .iter()
+            .all(|(k, _)| *k != level1_row.key)
+    );
+}
+
+#[test]
+fn ft109_zero_leakage_on_unrestricted_viewer_reusing_shared_partition() {
+    let unrestricted = PhysicsViewerSight {
+        place: Place::whole_world(id("world")),
+        max_level: 0,
+        reader_id: id("reader"),
+        allowed_writer_mask: u64::MAX,
+        since: None,
+        until: None,
+    };
+    let public: Vec<_> = (0..24)
+        .map(|n| {
+            let mut r = row(
+                n,
+                &format!("telescope mirror {n} observatory sector {}", n % 7),
+            );
+            r.written_at = Moment(10 + u64::from(n));
+            r
+        })
+        .collect();
+    assert!(public.iter().all(|r| unrestricted.can_see(r)));
+
+    let question = "telescope lunar eclipse";
+    let hidden: Vec<_> = (24..48)
+        .map(|n| {
+            let mut r = row(n, &format!("{question} {question}"));
+            match n {
+                24..=29 => {
+                    r.held = true;
+                    r.readers.insert(id("holder"));
+                }
+                30..=35 => {
+                    r.readers.insert(id("holder"));
+                }
+                36..=41 => r.level = 1,
+                _ => r.place = Place::whole_world(id("elsewhere")),
+            }
+            r
+        })
+        .collect();
+    assert!(hidden.iter().all(|r| !unrestricted.can_see(r)));
+
+    let answers = |index: &PartitionedPhysicsIndex| {
+        let (hits, support) = index.search_phys_embed(&unrestricted, question, 64);
+        let slater = index.search_phys_embed_slater(&unrestricted, question, 64, 0.45);
+        let ridge = index.search_phys_ridge(&unrestricted, question, 64);
+        assert!(!hits.is_empty() && !slater.is_empty() && !ridge.is_empty());
+        (bits(hits), support.to_bits(), bits(slater), bits(ridge))
+    };
+
+    let expected = answers(&PartitionedPhysicsIndex::build(&public, 64, 3));
+    let mut all = public.clone();
+    all.extend_from_slice(&hidden);
+    let forward_index = PartitionedPhysicsIndex::build(&all, 64, 3);
+    assert_eq!(answers(&forward_index), expected);
+
+    all.reverse();
+    let mut index = PartitionedPhysicsIndex::build(&all, 64, 3);
+    assert_eq!(answers(&index), expected);
+
+    let holder = PhysicsViewerSight {
+        reader_id: id("holder"),
+        ..unrestricted.clone()
+    };
+    let higher = PhysicsViewerSight {
+        max_level: 1,
+        ..unrestricted.clone()
+    };
+    let assert_authorized = |index: &PartitionedPhysicsIndex,
+                             authorized: &PhysicsViewerSight,
+                             expected_rows: &[PhysicsRowMeta]| {
+        let (embed_hits, _) = index.search_phys_embed(authorized, question, 64);
+        let slater_hits = index.search_phys_embed_slater(authorized, question, 64, 0.45);
+        for extra in expected_rows {
+            assert!(embed_hits.iter().any(|(k, _)| k == &extra.key));
+            assert!(slater_hits.iter().any(|(k, _)| k == &extra.key));
+        }
+    };
+    assert_authorized(&index, &holder, &hidden[..12]);
+    assert_authorized(&index, &higher, &hidden[12..18]);
+
+    let mut up_held = row(100, &format!("{question} {question} held"));
+    up_held.held = true;
+    up_held.readers.insert(holder.reader_id);
+    let mut up_readers = row(101, &format!("{question} {question} restricted"));
+    up_readers.readers.insert(holder.reader_id);
+    let mut up_higher = row(102, &format!("{question} {question} level1"));
+    up_higher.level = 1;
+    let mut up_elsewhere = row(103, &format!("{question} {question} elsewhere"));
+    up_elsewhere.place = Place::whole_world(id("elsewhere"));
+
+    let upserted = [up_held, up_readers, up_higher, up_elsewhere];
+    assert!(upserted.iter().all(|r| !unrestricted.can_see(r)));
+    for extra in &upserted {
+        index.upsert_row(extra.clone());
+        assert_eq!(answers(&index), expected);
+    }
+    assert_authorized(&index, &holder, &upserted[..2]);
+    assert_authorized(&index, &higher, &upserted[2..3]);
+
+    let mut hidden_keys: Vec<_> = hidden.iter().map(|r| r.key.clone()).collect();
+    hidden_keys.extend(upserted.iter().map(|r| r.key.clone()));
+    assert_eq!(index.erase_exact_rows(&hidden_keys), hidden_keys.len());
+    assert_eq!(answers(&index), expected);
+    assert_eq!(index.erase_exact_rows(&hidden_keys), 0);
+}

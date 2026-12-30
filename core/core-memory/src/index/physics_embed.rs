@@ -826,11 +826,13 @@ impl PhysicsEmbedder {
         rows: usize,
         pauli_lam: f64,
     ) -> Vec<(usize, f32)> {
+        if rows == 0 {
+            return Vec::new();
+        }
         let pool_k = rows.saturating_mul(3).min(180).max(rows);
-        let (mut pool, _) = self.search_phys_embed(question, idf_map, pool_k);
-        if pool.len() < 2 || (pool.len() == 2 && pool[0].1 > pool[1].1) {
-            pool.truncate(rows);
-            return pool;
+        let (pool, _) = self.search_phys_embed(question, idf_map, pool_k);
+        if pool.is_empty() {
+            return Vec::new();
         }
         let m = pool.len();
         let mut used = vec![false; m];
