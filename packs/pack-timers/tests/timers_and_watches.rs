@@ -376,22 +376,231 @@ mod watch_support {
     };
     use forms_dispatch::WakeArgs;
     use forms_skills::FilePart;
+    use memo::{ListArgs, NoteSeen, PutArgs};
     use pack_code_mode::forms::GuestInput;
     use pack_skills::forms::{SaveArgs, Saved, VersionArgs};
     use pack_timers::forms::{ArmWatchArgs, WatchLanguage, WatchProgram};
     use proofs_host::KeyHandle;
-    use proofs_test_client::forms::{ListArgs, NoteSeen, PutArgs};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    /// A tiny local stand-in pack named `memo` (so it never collides with real `pack-notes` powers
+    /// asked by `pack-agent-dispatch`), providing `memo.note` records, `memo.note.put`, and
+    /// `memo.note.list`.
+    pub mod memo {
+        use super::*;
+        use core_pack_api::RolePreset;
+        use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
+        use core_pack_api::rows::memory::{
+            Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewRecord, RecordBody, TABLE_RECORD,
+            WriteContext, Writer, WriterClass,
+        };
+        use core_pack_api::rows::scope::Window;
+        use core_pack_api::rows::store::Indexed;
+
+        pub const PACK: Name = Name::new("memo");
+        pub const NOTE_KIND: Name = Name::new("memo.note");
+        pub const PUT: Name = Name::new("memo.note.put");
+        pub const LIST: Name = Name::new("memo.note.list");
+        pub const EFFECT_NOTE_ROWS: Name = Name::new("memo.note_rows");
+
+        const PUT_ARGS: Name = Name::new("memo.form.put_args");
+        const PUT_OUTPUT: Name = Name::new("memo.form.put_output");
+        const LIST_ARGS: Name = Name::new("memo.form.list_args");
+        const NOTES: Name = Name::new("memo.form.notes");
+        const INPUT_UNREADABLE: Name = Name::new("memo.input_unreadable");
+        const NO_SUCH_ENTRY: Name = Name::new("memo.no_such_entry");
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        pub struct PutArgs {
+            pub text: String,
+        }
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        pub struct PutOutput {
+            pub note: Id,
+        }
+
+        #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+        pub struct ListArgs {}
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        pub struct NoteSeen {
+            pub note: Id,
+            pub text: String,
+            pub written: Moment,
+        }
+
+        pub fn declaration() -> Declaration {
+            let mut note = KindDecl::new(NOTE_KIND, TABLE_RECORD, Shape::Record);
+            note.indexed = Indexed {
+                words: true,
+                vector: false,
+                graph: false,
+            };
+            note.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+
+            let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            d.kinds = vec![note];
+            d.effects = vec![EffectDecl {
+                name: EFFECT_NOTE_ROWS,
+                guarded: false,
+            }];
+            d.verbs = vec![
+                VerbDecl::write(
+                    PUT,
+                    PUT_ARGS,
+                    PUT_OUTPUT,
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &[EFFECT_NOTE_ROWS],
+                ),
+                VerbDecl::read(LIST, LIST_ARGS, NOTES),
+            ];
+            d.words = Words {
+                purposes: Vec::new(),
+                receipt_words: Vec::new(),
+                error_words: vec![INPUT_UNREADABLE, NO_SUCH_ENTRY],
+                role_presets: vec![
+                    RolePreset {
+                        role: MEMBER,
+                        powers: vec![PUT, LIST],
+                    },
+                    RolePreset {
+                        role: GUEST,
+                        powers: vec![LIST],
+                    },
+                ],
+            };
+            d
+        }
+
+        pub struct Body(Declaration);
+
+        pub fn body() -> Body {
+            Body(declaration())
+        }
+
+        impl CompiledBody for Body {
+            fn pin(&self) -> Pin {
+                self.0.pin()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, core_pack_api::base::register::Refusal> {
+                let decl = self
+                    .0
+                    .verbs
+                    .iter()
+                    .find(|v| v.name == *name)
+                    .ok_or_else(|| {
+                        core_pack_api::base::register::Refusal::new(
+                            NO_SUCH_ENTRY,
+                            format!("memo has no verb {name}"),
+                        )
+                    })?;
+                let frame = core_pack_api::read_input(decl, &cx.place, input)?;
+                if *name == PUT {
+                    let args: PutArgs = postcard::from_bytes(&frame.args).map_err(|_| {
+                        core_pack_api::base::register::Refusal::new(
+                            INPUT_UNREADABLE,
+                            "bad memo.note.put args",
+                        )
+                    })?;
+                    let new = NewRecord {
+                        place: cx.place,
+                        text: args.text,
+                        fields: BTreeMap::new(),
+                        source: Source::Generated,
+                        level: level::PRIVATE,
+                        written_from: Vec::new(),
+                        origin: cx.act.to_stored().to_vec(),
+                        occurred: None,
+                    };
+                    let write_cx = WriteContext {
+                        writer: Writer {
+                            id: cx.actor.id,
+                            class: WriterClass::Agent,
+                        },
+                        at: cx.at,
+                    };
+                    let (id, batch) =
+                        core.memory()
+                            .put_record(view, &self.0.kinds[0], &write_cx, new)?;
+                    return Ok(Answer {
+                        output: postcard::to_allocvec(&PutOutput { note: id.0 })
+                            .expect("put output"),
+                        batch,
+                        ..Answer::default()
+                    });
+                }
+                if *name == LIST {
+                    let _args: ListArgs = postcard::from_bytes(&frame.args).map_err(|_| {
+                        core_pack_api::base::register::Refusal::new(
+                            INPUT_UNREADABLE,
+                            "bad memo.note.list args",
+                        )
+                    })?;
+                    let filter = Filter {
+                        kinds: vec![NOTE_KIND],
+                        inside: Some(cx.place),
+                        written: Window::ALWAYS,
+                    };
+                    let mut seen: Vec<NoteSeen> = core
+                        .memory()
+                        .read_rows(view, &TABLE_RECORD, &filter, 0)
+                        .into_iter()
+                        .filter_map(|s| {
+                            let note = Id::from_stored(&s.key.key)?;
+                            let body = s.row.read::<RecordBody>()?;
+                            Some(NoteSeen {
+                                note,
+                                text: body.text,
+                                written: s.row.stamp.when,
+                            })
+                        })
+                        .collect();
+                    seen.sort_by(|a, b| {
+                        b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note))
+                    });
+                    return Ok(Answer {
+                        output: postcard::to_allocvec(&seen).expect("notes output"),
+                        ..Answer::default()
+                    });
+                }
+                Err(core_pack_api::base::register::Refusal::new(
+                    NO_SUCH_ENTRY,
+                    format!("memo has no verb {name}"),
+                ))
+            }
+
+            fn hook(
+                &self,
+                _hook: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                _point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, core_pack_api::base::register::Refusal> {
+                Ok(Vec::new())
+            }
+        }
+    }
+
     /// Stand-in in-program fence for watch scripts (comment directives that clear the Python screen):
     /// - `# count_then_wake <N>`: increments carried value and says "nothing" until reaching N, then "wake".
     /// - `# fail_pattern <csv of F|O>`: F traps with error, O answers "nothing" with value "ok-<run>".
-    /// - `# list_notes_wake`: calls `notes.note.list`; wakes with note texts or traps on refusal.
-    /// - `# list_notes_nothing`: calls `notes.note.list`; says "nothing" with note texts or traps on refusal.
+    /// - `# list_notes_wake`: calls `memo.note.list`; wakes with note texts or traps on refusal.
+    /// - `# list_notes_nothing`: calls `memo.note.list`; says "nothing" with note texts or traps on refusal.
     /// - `# call_and_record <verb>`: calls `<verb>` and records `"answered"` / `"refused:<word>"` / `"held"`, then says "nothing".
-    /// - `# put_note <text>`: calls `notes.note.put` with `<text>`, returns "wake" if answered, traps if refused.
+    /// - `# put_note <text>`: calls `memo.note.put` with `<text>`, returns "wake" if answered, traps if refused.
     #[derive(Default)]
     pub struct WatchFence {
         pub runs: AtomicUsize,
@@ -582,7 +791,7 @@ mod watch_support {
                     }
                 }
                 "list_notes_wake" | "list_notes_nothing" => {
-                    let verb = proofs_test_client::verbs::LIST;
+                    let verb = memo::LIST;
                     let mode = if op == "list_notes_wake" {
                         "list_wake"
                     } else {
@@ -596,7 +805,7 @@ mod watch_support {
                 }
                 "call_and_record" => {
                     let verb = Name::new(Box::leak(rest.to_owned().into_boxed_str()));
-                    let args = if verb == proofs_test_client::verbs::LIST {
+                    let args = if verb == memo::LIST {
                         postcard::to_allocvec(&ListArgs::default()).expect("list args")
                     } else if verb == Name::new("dispatch.wake") {
                         let wake = WakeArgs {
@@ -618,7 +827,7 @@ mod watch_support {
                     GuestStep::Import { import: verb, args }
                 }
                 "put_note" => {
-                    let verb = proofs_test_client::verbs::PUT;
+                    let verb = memo::PUT;
                     self.pending_import = Some((verb.clone(), "put_note".to_owned()));
                     GuestStep::Import {
                         import: verb,
@@ -650,7 +859,7 @@ mod watch_support {
     }
 
     impl WatchHome {
-        /// Opens a vault with `dispatch`, `timers`, `codemode`, `skills`, and `notes` installed.
+        /// Opens a vault with `dispatch`, `timers`, `codemode`, `skills`, and `memo` installed.
         /// When `resident_as_member` is false, the resident is admitted with no role so tests can
         /// grant and revoke exact powers without `MEMBER` defaults.
         pub fn with_extra(
@@ -666,10 +875,7 @@ mod watch_support {
                 .with_pack(declaration(), body())
                 .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
                 .with_pack(pack_skills::declaration(), pack_skills::body())
-                .with_pack(
-                    proofs_test_client::declaration(),
-                    proofs_test_client::body(),
-                )
+                .with_pack(memo::declaration(), memo::body())
                 .with_in_program_runner(runner::FENCE_IN_PROGRAM, fence.clone());
             let build = extra(build);
             let mut vault = Vault::open(build);
@@ -677,7 +883,7 @@ mod watch_support {
             vault.install(&declaration());
             vault.install(&pack_code_mode::declaration());
             vault.install(&pack_skills::declaration());
-            vault.install(&proofs_test_client::declaration());
+            vault.install(&memo::declaration());
             let desk = vault.start_project("desk", log_place().world);
             let resident = vault.let_in_agent("resident", resident_as_member.then_some(desk));
             vault.name_agent(resident.person);
@@ -982,14 +1188,14 @@ mod watch_support {
                 if *name == PROBE_FIRE {
                     let prog_res = core.run_armers_program(&ArmersProgramCall {
                         input: b"{}".to_vec(),
-                        imports: vec![proofs_test_client::verbs::LIST],
+                        imports: vec![memo::LIST],
                         language: ArmersProgramLanguage::Python,
                     });
                     if let InnerCall::Refused(r) = prog_res {
                         *self.log.run_armers_program_word.lock().expect("lock") = Some(r.word);
                     }
                     let caller_res = core.call_as_caller(
-                        &proofs_test_client::verbs::LIST,
+                        &memo::LIST,
                         &ActInput {
                             args: postcard::to_allocvec(&ListArgs::default()).expect("args"),
                             ..ActInput::default()
@@ -1000,7 +1206,7 @@ mod watch_support {
                         *self.log.call_as_caller_word.lock().expect("lock") = Some(r.word);
                     }
                     let notes_res = core.call_verb(
-                        &proofs_test_client::verbs::LIST,
+                        &memo::LIST,
                         &ActInput {
                             args: postcard::to_allocvec(&ListArgs::default()).expect("args"),
                             ..ActInput::default()
@@ -1403,11 +1609,11 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
     // Requirement 9: an act that asks a person is NOT answered by a firing (it waits, leaving an
     // open ask, and writes no note).
     home.vault
-        .always_ask_for_effect(proofs_test_client::EFFECT_NOTE_ROWS);
+        .always_ask_for_effect(watch_support::memo::EFFECT_NOTE_ROWS);
     home.vault.give(
         Holder::person(home.resident.person),
         None,
-        &[proofs_test_client::verbs::PUT],
+        &[watch_support::memo::PUT],
         Reach::At(home.desk),
     );
     let asking_script = home.put_program(home.resident.key, "# put_note from watch\n", "watch-ask");
@@ -1419,7 +1625,7 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
         WatchProgram::Record {
             record: asking_script,
         },
-        vec![proofs_test_client::verbs::PUT],
+        vec![watch_support::memo::PUT],
         None,
     );
     home.vault.tick_after(HOUR);
@@ -1427,9 +1633,9 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
         !home.vault.open_asks().is_empty(),
         "an act that asks a person waits and is not answered by the firing"
     );
-    let notes: Vec<proofs_test_client::forms::NoteSeen> = home.vault.owner(
-        proofs_test_client::verbs::LIST,
-        &proofs_test_client::forms::ListArgs::default(),
+    let notes: Vec<watch_support::memo::NoteSeen> = home.vault.owner(
+        watch_support::memo::LIST,
+        &watch_support::memo::ListArgs::default(),
         home.desk,
     );
     assert!(notes.is_empty(), "held write did not land during firing");
@@ -1602,24 +1808,21 @@ fn a_watch_cannot_run_as_another_person() {
 fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
     use core_pack_api::decls::grant::{Holder, Reach};
     use pack_timers::forms::{WatchAnswer, WatchProgram};
-    use proofs_test_client::forms::PutArgs;
     use watch_support::WatchHome;
+    use watch_support::memo::{self, PutArgs, PutOutput};
 
     let mut home = WatchHome::with_extra(false, |b| b);
     home.vault.never_ask_for_reversible_work();
 
-    // Verify `timers` does NOT hold `notes.note.list` in its own declaration or Grant.
+    // Verify `timers` does NOT hold `memo.note.list` in its own declaration or Grant.
     assert!(
-        !declaration()
-            .grant_asked
-            .powers
-            .contains(&proofs_test_client::verbs::LIST),
+        !declaration().grant_asked.powers.contains(&memo::LIST),
         "pack-timers must not widen its own Grant"
     );
 
-    // Owner writes a note at `desk`; only `resident` (not `pack-timers`) is granted `notes.note.list`.
-    let _: proofs_test_client::forms::PutOutput = home.vault.owner(
-        proofs_test_client::verbs::PUT,
+    // Owner writes a note at `desk`; only `resident` (not `pack-timers`) is granted `memo.note.list`.
+    let _: PutOutput = home.vault.owner(
+        memo::PUT,
         &PutArgs {
             text: "heron on the roof".to_owned(),
         },
@@ -1628,7 +1831,7 @@ fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
     home.vault.give(
         Holder::person(home.resident.person),
         None,
-        &[proofs_test_client::verbs::LIST],
+        &[memo::LIST],
         Reach::At(home.desk),
     );
 
@@ -1641,7 +1844,7 @@ fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
         "watch notes via skill",
         Trigger::At(at),
         WatchProgram::Skill { skill: skill_id },
-        vec![proofs_test_client::verbs::LIST],
+        vec![memo::LIST],
         None,
     );
 
@@ -1664,23 +1867,23 @@ fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
 fn a_read_the_pack_holds_and_the_armer_does_not_is_refused_in_a_watch() {
     use core_pack_api::decls::grant::Reach;
     use pack_timers::forms::WatchProgram;
-    use watch_support::WatchHome;
+    use watch_support::{WatchHome, memo};
 
     let mut home = WatchHome::with_extra(false, |b| b);
     home.vault.never_ask_for_reversible_work();
 
-    // Give the `timers` pack itself `notes.note.list` at `desk`, while `resident` does NOT hold it
+    // Give the `timers` pack itself `memo.note.list` at `desk`, while `resident` does NOT hold it
     // (nor does `resident` hold `dispatch.wake`, which `timers` holds in its own Grant).
     home.vault.give(
         pack_holder(&PACK),
         None,
-        &[proofs_test_client::verbs::LIST],
+        &[memo::LIST],
         Reach::At(home.desk),
     );
 
     let read_notes = home.put_program(
         home.resident.key,
-        "# call_and_record notes.note.list\n",
+        "# call_and_record memo.note.list\n",
         "try-pack-read",
     );
     let call_wake = home.put_program(
@@ -1694,7 +1897,7 @@ fn a_read_the_pack_holds_and_the_armer_does_not_is_refused_in_a_watch() {
         "try pack read",
         Trigger::At(at),
         WatchProgram::Record { record: read_notes },
-        vec![proofs_test_client::verbs::LIST],
+        vec![memo::LIST],
         None,
     );
     let w_wake = home.arm_watch(
@@ -1725,10 +1928,7 @@ fn a_read_the_pack_holds_and_the_armer_does_not_is_refused_in_a_watch() {
     );
     let recorded = home.fence.recorded_calls.lock().expect("lock").clone();
     assert!(
-        recorded.contains(&(
-            proofs_test_client::verbs::LIST,
-            "refused:grant.missing_power".to_owned(),
-        )),
+        recorded.contains(&(memo::LIST, "refused:grant.missing_power".to_owned())),
         "pack's read was refused to the armer's program: {recorded:?}"
     );
     assert!(
@@ -1749,14 +1949,14 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
  {
     use core_pack_api::decls::grant::{GrantKind, Holder, Reach};
     use pack_timers::forms::{WatchAnswer, WatchProgram};
-    use proofs_test_client::forms::PutArgs;
     use watch_support::WatchHome;
+    use watch_support::memo::{self, PutArgs, PutOutput};
 
     let mut home = WatchHome::with_extra(false, |b| b);
     home.vault.never_ask_for_reversible_work();
 
-    let _: proofs_test_client::forms::PutOutput = home.vault.owner(
-        proofs_test_client::verbs::PUT,
+    let _: PutOutput = home.vault.owner(
+        memo::PUT,
         &PutArgs {
             text: "morning tea".to_owned(),
         },
@@ -1765,7 +1965,7 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
     let read_grant = home.vault.give_of_kind(
         Holder::person(home.resident.person),
         None,
-        &[proofs_test_client::verbs::LIST],
+        &[memo::LIST],
         Reach::At(home.desk),
         GrantKind::Ordinary,
     );
@@ -1781,11 +1981,11 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
         "poll notes",
         every(HOUR, first),
         WatchProgram::Record { record: script },
-        vec![proofs_test_client::verbs::LIST],
+        vec![memo::LIST],
         None,
     );
 
-    // Firing 1: armer holds `notes.note.list` -> succeeds with "nothing", updates value, no wake.
+    // Firing 1: armer holds `memo.note.list` -> succeeds with "nothing", updates value, no wake.
     home.vault.tick_after(HOUR);
     assert!(wakes_in(&mut home.vault).is_empty());
     let seen = home.read(armed.timer);
@@ -1796,7 +1996,7 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
     // Take the power away from the armer between the two firings.
     home.vault.take_back(read_grant);
 
-    // Firing 2: Grant is read AT THE FIRING -> `notes.note.list` is refused `grant.missing_power`,
+    // Firing 2: Grant is read AT THE FIRING -> `memo.note.list` is refused `grant.missing_power`,
     // watch fails, stays armed, and wakes the armer ONCE with the error.
     home.vault.tick_after(HOUR);
     assert_eq!(
@@ -1838,11 +2038,11 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
 fn a_job_without_the_declaration_fires_under_the_packs_grant_only() {
     use core_pack_api::decls::grant::{Holder, Reach};
     use core_pack_api::rows::memory::TABLE_RECORD;
-    use watch_support::WatchHome;
     use watch_support::plain_job_probe::{
         ArmProbeArgs, PROBE_ARM, PROBE_ARM_PROGRAM, PROBE_OWN_READ, ProbeBody, ProbeLog,
         probe_declaration,
     };
+    use watch_support::{WatchHome, memo};
 
     let log = std::sync::Arc::new(ProbeLog::default());
     let log_for_body = log.clone();
@@ -1852,17 +2052,12 @@ fn a_job_without_the_declaration_fires_under_the_packs_grant_only() {
     home.vault.install(&probe_declaration());
     home.vault.never_ask_for_reversible_work();
 
-    // Give `resident` both `notes.note.list` and the probe's arming verbs, while `probe` does NOT
-    // hold `notes.note.list` (only its own `probe.fire`, `probe.own_read`, `memory.read`).
+    // Give `resident` both `memo.note.list` and the probe's arming verbs, while `probe` does NOT
+    // hold `memo.note.list` (only its own `probe.fire`, `probe.own_read`, `memory.read`).
     home.vault.give(
         Holder::person(home.resident.person),
         None,
-        &[
-            proofs_test_client::verbs::LIST,
-            PROBE_ARM,
-            PROBE_ARM_PROGRAM,
-            PROBE_OWN_READ,
-        ],
+        &[memo::LIST, PROBE_ARM, PROBE_ARM_PROGRAM, PROBE_OWN_READ],
         Reach::At(home.desk),
     );
 
@@ -1884,7 +2079,7 @@ fn a_job_without_the_declaration_fires_under_the_packs_grant_only() {
     // 2. Armed normally, its firing runs under the pack's own Grant ONLY:
     //    - `run_armers_program` is refused `gate.not_armers_program_job`,
     //    - `call_as_caller` is refused `gate.not_caller_program_verb`,
-    //    - `notes.note.list` (held by resident, not by probe) is refused `grant.missing_power`,
+    //    - `memo.note.list` (held by resident, not by probe) is refused `grant.missing_power`,
     //    - `probe.own_read` (held by probe's own Grant) succeeds.
     let _: () = home.vault.done_by(
         Some(home.resident.key),
@@ -2066,8 +2261,8 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
     use core_pack_api::rows::memory::TABLE_RECORD;
     use pack_timers::forms::WatchProgram;
     use proofs_host::Reply;
-    use proofs_test_client::forms::{PutArgs, PutOutput};
     use watch_support::WatchHome;
+    use watch_support::memo::{self, PutArgs, PutOutput};
 
     let waiting_rows = |vault: &mut Vault| -> Vec<RowKey> {
         vault
@@ -2088,7 +2283,7 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
         let secret = "ERASE_SECRET_771";
         let put: PutOutput = home.vault.done_by(
             Some(home.resident.key),
-            proofs_test_client::verbs::PUT,
+            memo::PUT,
             &PutArgs {
                 text: secret.to_owned(),
             },
@@ -2103,7 +2298,7 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
             "reads note then wakes",
             Trigger::At(due),
             WatchProgram::Record { record: script_id },
-            vec![proofs_test_client::verbs::LIST],
+            vec![memo::LIST],
             None,
         );
 
@@ -2195,7 +2390,7 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
         let secret = "REDACT_SECRET_882";
         let put: PutOutput = home.vault.done_by(
             Some(home.resident.key),
-            proofs_test_client::verbs::PUT,
+            memo::PUT,
             &PutArgs {
                 text: secret.to_owned(),
             },
@@ -2210,7 +2405,7 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
             "reads note then wakes (redact)",
             Trigger::At(due),
             WatchProgram::Record { record: script_id },
-            vec![proofs_test_client::verbs::LIST],
+            vec![memo::LIST],
             None,
         );
 

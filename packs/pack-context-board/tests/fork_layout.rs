@@ -20,8 +20,12 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::people::PersonId;
-use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::memory::{
+    KIND_ARCHIVE_MARK, KIND_LINEAGE, NewRecord, RecordId, Source, TABLE_RECORD, WriteContext,
+    Writer, WriterClass, record_key,
+};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{Indexed, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, Narrowing, Pin, Undo, VerbDecl, Version,
@@ -42,8 +46,8 @@ use pack_context_board::verbs as board;
 use proofs_host::{Build, LetIn, Vault, decode};
 use core_pack_api::body::board_layout_key;
 use pack_context_board::{kinds, layout::Layout};
-use serde::Serialize;
-use set_up::{Fills, SHELF, home, note, shelf, step};
+use serde::{Deserialize, Serialize};
+use set_up::{Fills, SHELF, home, shelf_of, step};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -54,6 +58,123 @@ const DESK: Name = Name::new("desk");
 const DESK_DESCRIBE: Name = Name::new("desk.describe");
 const DESK_RUN: Name = Name::new("desk.run");
 const DESK_NOTE: Name = Name::new("desk.note");
+
+const MEMO: Name = Name::new("memo");
+const MEMO_NOTE: Name = Name::new("memo.note");
+const MEMO_PUT: Name = Name::new("memo.note.put");
+const MEMO_NOTE_ROWS: Name = Name::new("memo.note_rows");
+const MEMO_PUT_ARGS: Name = Name::new("memo.form.put_args");
+const MEMO_PUT_OUTPUT: Name = Name::new("memo.form.put_output");
+const MEMO_UNREADABLE: Name = Name::new("memo.unreadable");
+
+#[derive(Serialize, Deserialize)]
+struct MemoPutArgs {
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MemoPutOutput {
+    note: Id,
+}
+
+/// A tiny local stand-in pack for record rows that does not collide with `pack-notes`.
+struct Memo(Declaration);
+
+fn memo() -> Declaration {
+    let mut note = KindDecl::new(MEMO_NOTE, TABLE_RECORD, Shape::Record);
+    note.indexed = Indexed {
+        words: true,
+        vector: false,
+        graph: false,
+    };
+    note.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+
+    let mut d = Declaration::new(MEMO, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![note];
+    d.effects = vec![EffectDecl {
+        name: MEMO_NOTE_ROWS,
+        guarded: false,
+    }];
+    d.verbs = vec![VerbDecl::write(
+        MEMO_PUT,
+        MEMO_PUT_ARGS,
+        MEMO_PUT_OUTPUT,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[MEMO_NOTE_ROWS],
+    )];
+    d.words.error_words = vec![MEMO_UNREADABLE];
+    d
+}
+
+impl CompiledBody for Memo {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let bad = || Refusal::new(MEMO_UNREADABLE, "unreadable memo call");
+        if name != &MEMO_PUT {
+            return Err(bad());
+        }
+        let args: MemoPutArgs =
+            postcard::from_bytes(&decode::<ActInput>(input).args).map_err(|_| bad())?;
+        let new = NewRecord {
+            place: cx.place,
+            text: args.text,
+            fields: BTreeMap::new(),
+            source: Source::Generated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: cx.act.to_stored().to_vec(),
+            occurred: None,
+        };
+        let write_cx = WriteContext {
+            writer: Writer {
+                id: cx.actor.id,
+                class: WriterClass::Agent,
+            },
+            at: cx.at,
+        };
+        let (id, batch) = core
+            .memory()
+            .put_record(view, &self.0.kinds[0], &write_cx, new)?;
+        Ok(Answer {
+            output: postcard::to_allocvec(&MemoPutOutput { note: id.0 }).expect("plain data"),
+            batch,
+            ..Answer::default()
+        })
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
+    let put: MemoPutOutput = vault.owner(
+        MEMO_PUT,
+        &MemoPutArgs {
+            text: text.to_owned(),
+        },
+        place,
+    );
+    record_key(RecordId(put.note))
+}
 
 /// One act of a child: made as the child's agent, or by the seat itself, as the loop's seat reads the board for the
 /// model's window.
@@ -314,16 +435,14 @@ fn peek() -> Act {
 impl World {
     fn open() -> World {
         let (script, log) = (Script::default(), Log::default());
-        let (shelf, shelf_body) = shelf(SHELF, Fills::Notes);
+        let (shelf, shelf_body) = shelf_of(SHELF, MEMO_NOTE, Fills::Notes);
+        let memo_decl = memo();
         let build = Build::default()
             .with_pack(
                 pack_context_board::declaration(),
                 Watched(pack_context_board::body(), log.clone()),
             )
-            .with_pack(
-                proofs_test_client::declaration(),
-                proofs_test_client::body(),
-            )
+            .with_pack(memo_decl.clone(), Memo(memo_decl.clone()))
             .with_pack(shelf.clone(), Watched(shelf_body, log.clone()))
             .with_pack(
                 pack_agent_definitions::declaration(),
@@ -336,7 +455,7 @@ impl World {
             .with_pack(desk(), Desk(desk(), script.clone()));
         let mut vault = Vault::open(build);
         for pack in [
-            proofs_test_client::declaration(),
+            memo_decl,
             pack_agent_definitions::declaration(),
             pack_agent_dispatch::declaration(),
         ] {
@@ -357,7 +476,7 @@ impl World {
             dispatch::SPAWN,
             agentdef::GET,
             agentdef::SEAT_OF,
-            proofs_test_client::verbs::PUT,
+            MEMO_PUT,
             powers::READ,
         ];
         let fields = Definition {
@@ -508,7 +627,7 @@ impl World {
         turn: &RowKey,
         edits: &[LayoutEdit],
     ) -> Frame {
-        self.session_sets(who.clone(), edits);
+        self.session_sets(who, edits);
         let key = who.map(|who| who.key);
         self.vault
             .done_by(key, board::FRAME_BUILD, &of_turn(name, turn), home())

@@ -49,8 +49,6 @@ pub fn third_world() -> Place {
 /// The stand-in filler's pack name, and so the key of its section; and a second stand-in, which refuses.
 pub const SHELF: Name = Name::new("shelf");
 pub const LEDGE: Name = Name::new("ledge");
-/// The verb a line of the stand-in's section offers.
-pub const SHELF_OPEN: Name = Name::new("shelf.open");
 
 fn under(pack: &Name, last: &str) -> Name {
     Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own")
@@ -73,19 +71,28 @@ pub enum Fills {
     Refuses,
 }
 
-pub struct Shelf(Declaration, Fills);
+pub struct Shelf(Declaration, Fills, Name);
 
 /// A stand-in pack that fills `board.section` as a filler's builder is told to: one read verb for the one
 /// operation, the port in `ports_filled`, the entry's power and the core's read power asked for the pack itself.
 pub fn shelf(pack: Name, fills: Fills) -> (Declaration, Shelf) {
-    let (entry, open, form) = (under(&pack, "board_section"), under(&pack, "open"), under(&pack, "form.open"));
+    shelf_of(pack, proofs_test_client::kinds::NOTE, fills)
+}
+
+/// Like [`shelf`], reading records of `note_kind` from `TABLE_RECORD`.
+pub fn shelf_of(pack: Name, note_kind: Name, fills: Fills) -> (Declaration, Shelf) {
+    let entry = under(&pack, "board_section");
+    let open = under(&pack, "open");
+    let form = under(&pack, "form.open");
     let mut d = Declaration::new(pack.clone(), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.verbs = vec![VerbDecl::read(entry.clone(), form::SECTION_REQUEST, form::SECTION_ANSWER).filling(port::SECTION, port::FILL), VerbDecl::read(open, form.clone(), form)];
+    let fill = VerbDecl::read(entry.clone(), form::SECTION_REQUEST, form::SECTION_ANSWER)
+        .filling(port::SECTION, port::FILL);
+    d.verbs = vec![fill, VerbDecl::read(open, form.clone(), form)];
     d.ports_filled = vec![port::SECTION];
     d.grant_asked.powers = [entry, powers::READ].into_iter().collect();
     d.words.error_words = vec![under(&pack, "refuses")];
-    (d.clone(), Shelf(d, fills))
+    (d.clone(), Shelf(d, fills, note_kind))
 }
 
 impl CompiledBody for Shelf {
@@ -101,7 +108,11 @@ impl CompiledBody for Shelf {
         let request: SectionRequest = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| refuses())?.args).map_err(|_| refuses())?;
         // On the state part: the notes at the call's place. On the query part: those of them that hold the last
         // word of the new message (a stand-in for a section that is read for the message).
-        let filter = Filter { kinds: vec![proofs_test_client::kinds::NOTE], inside: Some(cx.place), written: Window::ALWAYS };
+        let filter = Filter {
+            kinds: vec![self.2.clone()],
+            inside: Some(cx.place),
+            written: Window::ALWAYS,
+        };
         let text_of = |row: &core_pack_api::rows::store::Row| row.read::<RecordBody>().map(|body| body.text).unwrap_or_default();
         let asked_word = request.message.as_deref().and_then(|message| message.split_whitespace().last()).unwrap_or_default().trim_end_matches('?').to_string();
         let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
