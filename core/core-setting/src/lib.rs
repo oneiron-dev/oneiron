@@ -89,8 +89,8 @@ pub use pack_default::{
 };
 pub use read::{
     CIRCLE_VISIBILITY, CircleAccess, Crossing, Explanation, InForce, PreferenceConflict, ReadAt,
-    ReadContext, Source, crossing, crossing_under, mark_in_force, relaxed_risky,
-    value_in_force,
+    ReadContext, Source, crossing, crossing_under, mark_in_force, relaxed_risky, value_in_force,
+    value_in_force_in_part,
 };
 pub use row::{
     AcceptedKeys, ActAt, CircleRecord, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue,

@@ -13,9 +13,9 @@ use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
 use crate::key::KeyTable;
 use crate::mark::{MarkRow, RelaxedRisky, mark_row_key, relaxation};
 use crate::row::{
-    DefaultRead, RowPlace, SettingPlace, SlotRead, read_default, read_pin_slot, read_slot,
+    DefaultRead, RowPlace, SettingPlace, SlotId, SlotRead, read_default, read_pin_slot, read_slot,
 };
-use crate::slot::SlotStanding;
+use crate::slot::{SettingPart, SlotStanding};
 use crate::{SuppliedOrder, Value};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -274,6 +274,61 @@ enum ScopeRank {
 ///   `SlotStanding::Unreadable` (`SG-2`).
 pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt) -> Result<InForce, Refusal> {
     at.value_in_force(view, keys, key, &[], &[])
+}
+
+/// The ONE read of the value in force along `at`, evaluated strictly from folded signed acts in
+/// `part` plus the immutable accepted `default` (never scanning raw store rows).
+///
+/// Matches [`value_in_force`] across Vault defaults, Vault values, per-place overrides, Pin
+/// releases, cleared value/Pin slots, `DefaultRead::Lost`, `DefaultRead::Unreadable`, and
+/// unreadable value/Pin slots (`SG-2` fail-closed to `decl.strictest`).
+pub fn value_in_force_in_part(
+    part: &SettingPart,
+    default: DefaultRead,
+    keys: &KeyTable,
+    key: &Name,
+    at: &ReadAt,
+) -> Result<InForce, Refusal> {
+    let decl = keys.require(key)?;
+    let vault_empty = match &default {
+        DefaultRead::Accepted(d) => SlotRead::Value(d.clone()),
+        DefaultRead::Lost | DefaultRead::Unreadable => SlotRead::Unreadable,
+    };
+    let slot = |place: &SettingPlace| {
+        let id = SlotId {
+            key: key.clone(),
+            place: *place,
+        };
+        match part.read(&id, keys, &SlotRead::NoRow) {
+            Some((SlotRead::NoRow, standing)) => (SlotRead::NoRow, standing),
+            Some(_) if *place == SettingPlace::Vault => part
+                .read(&id, keys, &vault_empty)
+                .unwrap_or((SlotRead::NoRow, SlotStanding::Empty)),
+            Some(read) => read,
+            None => (SlotRead::NoRow, SlotStanding::Empty),
+        }
+    };
+    let pin_slot = |place: &SettingPlace| {
+        let id = SlotId {
+            key: key.clone(),
+            place: *place,
+        };
+        part.read_pin(&id, keys)
+            .unwrap_or((SlotRead::NoRow, SlotStanding::Empty))
+    };
+    let scopes: [&[Id]; 2] = [&[], &[]];
+    // A bare ReadAt supplies neither an audience nor a contributing row.
+    if matches!(
+        decl.subject,
+        Some(SubjectRole::Audience | SubjectRole::Contributor)
+    ) {
+        let at = ReadAt {
+            person: None,
+            ..at.clone()
+        };
+        return Ok(walk(decl, &at, &[], slot, pin_slot, default));
+    }
+    Ok(walk(decl, at, &scopes, slot, pin_slot, default))
 }
 
 impl ReadAt {
@@ -1129,4 +1184,443 @@ pub fn crossing_under(
             observed: observed.clone(),
             refuses: decl.refuses_work.as_ref().is_some_and(|r| r.carrier.is_some()),
         })
+}
+
+#[cfg(test)]
+mod max_hops_folded_setting_part_tests {
+    use super::{ReadAt, Source, value_in_force, value_in_force_in_part};
+    use crate::row::{
+        DefaultRead, DefaultRow, SettingPlace, SlotId, default_row_key, first_commit, read_default,
+    };
+    use crate::slot::{
+        ACT_SET, ActProofs, CountsBy, Doubt, SettingAct, SettingActPayload, SettingPart,
+        SlotStanding, SlotWrite, Written, fold_act_per_key, projection,
+    };
+    use crate::{Actor, KIND_DEFAULT, KeyTable, Kin, Value};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_base::register::Name;
+    use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, PlaceKind, SubjectRole};
+    use core_rows::scope::{Axis, Moment, Place};
+    use core_rows::store::{Batch, Change, Draft, Stamp};
+    use core_scope::ParentChain;
+    use core_store::Store;
+    use std::collections::BTreeSet;
+
+    const TEST_P: Purpose = Purpose::new("test.setting.value_in_force_in_part");
+
+    fn tid(label: &str) -> Id {
+        Id::of(TEST_P, &[label.as_bytes()])
+    }
+
+    fn owner_proofs() -> ActProofs {
+        ActProofs {
+            decider: Some(Actor::Person(tid("owner"))),
+            power_live: true,
+            doubt: Doubt::None,
+            kin: Kin::default(),
+        }
+    }
+
+    fn fold_write(part: &mut SettingPart, keys: &KeyTable, tag: &str, write: SlotWrite) {
+        let payload = SettingActPayload {
+            writes: vec![write],
+        }
+        .encode();
+        let by_proofs = |_: &Name, place: &SettingPlace| {
+            if place.row().is_some() {
+                CountsBy::NotHeld
+            } else {
+                CountsBy::Proofs
+            }
+        };
+        fold_act_per_key(
+            part,
+            &SettingAct {
+                id: tid(tag),
+                kind: &ACT_SET,
+                payload: &payload,
+                line: None,
+                asks: None,
+            },
+            keys,
+            &by_proofs,
+            &owner_proofs(),
+            ChangeSigner::Owner,
+            &BTreeSet::new(),
+            false,
+        )
+        .expect("fold write into SettingPart");
+    }
+
+    #[test]
+    fn max_hops_folded_setting_part_value_in_force_in_part_parity_and_sg2() {
+        let max_hops = Name::new("grant.delegation.max_hops");
+        let aud_key = Name::new("test.audience_cap");
+        let decl = KeyDecl::new(
+            max_hops.clone(),
+            Value::Int(8),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project]);
+        let aud_decl = KeyDecl::new(
+            aud_key.clone(),
+            Value::Int(5),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Person])
+        .subject(SubjectRole::Audience);
+        let keys = KeyTable::build(vec![
+            (Name::new("grant"), decl.clone()),
+            (Name::new("core"), aud_decl),
+        ])
+        .expect("keys build");
+
+        let (store, mut write) = Store::open_in_memory();
+        let mut apply = |batch: Batch, tag: &str| {
+            write
+                .apply(Change::from_batch(
+                    batch,
+                    &Stamp {
+                        who: tid("owner"),
+                        when: Moment(1),
+                        basis: tid(tag),
+                        machine: tid("this-machine"),
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(first_commit(&keys), "first-commit");
+
+        let whole = Place::whole_world(tid("world"));
+        let parent_pid = tid("proj-parent");
+        let child_pid = tid("proj-child");
+        let parent_place = Place {
+            project: Axis::One(parent_pid),
+            ..whole
+        };
+        let child_place = Place {
+            project: Axis::One(child_pid),
+            ..whole
+        };
+
+        let at_vault = ReadAt::vault();
+        let at_parent = ReadAt {
+            chain: ParentChain::alone(parent_place),
+            ..ReadAt::vault()
+        };
+        let at_child = ReadAt {
+            chain: ParentChain {
+                ancestors: vec![(0, child_place), (1, parent_place)],
+            },
+            ..ReadAt::vault()
+        };
+
+        let mut part = SettingPart::new();
+
+        let assert_all_parity = |store: &Store,
+                                 part: &SettingPart,
+                                 expect_vault: i64,
+                                 expect_parent: i64,
+                                 expect_child: i64,
+                                 stage: &str| {
+            let snap = store.snapshot();
+            let def = read_default(&snap, &decl);
+            for (at, expect, label) in [
+                (&at_vault, expect_vault, "vault"),
+                (&at_parent, expect_parent, "parent"),
+                (&at_child, expect_child, "child"),
+            ] {
+                let from_store = value_in_force(&snap, &keys, &max_hops, at).expect("from_store");
+                let from_part = value_in_force_in_part(part, def.clone(), &keys, &max_hops, at)
+                    .expect("from_part");
+                assert_eq!(
+                    from_part, from_store,
+                    "{stage} ({label}): value_in_force_in_part must match value_in_force"
+                );
+                assert_eq!(
+                    from_part.value,
+                    Value::Int(expect),
+                    "{stage} ({label}): unexpected value"
+                );
+            }
+        };
+
+        // 1. Accepted default (8).
+        assert_all_parity(&store, &part, 8, 8, 8, "accepted default");
+
+        // 2. Vault tightening (8 -> 1).
+        let vault_slot = SlotId {
+            key: max_hops.clone(),
+            place: SettingPlace::Vault,
+        };
+        fold_write(
+            &mut part,
+            &keys,
+            "vault-1",
+            SlotWrite::set(max_hops.clone(), SettingPlace::Vault, &Value::Int(1), vec![]),
+        );
+        apply(projection(&store.snapshot(), &part, &keys), "proj-vault-1");
+        assert_all_parity(&store, &part, 1, 1, 1, "vault tighten=1");
+
+        // 3. Per-project stricter override (parent = 0).
+        let parent_slot = SlotId {
+            key: max_hops.clone(),
+            place: SettingPlace::Project(parent_pid),
+        };
+        fold_write(
+            &mut part,
+            &keys,
+            "parent-0",
+            SlotWrite::set(
+                max_hops.clone(),
+                SettingPlace::Project(parent_pid),
+                &Value::Int(0),
+                vec![],
+            ),
+        );
+        apply(projection(&store.snapshot(), &part, &keys), "proj-parent-0");
+        assert_all_parity(&store, &part, 1, 0, 0, "parent override=0");
+
+        // 4. Child-project Pin releasing wider ceiling (child pin = 2).
+        let child_slot = SlotId {
+            key: max_hops.clone(),
+            place: SettingPlace::Project(child_pid),
+        };
+        fold_write(
+            &mut part,
+            &keys,
+            "child-pin-2",
+            SlotWrite::pin_set(
+                max_hops.clone(),
+                SettingPlace::Project(child_pid),
+                &Value::Int(2),
+                vec![],
+            ),
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-child-pin-2",
+        );
+        assert_all_parity(&store, &part, 1, 0, 2, "child pin=2");
+
+        // 5. Cleared Pin slot restores parent override (0) at child.
+        let child_pin_heads = part.pin_heads(&child_slot);
+        fold_write(
+            &mut part,
+            &keys,
+            "child-pin-clear",
+            SlotWrite::pin_clear(
+                max_hops.clone(),
+                SettingPlace::Project(child_pid),
+                child_pin_heads,
+            ),
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-child-pin-clear",
+        );
+        assert_all_parity(&store, &part, 1, 0, 0, "cleared child pin");
+
+        // 6. Cleared parent + vault value slots fall back to accepted default (8).
+        let parent_heads = part.heads(&parent_slot);
+        fold_write(
+            &mut part,
+            &keys,
+            "parent-clear",
+            SlotWrite::clear(
+                max_hops.clone(),
+                SettingPlace::Project(parent_pid),
+                parent_heads,
+            ),
+        );
+        let vault_heads = part.heads(&vault_slot);
+        fold_write(
+            &mut part,
+            &keys,
+            "vault-clear",
+            SlotWrite::clear(max_hops.clone(), SettingPlace::Vault, vault_heads),
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-clear-values",
+        );
+        assert_all_parity(&store, &part, 8, 8, 8, "cleared value slots");
+
+        // 7. DefaultRead::Lost fails closed to strictest (0) with Source::DefaultLost.
+        let def_key = default_row_key(&max_hops);
+        apply(Batch::new().delete(def_key.clone()), "delete-default");
+        assert_eq!(read_default(&store.snapshot(), &decl), DefaultRead::Lost);
+        assert_all_parity(&store, &part, 0, 0, 0, "default lost");
+        let lost_res =
+            value_in_force_in_part(&part, DefaultRead::Lost, &keys, &max_hops, &at_child)
+                .expect("lost");
+        assert_eq!(lost_res.source, Source::DefaultLost);
+
+        // 8. DefaultRead::Unreadable fails closed to strictest (0) with Source::Unreadable(None).
+        apply(
+            Batch::new().put(Draft {
+                key: def_key.clone(),
+                kind: KIND_DEFAULT,
+                place: whole,
+                body: b"corrupt-default-bytes".to_vec(),
+                readers: None,
+            }),
+            "corrupt-default",
+        );
+        assert_eq!(
+            read_default(&store.snapshot(), &decl),
+            DefaultRead::Unreadable
+        );
+        assert_all_parity(&store, &part, 0, 0, 0, "default unreadable");
+        let unread_def =
+            value_in_force_in_part(&part, DefaultRead::Unreadable, &keys, &max_hops, &at_child)
+                .expect("unreadable default");
+        assert_eq!(unread_def.source, Source::Unreadable(None));
+        assert_eq!(unread_def.standing, SlotStanding::Unreadable);
+
+        // Restore valid accepted default (8) before testing unreadable value and Pin slots.
+        apply(
+            Batch::new().put(Draft::of(
+                def_key,
+                KIND_DEFAULT,
+                whole,
+                &DefaultRow {
+                    key: max_hops.clone(),
+                    value: Value::Int(8),
+                },
+            )),
+            "restore-default",
+        );
+        assert_all_parity(&store, &part, 8, 8, 8, "restored default");
+
+        // 9. Unreadable value slot at parent fails closed to 0 at parent & child (SG-2).
+        let parent_heads = part.heads(&parent_slot);
+        fold_write(
+            &mut part,
+            &keys,
+            "parent-unreadable",
+            SlotWrite {
+                key: max_hops.clone(),
+                place: SettingPlace::Project(parent_pid),
+                value: Written::Set(b"not-a-valid-value".to_vec()),
+                seen: parent_heads,
+            },
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-parent-unreadable",
+        );
+        assert_all_parity(&store, &part, 8, 0, 0, "unreadable parent value slot");
+        let unread_val = value_in_force_in_part(
+            &part,
+            read_default(&store.snapshot(), &decl),
+            &keys,
+            &max_hops,
+            &at_child,
+        )
+        .expect("unreadable value");
+        assert_eq!(
+            unread_val.source,
+            Source::Unreadable(Some(SettingPlace::Project(parent_pid)))
+        );
+        assert_eq!(unread_val.standing, SlotStanding::Unreadable);
+
+        // Clear unreadable parent value slot.
+        let parent_heads = part.heads(&parent_slot);
+        fold_write(
+            &mut part,
+            &keys,
+            "parent-clear-bad",
+            SlotWrite::clear(
+                max_hops.clone(),
+                SettingPlace::Project(parent_pid),
+                parent_heads,
+            ),
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-parent-clear-bad",
+        );
+        assert_all_parity(&store, &part, 8, 8, 8, "cleared unreadable value slot");
+
+        // 10. Unreadable Pin slot at child fails closed to 0 at child (SG-2).
+        let child_pin_heads = part.pin_heads(&child_slot);
+        fold_write(
+            &mut part,
+            &keys,
+            "child-pin-unreadable",
+            SlotWrite {
+                key: max_hops.clone(),
+                place: SettingPlace::Project(child_pid),
+                value: Written::PinSet(b"not-a-valid-pin".to_vec()),
+                seen: child_pin_heads,
+            },
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-child-pin-unreadable",
+        );
+        assert_all_parity(&store, &part, 8, 8, 0, "unreadable child pin slot");
+        let unread_pin = value_in_force_in_part(
+            &part,
+            read_default(&store.snapshot(), &decl),
+            &keys,
+            &max_hops,
+            &at_child,
+        )
+        .expect("unreadable pin");
+        assert_eq!(
+            unread_pin.source,
+            Source::Unreadable(Some(SettingPlace::Project(child_pid)))
+        );
+        assert_eq!(unread_pin.standing, SlotStanding::Unreadable);
+
+        // 11. SubjectRole::Audience strips bare ReadAt.person identically to value_in_force,
+        //     and unknown keys refuse identically.
+        let person_id = tid("alice");
+        fold_write(
+            &mut part,
+            &keys,
+            "aud-person-1",
+            SlotWrite::set(
+                aud_key.clone(),
+                SettingPlace::Person(person_id),
+                &Value::Int(1),
+                vec![],
+            ),
+        );
+        apply(
+            projection(&store.snapshot(), &part, &keys),
+            "proj-aud-person-1",
+        );
+        let at_person = ReadAt {
+            person: Some(person_id),
+            ..ReadAt::vault()
+        };
+        let snap = store.snapshot();
+        let aud_from_store =
+            value_in_force(&snap, &keys, &aud_key, &at_person).expect("aud from store");
+        let aud_from_part = value_in_force_in_part(
+            &part,
+            read_default(&snap, keys.require(&aud_key).unwrap()),
+            &keys,
+            &aud_key,
+            &at_person,
+        )
+        .expect("aud from part");
+        assert_eq!(aud_from_part, aud_from_store);
+        assert_eq!(aud_from_part.value, Value::Int(5));
+
+        let unknown = Name::new("test.undeclared_key");
+        assert_eq!(
+            value_in_force_in_part(&part, DefaultRead::Lost, &keys, &unknown, &at_vault)
+                .unwrap_err()
+                .word,
+            value_in_force(&snap, &keys, &unknown, &at_vault)
+                .unwrap_err()
+                .word
+        );
+    }
 }

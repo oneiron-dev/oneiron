@@ -874,14 +874,39 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
     })
 }
 
-/// Effective `grant.delegation.max_hops` along `chain`: Vault default met with any stricter
-/// per-place override along `chain` via Setting's `value_in_force` (cached beside the store).
+/// Effective `grant.delegation.max_hops` along `chain`: in a rooted vault (`read.folded.rooted`),
+/// evaluated strictly from folded signed acts in `read.folded.setting` plus the immutable
+/// accepted default (`VA-12`, matching [`crate::folded::Folded::max_hops_in_force`] without
+/// reading raw `TABLE_VALUE`/`\0pin\0` store rows); in an unrooted vault, evaluated via Setting's
+/// `value_in_force` (cached beside the store).
 /// Falls back to `read.folded.grant.policy().max_hops` only when `MAX_HOPS` is undeclared in
 /// `read.tables.keys`; fails closed to `0` on unreadable or refused Setting rows.
 pub fn max_hops_in_force(read: &ReadState, chain: &ParentChain) -> usize {
     let key = core_decls::grant::keys::MAX_HOPS;
-    if read.tables.keys.get(&key).is_none() {
+    let Some(decl) = read.tables.keys.get(&key) else {
         return read.folded.grant.policy().max_hops;
+    };
+    if read.folded.rooted {
+        if read.folded.values.max_hops_default.is_some() {
+            return read.folded.max_hops_in_force(&read.tables.keys, chain);
+        }
+        let default = core_setting::read_default(&read.snapshot, decl);
+        let at = ReadAt {
+            chain: chain.clone(),
+            person: None,
+            machine: None,
+            item: None,
+            row: None,
+        };
+        return core_setting::value_in_force_in_part(
+            &read.folded.setting,
+            default,
+            &read.tables.keys,
+            &key,
+            &at,
+        )
+        .map(|f| f.value.as_int().unwrap_or(0).max(0) as usize)
+        .unwrap_or(0);
     }
     let at = ReadAt {
         chain: chain.clone(),
@@ -1108,8 +1133,9 @@ pub fn judge_act_power_with_max_hops(
     judge_act_power_with_effective_grant(read, &effective, query)
 }
 
-/// Live `GrantPart` with `grant.delegation.max_hops` resolved from `folded`'s un-narrowed
-/// captured Setting rows (zero `NarrowedView` reads and zero `served()` pollution).
+/// Live `GrantPart` with `grant.delegation.max_hops` resolved from `folded`'s folded
+/// `SettingPart` plus immutable accepted default (zero `NarrowedView` reads and zero `served()`
+/// pollution).
 pub fn grant_with_max_hops_folded<'a>(
     folded: &'a crate::folded::Folded,
     keys: &core_setting::KeyTable,
@@ -1214,7 +1240,8 @@ pub fn judge_act_power_with_max_hops_folded(
 }
 
 /// Every project with a stored value or pin row for `grant.delegation.max_hops` (empty whenever
-/// `MAX_HOPS` is undeclared or does not admit `PlaceKind::Project`).
+/// `MAX_HOPS` is undeclared or does not admit `PlaceKind::Project`). In a rooted vault, reads
+/// strictly from folded signed slots and pins in `read.folded.setting` (`VA-12`).
 fn max_hops_override_projects(read: &ReadState) -> Vec<ProjectId> {
     let key = core_decls::grant::keys::MAX_HOPS;
     let Some(decl) = read.tables.keys.get(&key) else {
@@ -1222,6 +1249,22 @@ fn max_hops_override_projects(read: &ReadState) -> Vec<ProjectId> {
     };
     if !decl.admits(core_setting::PlaceKind::Project) {
         return Vec::new();
+    }
+    if read.folded.rooted {
+        let mut out = BTreeSet::new();
+        for slot in read
+            .folded
+            .setting
+            .slots()
+            .chain(read.folded.setting.pins())
+        {
+            if slot.key == key
+                && let core_setting::SettingPlace::Project(pid) = slot.place
+            {
+                out.insert(ProjectId(pid));
+            }
+        }
+        return out.into_iter().collect();
     }
     let table = if decl.retired {
         core_setting::TABLE_SHAPE
@@ -20249,6 +20292,1089 @@ mod tests {
         assert_eq!(
             f_absent.max_hops_in_force(&empty_keys, &ParentChain::alone(child_place)),
             f_absent.grant.policy().max_hops
+        );
+    }
+
+    struct RootedMaxHopsHarness {
+        tables: Arc<Tables>,
+        verbs: Arc<VerbTable>,
+        store: Store,
+        write: core_store::WriteHandle,
+        folded: Folded,
+        ks: Keystore,
+        seq: BTreeMap<core_secret::PublicKey, u64>,
+        vault: core_vault::VaultId,
+        owner_key: KeyHandle,
+        ord_h: Holder,
+        d1_h: Holder,
+        d2_h: Holder,
+        g_d1_id: GrantId,
+        g_d2_id: GrantId,
+        w_b: Place,
+        parent_pid: ProjectId,
+        child_pid: ProjectId,
+        parent_place: Place,
+        child_place: Place,
+        desc: core_grant::ActPowerDescriptor,
+    }
+
+    impl RootedMaxHopsHarness {
+        fn new(tag_prefix: &str) -> Self {
+            use core_decls::grant::act_power_name;
+            use core_decls::setting::Loss;
+            use core_grant::ActPowerDescriptor;
+            use core_people::PersonKind;
+            use core_people::acts::{
+                Admitted, KIND_KEY_ENROLLED, KIND_PERSON_ADMITTED, KeyClass, KeyEnrolment,
+                PURPOSE_KEY_POSSESSION, possession_message,
+            };
+            use core_project::{Revision, RevisionKind, Seats, SignedRevision, Slice};
+            use core_vault::{RootedBy, vault_id_of};
+
+            let mut core = core_declaration();
+            core.kinds.extend(core_vault::kinds());
+            core.kinds.extend(core_people::kinds());
+            core.kinds.extend(core_machine::kinds());
+            core.kinds.extend(core_grant::kinds());
+            core.kinds.extend(core_project::kinds());
+            core.keys
+                .extend(core_grant::access::setting_keys().into_iter().map(|decl| {
+                    if decl.name == core_decls::grant::keys::MAX_HOPS {
+                        decl.at(&[PlaceKind::Vault, PlaceKind::Project])
+                    } else {
+                        decl
+                    }
+                }));
+            let tables = Arc::new(put_together(&core, &[notes()]).expect("tables"));
+            let verbs = Arc::new(VerbTable::from_rows(BTreeMap::new()));
+            let (store, mut write) = Store::open_in_memory();
+            write.set_kinds(&tables.kinds).expect("kinds set");
+
+            let owner_p = PersonId::of(&[tag_prefix.as_bytes(), b":owner"]);
+            let ord_p = PersonId::of(&[tag_prefix.as_bytes(), b":ord"]);
+            let mid_p = PersonId::of(&[tag_prefix.as_bytes(), b":mid"]);
+            let d1_p = PersonId::of(&[tag_prefix.as_bytes(), b":d1"]);
+            let d2_p = PersonId::of(&[tag_prefix.as_bytes(), b":d2"]);
+
+            let w_b = world("b");
+            let parent_pid = ProjectId(id(&format!("{tag_prefix}-parent")));
+            let child_pid = ProjectId(id(&format!("{tag_prefix}-child")));
+            let parent_place = Place {
+                project: Axis::One(parent_pid.0),
+                ..w_b
+            };
+            let child_place = Place {
+                project: Axis::One(child_pid.0),
+                ..w_b
+            };
+            let vault_place = core_vault::log::log_place();
+
+            let base_stamp = Stamp {
+                who: owner_p.0,
+                when: Moment(1),
+                basis: id(&format!("{tag_prefix}-init")),
+                machine: id("this machine"),
+            };
+            let apply_raw = |write: &mut core_store::WriteHandle, batch: Batch, tag: &str| {
+                write
+                    .apply(Change::from_batch(
+                        batch,
+                        &Stamp {
+                            basis: id(&format!("{tag_prefix}-{tag}")),
+                            ..base_stamp
+                        },
+                    ))
+                    .expect("apply raw setup batch")
+            };
+
+            apply_raw(
+                &mut write,
+                core_setting::first_commit(&tables.keys),
+                "first-commit",
+            );
+            apply_raw(
+                &mut write,
+                core_people::person::first_person(owner_p, PersonKind::Human, "owner", w_b),
+                "first-person",
+            );
+            let pre_people = core_people::person::part_from_rows(&store.snapshot());
+            let (_pre_grants, fg_batch) = core_grant::rows::first_commit(
+                owner_p,
+                vec![],
+                [1; 32],
+                &vault_place,
+                id(&format!("{tag_prefix}-fg")),
+                &pre_people,
+            )
+            .expect("first grants");
+            apply_raw(&mut write, fg_batch, "first-grants");
+
+            let mut ks = Keystore::in_memory();
+            let mut seq: BTreeMap<core_secret::PublicKey, u64> = BTreeMap::new();
+            let gen_key = |ks: &mut Keystore| {
+                let h = ks.generate();
+                let p = ks.public(&h).expect("public key");
+                (h, p)
+            };
+            let (owner_key, owner_pub) = gen_key(&mut ks);
+            let (recovery_key, recovery_pub) = gen_key(&mut ks);
+            let (_kit_key, kit_pub) = gen_key(&mut ks);
+            let (machine_key, _machine_pub) = gen_key(&mut ks);
+            let (ord_key, ord_pub) = gen_key(&mut ks);
+            let (mid_key, mid_pub) = gen_key(&mut ks);
+
+            let first_body = core_vault::start::first_act_body(
+                owner_pub,
+                [3; 32],
+                RootedBy::OwnerKey,
+                Moment(1),
+            );
+            let first_act = SignedAct::sign(first_body, &ks, &owner_key).expect("sign first act");
+            seq.insert(owner_pub, 1);
+            let vault = vault_id_of(&first_act);
+
+            let admit_owner = core_people::person::rooting_admissions(&pre_people).remove(0);
+            let enrol_owner = core_people::keys::enrol_key(
+                &pre_people,
+                owner_p,
+                owner_pub,
+                KeyClass::Device,
+                None,
+            )
+            .expect("enrol owner");
+            let rec_poss = ks
+                .sign(
+                    &recovery_key,
+                    PURPOSE_KEY_POSSESSION,
+                    &possession_message(Some(vault), owner_p, recovery_pub, KeyClass::RecoveryRoot),
+                )
+                .expect("recovery possession");
+            let root_rec = core_people::keys::set_recovery_root_keys(
+                &pre_people,
+                owner_p,
+                recovery_pub,
+                Some(kit_pub),
+                Some(rec_poss),
+            )
+            .expect("recovery root");
+            let mach_prof = core_machine::pairing::first_machine_draft(
+                &ks,
+                &machine_key,
+                vault,
+                owner_p,
+                MachineClass::Yours,
+            )
+            .expect("machine profile");
+            let fg_payload = payload(&FirstGrants {
+                first_person: owner_p,
+                defaults: vec![],
+                build_table: [9; 32],
+            });
+
+            let verb = n("notes.send");
+            let branch_power = act_power_name(verb.as_str()).expect("act power name");
+            let desc = ActPowerDescriptor::new(
+                n("notes"),
+                Some([9u8; 32]),
+                verb.clone(),
+                verb,
+                branch_power.clone(),
+                None,
+                BTreeSet::new(),
+                true,
+                Some(Loss::SecretLeaving),
+            )
+            .expect("descriptor");
+
+            let initial_cx_read = ReadState {
+                snapshot: store.snapshot(),
+                folded: Arc::new(Folded::empty()),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            };
+            let folded = Folded::from_rows(
+                &initial_cx_read.snapshot,
+                &crate::folded::FoldContext::of(&initial_cx_read),
+            )
+            .expect("initial from_rows");
+
+            let mut h = Self {
+                tables,
+                verbs,
+                store,
+                write,
+                folded,
+                ks,
+                seq,
+                vault,
+                owner_key,
+                ord_h: Holder::person(ord_p),
+                d1_h: Holder::person(d1_p),
+                d2_h: Holder::person(d2_p),
+                g_d1_id: GrantId::of(&[b"placeholder"]),
+                g_d2_id: GrantId::of(&[b"placeholder"]),
+                w_b,
+                parent_pid,
+                child_pid,
+                parent_place,
+                child_place,
+                desc,
+            };
+
+            // Fold and commit Start A rooting acts.
+            h.commit_act(&first_act);
+            for (kind, body_bytes) in [
+                (admit_owner.kind, admit_owner.payload),
+                (act_kinds::FIRST_GRANTS, fg_payload),
+                (enrol_owner.kind, enrol_owner.payload),
+                (root_rec.kind, root_rec.payload),
+                (mach_prof.kind, mach_prof.payload),
+            ] {
+                let act = h.sign_next(&h.owner_key.clone(), kind, body_bytes);
+                h.commit_act(&act);
+            }
+            assert!(h.folded.rooted, "harness vault must be rooted");
+
+            // Create cryptographically signed parent -> child project revisions in the rooted vault.
+            let parent_rev = SignedRevision::sign(
+                Revision {
+                    project: parent_pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: Seats {
+                        lead: None,
+                        board: Vec::new(),
+                        members: vec![owner_p],
+                        parents: Vec::new(),
+                    },
+                    goal: None,
+                    home_room: id(&format!("{tag_prefix}-parent-home")),
+                    place: parent_place,
+                    slice: Slice::whole(),
+                    at: Moment(20),
+                },
+                owner_p,
+                &h.ks,
+                &h.owner_key,
+            )
+            .expect("sign parent project revision");
+            let parent_batch = core_project::moves::receive(
+                &h.store.snapshot(),
+                &parent_rev,
+                &crate::fold::project_handed(&h.folded),
+            )
+            .expect("receive parent project");
+            apply_raw(&mut h.write, parent_batch, "parent-proj");
+
+            let child_rev = SignedRevision::sign(
+                Revision {
+                    project: child_pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: Seats {
+                        lead: None,
+                        board: Vec::new(),
+                        members: vec![owner_p],
+                        parents: vec![parent_pid],
+                    },
+                    goal: None,
+                    home_room: id(&format!("{tag_prefix}-child-home")),
+                    place: child_place,
+                    slice: Slice::whole(),
+                    at: Moment(21),
+                },
+                owner_p,
+                &h.ks,
+                &h.owner_key,
+            )
+            .expect("sign child project revision");
+            let child_batch = core_project::moves::receive(
+                &h.store.snapshot(),
+                &child_rev,
+                &crate::fold::project_handed(&h.folded),
+            )
+            .expect("receive child project");
+            apply_raw(&mut h.write, child_batch, "child-proj");
+
+            // Admit ord, mid, d1, d2 and enrol device keys for ord and mid.
+            for person in [ord_p, mid_p, d1_p, d2_p] {
+                let act = h.sign_next(
+                    &h.owner_key.clone(),
+                    KIND_PERSON_ADMITTED,
+                    postcard::to_allocvec(&Admitted {
+                        person,
+                        kind: PersonKind::Human,
+                        invitation: None,
+                        rooting: false,
+                        first: false,
+                    })
+                    .expect("encode Admitted"),
+                );
+                h.commit_act(&act);
+            }
+            for (person, key, pub_key) in [(ord_p, &ord_key, ord_pub), (mid_p, &mid_key, mid_pub)] {
+                let poss =
+                    h.ks.sign(
+                        key,
+                        PURPOSE_KEY_POSSESSION,
+                        &possession_message(Some(h.vault), person, pub_key, KeyClass::Device),
+                    )
+                    .expect("enrol possession");
+                let act = h.sign_next(
+                    &h.owner_key.clone(),
+                    KIND_KEY_ENROLLED,
+                    postcard::to_allocvec(&KeyEnrolment {
+                        person,
+                        key: pub_key,
+                        class: KeyClass::Device,
+                        possession: Some(poss),
+                    })
+                    .expect("encode KeyEnrolment"),
+                );
+                h.commit_act(&act);
+            }
+
+            // 0-hop Ordinary Grant: owner -> ord.
+            let g_ord = h.sign_next(
+                &h.owner_key.clone(),
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: h.ord_h,
+                    role: None,
+                    powers: [powers::READ, powers::GIVE, branch_power.clone()]
+                        .into_iter()
+                        .collect(),
+                    reach: Reach::At(h.w_b),
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            );
+            let g_ord_id = GrantId::of(&[&g_ord.id().0.to_stored()]);
+            h.commit_act(&g_ord);
+
+            // 1-hop Delegate Grant: ord -> d1.
+            let g_d1 = h.sign_next(
+                &ord_key,
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: h.d1_h,
+                    role: None,
+                    powers: [powers::READ, branch_power.clone()].into_iter().collect(),
+                    reach: Reach::At(h.w_b),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(10_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            );
+            h.g_d1_id = GrantId::of(&[&g_d1.id().0.to_stored()]);
+            h.commit_act(&g_d1);
+
+            // 1-hop Bound Ordinary Grant (ord -> mid) + 2-hop Delegate Grant (mid -> d2).
+            let g_mid = h.sign_next(
+                &ord_key,
+                act_kinds::GIVE_V2,
+                payload(&core_grant::GiveV2 {
+                    target: core_grant::GrantTarget::Direct(Holder::person(mid_p)),
+                    powers: [powers::READ, powers::GIVE, branch_power.clone()]
+                        .into_iter()
+                        .collect(),
+                    reach: Reach::At(h.w_b),
+                    regime: core_grant::Regime::Bound {
+                        sponsor_basis: g_ord_id,
+                    },
+                    authored_under: g_ord_id,
+                    parents: BTreeSet::new(),
+                    change_set_id: id(&format!("{tag_prefix}-mid-bound")),
+                    kind: GrantKind::Ordinary,
+                }),
+            );
+            h.commit_act(&g_mid);
+
+            let g_d2 = h.sign_next(
+                &mid_key,
+                act_kinds::GIVE,
+                payload(&Give {
+                    holder: h.d2_h,
+                    role: None,
+                    powers: [powers::READ, branch_power].into_iter().collect(),
+                    reach: Reach::At(h.w_b),
+                    kind: GrantKind::Delegate {
+                        ends: Moment(9_000),
+                    },
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                }),
+            );
+            h.g_d2_id = GrantId::of(&[&g_d2.id().0.to_stored()]);
+            h.commit_act(&g_d2);
+
+            h
+        }
+
+        fn read(&self) -> ReadState {
+            ReadState {
+                snapshot: self.store.snapshot(),
+                folded: Arc::new(self.folded.clone()),
+                tables: self.tables.clone(),
+                verbs: self.verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        }
+
+        fn sign_next(&mut self, key: &KeyHandle, kind: Name, body_bytes: Vec<u8>) -> SignedAct {
+            let signer = self.ks.public(key).expect("signer pub");
+            let seq = self.seq.entry(signer).or_insert(0);
+            *seq += 1;
+            let mut parents = core_vault::log::heads(&self.store.snapshot());
+            parents.sort();
+            let body = ActBody {
+                vault: Some(self.vault),
+                kind,
+                payload: body_bytes,
+                signer,
+                seq: *seq,
+                parents,
+                at: Moment(10 + *seq),
+                actor: None,
+            };
+            SignedAct::sign(body, &self.ks, key).expect("sign act")
+        }
+
+        fn fold_only(&self, act: &SignedAct) -> crate::fold::FoldStep {
+            let step = crate::fold::fold_one(&self.read(), act).expect("fold_one");
+            assert_eq!(
+                step.outcome,
+                crate::fold::FoldOutcome::Counted,
+                "signed act {} must count",
+                act.body.kind
+            );
+            step
+        }
+
+        fn commit_step(&mut self, step: crate::fold::FoldStep, tag: &str) {
+            let done = self
+                .write
+                .apply(Change::from_batch(
+                    step.batch,
+                    &Stamp {
+                        who: id("gate"),
+                        when: Moment(50),
+                        basis: id(tag),
+                        machine: id("this machine"),
+                    },
+                ))
+                .expect("commit step batch");
+            self.folded = step.next;
+            self.folded.store_seq = done.seq;
+        }
+
+        fn commit_act(&mut self, act: &SignedAct) {
+            let step = self.fold_only(act);
+            self.commit_step(step, &format!("commit-{}", act.id().0));
+        }
+
+        fn sign_setting_write(&mut self, write: core_setting::SlotWrite) -> SignedAct {
+            let owner_key = self.owner_key.clone();
+            let payload_bytes = core_setting::SettingActPayload {
+                writes: vec![write],
+            }
+            .encode();
+            self.sign_next(&owner_key, core_setting::ACT_SET, payload_bytes)
+        }
+
+        fn assert_folded_judges(
+            &self,
+            folded: &Folded,
+            place: Place,
+            chain: &ParentChain,
+            expect_hops: usize,
+            expect_d1: bool,
+            expect_d2: bool,
+            label: &str,
+        ) {
+            let reach = Reach::At(place);
+            let rt_val = folded.role_value();
+            let rt_tbl = folded.role_table();
+            let times = at();
+            assert_eq!(
+                folded.max_hops_in_force(&self.tables.keys, chain),
+                expect_hops,
+                "{label}: Folded::max_hops_in_force mismatch"
+            );
+            assert_eq!(
+                grant_with_max_hops_folded(folded, &self.tables.keys, chain)
+                    .policy()
+                    .max_hops,
+                expect_hops,
+                "{label}: grant_with_max_hops_folded policy mismatch"
+            );
+            for (holder, expect, name) in [
+                (self.ord_h, true, "ord"),
+                (self.d1_h, expect_d1, "d1"),
+                (self.d2_h, expect_d2, "d2"),
+            ] {
+                assert_eq!(
+                    matches!(
+                        judge_with_max_hops_folded(
+                            folded,
+                            &self.tables.keys,
+                            &holder,
+                            &powers::READ,
+                            &reach,
+                            rt_val,
+                            chain,
+                            times.authority,
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_max_hops_folded({name}) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_with_table_max_hops_folded(
+                            folded,
+                            &self.tables.keys,
+                            &holder,
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            chain,
+                            times.authority,
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_table_max_hops_folded({name}) mismatch"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_all_with_table_max_hops_folded(
+                            folded,
+                            &self.tables.keys,
+                            &[self.ord_h, holder],
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            chain,
+                            times.authority,
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_all_with_table_max_hops_folded({name}) mismatch"
+                );
+                let act_query = core_grant::ActPowerQuery {
+                    descriptor: &self.desc,
+                    holder,
+                    reach: &reach,
+                    chain,
+                    route: core_grant::ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: core_grant::AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: core_grant::ActPowerContext::Live {
+                        authority_now: times.authority,
+                        recording_now: times.recording,
+                        pause_after: &Value::Absent,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                };
+                assert_eq!(
+                    judge_act_power_with_max_hops_folded(
+                        folded,
+                        &self.tables.keys,
+                        chain,
+                        &act_query
+                    )
+                    .is_allowed(),
+                    expect,
+                    "{label}: judge_act_power_with_max_hops_folded({name}) mismatch"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn max_hops_folded_setting_part_precommit_signed_tighten_override_and_pin() {
+        use core_decls::setting::SettingPlace;
+        use core_setting::{SlotId, SlotWrite};
+
+        let mut h = RootedMaxHopsHarness::new("mh-precommit");
+        let key = core_decls::grant::keys::MAX_HOPS;
+        let vault_chain = ParentChain::alone(h.w_b);
+        let parent_chain = parent_chain_of(&h.read(), &h.parent_place).expect("parent chain");
+        let child_chain = parent_chain_of(&h.read(), &h.child_place).expect("child chain");
+
+        // Initial default (8): both 1-hop d1 and 2-hop d2 are admitted.
+        h.assert_folded_judges(
+            &h.folded,
+            h.child_place,
+            &child_chain,
+            8,
+            true,
+            true,
+            "initial default=8",
+        );
+
+        // 1. Pre-commit signed Vault tightening 8 -> 0:
+        //    step0.next was refreshed against the PRE-COMMIT view (before step0.batch is applied).
+        let vault_slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Vault,
+        };
+        let act_vault_0 = h.sign_setting_write(SlotWrite::set(
+            key.clone(),
+            SettingPlace::Vault,
+            &Value::Int(0),
+            h.folded.setting.heads(&vault_slot),
+        ));
+        let step_vault_0 = h.fold_only(&act_vault_0);
+        // Sanity: the store still has NO committed TABLE_VALUE row yet (pre-commit snapshot reads 8).
+        assert_eq!(
+            value_in_force(&h.store.snapshot(), &h.tables.keys, &key, &ReadAt::vault())
+                .expect("pre-commit store read")
+                .value,
+            Value::Int(8),
+            "sanity: store is still pre-commit (8)"
+        );
+        // Immediately on step.next (BEFORE batch commit!), Vault=0 is live across all *_folded helpers!
+        h.assert_folded_judges(
+            &step_vault_0.next,
+            h.w_b,
+            &vault_chain,
+            0,
+            false,
+            false,
+            "pre-commit vault 8->0 at vault",
+        );
+        h.assert_folded_judges(
+            &step_vault_0.next,
+            h.child_place,
+            &child_chain,
+            0,
+            false,
+            false,
+            "pre-commit vault 8->0 at child",
+        );
+        h.commit_step(step_vault_0, "commit-vault-0");
+
+        // 2. Lift Vault to 1, then test pre-commit signed per-project override (parent = 0):
+        let act_vault_1 = h.sign_setting_write(SlotWrite::set(
+            key.clone(),
+            SettingPlace::Vault,
+            &Value::Int(1),
+            h.folded.setting.heads(&vault_slot),
+        ));
+        let step_vault_1 = h.fold_only(&act_vault_1);
+        h.assert_folded_judges(
+            &step_vault_1.next,
+            h.child_place,
+            &child_chain,
+            1,
+            true,
+            false,
+            "pre-commit vault 0->1 at child",
+        );
+        h.commit_step(step_vault_1, "commit-vault-1");
+
+        let parent_slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Project(h.parent_pid.0),
+        };
+        let act_parent_0 = h.sign_setting_write(SlotWrite::set(
+            key.clone(),
+            SettingPlace::Project(h.parent_pid.0),
+            &Value::Int(0),
+            h.folded.setting.heads(&parent_slot),
+        ));
+        let step_parent_0 = h.fold_only(&act_parent_0);
+        // Pre-commit store still has Vault=1 at parent_place.
+        assert_eq!(
+            value_in_force(
+                &h.store.snapshot(),
+                &h.tables.keys,
+                &key,
+                &ReadAt {
+                    chain: parent_chain.clone(),
+                    ..ReadAt::vault()
+                }
+            )
+            .expect("pre-commit parent store read")
+            .value,
+            Value::Int(1)
+        );
+        // Immediately on step.next (BEFORE batch commit!), parent & child drop to 0 while Vault stays 1!
+        h.assert_folded_judges(
+            &step_parent_0.next,
+            h.w_b,
+            &vault_chain,
+            1,
+            true,
+            false,
+            "pre-commit parent=0 at vault",
+        );
+        h.assert_folded_judges(
+            &step_parent_0.next,
+            h.parent_place,
+            &parent_chain,
+            0,
+            false,
+            false,
+            "pre-commit parent=0 at parent",
+        );
+        h.assert_folded_judges(
+            &step_parent_0.next,
+            h.child_place,
+            &child_chain,
+            0,
+            false,
+            false,
+            "pre-commit parent=0 at child",
+        );
+        h.commit_step(step_parent_0, "commit-parent-0");
+
+        // 3. Pre-commit signed child-project Pin (child pin = 2):
+        let child_slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Project(h.child_pid.0),
+        };
+        let act_child_pin_2 = h.sign_setting_write(SlotWrite::pin_set(
+            key.clone(),
+            SettingPlace::Project(h.child_pid.0),
+            &Value::Int(2),
+            h.folded.setting.pin_heads(&child_slot),
+        ));
+        let step_child_pin_2 = h.fold_only(&act_child_pin_2);
+        // Pre-commit store still reads 0 at child_place.
+        assert_eq!(
+            value_in_force(
+                &h.store.snapshot(),
+                &h.tables.keys,
+                &key,
+                &ReadAt {
+                    chain: child_chain.clone(),
+                    ..ReadAt::vault()
+                }
+            )
+            .expect("pre-commit child store read")
+            .value,
+            Value::Int(0)
+        );
+        // Immediately on step.next (BEFORE batch commit!), child Pin=2 admits both d1 and d2 while parent stays 0!
+        h.assert_folded_judges(
+            &step_child_pin_2.next,
+            h.parent_place,
+            &parent_chain,
+            0,
+            false,
+            false,
+            "pre-commit child pin=2 at parent",
+        );
+        h.assert_folded_judges(
+            &step_child_pin_2.next,
+            h.child_place,
+            &child_chain,
+            2,
+            true,
+            true,
+            "pre-commit child pin=2 at child",
+        );
+        h.commit_step(step_child_pin_2, "commit-child-pin-2");
+
+        // 4. Pre-commit signed child-project Pin clear immediately drops child back to 0!
+        let act_child_pin_clear = h.sign_setting_write(SlotWrite::pin_clear(
+            key.clone(),
+            SettingPlace::Project(h.child_pid.0),
+            h.folded.setting.pin_heads(&child_slot),
+        ));
+        let step_child_pin_clear = h.fold_only(&act_child_pin_clear);
+        h.assert_folded_judges(
+            &step_child_pin_clear.next,
+            h.child_place,
+            &child_chain,
+            0,
+            false,
+            false,
+            "pre-commit child pin clear at child",
+        );
+    }
+
+    #[test]
+    fn max_hops_folded_setting_part_va12_rooted_ignores_raw_store_rows() {
+        use core_decls::setting::SettingPlace;
+        use core_setting::{
+            KIND_VALUE, RowValue, SlotId, SlotStanding, SlotWrite, ValueRow, pin_value_row_key,
+            value_row_key,
+        };
+
+        let mut h = RootedMaxHopsHarness::new("mh-va12");
+        let key = core_decls::grant::keys::MAX_HOPS;
+        let vault_slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Vault,
+        };
+
+        // Signed log tightens Vault max_hops = 0.
+        let act_vault_0 = h.sign_setting_write(SlotWrite::set(
+            key.clone(),
+            SettingPlace::Vault,
+            &Value::Int(0),
+            h.folded.setting.heads(&vault_slot),
+        ));
+        h.commit_act(&act_vault_0);
+
+        // Directly poison the raw Store with un-signed TABLE_VALUE (8) AND un-signed  pin  (8)
+        // rows at both Vault and child project, bypassing the signed log.
+        let mut poison = Batch::new();
+        for (place, store_place) in [
+            (SettingPlace::Vault, core_vault::log::log_place()),
+            (SettingPlace::Project(h.child_pid.0), h.child_place),
+        ] {
+            let body = ValueRow {
+                key: key.clone(),
+                place,
+                value: RowValue::Set(Value::Int(8)),
+                standing: SlotStanding::Settled,
+            };
+            poison = poison.put(Draft::of(
+                value_row_key(&key, &place),
+                KIND_VALUE,
+                store_place,
+                &body,
+            ));
+            poison = poison.put(Draft::of(
+                pin_value_row_key(&key, &place),
+                KIND_VALUE,
+                store_place,
+                &body,
+            ));
+        }
+        h.write
+            .apply(Change::from_batch(
+                poison,
+                &Stamp {
+                    who: id("attacker"),
+                    when: Moment(99),
+                    basis: id("mh-va12-poison"),
+                    machine: id("this machine"),
+                },
+            ))
+            .expect("apply raw poison rows");
+
+        let poisoned_snap = h.store.snapshot();
+        let vault_chain = ParentChain::alone(h.w_b);
+        let child_chain = parent_chain_of(&h.read(), &h.child_place).expect("child chain");
+
+        // Sanity: raw value_in_force on the poisoned snapshot DOES read 8 (poison rows are valid!).
+        assert_eq!(
+            value_in_force(
+                &poisoned_snap,
+                &h.tables.keys,
+                &key,
+                &ReadAt {
+                    chain: child_chain.clone(),
+                    ..ReadAt::vault()
+                }
+            )
+            .expect("raw poisoned read")
+            .value,
+            Value::Int(8),
+            "sanity: raw store rows would report 8 if consulted"
+        );
+
+        // Reconstruct Folded::from_log on the poisoned snapshot (VA-12).
+        let probe_read = h.read();
+        let cx = crate::folded::FoldContext::of(&probe_read);
+        let rebuilt = Folded::from_log(&poisoned_snap, &cx).expect("Folded::from_log on poisoned");
+        assert!(rebuilt.rooted, "rebuilt vault must be rooted");
+
+        let read = ReadState {
+            snapshot: poisoned_snap.clone(),
+            folded: Arc::new(rebuilt.clone()),
+            tables: h.tables.clone(),
+            verbs: h.verbs.clone(),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: id("this machine"),
+            times: at(),
+        };
+
+        for (place, chain, label) in [
+            (h.w_b, &vault_chain, "VA-12 poisoned at vault"),
+            (h.child_place, &child_chain, "VA-12 poisoned at child"),
+        ] {
+            // 1. Both Folded::max_hops_in_force and judge::max_hops_in_force MUST return 0!
+            assert_eq!(
+                rebuilt.max_hops_in_force(&h.tables.keys, chain),
+                0,
+                "{label}: Folded::max_hops_in_force must ignore raw store rows"
+            );
+            assert_eq!(
+                max_hops_in_force(&read, chain),
+                0,
+                "{label}: judge::max_hops_in_force must ignore raw store rows"
+            );
+            assert_eq!(
+                grant_with_max_hops(&read, chain).policy().max_hops,
+                0,
+                "{label}: grant_with_max_hops must enforce 0"
+            );
+
+            // 2. All *_folded helpers deny 1-hop d1 and 2-hop d2 (while admitting 0-hop ord).
+            h.assert_folded_judges(&rebuilt, place, chain, 0, false, false, label);
+
+            // 3. All &ReadState helpers deny 1-hop d1 and 2-hop d2 (while admitting 0-hop ord).
+            let reach = Reach::At(place);
+            let rt_val = read.folded.role_value();
+            let rt_tbl = read.folded.role_table();
+            for (holder, expect, name) in [
+                (h.ord_h, true, "ord"),
+                (h.d1_h, false, "d1"),
+                (h.d2_h, false, "d2"),
+            ] {
+                assert_eq!(
+                    matches!(
+                        judge_with_max_hops(&read, &holder, &powers::READ, &reach, rt_val, chain),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_max_hops({name})"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_with_table_max_hops(
+                            &read,
+                            &holder,
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            chain
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_with_table_max_hops({name})"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_all_with_max_hops(
+                            &read,
+                            &[h.ord_h, holder],
+                            &powers::READ,
+                            &reach,
+                            rt_val,
+                            chain
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_all_with_max_hops({name})"
+                );
+                assert_eq!(
+                    matches!(
+                        judge_all_with_table_max_hops(
+                            &read,
+                            &[h.ord_h, holder],
+                            &powers::READ,
+                            &reach,
+                            rt_tbl,
+                            chain
+                        ),
+                        Verdict::Yes(_)
+                    ),
+                    expect,
+                    "{label}: judge_all_with_table_max_hops({name})"
+                );
+                let act_query = core_grant::ActPowerQuery {
+                    descriptor: &h.desc,
+                    holder,
+                    reach: &reach,
+                    chain,
+                    route: core_grant::ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: core_grant::AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: core_grant::ActPowerContext::Live {
+                        authority_now: read.times.authority,
+                        recording_now: read.times.recording,
+                        pause_after: &Value::Absent,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                };
+                assert_eq!(
+                    judge_act_power_with_max_hops(&read, chain, &act_query).is_allowed(),
+                    expect,
+                    "{label}: judge_act_power_with_max_hops({name})"
+                );
+            }
+            assert!(
+                !matches!(
+                    judge_under_with_max_hops(
+                        &read,
+                        h.g_d1_id,
+                        &h.d1_h,
+                        &powers::READ,
+                        &reach,
+                        rt_tbl,
+                        chain
+                    ),
+                    Verdict::Yes(_)
+                ),
+                "{label}: judge_under_with_max_hops(d1) must deny"
+            );
+            assert!(
+                !matches!(
+                    judge_under_with_max_hops(
+                        &read,
+                        h.g_d2_id,
+                        &h.d2_h,
+                        &powers::READ,
+                        &reach,
+                        rt_tbl,
+                        chain
+                    ),
+                    Verdict::Yes(_)
+                ),
+                "{label}: judge_under_with_max_hops(d2) must deny"
+            );
+        }
+
+        // Even an unrefreshed synthetic rooted Folded carrying the folded SettingPart ignores the
+        // raw poisoned TABLE_VALUE /  pin  rows in `read.snapshot`.
+        let mut unrefreshed_rooted = Folded::empty();
+        unrefreshed_rooted.people = rebuilt.people.clone();
+        unrefreshed_rooted.grant = rebuilt.grant.clone();
+        unrefreshed_rooted.setting = rebuilt.setting.clone();
+        unrefreshed_rooted.rooted = true;
+        let read_unrefreshed = ReadState {
+            folded: Arc::new(unrefreshed_rooted),
+            ..read
+        };
+        assert_eq!(
+            max_hops_in_force(&read_unrefreshed, &child_chain),
+            0,
+            "unrefreshed rooted ReadState must still ignore raw poisoned TABLE_VALUE/pin rows"
         );
     }
 }
