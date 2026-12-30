@@ -5,3 +5,4 @@ mod laboratory;
 
 mod gate;
 mod window;
+mod window_instructions_moments;

@@ -36,8 +36,12 @@ const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
 /// The grammar of the opener, said once in the stable prefix (old `context_board/turn_opener.rs`
 /// `TURN_WAKE_GRAMMAR`, FIX 15011), without the clock: the window holds no date (the design, section b, part 7). It
 /// keeps the old claim rule whole. It names only the wakes this pack opens ([`wake_line`]): review and channel join
-/// when those wakes exist. NAMES[rooms]: no rooms pack has published its claim verb; the sentence keeps the old name.
-pub const WAKE_GRAMMAR: &str = "A turn that an event started closes with <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task or room. Read the live state first. To answer in a room, take the eligible claim first (rooms.claim, or the turn an accepted offer binds). HeldBy or NotAddressed means no ordinary room reply. response=\"optional\" is about speech only: no output for the room is a valid completion.";
+/// when those wakes exist. NAMES[room-participation]: `room.claim`.
+pub const WAKE_GRAMMAR: &str = "A turn that an event started closes with \
+    <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task or room. \
+    Read the live state first. To answer in a room, take the eligible claim first (room.claim, \
+    or the turn an accepted offer binds). HeldBy or NotAddressed means no ordinary room reply. \
+    response=\"optional\" is about speech only: no output for the room is a valid completion.";
 
 /// One window built for one model call: the call as model-routing reads it, the journal of its request, what the
 /// request took of the run's recorded context (None: it has none), and the window as `loop.window` answers it.
@@ -164,12 +168,106 @@ fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, Row
     Ok((seen.fields.instructions, RowKey::by_id(TABLE_ENTITY, seen.version_id)))
 }
 
+/// A resident agent's bound definition instructions, resolved via `agentdef.seat_of` -> `agentdef.get`
+/// (matching `pack-seat-endpoint`). Falls back to `None` cleanly when `agent-definitions` is absent,
+/// a caller lacks power, or the resident has no bound definition.
+fn resident_instructions(core: &dyn CoreCalls, run: &SeatRun) -> Option<(String, RowKey)> {
+    let seat = core.call_verb(
+        &outside::AGENTDEF_SEAT_OF,
+        &ActInput {
+            args: encode(&agentdef::SeatOfArgs { agent: run.agent }),
+            ..ActInput::default()
+        }
+        .encode(),
+    );
+    let asked = match seat {
+        InnerCall::Done(bytes) => {
+            let (seat, _) = postcard::take_from_bytes::<agentdef::SeatOf>(&bytes).ok()?;
+            agentdef::GetArgs {
+                definition: seat.definition,
+                version: Some(seat.version),
+            }
+        }
+        InnerCall::Refused(refusal)
+            if refusal.word == outside::NO_SUCH_VERB
+                || refusal.word == outside::AGENTDEF_NO_SUCH_AGENT =>
+        {
+            agentdef::GetArgs {
+                definition: run.agent,
+                version: None,
+            }
+        }
+        InnerCall::Refused(_) | InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return None,
+    };
+    let InnerCall::Done(bytes) = core.call_verb(
+        &outside::AGENTDEF_GET,
+        &ActInput {
+            args: encode(&asked),
+            ..ActInput::default()
+        }
+        .encode(),
+    ) else {
+        return None;
+    };
+    let (seen, _) = postcard::take_from_bytes::<agentdef::DefinitionSeen>(&bytes).ok()?;
+    Some((
+        seen.fields.instructions,
+        RowKey::by_id(TABLE_ENTITY, seen.version_id),
+    ))
+}
+
+/// Part 2, the standing fold epoch from `fold.window` when `context-folding` is installed and
+/// permitted for every caller on the way; otherwise `None`.
+fn fold_epoch(
+    core: &dyn CoreCalls,
+    run: &SeatRun,
+    kept: &[KeptStep],
+    cause: &ShownCause,
+) -> Option<RowKey> {
+    let step = match kept.last() {
+        Some(last) if last.closed.is_none() => last.step,
+        Some(last) => last.step + 1,
+        None => 0,
+    };
+    let mut turns: Vec<RowKey> = cause
+        .sources
+        .iter()
+        .filter(|key| key.table != crate::kinds::STEP)
+        .cloned()
+        .collect();
+    turns.extend(
+        kept.iter()
+            .filter(|step| step.closed.is_some())
+            .map(|step| step_key(&run.id, step.step, Half::Closed)),
+    );
+    let asked = fold::WindowArgs {
+        run: run.id,
+        turns,
+        step,
+        used_tokens: 0,
+        window_tokens: 0,
+    };
+    let InnerCall::Done(bytes) = core.call_verb(
+        &outside::FOLD_WINDOW,
+        &ActInput {
+            args: encode(&asked),
+            ..ActInput::default()
+        }
+        .encode(),
+    ) else {
+        return None;
+    };
+    let (head, _) = postcard::take_from_bytes::<fold::WindowHead>(&bytes).ok()?;
+    head.epoch.map(|epoch| epoch.key)
+}
+
 /// What the step is about, before any board or memories are read. The opening try keeps only
 /// the journal and its sources. A full build uses the very same prompt and choices it hashed.
 pub(super) struct Prepared {
     pub request: RequestMade,
     pub context: Option<ContextMade>,
     pub cause: ShownCause,
+    pub fold_epoch: Option<RowKey>,
     system_prompt: String,
     prefix_rows: Vec<RowKey>,
     opener: Option<String>,
@@ -208,6 +306,9 @@ pub(super) fn digest_only(
         prefix_rows = context.versions();
     } else if let Some(child) = &run.child {
         let (text, version) = instructions(core, child)?;
+        system_prompt = model_request::led_by_instructions(&text, system_prompt);
+        prefix_rows.push(version);
+    } else if let Some((text, version)) = resident_instructions(core, run) {
         system_prompt = model_request::led_by_instructions(&text, system_prompt);
         prefix_rows.push(version);
     }
@@ -252,11 +353,13 @@ pub(super) fn digest_only(
         board_rode: false,
         action,
     };
+    let fold_epoch = fold_epoch(core, run, kept, &cause);
     let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
     Ok(Prepared {
         request,
         context: made,
         cause,
+        fold_epoch,
         system_prompt,
         prefix_rows,
         opener,
@@ -284,6 +387,7 @@ pub fn build(
         mut request,
         context,
         cause,
+        fold_epoch,
         system_prompt,
         prefix_rows,
         opener,
@@ -293,7 +397,12 @@ pub fn build(
     } = digest_only(cx, view, core, tools, run, kept)?;
     let mut parts = Vec::new();
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
-    // Part 2, the epoch: NEEDS[C1]: set `fold_epoch` from `fold.window` at the fold join.
+    if let Some(epoch) = fold_epoch {
+        parts.push(WindowPart {
+            part: WindowPartName::Epoch,
+            rows: vec![epoch],
+        });
+    }
     // Part 5, the new turn: Talk already supplies kept `memory.turn` and `memory.message` rows.
     // After the fold join, Talk's log along HEAD (part 3) comes before the board and the new turn
     // moves after it. Today the log is the run's own steps, which answer the new turn and follow it.

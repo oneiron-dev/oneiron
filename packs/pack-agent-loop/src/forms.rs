@@ -38,8 +38,47 @@ pub use forms_recall_ranking::{AskArgs as RecallAsked, Reply as RecallReply};
 pub mod agentdef {
     pub use forms_agentdef::{
         Bound, Definition, DefinitionSeen, DialValue, Edit, Entry, GetArgs, IN_CONTEXT, Patch,
-        ResolveInput, Resolved, ResolvedInContext, SkillRef, VersionRef,
+        ResolveInput, Resolved, ResolvedInContext, SeatOf, SeatOfArgs, SkillRef, VersionRef,
     };
+}
+
+/// Of context-folding: `fold.window`, its arguments and the wire prefix of its answer
+/// (`Window` and `WindowWithPlan` both begin with `mode` and `epoch`).
+pub mod fold {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::store::RowKey;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct WindowArgs {
+        pub run: Id,
+        pub turns: Vec<RowKey>,
+        pub step: u64,
+        pub used_tokens: u64,
+        pub window_tokens: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Mode {
+        Own,
+        Harness,
+        Off,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EpochRef {
+        pub key: RowKey,
+        pub version: Id,
+        pub number: u64,
+        pub from: u64,
+        pub through: u64,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct WindowHead {
+        pub mode: Mode,
+        pub epoch: Option<EpochRef>,
+    }
 }
 
 /// Of tool-connectors: `tools.catalog`, the read of the tool servers shown at a place and of their tools. It carries no

@@ -110,7 +110,7 @@ The pure modules are in PORTED.md.
   `NEEDS[C1]` in `body/window.rs` says where the new turn moves when talk's log and the fold join land). Built today:
   1 the stable prefix (a child's definition's instructions by `agentdef.get` LEAD it; a version not shown makes no
   call, `loop.definition_not_shown`; then the wire's teaching, `loop.language` and the opener's grammar once, which
-  keeps the old claim rule whole: `rooms.claim` first, HeldBy or NotAddressed means no ordinary room reply, and names
+  keeps the old claim rule whole: `room.claim` first, HeldBy or NotAddressed means no ordinary room reply, and names
   only the wakes this pack opens; review and channel join when those wakes exist); 3 the log as the run's own kept steps; 4 the board, state
   only, by `board.frame.peek` (the read twin of `board.frame.build`: the window writes nothing, so no frame is kept;
   its rendered state part rides as the board renders it, row handles included, with the keys of the rows its lines

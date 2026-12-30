@@ -18,7 +18,7 @@ use super::{decode, encode};
 use crate::forms::*;
 use crate::reply_heal::heal_reply;
 use crate::steps::{Half, KeptStep, kept_steps, step_key};
-use crate::{kinds, keys, outside, words};
+use crate::{kinds, keys, outside, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -250,6 +250,30 @@ struct Try<'a> {
 }
 
 impl Try<'_> {
+    /// Invokes one of the four moment hook-point verbs (`loop.moment.{wake,generate,reply,rest}`).
+    /// Missing power (e.g. an outer pack lacking `loop.moment.*`) or a missing verb is a clean
+    /// best-effort no-op; any other refusal (such as a `Before`-hook refusal) propagates.
+    fn fire_moment(&self, moment: &Name, step: u64) -> Result<(), Refusal> {
+        let input = ActInput {
+            args: encode(&MomentAt {
+                run: self.run.id,
+                step,
+            }),
+            ..ActInput::default()
+        }
+        .encode();
+        match self.core.call_verb(moment, &input) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Ok(()),
+            InnerCall::Refused(refusal)
+                if refusal.word == outside::MISSING_POWER
+                    || refusal.word == outside::NO_SUCH_VERB =>
+            {
+                Ok(())
+            }
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
+    }
+
     /// When this run, which is one turn, opened its first step. An edit of the board made after it waits for the next.
     fn turn_opened(&self) -> Option<Moment> {
         let first = step_key(&self.run.id, 0, Half::Opened);
@@ -376,9 +400,10 @@ impl Try<'_> {
             Ok(prepared) => prepared,
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
+        self.fire_moment(&verbs::MOMENT_WAKE, step)?;
         let opened = StepOpened {
             frame: None,
-            fold_epoch: None,
+            fold_epoch: prepared.fold_epoch,
             request: prepared.request,
             calls_at: self.run.landed + 1,
         };
@@ -439,6 +464,7 @@ impl Try<'_> {
             let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
             return Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) });
         }
+        self.fire_moment(&verbs::MOMENT_GENERATE, step)?;
         let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
         // NEEDS[R8-LEAVE-JUDGE]: the ONE place the assembled window leaves for a model, on whatever route model-routing
         // binds (a hosted one too). A judge of what may leave is called here when the core's rule (continuity plan R8,
@@ -512,11 +538,15 @@ impl Try<'_> {
             .collect();
         let finished = answered.finish == Finish::Stop;
         let replied = replied_from(&texts, finished, answered.served.model.clone());
+        self.fire_moment(&verbs::MOMENT_REPLY, step)?;
         let healed = heal_to_report(&replied).is_some();
         let mut closed = closed_after(replied);
         let room = self.source.table == TABLE_TURN || self.source.table == TABLE_MESSAGE;
         let left = program::prepare(self.cx, self.core, &self.run, &mut closed, room);
         let end = closed.end.clone();
+        if matches!(end, StepEnd::Rested | StepEnd::Declined) {
+            self.fire_moment(&verbs::MOMENT_REST, step)?;
+        }
         let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
         let batch = self.with_board(batch, step, board, &sources)?;
         if end == StepEnd::Unreadable {
@@ -561,6 +591,9 @@ impl Try<'_> {
             return Ok(Answer::waiting_on(held));
         }
         let end = closed.end.clone();
+        if matches!(end, StepEnd::Rested | StepEnd::Declined) && prior.end != end {
+            self.fire_moment(&verbs::MOMENT_REST, step)?;
+        }
         let batch = if closed == *prior {
             Batch::new()
         } else {

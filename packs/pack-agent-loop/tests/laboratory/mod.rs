@@ -30,7 +30,7 @@ use pack_model_routing::forms::{
 use pack_model_routing::{port, verbs as routing};
 use proofs_host::{Build, Steered, Steps, Vault, decode};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 pub fn id(text: &str) -> Id {
@@ -49,7 +49,7 @@ pub fn bytes(value: &(impl Serialize + ?Sized)) -> Vec<u8> {
     postcard::to_allocvec(value).unwrap()
 }
 
-type Answers = Box<dyn Fn(&SlotRequest) -> SlotAnswer + Send + Sync>;
+pub type Answers = Box<dyn Fn(&SlotRequest) -> SlotAnswer + Send + Sync>;
 
 /// A pack of the tests: its declaration and what its verbs answer.
 struct Stand<F>(Declaration, F);
@@ -142,12 +142,21 @@ fn dispatch() -> Declaration {
     d.verbs = vec![hand];
     let onward = [
         READ,
+        verbs::MOMENT_WAKE,
+        verbs::MOMENT_GENERATE,
+        verbs::MOMENT_REPLY,
+        verbs::MOMENT_REST,
         outside::MODEL_HEAL_REPORT,
         outside::CODEMODE_EXECUTE,
         outside::CODEMODE_RESUME,
         outside::RECALL_ASK,
         outside::AGENTDEF_GET,
+        outside::AGENTDEF_SEAT_OF,
+        outside::FOLD_WINDOW,
         outside::BOARD_FRAME_PEEK,
+        outside::TALK_READ_ROOM,
+        outside::TALK_READ_TURN,
+        outside::TALK_READ_SPAN,
     ];
     d.grant_asked.powers = outside::MODEL_CALL_POWERS
         .into_iter()
@@ -291,7 +300,7 @@ impl Loop {
         Self::build(Build::default(), serve, paid, definitions)
     }
 
-    fn build(build: Build, serve: Answers, paid: PaidBy, definitions: Definitions) -> Loop {
+    pub fn build(build: Build, serve: Answers, paid: PaidBy, definitions: Definitions) -> Loop {
         let sent = Arc::<Mutex<Vec<SlotRequest>>>::default();
         let kept = sent.clone();
         let model = move |name: &Name, args: &[u8], _: &dyn CoreCalls| {
@@ -403,6 +412,20 @@ impl Loop {
         let rows = self.v.rows_and_reopen().into_iter();
         let steps = rows.filter(|(key, _)| key.table == kinds::STEP);
         steps.map(|(_, row)| row.read_in_form().unwrap()).collect()
+    }
+
+    /// Direct lineage sources (`written_from`) kept beside `key` in `memory.lineage`.
+    pub fn lineage_written_from(&mut self, key: &RowKey) -> BTreeSet<RowKey> {
+        let lineage_key = RowKey::new(KIND_LINEAGE, bytes(key));
+        let row = self
+            .v
+            .rows_and_reopen()
+            .into_iter()
+            .find_map(|(k, r)| (k == lineage_key).then_some(r))
+            .expect("lineage row for key");
+        postcard::take_from_bytes::<BTreeSet<RowKey>>(&row.body)
+            .expect("lineage written_from prefix decodes")
+            .0
     }
 }
 

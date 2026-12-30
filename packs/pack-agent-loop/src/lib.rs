@@ -221,13 +221,21 @@ pub mod outside {
     pub const MODEL_HEAL_REPORT: Name = Name::new("model.heal.report");
     /// context-board's read of a frame that keeps none: the window's board, state only.
     pub const BOARD_FRAME_PEEK: Name = Name::new("board.frame.peek");
-    /// agent-definitions' read of one version of a definition: a child's instructions (the window's prefix).
+    /// agent-definitions' read of one version of a definition: a child's or resident's instructions (the window's prefix).
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
+    /// agent-definitions' read of a resident agent's bound definition and version.
+    pub const AGENTDEF_SEAT_OF: Name = Name::new("agentdef.seat_of");
+    /// agent-definitions' refusal when no definition at the call's place names the resident agent.
+    pub const AGENTDEF_NO_SUCH_AGENT: Name = Name::new("agentdef.no_such_agent");
     /// agent-definitions' read of what a run was started with, under the power of [`AGENTDEF_GET`]: a forked child's
     /// effective instructions, models and tool connectors.
     pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
+    /// context-folding's read of a run's standing fold epoch and window plan.
+    pub const FOLD_WINDOW: Name = Name::new("fold.window");
     /// The Gate's word for a verb no installed pack declares: an agent-definitions from before that read, or none.
     pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
+    /// Grant's word when a caller on the way lacks the power for a nested call.
+    pub const MISSING_POWER: Name = Name::new("grant.missing_power");
     /// The tools pack's read of its servers and their tools. This pack's own Grant does not ask for its power: the
     /// catalogue is read where the Owner gave it to every holder on the way, and is no candidate anywhere else.
     pub const TOOLS_CATALOG: Name = Name::new("tools.catalog");

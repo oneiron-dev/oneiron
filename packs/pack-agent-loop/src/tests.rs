@@ -81,6 +81,8 @@ fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_win
         outside::NOTES_LIST,
         outside::TALK_TURN_POST,
         outside::AGENTDEF_GET,
+        outside::AGENTDEF_SEAT_OF,
+        outside::FOLD_WINDOW,
         outside::BOARD_FRAME_PEEK,
         outside::TALK_READ_ROOM,
         outside::TALK_READ_TURN,
