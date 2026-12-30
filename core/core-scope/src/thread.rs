@@ -516,7 +516,9 @@ impl PrivateThread {
         self.fold().get(who).map(|f| f.windows.iter().map(sight).collect()).unwrap_or_default()
     }
 
-    // TRIAL[join-scope-12]: the sights without their thread, kept for the Gate's reader until it names the thread a call is in ([`Self::thread_sights_of`], [`sights_in_thread`]); through this one two threads at one place are one.
+    /// A reader of this one roster only. For more than one thread keep
+    /// [`Self::thread_sights_of`] until the destination is known, or meet
+    /// their windows with [`sights_of_every_thread`] for a place-only read.
     pub fn sights_of(&self, who: &Id) -> Vec<Sight> {
         self.thread_sights_of(who).into_iter().map(|s| s.sight).collect()
     }

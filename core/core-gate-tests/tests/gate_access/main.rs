@@ -14,3 +14,4 @@ mod grant_pact_resign;
 mod grant_pact_scoped;
 mod grant_show_ended_at_and_ending_actor;
 mod list_verbs_class_and_spends;
+mod private_thread_and_memory_redact;

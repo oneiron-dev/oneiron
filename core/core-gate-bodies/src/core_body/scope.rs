@@ -1926,22 +1926,26 @@ fn sink_present_readers(
         }
     }
 
-    for (_, row) in view.scan(&TABLE_THREAD, b"") {
-        let Ok(thread) = PrivateThread::from_bytes(&row.body) else {
-            continue;
-        };
-        if thread.place() != sink {
-            continue;
-        }
-        for member in &thread.roster().members {
-            if !member.window.contains(at) || is_out(member.who) {
-                continue;
+    // A release names a place, not a thread. Keep every present reader in the
+    // audience, but give them only the windows common to all threads there.
+    let threads: Vec<_> = core_gate_read::judge::thread_rows_at_place(view, sink)
+        .into_iter()
+        .filter_map(|(key, row)| PrivateThread::of_thread(&Id::from_stored(&key)?, &row.body).ok())
+        .filter(|thread| thread.place() == sink)
+        .collect();
+    let mut present = std::collections::BTreeSet::new();
+    for thread in &threads {
+        for member in thread.roster().members {
+            if member.window.contains(at) && !is_out(member.who) {
+                present.insert(member.who);
             }
-            by_reader
-                .entry(member.who)
-                .or_default()
-                .extend(thread.sights_of(&member.who));
         }
+    }
+    for who in present {
+        by_reader
+            .entry(who)
+            .or_default()
+            .extend(core_scope::thread::sights_of_every_thread(&threads, &who));
     }
 
     let mut worlds = vec![sink.world];

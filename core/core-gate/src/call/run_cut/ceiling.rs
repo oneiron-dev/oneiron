@@ -758,9 +758,7 @@ fn freeze_holder(
             }
         }
     }
-    let live_reader = judge::scope_of(read, &holder, &vault_role);
-    let roster_sights = freeze_roster_sights(read, &holder.id);
-    let reader = FrozenReader::from_reader(&live_reader, roster_sights);
+    let reader = crate::Gate::freeze_run_reader(read, &holder, &vault_role);
     Ok(HolderCeiling {
         holder,
         cells,
@@ -1208,6 +1206,16 @@ fn eval_switches(read: &ReadState, keys: &[Name], chain: &ParentChain) -> BTreeM
         .collect()
 }
 
+impl crate::Gate {
+    opened! {
+    /// Freeze the live scope and the separate roster terms of a launch reader together.
+    pub fn freeze_run_reader(read: &ReadState, holder: &Holder, vault_role: &Value) -> FrozenReader {
+        let live = judge::scope_of(read, holder, vault_role);
+        FrozenReader::from_reader(&live, freeze_roster_sights(read, &holder.id))
+    }
+    }
+}
+
 fn freeze_roster_sights(read: &ReadState, holder: &Id) -> Vec<(Id, Place, Vec<Sight>)> {
     let mut out = Vec::new();
     for (k, row) in read.snapshot.scan(&core_scope::TABLE_ROOM, b"") {
@@ -1231,9 +1239,10 @@ fn freeze_roster_sights(read: &ReadState, holder: &Id) -> Vec<(Id, Place, Vec<Si
         ) else {
             continue;
         };
-        let sights = thread.sights_of(holder);
+        // Only the sight bound to this stored roster id can satisfy its term.
+        let sights = core_scope::thread::sights_in_thread(&thread.thread_sights_of(holder), &id);
         if !sights.is_empty() {
-            out.push((id, row.place, sights));
+            out.push((id, *thread.place(), sights));
         }
     }
     out

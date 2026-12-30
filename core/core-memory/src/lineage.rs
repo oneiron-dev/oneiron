@@ -39,8 +39,8 @@ pub enum SourceMark {
         level: u8,
     },
     /// The source could not be read at the write: not on this machine, withheld from the writer,
-    /// or deleted. It admits no one (ARCH-0099 C5: "fails closed").
-    // TRIAL[memory-11]: ARCH-0100's waiting state (a source taken in when it arrives later) is not built; an unknown source stays unknown.
+    /// or deleted. It admits no one until the missing source is proved in the
+    /// reader's view. Conflicting readings still require a new write.
     Unknown,
 }
 
@@ -243,11 +243,83 @@ pub enum Held {
 
 /// The lineage of a row, for a judgement of who may read it.
 pub fn lineage_held(view: &dyn View, row: &RowKey) -> Held {
+    let mut held = stored_lineage(view, row);
+    if let Held::Lineage(lineage) = &mut held
+        && lineage.sealed.is_none()
+        && lineage.sources.values().any(|m| *m == SourceMark::Unknown)
+    {
+        resolve_waiting(view, row, lineage);
+    }
+    held
+}
+
+fn stored_lineage(view: &dyn View, row: &RowKey) -> Held {
     match view.get(&lineage_key(row)) {
         None => Held::Ground,
         Some(stored) => crate::word_band::decode_lineage(&stored.body)
             .map_or(Held::Unreadable, |(lineage, _)| Held::Lineage(lineage)),
     }
+}
+
+/// Prove a late source at this snapshot, including its own sources. Do not
+/// recurse through an arriving graph: a cycle must leave an unknown reading.
+/// A kept level means there was a prior reading (possibly two incompatible
+/// states), not just a missing row. Only a rewrite can settle that case.
+fn resolve_waiting(view: &dyn View, row: &RowKey, lineage: &mut Lineage) {
+    let mut waiting: Vec<_> = lineage
+        .sources
+        .iter()
+        .filter_map(|(key, mark)| (*mark == SourceMark::Unknown).then(|| key.clone()))
+        .collect();
+    let mut tried = BTreeSet::from([row.clone()]);
+    while let Some(key) = waiting.pop() {
+        if !tried.insert(key.clone()) || lineage.kept_levels.contains_key(&key) {
+            continue;
+        }
+        let Some(mark) = arrived_source(view, &key) else {
+            continue;
+        };
+        let held = stored_lineage(view, &key);
+        match held {
+            Held::Unreadable => continue,
+            Held::Ground => {}
+            Held::Lineage(own) => {
+                if own.sealed.is_some()
+                    || own.sources.contains_key(row)
+                    || own.sources.contains_key(&key)
+                {
+                    continue;
+                }
+                for (source, reading) in own.sources {
+                    if reading == SourceMark::Unknown {
+                        waiting.push(source.clone());
+                    }
+                    let kept = own.kept_levels.get(&source).copied();
+                    lineage.add(source, reading, kept);
+                }
+            }
+        }
+        lineage.set(key, mark, None);
+    }
+}
+
+fn arrived_source(view: &dyn View, key: &RowKey) -> Option<SourceMark> {
+    use crate::word_band::{MarkState, mark_state, strict_content_level};
+    if !is_content_table(&key.table) || mark_state(view, key) != MarkState::None {
+        return None;
+    }
+    let row = view.get(key)?;
+    if crate::is_archived(view, key) || row.readers.is_some() {
+        return None;
+    }
+    if key.table == TABLE_CLAIM && row.body::<ClaimBody>()?.approval != ApprovalState::Approved {
+        return None;
+    }
+    Some(SourceMark::Seen {
+        place: row.place,
+        written: row.stamp.when,
+        level: strict_content_level(view, key, &row)?,
+    })
 }
 
 /// The lineage of a row where it reads; `None` for ground truth AND for a lineage that cannot be
@@ -612,28 +684,98 @@ pub fn plain_row_shown_to_acting_for_its_holder(
         && crate::read::readers_field_admits_acting_for_its_holder(reader, row)
 }
 
-/// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
-/// one pass finds every row derived at any depth.
-// TRIAL[memory-8]: found by a scan of every lineage row; a table by source (ARCH-0100's FLOOR_OPEN_BY) is left to build.
+/// The Store files each lineage row under all of its sources, including
+/// waiting ones. `WriteHandle::keep_index` builds it from existing rows and
+/// maintains it on every commit, including replacements and replica writes.
+pub const LINEAGE_BY_SOURCE: core_rows::store::RowIndex = core_rows::store::RowIndex {
+    name: Name::new("memory.lineage_by_source"),
+    table: TABLE_LINEAGE,
+    keys: source_keys,
+};
+
+fn source_keys(row: &Row) -> BTreeSet<Vec<u8>> {
+    let mut keys = BTreeSet::new();
+    if let Some((lineage, _)) = crate::word_band::decode_lineage(&row.body) {
+        for (source, mark) in lineage.sources {
+            keys.insert(key_bytes(&source));
+            if mark == SourceMark::Unknown {
+                keys.insert(waiting_key(&source));
+            }
+        }
+    }
+    keys
+}
+
+// A complete encoded RowKey is self-delimiting. A trailing byte distinguishes
+// the subset that couldn't copy the source's ancestors at write time.
+fn waiting_key(source: &RowKey) -> Vec<u8> {
+    let mut key = key_bytes(source);
+    key.push(0);
+    key
+}
+
+/// A view without a complete index (including an overlay) builds the same
+/// reverse map once for the whole walk. Never infer coverage from a hit.
+#[derive(Default)]
+struct ReverseLineage {
+    fallback: std::cell::OnceCell<BTreeMap<Vec<u8>, Vec<RowKey>>>,
+}
+
+impl ReverseLineage {
+    fn under(&self, view: &dyn View, source: &[u8]) -> Vec<RowKey> {
+        if let Some(rows) = view.indexed(&LINEAGE_BY_SOURCE, source) {
+            return rows
+                .into_iter()
+                .filter_map(|(k, _)| key_from_bytes(&k))
+                .collect();
+        }
+        let by_source = self.fallback.get_or_init(|| {
+            let mut by_source = BTreeMap::<_, Vec<_>>::new();
+            for (k, row) in view.scan(&TABLE_LINEAGE, b"") {
+                let Some(derived) = key_from_bytes(&k) else {
+                    continue;
+                };
+                for key in source_keys(&row) {
+                    by_source.entry(key).or_default().push(derived.clone());
+                }
+            }
+            by_source
+        });
+        by_source.get(source).cloned().unwrap_or_default()
+    }
+}
+
+/// The rows whose lineage names any source, in lineage key order. A seen
+/// reading already includes its ancestors. Follow waiting edges as well:
+/// their source could have arrived later with sources of its own.
 pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
-    rows_whose_lineage(view, |lineage| {
-        lineage.sources.keys().any(|s| sources.contains(s))
-    })
+    let index = ReverseLineage::default();
+    let mut todo: Vec<_> = sources.iter().map(key_bytes).collect();
+    let mut found = BTreeMap::new();
+    while let Some(key) = todo.pop() {
+        for derived in index.under(view, &key) {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                found.entry(key_bytes(&derived))
+            {
+                todo.push(waiting_key(&derived));
+                entry.insert(derived);
+            }
+        }
+    }
+    found.into_values().collect()
 }
 
-/// The rows written DIRECTLY from `source`: those whose lineage names it among the rows they were written from
-/// (`Lineage::written_from`), in the order of their lineage rows. Not a row that came from `source` only through
-/// another row ([`derived_from`] finds those too). It judges no reader: the caller narrows what it answers.
+/// The rows written DIRECTLY from `source`, in the order of their lineage
+/// rows. The caller narrows what it answers.
 pub fn written_from(view: &dyn View, source: &RowKey) -> Vec<RowKey> {
-    rows_whose_lineage(view, |lineage| lineage.written_from.contains(source))
-}
-
-/// The rows whose lineage `names` holds for: THE scan of every lineage row (TRIAL[memory-8]).
-fn rows_whose_lineage(view: &dyn View, names: impl Fn(&Lineage) -> bool) -> Vec<RowKey> {
-    view.scan(&TABLE_LINEAGE, b"")
+    view.indexed(&LINEAGE_BY_SOURCE, &key_bytes(source))
+        .unwrap_or_else(|| view.scan(&TABLE_LINEAGE, b""))
         .into_iter()
         .filter_map(|(k, row)| {
-            names(&row.body::<Lineage>()?)
+            let (lineage, _) = crate::word_band::decode_lineage(&row.body)?;
+            lineage
+                .written_from
+                .contains(source)
                 .then(|| key_from_bytes(&k))
                 .flatten()
         })
@@ -703,6 +845,7 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// a mark that kept its kind.
 fn declared_with(
     view: &dyn View,
+    index: &ReverseLineage,
     kinds: &Register<KindDecl>,
     row: &RowKey,
     for_an_erase: bool,
@@ -747,7 +890,7 @@ fn declared_with(
     let derived = if named.is_empty() {
         Vec::new()
     } else {
-        derived_from(view, &BTreeSet::from([row.clone()]))
+        index.under(view, &key_bytes(row))
     };
     let by_prefix = subject_of_key(&row.key).is_some();
     let mut out: BTreeMap<RowKey, Reach> = BTreeMap::new();
@@ -940,6 +1083,7 @@ pub(crate) fn erase_statement_said(
     let mut met: Vec<RowKey> = Vec::new();
     let mut reach: Vec<Reached> = vec![Reached::of(view, asked, Reach::Asked)];
     let mut seen: BTreeSet<RowKey> = BTreeSet::from([asked.clone()]);
+    let index = ReverseLineage::default();
     let mut todo = vec![asked.clone()];
     while let Some(k) = todo.pop() {
         let mut part_keys = parts_of(view, &k);
@@ -956,14 +1100,21 @@ pub(crate) fn erase_statement_said(
         let said = said.filter(|_| k == *asked);
         let parts = parts.chain(
             kinds
-                .map(|kinds| declared_with(view, kinds, &k, matches!(walk, Walk::Erase(_)), said))
+                .map(|kinds| {
+                    declared_with(
+                        view,
+                        &index,
+                        kinds,
+                        &k,
+                        matches!(walk, Walk::Erase(_)),
+                        said,
+                    )
+                })
                 .unwrap_or_default(),
         );
         // Only an erase under the reading "erased with its source" follows lineage; a delete keeps what was derived.
         let derived = match walk {
-            Walk::Erase(DerivedOnErase::ErasedWithSource) => {
-                derived_from(view, &BTreeSet::from([k.clone()]))
-            }
+            Walk::Erase(DerivedOnErase::ErasedWithSource) => index.under(view, &key_bytes(&k)),
             Walk::Erase(DerivedOnErase::KeepsWhatItHad) | Walk::Delete => Vec::new(),
         };
         let derived = derived

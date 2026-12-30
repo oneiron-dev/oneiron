@@ -228,13 +228,17 @@ pub(crate) fn seal_derived_keys(
         let Some(lrow) = view.get(&lineage_key(&d)) else {
             continue;
         };
-        let Some(mut l) = lrow.body::<Lineage>() else {
+        let Some((mut l, band)) = crate::word_band::decode_lineage(&lrow.body) else {
             continue;
         };
         l.seal(cause);
+        let mut draft = lineage_draft(&d, lrow.place, &l);
+        if let Some(band) = band {
+            draft.body = crate::word_band::encode_lineage_with_word_band(&l, &band);
+        }
         batch = batch
             .expect(lineage_key(&d), Expected::Version(lrow.version()))
-            .put(lineage_draft(&d, lrow.place, &l));
+            .put(draft);
         ix.remove(&d);
         // An edit has no entry of its own: its words are in its entity's entry, which admits no one while an edit of
         // the document is sealed (`crate::indexing::entity_sources`), so the entry goes with the seal.
@@ -1890,9 +1894,32 @@ pub fn drop_by_retention(
     delete(view, cx, key, DeleteCause::Retention)
 }
 
-/// Redacts the words of a record or of a claim: the words are replaced in place, the index
-/// entries rewritten, and every row derived from it is sealed in the same commit (R5; ME-13).
-// TRIAL[memory-13]: only a record's text and a claim's value are redacted; a document's edits and an entity's fields are not.
+/// An edit has no postings of its own. Its kind tells us nothing about the
+/// entity's indexing policy, so retain the parts the entity already had.
+fn reindex_document(view: &dyn View, ix: &mut Upkeep<'_>, entity: EntityId) {
+    let key = entity_key(entity);
+    let Some((_, doc, _)) = crate::indexing::stored_doc(view, &key) else {
+        ix.remove(&key);
+        return;
+    };
+    let list = RowKey::new(crate::index::TABLE_ROW, encode_row_key(&key));
+    if let Some(entries) = view
+        .get(&list)
+        .and_then(|r| r.body::<crate::index::RowEntries>())
+    {
+        let indexed = core_rows::store::Indexed {
+            words: entries.length.is_some(),
+            vector: entries.text,
+            graph: !entries.edges.is_empty(),
+        };
+        ix.index(&doc, &indexed);
+    } else {
+        ix.order(&doc);
+    }
+}
+
+/// Replace a row's words, rebuild the entries that contained them and seal its
+/// dependants in the same commit (R5; ME-13).
 pub fn redact(
     view: &dyn View,
     kind: &KindDecl,
@@ -1912,33 +1939,36 @@ pub fn redact(
     let not_redactable = || {
         Refusal::new(
             words::NOT_REDACTABLE,
-            "only the words of a record or of a claim are redacted here",
+            "expected a record, claim, entity or document edit",
         )
     };
-    let (draft, level, indexed, words) = if key.table == TABLE_RECORD {
+    let body = if key.table == TABLE_RECORD {
         let mut b = row.body::<RecordBody>().ok_or_else(not_redactable)?;
-        b.text = redacted.clone();
-        let words = record_words(&b);
-        (
-            crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b),
-            b.level,
-            true,
-            Some(words),
-        )
+        b.text = redacted;
+        crate::stored::bytes(&b)
     } else if key.table == TABLE_CLAIM {
         let mut b = row.body::<ClaimBody>().ok_or_else(not_redactable)?;
-        b.value = redacted.clone();
-        let approved = b.approval == ApprovalState::Approved;
-        let words = claim_text(b.predicate.as_str(), &b.value);
-        (
-            crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b),
-            b.level,
-            approved,
-            Some(words),
-        )
+        b.value = redacted;
+        crate::stored::bytes(&b)
+    } else if key.table == TABLE_ENTITY {
+        let mut b = row.body::<EntityBody>().ok_or_else(not_redactable)?;
+        for value in b.fields.values_mut() {
+            value.clone_from(&redacted);
+        }
+        b.label = redacted;
+        crate::stored::bytes(&b)
+    } else if key.table == TABLE_DOCUMENT && row.kind == KIND_DOCUMENT_EDIT {
+        let mut b = row.body::<DocumentEdit>().ok_or_else(not_redactable)?;
+        if crate::document_key_parts(key).map(|p| p.0) != Some(b.entity) {
+            return Err(not_redactable());
+        }
+        b.insert = redacted;
+        crate::stored::bytes(&b)
     } else {
         return Err(not_redactable());
     };
+    let draft = Draft::new(key.clone(), row.kind.clone(), row.place, body)
+        .with_readers(row.readers.clone());
     let mut batch = Batch::new()
         .expect(key.clone(), Expected::Version(row.version()))
         .put(draft);
@@ -1946,14 +1976,24 @@ pub fn redact(
         batch = batch.put(d);
     }
     let mut ix = Upkeep::new(view);
-    if indexed && from == PS::Shown {
-        let lineage = lineage_carried(view, key);
-        index_into(
-            &mut ix,
-            kind,
-            &written_doc(key, row.place, cx.at, level, Some(redacted), &lineage),
-            words.as_deref(),
-        );
+    // Fold the replacement at the original edit's position, not as one more
+    // splice at the head. The edited entity keeps its own stamp.
+    let after = crate::word_band::BatchView {
+        view,
+        batch: &batch,
+        stamp: &core_rows::store::Stamp {
+            when: cx.at,
+            who: cx.writer.id,
+            ..row.stamp
+        },
+        use_draft_wb_stamp: false,
+    };
+    if let Some(entity) = crate::entity_of_document_key(key) {
+        reindex_document(&after, &mut ix, entity);
+    } else if let Some((_, doc, words)) = crate::indexing::stored_doc(&after, key) {
+        index_into(&mut ix, kind, &doc, words.as_deref());
+    } else {
+        ix.remove(key);
     }
     batch = batch.and(seal_derived(
         view,
