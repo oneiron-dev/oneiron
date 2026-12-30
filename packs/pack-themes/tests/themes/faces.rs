@@ -3,12 +3,13 @@
 
 use crate::gate::{call_as, elsewhere, home, register, vault};
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::{Axis, Place};
 use pack_themes::forms::{
     AvatarAddArgs, AvatarAddOutput, AvatarPickArgs, AvatarPickOutput, AvatarRemoveArgs,
     AvatarRemoveOutput, EmptyArgs, Face, FileFace, ReadOutput, TakeOffArgs, TakeOffOutput,
     ThemeRefArgs, WearOutput, WithdrawOutput, WornOutput, stock_theme_id,
 };
-use pack_themes::{verbs, words};
+use pack_themes::{kinds, verbs, words};
 use proofs_host::refused;
 
 fn id(tag: &[u8]) -> Id {
@@ -125,6 +126,18 @@ fn multi_avatar_add_read_pick_and_remove_cleans_up_dangling_picks() {
     let worn_after_reopen: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
     assert_eq!(worn_after_reopen.faces[0].avatar, av_owl.avatar);
 
+    // Confirm the stored `themes.pick` row pointing to `av_owl` exists before removal.
+    let picks_before: Vec<Id> = vault
+        .rows_and_reopen()
+        .into_iter()
+        .filter(|(key, _)| key.table == kinds::PICK)
+        .map(|(_, row)| {
+            row.field_in_form::<Id>("avatar")
+                .expect("stored pick holds avatar id")
+        })
+        .collect();
+    assert_eq!(picks_before, vec![av_owl.avatar]);
+
     // Removing the currently picked avatar deletes its pick and falls back to the first remaining avatar.
     let removed: AvatarRemoveOutput = vault.owner(
         verbs::AVATAR_REMOVE,
@@ -134,6 +147,17 @@ fn multi_avatar_add_read_pick_and_remove_cleans_up_dangling_picks() {
         home(),
     );
     assert!(removed.removed);
+
+    // Confirm the `themes.pick` row pointing to `av_owl` was deleted from storage.
+    let picks_after: Vec<_> = vault
+        .rows_and_reopen()
+        .into_iter()
+        .filter(|(key, _)| key.table == kinds::PICK)
+        .collect();
+    assert!(
+        picks_after.is_empty(),
+        "removing a picked avatar must delete its themes.pick row from storage"
+    );
 
     let worn_fallback: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
     assert_eq!(worn_fallback.faces.len(), 1);
@@ -374,4 +398,105 @@ fn avatar_refusals_and_cross_place_avatar_isolation() {
         home(),
     ));
     assert_eq!(wd_add.word, words::THEME_WITHDRAWN);
+}
+
+#[test]
+fn file_face_preserves_explicit_place_distinct_from_avatar_place() {
+    let mut vault = vault();
+    let alice = id(b"alice");
+    let house = register(&mut vault, "House", &[("canvas", "#0b1020")], None, home());
+    let _: WearOutput = vault.owner(verbs::PLACE_WEAR, &ThemeRefArgs { theme: house }, home());
+
+    let artifact_place = Place {
+        project: Axis::One(id(b"artifact-project")),
+        ..home()
+    };
+    assert_ne!(artifact_place, home());
+
+    let pic_a = id(b"file-explicit-place");
+    let pic_b = id(b"file-default-place");
+
+    let av_explicit: AvatarAddOutput = vault.owner(
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: house,
+            who: Some(alice),
+            face: Some(Face::File(FileFace {
+                file: pic_a,
+                version: 2,
+                place: Some(artifact_place),
+            })),
+            label: Some("explicit place".to_string()),
+        },
+        home(),
+    );
+    let av_default: AvatarAddOutput = vault.owner(
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: house,
+            who: Some(alice),
+            face: Some(Face::File(FileFace {
+                file: pic_b,
+                version: 1,
+                place: None,
+            })),
+            label: Some("default place".to_string()),
+        },
+        home(),
+    );
+
+    let expected_explicit = Face::File(FileFace {
+        file: pic_a,
+        version: 2,
+        place: Some(artifact_place),
+    });
+    let expected_default = Face::File(FileFace {
+        file: pic_b,
+        version: 1,
+        place: Some(home()),
+    });
+
+    let read: ReadOutput = vault.owner(verbs::READ, &ThemeRefArgs { theme: house }, home());
+    assert_eq!(read.avatars.len(), 2);
+    assert_eq!(read.avatars[0].avatar, av_explicit.avatar);
+    assert_eq!(read.avatars[0].face, expected_explicit);
+    assert_eq!(read.avatars[1].avatar, av_default.avatar);
+    assert_eq!(read.avatars[1].face, expected_default);
+
+    let _: AvatarPickOutput = vault.owner(
+        verbs::AVATAR_PICK,
+        &AvatarPickArgs {
+            theme: house,
+            who: alice,
+            avatar: av_explicit.avatar,
+        },
+        home(),
+    );
+    let worn_explicit: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
+    assert_eq!(worn_explicit.faces.len(), 1);
+    assert_eq!(worn_explicit.faces[0].avatar, av_explicit.avatar);
+    assert_eq!(worn_explicit.faces[0].face, expected_explicit);
+
+    vault.reopen();
+    let worn_explicit_after_reopen: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
+    assert_eq!(worn_explicit_after_reopen.faces.len(), 1);
+    assert_eq!(
+        worn_explicit_after_reopen.faces[0].avatar,
+        av_explicit.avatar
+    );
+    assert_eq!(worn_explicit_after_reopen.faces[0].face, expected_explicit);
+
+    let _: AvatarPickOutput = vault.owner(
+        verbs::AVATAR_PICK,
+        &AvatarPickArgs {
+            theme: house,
+            who: alice,
+            avatar: av_default.avatar,
+        },
+        home(),
+    );
+    let worn_default: WornOutput = vault.owner(verbs::WORN, &EmptyArgs {}, home());
+    assert_eq!(worn_default.faces.len(), 1);
+    assert_eq!(worn_default.faces[0].avatar, av_default.avatar);
+    assert_eq!(worn_default.faces[0].face, expected_default);
 }

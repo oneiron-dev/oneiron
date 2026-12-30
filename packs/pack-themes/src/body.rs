@@ -92,24 +92,41 @@ pub struct StoredPersonWorn {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoredFace {
     Index(u32),
-    File { file: Id, version: u64 },
+    File {
+        file: Id,
+        version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
+    },
 }
 
 impl StoredFace {
     pub(super) fn from_wire(face: Face) -> StoredFace {
         match face {
             Face::Index(n) => StoredFace::Index(n),
-            Face::File(FileFace { file, version, .. }) => StoredFace::File { file, version },
+            Face::File(FileFace {
+                file,
+                version,
+                place,
+            }) => StoredFace::File {
+                file,
+                version,
+                place,
+            },
         }
     }
 
-    pub(super) fn to_read_face(&self, place: Place) -> Face {
+    pub(super) fn to_read_face(&self, row_place: Place) -> Face {
         match self {
             StoredFace::Index(n) => Face::Index(*n),
-            StoredFace::File { file, version } => Face::File(FileFace {
+            StoredFace::File {
+                file,
+                version,
+                place,
+            } => Face::File(FileFace {
                 file: *file,
                 version: *version,
-                place: Some(place),
+                place: (*place).or(Some(row_place)),
             }),
         }
     }
