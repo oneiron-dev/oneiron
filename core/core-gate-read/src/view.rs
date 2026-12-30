@@ -725,20 +725,21 @@ fn is_filtered_index_table(table: &Name) -> bool {
         && *table != core_memory::index::TABLE_VECTOR_NODE
 }
 
-/// Pure read-only view for multi-holder `BodyOf::Core` word-index walks: evaluates every judging
-/// holder directly against `base` without recording candidate or index rows into
-/// [`NarrowedView::served`].
+/// Pure read-only view for `BodyOf::Core` word-index walks: evaluates admission directly against
+/// `base` without recording candidate or index rows into [`NarrowedView::served`].
 struct AllHoldersWordView<'a> {
     base: &'a Snapshot,
     view: &'a NarrowedView,
+    all_holders: bool,
     admitted: RefCell<HashMap<RowKey, bool>>,
 }
 
 impl<'a> AllHoldersWordView<'a> {
-    fn new(base: &'a Snapshot, view: &'a NarrowedView) -> Self {
+    fn new(base: &'a Snapshot, view: &'a NarrowedView, all_holders: bool) -> Self {
         Self {
             base,
             view,
+            all_holders,
             admitted: RefCell::new(HashMap::new()),
         }
     }
@@ -757,15 +758,20 @@ impl<'a> AllHoldersWordView<'a> {
 
 impl View for AllHoldersWordView<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
+        let row = self.base.get(key)?;
         if is_filtered_index_table(&key.table) {
-            let row = self.base.get(key)?;
             let of = core_memory::index::entry_of(key, &row)?;
-            return self.admits(&of.row).then_some(row);
+            if self.all_holders {
+                return (self.admits(&of.row)
+                    && self.view.gives_in(self.base, self.base, key, &row))
+                .then_some(row);
+            }
+            return self
+                .view
+                .gives_in(self.base, self.base, key, &row)
+                .then_some(row);
         }
-        if core_memory::shapes::is_content_table(&key.table) {
-            return self.admits(key).then(|| self.base.get(key)).flatten();
-        }
-        self.base.get(key)
+        Some(row)
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
@@ -776,8 +782,24 @@ impl View for AllHoldersWordView<'_> {
         self.base.seq()
     }
 
+    fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
+        self.view.word_index()
+    }
+
+    fn fault(&self) -> Option<core_base::register::Refusal> {
+        self.view.fault()
+    }
+
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
         self.view.kind_of(kind)
+    }
+
+    fn weighs(&self, begins: bool) -> bool {
+        self.view.weighs(begins)
+    }
+
+    fn returns(&self, key: &RowKey) {
+        self.view.returns(key);
     }
 
     fn past_deadline(&self) -> bool {
@@ -3478,7 +3500,13 @@ impl NarrowedView {
                 walk_words(&base, self, query, None, &possible, &whole, each)
             }
             (BodyOf::Core, Some(scope)) => {
-                if self.has_multiple_judging_holders() {
+                let multi_judge = self.has_multiple_judging_holders()
+                    || self
+                        .readers
+                        .iter()
+                        .zip(&self.judges_writes)
+                        .any(|(r, &judges)| judges && r.id() != scope.reader);
+                if multi_judge {
                     let reach = sights_reach(scope);
                     let all_readers = self.core_rows_seen_by_every_reader
                         || self.readers.iter().any(Reader::has_narrowed_grants);
@@ -3501,7 +3529,7 @@ impl NarrowedView {
                                 self.whole_word_facet_for_judges(&base, facet)
                             }
                     };
-                    let guard = AllHoldersWordView::new(&base, self);
+                    let guard = AllHoldersWordView::new(&base, self, true);
                     walk_words(&base, &guard, query, Some(scope), &possible, &whole, each)
                 } else if self.core_rows_seen_by_every_reader
                     || self.readers.iter().any(Reader::has_narrowed_grants)
@@ -3513,18 +3541,21 @@ impl NarrowedView {
                             && self.possible_word_ground(place)
                     };
                     let whole = |facet: &core_rows::words::Facet| {
-                        whole_sight(scope, facet)
+                        (self.readers.len() <= 1 || facet.ground.2 < level::SEALED)
+                            && whole_sight(scope, facet)
                             && !self.readers.is_empty()
                             && self.whole_word_facet(&base, facet)
                     };
-                    walk_words(&base, self, query, Some(scope), &possible, &whole, each)
+                    let guard = AllHoldersWordView::new(&base, self, false);
+                    walk_words(&base, &guard, query, Some(scope), &possible, &whole, each)
                 } else {
                     let whole = |facet: &core_rows::words::Facet| {
                         whole_sight(scope, facet) && self.counts_word_facet(&base, facet)
                     };
+                    let guard = AllHoldersWordView::new(&base, self, false);
                     walk_words(
                         &base,
-                        self,
+                        &guard,
                         query,
                         Some(scope),
                         &sights_reach(scope),
@@ -4005,7 +4036,15 @@ impl NarrowedView {
     /// and this act has not read it so yet ([`Self::index_row_now`]).
     fn judged_by(&self, table: &Name, k: &[u8], row: &Row) -> Option<RowKey> {
         let index = table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(table);
-        if !index || !matches!(self.body, BodyOf::Pack(_)) {
+        if !index {
+            return None;
+        }
+        let core_reads_row = matches!(self.body, BodyOf::Core)
+            && (self.core_rows_seen_by_every_reader
+                || (self.weighing.get() > 0
+                    && self.has_multiple_judging_holders()
+                    && is_filtered_index_table(table)));
+        if !matches!(self.body, BodyOf::Pack(_)) && !core_reads_row {
             return None;
         }
         let of = core_memory::index::entry_of(&RowKey::new(table.clone(), k.to_vec()), row)?;
@@ -4477,6 +4516,10 @@ impl View for NarrowedView {
 
     fn seq(&self) -> u64 {
         self.base.borrow().seq()
+    }
+
+    fn fault(&self) -> Option<core_base::register::Refusal> {
+        self.base.borrow().fault()
     }
 }
 

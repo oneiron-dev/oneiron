@@ -1834,7 +1834,50 @@ impl View for AllHoldersSearchView<'_> {
         scope: Option<&core_rows::scope::ScopeValue>,
         each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
     ) -> Option<()> {
-        self.inner.find_words(query, scope, each)
+        let mut guarded = |hit: core_rows::memory::Hit| {
+            if !self.admits_content(&hit.row) {
+                return true;
+            }
+            each(hit)
+        };
+        if self.inner.find_words(query, scope, &mut guarded).is_some() {
+            return Some(());
+        }
+        if self.inner.fault().is_some() {
+            return None;
+        }
+        let index = self.inner.word_index()?;
+        let scope_val = scope?;
+        let secondary = secondary_read_scope(self.cx);
+        let reach = core_memory::index::sights_reach(scope_val);
+        let possible = |place: &core_rows::scope::Place| {
+            reach(place)
+                && secondary
+                    .as_ref()
+                    .is_none_or(|other| core_memory::index::sights_reach(other)(place))
+        };
+        let whole = |facet: &core_rows::words::Facet| {
+            core_memory::index::whole_sight(scope_val, facet)
+                && secondary.as_ref().is_none_or(|other| {
+                    facet.ground.2 < core_rows::scope::level::SEALED
+                        && core_memory::index::whole_sight(other, facet)
+                })
+                && index
+                    .kinds_at(&facet.ground.0, facet.ground.1)
+                    .into_iter()
+                    .all(|kind| {
+                        self.inner.kind_of(kind) != Some(core_rows::store::ReaderRule::Holders)
+                    })
+        };
+        core_memory::index::walk_words(
+            self.inner,
+            self,
+            query,
+            scope,
+            &possible,
+            &whole,
+            &mut guarded,
+        )
     }
 
     fn ahead(&self, keys: &[RowKey]) {
@@ -1858,18 +1901,45 @@ impl View for AllHoldersSearchView<'_> {
     }
 
     fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        if self.inner.fault().is_some() {
+            return false;
+        }
         if !Self::filters_table(table) {
             return self.inner.scan_in_time(table, prefix, each);
         }
         if Self::is_filtered_index_table(table) {
             let probe = RowKey::new(table.clone(), Vec::new());
-            return self.inner.scan_in_time(table, prefix, &mut |row| {
-                if core_memory::index::entry_of(&probe, &row)
-                    .is_some_and(|of| self.admits_indexed(&of))
-                {
-                    each(row);
-                }
-            });
+            let mut whole = true;
+            let mut cut = false;
+            let row_of = |(_, of): &(Row, core_memory::index::IndexedRow)| {
+                (!self.admitted.borrow().contains_key(&of.row)).then(|| of.row.clone())
+            };
+            core_memory::read::read_back(
+                self.inner,
+                core_memory::read::HowFar::Whole,
+                0,
+                |take| {
+                    whole = self.inner.scan_in_time(table, prefix, &mut |row| {
+                        if let Some(of) = core_memory::index::entry_of(&probe, &row) {
+                            take((row, of));
+                        }
+                    });
+                },
+                row_of,
+                |(row, of)| {
+                    if self.past_deadline() {
+                        cut = true;
+                        return core_memory::read::HitRead::Enough;
+                    }
+                    if self.admits_indexed(&of) {
+                        each(row);
+                        core_memory::read::HitRead::Kept
+                    } else {
+                        core_memory::read::HitRead::Dropped
+                    }
+                },
+            );
+            return whole && !cut;
         }
         for (at, (_, row)) in self.scan(table, prefix).into_iter().enumerate() {
             if at.is_multiple_of(core_rows::store::ROWS_A_LOOK) && self.past_deadline() {
@@ -1897,9 +1967,36 @@ impl View for AllHoldersSearchView<'_> {
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if self.inner.fault().is_some() {
+            return Vec::new();
+        }
         let rows = self.inner.scan(table, prefix);
         if !Self::filters_table(table) {
             return rows;
+        }
+        if Self::is_filtered_index_table(table) {
+            let mut out = Vec::new();
+            let row_of = |(k, row): &(Vec<u8>, Row)| {
+                let of = core_memory::index::entry_of(&RowKey::new(table.clone(), k.clone()), row)?;
+                (!self.admitted.borrow().contains_key(&of.row)).then_some(of.row)
+            };
+            core_memory::read::read_back(
+                self.inner,
+                core_memory::read::HowFar::Whole,
+                0,
+                core_memory::read::in_order(rows),
+                row_of,
+                |(k, row)| {
+                    let key = RowKey::new(table.clone(), k);
+                    if self.admits(&key, &row) {
+                        out.push((key.key, row));
+                        core_memory::read::HitRead::Kept
+                    } else {
+                        core_memory::read::HitRead::Dropped
+                    }
+                },
+            );
+            return out;
         }
         rows.into_iter()
             .filter_map(|(k, row)| {
@@ -1980,7 +2077,7 @@ impl View for AllHoldersSearchView<'_> {
         to: Option<&[u8]>,
         limit: usize,
     ) -> Vec<(Vec<u8>, Row)> {
-        if limit == 0 {
+        if limit == 0 || self.inner.fault().is_some() {
             return Vec::new();
         }
         if !Self::filters_table(table) {
@@ -2061,6 +2158,9 @@ pub fn search_by_meaning(
             }
         })
         .collect();
+    if let Some(fault) = filtered.fault() {
+        return Err(fault);
+    }
     Ok(read_answer(&hits))
 }
 
@@ -4798,5 +4898,539 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn memory_search_multi_holder_uses_word_index_without_leaking_counts_or_served() {
+        use core_gate_read::types::{ReadState, Times};
+        use core_gate_read::verbs::VerbTable;
+        use core_gate_read::view::{BodyOf, NarrowedView, Reader};
+        use core_memory::index::{TABLE_DOCUMENT, TABLE_POSTING, encode_row_key};
+        use core_rows::readers::Readers;
+        use core_rows::scope::{ScopeValue, Sight, Window, level};
+        use core_rows::store::{Batch, Change, Draft, Stamp};
+        use std::cell::Cell;
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        struct SpyWordIndexView<'a> {
+            inner: &'a dyn View,
+            forward_word_index: bool,
+            find_words_hits: Cell<usize>,
+            word_index_calls: Cell<usize>,
+            index_scans: Cell<usize>,
+        }
+
+        impl SpyWordIndexView<'_> {
+            fn note_table(&self, table: &Name) {
+                if *table == TABLE_DOCUMENT || *table == TABLE_POSTING {
+                    self.index_scans.set(self.index_scans.get() + 1);
+                }
+            }
+        }
+
+        impl View for SpyWordIndexView<'_> {
+            fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
+                if !self.forward_word_index {
+                    return None;
+                }
+                self.word_index_calls.set(self.word_index_calls.get() + 1);
+                self.inner.word_index()
+            }
+
+            fn find_words(
+                &self,
+                query: &Query,
+                scope: Option<&ScopeValue>,
+                each: &mut dyn FnMut(core_rows::memory::Hit) -> bool,
+            ) -> Option<()> {
+                let res = self.inner.find_words(query, scope, each);
+                if res.is_some() {
+                    self.find_words_hits.set(self.find_words_hits.get() + 1);
+                }
+                res
+            }
+
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                self.inner.get(key)
+            }
+
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                self.note_table(table);
+                self.inner.scan(table, prefix)
+            }
+
+            fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+                self.note_table(table);
+                self.inner.scan_in_time(table, prefix, each)
+            }
+
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                self.note_table(table);
+                self.inner.scan_range(table, from, to, limit)
+            }
+
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+
+            fn fault(&self) -> Option<Refusal> {
+                self.inner.fault()
+            }
+
+            fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
+                self.inner.callers_value(key)
+            }
+
+            fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+                self.inner.kind_of(kind)
+            }
+
+            fn document_admitted(&self, entity: EntityId) -> bool {
+                self.inner.document_admitted(entity)
+            }
+
+            fn document_admitted_over(
+                &self,
+                staged: &dyn core_rows::store::StagedView,
+                entity: EntityId,
+            ) -> Option<bool> {
+                self.inner.document_admitted_over(staged, entity)
+            }
+
+            fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
+                self.inner.row_admitted_for_all_holders(key)
+            }
+
+            fn row_admitted_for_all_holders_over(
+                &self,
+                staged: &dyn core_rows::store::StagedView,
+                key: &RowKey,
+            ) -> Option<bool> {
+                self.inner.row_admitted_for_all_holders_over(staged, key)
+            }
+
+            fn weighs(&self, begins: bool) -> bool {
+                self.inner.weighs(begins)
+            }
+
+            fn returns(&self, key: &RowKey) {
+                self.inner.returns(key);
+            }
+
+            fn ahead(&self, keys: &[RowKey]) {
+                self.inner.ahead(keys);
+            }
+
+            fn past_deadline(&self) -> bool {
+                self.inner.past_deadline()
+            }
+
+            fn has_time_for(&self, looked: usize) -> bool {
+                self.inner.has_time_for(looked)
+            }
+        }
+
+        let mut b = Bench::new();
+        let alice = b.person("alice", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        b.owner(alice);
+
+        let (store_with, mut write_with) = core_store::Store::open_in_memory();
+        let (store_without, mut write_without) = core_store::Store::open_in_memory();
+        write_with.set_kinds(&b.tables.kinds).expect("kinds set");
+        write_without.set_kinds(&b.tables.kinds).expect("kinds set");
+
+        let put_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == PUT_RECORD)
+            .expect("memory.put_record exists");
+        let search_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == SEARCH)
+            .expect("memory.search exists");
+
+        let put_into = |store: &core_store::Store,
+                        write: &mut core_store::WriteHandle,
+                        n: u64,
+                        text: &str,
+                        lvl: u8|
+         -> RowKey {
+            let mut input = record_input(text, Source::Observed);
+            input.level = lvl;
+            let (frame, cx) = b.framed(
+                &put_verb,
+                alice,
+                world(),
+                postcard::to_allocvec(&input).unwrap(),
+            );
+            let snap = store.snapshot();
+            let facts = b.facts();
+            let ans = put_record(&cx, &snap, &frame, &facts).unwrap();
+            let key: RowKey = output(&ans);
+            let stamp = Stamp {
+                who: alice.id,
+                when: Moment(n),
+                basis: id(&format!("word-idx-{n}")),
+                machine: b.machine,
+            };
+            write
+                .apply(Change::from_batch(ans.batch, &stamp))
+                .expect("put_record applies");
+            key
+        };
+
+        // Shared PUBLIC rows present identically in both stores.
+        let rk_shared_1 = put_into(
+            &store_with,
+            &mut write_with,
+            2,
+            "quartz quartz shared primary",
+            level::PUBLIC,
+        );
+        let rk_shared_1_ref = put_into(
+            &store_without,
+            &mut write_without,
+            2,
+            "quartz quartz shared primary",
+            level::PUBLIC,
+        );
+        assert_eq!(rk_shared_1, rk_shared_1_ref);
+
+        let rk_shared_2 = put_into(
+            &store_with,
+            &mut write_with,
+            3,
+            "quartz shared secondary longer text here",
+            level::PUBLIC,
+        );
+        let rk_shared_2_ref = put_into(
+            &store_without,
+            &mut write_without,
+            3,
+            "quartz shared secondary longer text here",
+            level::PUBLIC,
+        );
+        assert_eq!(rk_shared_2, rk_shared_2_ref);
+
+        // Rows visible only to holder A (alice): must never appear in holder B or A+B searches,
+        // must never perturb BM25 scores, and must never pollute NarrowedView::served().
+        let rk_private_high = put_into(
+            &store_with,
+            &mut write_with,
+            4,
+            "quartz quartz quartz quartz high private",
+            level::PRIVATE,
+        );
+        let rk_private_filler = put_into(
+            &store_with,
+            &mut write_with,
+            5,
+            "unrelated private filler one two three four five six seven eight nine ten",
+            level::PRIVATE,
+        );
+        let rk_readers_a = put_into(
+            &store_with,
+            &mut write_with,
+            6,
+            "quartz quartz quartz restricted readers",
+            level::PUBLIC,
+        );
+        let readers_row = store_with
+            .snapshot()
+            .get(&rk_readers_a)
+            .expect("readers row");
+        write_with
+            .apply(Change::from_batch(
+                Batch::new().put(
+                    Draft::new(
+                        rk_readers_a.clone(),
+                        readers_row.kind,
+                        readers_row.place,
+                        readers_row.body,
+                    )
+                    .with_readers(Some(Readers::named([alice.id]))),
+                ),
+                &Stamp {
+                    who: alice.id,
+                    when: Moment(7),
+                    basis: id("word-idx-readers-7"),
+                    machine: b.machine,
+                },
+            ))
+            .expect("rewrite with row.readers applies");
+
+        assert!(
+            store_with.snapshot().word_index().is_some(),
+            "packed word index must be active on store_with"
+        );
+        assert!(
+            store_without.snapshot().word_index().is_some(),
+            "packed word index must be active on store_without"
+        );
+
+        let now = Moment(10);
+        let make_read = |store: &core_store::Store| ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(b.folded.clone()),
+            tables: Arc::new(b.tables.clone()),
+            verbs: Arc::new(VerbTable::default()),
+            copy: core_rows::replica::CopyState {
+                storage: b.copy,
+                joined: true,
+            },
+            machine: b.machine,
+            times: Times {
+                recording: now,
+                authority: now,
+            },
+        };
+        let bob_scope = ScopeValue {
+            reader: bob.id,
+            at: now,
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::PUBLIC,
+            }],
+        };
+
+        let query = SearchQuery {
+            words: Some("quartz".into()),
+            vector: None,
+            tables: vec![core_rows::memory::TABLE_RECORD],
+            limit: 10,
+            inside: Vec::new(),
+        };
+        let query_bytes = postcard::to_allocvec(&query).unwrap();
+        let score_bits = |hits: &[SearchHit]| -> Vec<(RowKey, u32)> {
+            hits.iter()
+                .map(|h| (h.key.clone(), h.score.to_bits()))
+                .collect()
+        };
+        let withheld_keys = [&rk_private_high, &rk_private_filler, &rk_readers_a];
+        let withheld_encoded: Vec<Vec<u8>> =
+            withheld_keys.iter().map(|k| encode_row_key(k)).collect();
+
+        // 1a. Single-holder search as holder B (PUBLIC floor) over store_with vs store_without.
+        let (frame_bob, mut cx_bob) = b.framed(&search_verb, bob, world(), query_bytes.clone());
+        cx_bob.at = now;
+        cx_bob.scope = bob_scope.clone();
+        assert_eq!(cx_bob.actor, cx_bob.for_whom);
+
+        let read_with = make_read(&store_with);
+        let read_without = make_read(&store_without);
+        let single_bob_with = NarrowedView::new(
+            &read_with,
+            BodyOf::Core,
+            Reader::Value(bob_scope.clone()),
+            Vec::new(),
+        );
+        let single_bob_without = NarrowedView::new(
+            &read_without,
+            BodyOf::Core,
+            Reader::Value(bob_scope.clone()),
+            Vec::new(),
+        );
+        let spy_bob = SpyWordIndexView {
+            inner: &single_bob_with,
+            forward_word_index: false,
+            find_words_hits: Cell::new(0),
+            word_index_calls: Cell::new(0),
+            index_scans: Cell::new(0),
+        };
+        let bob_hits_with: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_bob, &spy_bob, &frame_bob, |_| None).unwrap());
+        let bob_hits_without: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_bob, &single_bob_without, &frame_bob, |_| None).unwrap());
+        assert_eq!(
+            spy_bob.find_words_hits.get(),
+            1,
+            "single-holder search must use packed word index via find_words"
+        );
+        assert_eq!(
+            spy_bob.index_scans.get(),
+            0,
+            "single-holder search must not fall back to linear index scan"
+        );
+        assert_eq!(
+            score_bits(&bob_hits_with),
+            score_bits(&bob_hits_without),
+            "single-holder BM25 scores and order must be unaffected by withheld rows"
+        );
+        assert_eq!(
+            bob_hits_with.iter().map(|h| &h.key).collect::<Vec<_>>(),
+            vec![&rk_shared_1, &rk_shared_2]
+        );
+        let bob_served: BTreeSet<RowKey> = single_bob_with
+            .served()
+            .into_iter()
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(
+            bob_served,
+            BTreeSet::from([rk_shared_1.clone(), rk_shared_2.clone()]),
+            "single-holder search must record only admitted returned hits in served()"
+        );
+
+        // 1b. Single-holder search as Owner holder A over store_with.
+        let (frame_alice, mut cx_alice) =
+            b.framed(&search_verb, alice, world(), query_bytes.clone());
+        cx_alice.at = now;
+        cx_alice.scope.at = now;
+        assert_eq!(cx_alice.actor, cx_alice.for_whom);
+
+        let single_alice = NarrowedView::new(
+            &read_with,
+            BodyOf::Core,
+            Reader::Everything {
+                reader: alice.id,
+                at: now,
+            },
+            Vec::new(),
+        );
+        let spy_alice = SpyWordIndexView {
+            inner: &single_alice,
+            forward_word_index: false,
+            find_words_hits: Cell::new(0),
+            word_index_calls: Cell::new(0),
+            index_scans: Cell::new(0),
+        };
+        let alice_hits: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_alice, &spy_alice, &frame_alice, |_| None).unwrap());
+        assert_eq!(spy_alice.find_words_hits.get(), 1);
+        assert_eq!(spy_alice.index_scans.get(), 0);
+        let alice_hit_keys: BTreeSet<RowKey> = alice_hits.iter().map(|h| h.key.clone()).collect();
+        assert_eq!(
+            alice_hit_keys,
+            BTreeSet::from([
+                rk_shared_1.clone(),
+                rk_shared_2.clone(),
+                rk_private_high.clone(),
+            ])
+        );
+        let alice_served: BTreeSet<RowKey> =
+            single_alice.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(
+            alice_served, alice_hit_keys,
+            "single-holder Owner search must record only returned hits in served()"
+        );
+
+        // 2. Two-holder search (actor = alice != for_whom = bob) over store_with vs store_without.
+        let (frame_two, mut cx_two) = b.framed(&search_verb, alice, world(), query_bytes.clone());
+        cx_two.for_whom = bob;
+        cx_two.at = now;
+        cx_two.scope.at = now;
+        assert_ne!(cx_two.actor, cx_two.for_whom);
+
+        let two_with = NarrowedView::new(
+            &read_with,
+            BodyOf::Core,
+            Reader::Everything {
+                reader: alice.id,
+                at: now,
+            },
+            vec![Reader::Value(bob_scope.clone())],
+        )
+        .judging_writes_by(&[true, true]);
+        let two_without = NarrowedView::new(
+            &read_without,
+            BodyOf::Core,
+            Reader::Everything {
+                reader: alice.id,
+                at: now,
+            },
+            vec![Reader::Value(bob_scope.clone())],
+        )
+        .judging_writes_by(&[true, true]);
+
+        let spy_two = SpyWordIndexView {
+            inner: &two_with,
+            forward_word_index: false,
+            find_words_hits: Cell::new(0),
+            word_index_calls: Cell::new(0),
+            index_scans: Cell::new(0),
+        };
+        let two_hits_with: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_two, &spy_two, &frame_two, |_| None).unwrap());
+        let two_hits_without: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_two, &two_without, &frame_two, |_| None).unwrap());
+        assert_eq!(
+            spy_two.find_words_hits.get(),
+            1,
+            "two-holder search must use packed word index via find_words"
+        );
+        assert_eq!(
+            spy_two.index_scans.get(),
+            0,
+            "two-holder search must not fall back to linear index scan"
+        );
+        assert_eq!(
+            two_hits_with.iter().map(|h| &h.key).collect::<Vec<_>>(),
+            vec![&rk_shared_1, &rk_shared_2],
+            "two-holder search must return only rows admitted by both holders"
+        );
+        assert_eq!(
+            score_bits(&two_hits_with),
+            score_bits(&two_hits_without),
+            "two-holder BM25 scores and order must match store without withheld rows bit-for-bit"
+        );
+        let two_served: BTreeSet<RowKey> = two_with.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(
+            two_served,
+            BTreeSet::from([rk_shared_1.clone(), rk_shared_2.clone()]),
+            "two-holder search must record only admitted returned hits in served()"
+        );
+        for (withheld, encoded) in withheld_keys.iter().zip(&withheld_encoded) {
+            assert!(!two_served.contains(*withheld));
+            assert!(
+                !two_served.iter().any(|k| k.key.ends_with(encoded)),
+                "no index row for withheld row {withheld:?} may appear in served()"
+            );
+        }
+
+        // 3. Raw Snapshot fallback with actor != for_whom uses word_index() without scan fallback
+        // and omits rows withheld from the secondary holder.
+        let (frame_raw, mut cx_raw) = b.framed(&search_verb, alice, world(), query_bytes);
+        cx_raw.for_whom = bob;
+        cx_raw.at = now;
+        cx_raw.scope = ScopeValue {
+            reader: alice.id,
+            at: now,
+            sights: bob_scope.sights,
+        };
+        let snap_with = store_with.snapshot();
+        let snap_without = store_without.snapshot();
+        let spy_raw = SpyWordIndexView {
+            inner: &snap_with,
+            forward_word_index: true,
+            find_words_hits: Cell::new(0),
+            word_index_calls: Cell::new(0),
+            index_scans: Cell::new(0),
+        };
+        let raw_hits_with: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_raw, &spy_raw, &frame_raw, |_| None).unwrap());
+        let raw_hits_without: Vec<SearchHit> =
+            output(&search_by_meaning(&cx_raw, &snap_without, &frame_raw, |_| None).unwrap());
+        assert!(
+            spy_raw.word_index_calls.get() >= 1,
+            "raw Snapshot fallback must use packed word_index()"
+        );
+        assert_eq!(
+            spy_raw.index_scans.get(),
+            0,
+            "raw Snapshot fallback must not fall back to linear index scan"
+        );
+        assert_eq!(
+            score_bits(&raw_hits_with),
+            score_bits(&raw_hits_without),
+            "raw Snapshot fallback BM25 scores and order must match store without withheld rows"
+        );
     }
 }
