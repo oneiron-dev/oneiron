@@ -1406,6 +1406,163 @@ fn classify_blob_taint_live_dominates_stale_shared_and_unopenable() {
     );
 }
 
+#[test]
+fn classify_blob_taint_catches_rehydrated_base64_and_json_percent_layers() {
+    let json_escape_bytes = |bytes: &[u8]| -> String {
+        let mut out = String::with_capacity(bytes.len() * 6);
+        for &b in bytes {
+            out.push_str(&format!("\\u00{b:02x}"));
+        }
+        out
+    };
+    let percent_encode_bytes = |bytes: &[u8]| -> String {
+        let mut out = String::with_capacity(bytes.len() * 3);
+        for &b in bytes {
+            out.push_str(&format!("%{b:02X}"));
+        }
+        out
+    };
+    let utf8_per_byte = |bytes: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() * 2);
+        for &b in bytes {
+            if b < 0x80 {
+                out.push(b);
+            } else {
+                out.push(0xc0 | (b >> 6));
+                out.push(0x80 | (b & 0x3f));
+            }
+        }
+        out
+    };
+
+    let folder = tempfile::tempdir().unwrap();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+
+    let v1 = "rehydrate-secret-old-alpha-0123456789";
+    let v2 = "rehydrate-secret-live-bravo-9876543210";
+    let taken_val = "rehydrate-secret-taken-gamma-1122334455";
+    let bin_val: &[u8] = b"\x80\x81\xfe\xffrehydrate-bin-secret-998877";
+
+    let rec = keep(&mut ks, v1, false);
+    let (rotated, _) =
+        rotate(&mut ks, &rec, SecretValue::from_text(v2), id("owner"), Moment(20))
+            .expect("rotate");
+    let rec_taken = keep(&mut ks, taken_val, false);
+    let closed_taken = take_back(&rec_taken, &[], id("owner")).expect("take back");
+    let bin_rec = put(
+        &mut ks,
+        SecretValue::new(bin_val.to_vec()),
+        PutAsk {
+            place: world_place(),
+            bindings: vec![binding()],
+            placement: Placement::BearerHeader,
+            paid: false,
+            by: PutBy::Owner(id("owner")),
+            now: Moment(15),
+        },
+    )
+    .expect("put binary secret")
+    .record;
+
+    let custody = vec![rotated.clone(), closed_taken.record.clone(), bin_rec.clone()];
+    let record_of = |sid: &SecretId| Ok(custody.iter().find(|r| r.id == *sid).cloned());
+    let swept = sweep_deposits(&mut ks, &BTreeSet::new(), &record_of).expect("sweep settled");
+    assert_eq!(swept.kept, 4);
+    assert!(ks.pending_deposits().is_empty());
+    drop(ks);
+
+    // Reopen after process restart: settled secrets start whole-only until rehydrated.
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    assert!(!ks.lengths_known_whole_only().is_empty());
+
+    let v1_b64 = encode_b64_standard(v1.as_bytes());
+    let v2_b64 = encode_b64_standard(v2.as_bytes());
+    let taken_b64 = encode_b64_standard(taken_val.as_bytes());
+    let v2_b64_wrapped = format!("wrap:{}\n {} ", &v2_b64[..12], &v2_b64[12..]);
+    let v1_b64_wrapped = format!("wrap:{}\n {} ", &v1_b64[..12], &v1_b64[12..]);
+
+    // Before explicit rehydration, on-the-fly fallback_cores still classify base64 accurately.
+    assert_eq!(ks.classify_blob_taint(v2_b64.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+    assert_eq!(
+        ks.classify_blob_taint(v2_b64_wrapped.as_bytes(), &custody, None),
+        BlobTaint::TaintedLive,
+    );
+    assert_eq!(ks.classify_blob_taint(v1_b64.as_bytes(), &custody, None), BlobTaint::TaintedStale);
+    assert_eq!(
+        ks.classify_blob_taint(taken_b64.as_bytes(), &custody, None),
+        BlobTaint::TaintedStale,
+    );
+
+    // (a) Explicit rehydrate_known_prefixes populates in-memory prefixes for every settled record.
+    ks.rehydrate_known_prefixes(&custody);
+    assert!(ks.lengths_known_whole_only().is_empty());
+    assert_eq!(ks.classify_blob_taint(v2_b64.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+    assert_eq!(
+        ks.classify_blob_taint(v2_b64_wrapped.as_bytes(), &custody, None),
+        BlobTaint::TaintedLive,
+    );
+    assert_eq!(ks.classify_blob_taint(v2_b64.as_bytes(), &[], None), BlobTaint::TaintedLive);
+    assert_eq!(ks.classify_blob_taint(v1_b64.as_bytes(), &custody, None), BlobTaint::TaintedStale);
+    assert_eq!(
+        ks.classify_blob_taint(v1_b64_wrapped.as_bytes(), &custody, None),
+        BlobTaint::TaintedStale,
+    );
+    assert_eq!(
+        ks.classify_blob_taint(taken_b64.as_bytes(), &custody, None),
+        BlobTaint::TaintedStale,
+    );
+
+    // (b) JSON-escaped, percent-encoded, nested, and per-byte UTF-8 layers (raw & base64).
+    let v2_json = json_escape_bytes(v2.as_bytes());
+    let v2_b64_json = json_escape_bytes(v2_b64.as_bytes());
+    let v1_json = json_escape_bytes(v1.as_bytes());
+    let v1_b64_json = json_escape_bytes(v1_b64.as_bytes());
+    let v2_pct = percent_encode_bytes(v2.as_bytes());
+    let v2_b64_pct = percent_encode_bytes(v2_b64.as_bytes());
+    let v1_pct = percent_encode_bytes(v1.as_bytes());
+    let v1_b64_pct = percent_encode_bytes(v1_b64.as_bytes());
+    let nested_pct_json_b64 = percent_encode_bytes(v2_b64_json.as_bytes());
+    let bin_per_byte = utf8_per_byte(bin_val);
+    let bin_json = json_escape_bytes(bin_val);
+    let stale_raw_and_live_pct = format!("old:{v1} next:{v2_pct}");
+
+    for live_blob in [
+        v2_json.as_bytes(),
+        v2_b64_json.as_bytes(),
+        v2_pct.as_bytes(),
+        v2_b64_pct.as_bytes(),
+        nested_pct_json_b64.as_bytes(),
+        bin_per_byte.as_slice(),
+        bin_json.as_bytes(),
+        stale_raw_and_live_pct.as_bytes(),
+    ] {
+        assert_eq!(
+            ks.classify_blob_taint(live_blob, &custody, None),
+            BlobTaint::TaintedLive,
+        );
+    }
+    for stale_blob in [
+        v1_json.as_bytes(),
+        v1_b64_json.as_bytes(),
+        v1_pct.as_bytes(),
+        v1_b64_pct.as_bytes(),
+    ] {
+        assert_eq!(
+            ks.classify_blob_taint(stale_blob, &custody, None),
+            BlobTaint::TaintedStale,
+        );
+    }
+
+    // (c) Clean text (including benign escapes and UTF-8) stays Clean.
+    for clean in [
+        b"plain benign document text".as_slice(),
+        b"benign json \\u0041\\n and percent %20%42",
+        "benign utf-8 caf\u{00e9} text".as_bytes(),
+    ] {
+        assert_eq!(ks.classify_blob_taint(clean, &custody, None), BlobTaint::Clean);
+    }
+}
+
 /// The encryption switch, piece 6, the part that lives in Secret: the algorithm id, the split of the receiving key, key handles.
 mod part_keys;
 /// The small guards of the Five-Loss Guard List that stand nowhere else.

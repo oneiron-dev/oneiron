@@ -1352,6 +1352,29 @@ impl Keystore {
         }
     }
 
+    /// Rehydrates in-memory prefix and base64-core fingerprints for every known value recoverable
+    /// from settled `custody` records (for example after a process restart or vault reopen).
+    /// Plaintext bytes are wiped immediately after indexing.
+    pub fn rehydrate_known_prefixes(&mut self, custody: &[CustodyRecord]) {
+        if self.known.keys().all(|fp| self.prefixes.0.contains_key(fp)) {
+            return;
+        }
+        for record in custody {
+            for version in &record.versions {
+                let Ok(mut plain) = crate::custody::open_version(self, record, version.number)
+                else {
+                    continue;
+                };
+                if let Some(fp) = self.fingerprint(&plain)
+                    && self.known.contains_key(&fp)
+                {
+                    self.remember_prefixes(fp, &plain);
+                }
+                wipe_vec(&mut plain);
+            }
+        }
+    }
+
     /// The value a pending deposit holds, opened under its wrapping key for the purpose and the
     /// binding custody sealed it for: the kept value's id, then the wrapping key's handle, each as
     /// stored. `None` where the key is not kept or the bytes do not open.
@@ -1636,7 +1659,8 @@ impl Keystore {
     }
 
     /// Classifies `bytes` for secret taint against the known-value index, remembered base64 cores
-    /// (verbatim and blank-stripped), custody records, and the stored-form pattern scan.
+    /// (verbatim and blank-stripped), on-the-fly custody fallback cores, and the stored-form
+    /// pattern scan, walking decoded JSON-escaped, percent-encoded, and per-byte UTF-8 layers.
     /// Severity order: `TaintedLive > TaintedStale > Clean`. Returns no secret bytes or ids.
     pub fn classify_blob_taint(
         &self,
@@ -1650,47 +1674,99 @@ impl Keystore {
                 custody.iter().map(|record| (record.id, record)).collect();
             let mut current_fps: BTreeMap<SecretId, Option<Id>> = BTreeMap::new();
             let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
-            for &len in &lengths {
-                if len == 0 || bytes.len() < len {
-                    continue;
-                }
-                for window in bytes.windows(len) {
-                    if let Some(fp) = self.fingerprint(window)
-                        && self.known.contains_key(&fp)
-                    {
-                        worst = worst.max_severity(self.classify_known_entry(
-                            &fp,
-                            &by_id,
-                            &mut current_fps,
-                        ));
-                        if worst == BlobTaint::TaintedLive {
-                            return BlobTaint::TaintedLive;
+            let core_lengths = self.remembered_core_lengths();
+            let mut fallback_cores: Vec<(Vec<u8>, BlobTaint)> = Vec::new();
+            if !self.lengths_known_whole_only().is_empty() {
+                for record in custody {
+                    let latest = record.version();
+                    for v in &record.versions {
+                        let Ok(mut plain) = crate::custody::open_version(self, record, v.number)
+                        else {
+                            continue;
+                        };
+                        if let Some(fp) = self.fingerprint(&plain)
+                            && self.known.contains_key(&fp)
+                            && !self.prefixes.0.contains_key(&fp)
+                        {
+                            let version_taint =
+                                if record.state == ValueState::Kept && v.number == latest {
+                                    BlobTaint::TaintedLive
+                                } else {
+                                    BlobTaint::TaintedStale
+                                };
+                            let taint = self
+                                .classify_known_entry(&fp, &by_id, &mut current_fps)
+                                .max_severity(version_taint);
+                            for core in base64_cores(&plain) {
+                                fallback_cores.push((core, taint));
+                            }
                         }
+                        wipe_vec(&mut plain);
                     }
                 }
             }
-            let core_lengths = self.remembered_core_lengths();
-            if !core_lengths.is_empty() {
-                self.classify_cores(bytes, &core_lengths, &by_id, &mut current_fps, &mut worst);
-                if worst == BlobTaint::TaintedLive {
-                    return BlobTaint::TaintedLive;
-                }
-                if bytes.iter().any(|&b| blank(b)) {
-                    // Sized once: a buffer that grows leaves an unwiped copy behind.
-                    let mut compact = Vec::with_capacity(bytes.len());
-                    compact.extend(bytes.iter().filter(|&&b| !blank(b)));
-                    self.classify_cores(
-                        &compact,
-                        &core_lengths,
-                        &by_id,
-                        &mut current_fps,
-                        &mut worst,
-                    );
-                    wipe_vec(&mut compact);
-                    if worst == BlobTaint::TaintedLive {
-                        return BlobTaint::TaintedLive;
+            crate::broker::visit_decoded_layers(bytes, &mut |layer| {
+                for &len in &lengths {
+                    if len == 0 || layer.len() < len {
+                        continue;
+                    }
+                    for window in layer.windows(len) {
+                        if let Some(fp) = self.fingerprint(window)
+                            && self.known.contains_key(&fp)
+                        {
+                            worst = worst.max_severity(self.classify_known_entry(
+                                &fp,
+                                &by_id,
+                                &mut current_fps,
+                            ));
+                            if worst == BlobTaint::TaintedLive {
+                                return true;
+                            }
+                        }
                     }
                 }
+                if !core_lengths.is_empty() {
+                    self.classify_cores(layer, &core_lengths, &by_id, &mut current_fps, &mut worst);
+                    if worst == BlobTaint::TaintedLive {
+                        return true;
+                    }
+                }
+                if !fallback_cores.is_empty() {
+                    classify_fallback_cores(layer, &fallback_cores, &mut worst);
+                    if worst == BlobTaint::TaintedLive {
+                        return true;
+                    }
+                }
+                if (!core_lengths.is_empty() || !fallback_cores.is_empty())
+                    && layer.iter().any(|&b| blank(b))
+                {
+                    // Sized once: a buffer that grows leaves an unwiped copy behind.
+                    let mut compact = Vec::with_capacity(layer.len());
+                    compact.extend(layer.iter().filter(|&&b| !blank(b)));
+                    if !core_lengths.is_empty() {
+                        self.classify_cores(
+                            &compact,
+                            &core_lengths,
+                            &by_id,
+                            &mut current_fps,
+                            &mut worst,
+                        );
+                    }
+                    if worst != BlobTaint::TaintedLive && !fallback_cores.is_empty() {
+                        classify_fallback_cores(&compact, &fallback_cores, &mut worst);
+                    }
+                    wipe_vec(&mut compact);
+                    if worst == BlobTaint::TaintedLive {
+                        return true;
+                    }
+                }
+                false
+            });
+            for (mut core, _) in fallback_cores {
+                wipe_vec(&mut core);
+            }
+            if worst == BlobTaint::TaintedLive {
+                return BlobTaint::TaintedLive;
             }
         }
         if worst != BlobTaint::TaintedLive
@@ -2067,6 +2143,24 @@ fn core_lengths(len: u32) -> impl Iterator<Item = usize> {
 /// True for the blanks that wrap a base64 line, as the release reads them.
 fn blank(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn classify_fallback_cores(
+    bytes: &[u8],
+    fallback_cores: &[(Vec<u8>, BlobTaint)],
+    worst: &mut BlobTaint,
+) {
+    for (core, taint) in fallback_cores {
+        if !core.is_empty()
+            && bytes.len() >= core.len()
+            && bytes.windows(core.len()).any(|w| w == core.as_slice())
+        {
+            *worst = worst.max_severity(*taint);
+            if *worst == BlobTaint::TaintedLive {
+                return;
+            }
+        }
+    }
 }
 
 fn private_file(path: &Path, create_new: bool) -> std::io::Result<File> {

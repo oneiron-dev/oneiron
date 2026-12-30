@@ -724,6 +724,38 @@ fn some_layer_holds(bytes: &[u8], holds: &dyn Fn(&[u8]) -> bool) -> bool {
     some_decoding(bytes, None, 2 * NESTED_DEPTH, &mut |layer, _| layer_or_its_bytes_hold(layer, holds))
 }
 
+/// Visits `bytes` and every decoding step under them ([`some_decoding`]), plus each layer read per
+/// byte when it contains 2-byte UTF-8 characters up to U+00FF (`0xc2`/`0xc3` + continuation).
+/// Stops early and returns `true` as soon as `visit` returns `true`; every temporary buffer is
+/// wiped before returning.
+pub(crate) fn visit_decoded_layers(bytes: &[u8], visit: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+    some_decoding(bytes, None, 2 * NESTED_DEPTH, &mut |layer, _| {
+        if visit(layer) {
+            return true;
+        }
+        let two = |i: usize| {
+            matches!(layer[i], 0xc2 | 0xc3) && layer.get(i + 1).is_some_and(|b| b & 0xc0 == 0x80)
+        };
+        if !(0..layer.len()).any(two) {
+            return false;
+        }
+        let mut per_byte = Vec::with_capacity(layer.len());
+        let mut i = 0;
+        while i < layer.len() {
+            let wide = two(i);
+            per_byte.push(if wide {
+                (layer[i] & 0x03) << 6 | (layer[i + 1] & 0x3f)
+            } else {
+                layer[i]
+            });
+            i += if wide { 2 } else { 1 };
+        }
+        let held = visit(&per_byte);
+        wipe_vec(&mut per_byte);
+        held
+    })
+}
+
 /// THE ONE WALK of the strip's decoding, for the masking and for the final check: `visit` is handed `layer` and
 /// then, until it says true, the bytes of EVERY decoding step under it, each a layer of its own: JSON string
 /// unescaping and percent decoding, in every order, `steps` deep (the two passes of each of [`NESTED_DEPTH`]

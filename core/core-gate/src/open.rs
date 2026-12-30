@@ -734,6 +734,18 @@ impl Gate {
             let _ = gate.recover_group_commit_from_store();
             // Card T27: a deposit whose put never committed (the process ended between the two) is dropped here.
             crate::tick::deposits::sweep(&mut gate)?;
+            let custody: Vec<core_secret::CustodyRecord> = gate
+                .store
+                .snapshot()
+                .scan(&core_secret::custody::TABLE_CUSTODY, b"")
+                .into_iter()
+                .filter_map(|(_, row)| {
+                    core_secret::custody::read_custody_record(&row.body)
+                        .ok()
+                        .or_else(|| row.read::<core_secret::CustodyRecord>())
+                })
+                .collect();
+            gate.keystore.rehydrate_known_prefixes(&custody);
             auto_land_packs(&mut gate, &core, times)?;
             upkeep(&mut gate, times)?;
             // A Grant taken back ends the open tries under it BEFORE the recovery marks them.

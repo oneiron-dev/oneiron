@@ -1917,4 +1917,122 @@ mod crash_recovery {
         assert_eq!(opened(d.existing()).seq(), seq);
         assert_eq!(fs::read(d.journal()).unwrap(), prefix);
     }
+
+    #[test]
+    fn gate_open_rehydrates_keystore_prefixes_from_custody_table() {
+        const SECRET_VAL: &[u8] = b"gate-rehydrate-settled-secret-0123456789";
+        let encode_b64 = |bytes: &[u8]| -> String {
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let b0 = u32::from(chunk[0]);
+                let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+                let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(TABLE[((n >> 18) & 63) as usize] as char);
+                out.push(TABLE[((n >> 12) & 63) as usize] as char);
+                out.push(if chunk.len() > 1 {
+                    TABLE[((n >> 6) & 63) as usize] as char
+                } else {
+                    '='
+                });
+                out.push(if chunk.len() > 2 {
+                    TABLE[(n & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+            out
+        };
+
+        let d = Disk::new();
+        let mut gate = opened(Gate::open(d.args(Start::OwnersKey)));
+
+        let put_args = crate::core_body::part_b::secret::PutArgs {
+            bindings: vec![core_secret::broker::Binding {
+                account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]),
+                destination: core_secret::broker::Destination {
+                    host: "api.example.com".into(),
+                    subdomains: false,
+                },
+                purpose: Name::new("test.purpose"),
+            }],
+            placement: core_secret::broker::Placement::BearerHeader,
+            paid: false,
+            value: SECRET_VAL.to_vec(),
+        };
+        let input = core_pack_api::ActInput {
+            args: postcard::to_allocvec(&put_args).expect("put args encode"),
+            ..Default::default()
+        }
+        .encode();
+        let call = CallId::of(&[b"put-settled-secret"]);
+        let presented = gate
+            .present_signing_key(call, at(2_000))
+            .expect("owner key is on this machine");
+        let answer = gate.call(
+            crate::types::CallReq {
+                call,
+                verb: crate::core_body::part_b::secret::PUT,
+                input,
+                presented,
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(2_000),
+        );
+        assert!(
+            matches!(answer, crate::types::CallAnswer::Done { .. }),
+            "secret.put succeeded: {answer:?}"
+        );
+
+        let swept = crate::tick::deposits::sweep(&mut gate).expect("deposit sweeps");
+        assert_eq!(swept.kept, 1, "settled the committed put deposit");
+        assert!(gate.keystore.pending_deposits().is_empty());
+        drop(gate);
+
+        // Reopen the Gate from disk with no new deposit.
+        let reopened = opened(Gate::open(d.args(Start::OwnersKey)));
+        let custody: Vec<core_secret::CustodyRecord> = reopened
+            .store
+            .snapshot()
+            .scan(&core_secret::custody::TABLE_CUSTODY, b"")
+            .into_iter()
+            .filter_map(|(_, row)| {
+                core_secret::custody::read_custody_record(&row.body)
+                    .ok()
+                    .or_else(|| row.read::<core_secret::CustodyRecord>())
+            })
+            .collect();
+        assert_eq!(custody.len(), 1, "one settled custody record on disk");
+
+        let b64 = encode_b64(SECRET_VAL);
+        let b64_blob = format!("payload:{b64}");
+        // Rehydrated prefixes classify base64 as TaintedLive immediately, both with custody and
+        // even without passing custody (proving Gate::open itself populated in-memory prefixes).
+        assert_eq!(
+            reopened
+                .keystore
+                .classify_blob_taint(b64_blob.as_bytes(), &custody, None),
+            core_secret::BlobTaint::TaintedLive,
+        );
+        assert_eq!(
+            reopened
+                .keystore
+                .classify_blob_taint(b64_blob.as_bytes(), &[], None),
+            core_secret::BlobTaint::TaintedLive,
+        );
+        assert_ne!(
+            reopened.keystore.mask_known_values(&b64_blob),
+            b64_blob,
+            "rehydrated prefixes also mask base64 immediately on reopen"
+        );
+        assert_eq!(
+            reopened
+                .keystore
+                .classify_blob_taint(b"benign blob after reopen", &custody, None),
+            core_secret::BlobTaint::Clean,
+        );
+    }
 }
