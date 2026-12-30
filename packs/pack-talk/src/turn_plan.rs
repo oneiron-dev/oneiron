@@ -174,12 +174,30 @@ pub fn head_on_this_machine(turns: &[StandingTurn], head: Option<(Id, WrittenOn)
         return turns.iter().filter(moves).max_by_key(|turn| (turn.row.at, turn.id)).map(|turn| turn.id);
     };
     let from_elsewhere = |turn: &&StandingTurn| written.get(&turn.id).is_some_and(|on| on.machine != set.machine && on.when >= set.when);
+    let mut best_child: BTreeMap<Id, (Moment, Id)> = BTreeMap::new();
+    for turn in turns {
+        if !moves(&turn) || !from_elsewhere(&turn) {
+            continue;
+        }
+        let Some(parent) = turn.row.follows else {
+            continue;
+        };
+        let cand = (turn.row.at, turn.id);
+        best_child
+            .entry(parent)
+            .and_modify(|best| {
+                if cand > *best {
+                    *best = cand;
+                }
+            })
+            .or_insert(cand);
+    }
     let mut passed = BTreeSet::from([head]);
-    while let Some(next) = turns.iter().filter(moves).filter(|turn| turn.row.follows == Some(head)).filter(from_elsewhere).max_by_key(|turn| (turn.row.at, turn.id)) {
-        if !passed.insert(next.id) {
+    while let Some(&(_, next)) = best_child.get(&head) {
+        if !passed.insert(next) {
             break;
         }
-        head = next.id;
+        head = next;
     }
     Some(head)
 }

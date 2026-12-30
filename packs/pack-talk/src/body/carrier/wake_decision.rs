@@ -144,12 +144,8 @@ fn first_mark(
     }
 }
 
-pub(in crate::body) fn evaluate_wake(
-    call: &Call<'_>,
-    args: &WakeArgs,
-) -> Result<WakeEval, Refusal> {
-    let mut rows = 0;
-    let mut control = control(call, &mut rows);
+fn wake_control_counted(call: &Call<'_>, args: &WakeArgs, rows: &mut u64) -> Control {
+    let mut control = control(call, rows);
     // An act at a place inside a world is also shown the rooms around it. The place's clock is for
     // the leads of its own room and wakes nobody there.
     if matches!(control, Control::Resumed { .. })
@@ -158,6 +154,21 @@ pub(in crate::body) fn evaluate_wake(
     {
         control = Control::Manual(Some("the lead is in no room of this exact place"));
     }
+    control
+}
+
+/// Evaluates only the wake clock/control state for a place without scanning room turns or watches.
+pub(in crate::body) fn wake_control(call: &Call<'_>, args: &WakeArgs) -> Control {
+    let mut rows = 0;
+    wake_control_counted(call, args, &mut rows)
+}
+
+pub(in crate::body) fn evaluate_wake(
+    call: &Call<'_>,
+    args: &WakeArgs,
+) -> Result<WakeEval, Refusal> {
+    let mut rows = 0;
+    let mut control = wake_control_counted(call, args, &mut rows);
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
     let (target, previous) = LeadMark::load(call, args)?;
     let page = call.body.page_rows(

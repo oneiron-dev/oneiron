@@ -216,7 +216,7 @@ fn require_room_or_thread_member(call: &Call<'_>, room: Id) -> Result<(), Refusa
     }
 }
 
-fn conversation_match(call: &Call<'_>, room: Id) -> ConversationMatch {
+pub(super) fn conversation_match(call: &Call<'_>, room: Id) -> ConversationMatch {
     let visible = call.view.get(&conversation_row_key(room)).map(|row| {
         row.read_in_form::<ConversationBody>()
             .ok()
@@ -340,6 +340,9 @@ fn read_out_of_sight(
 }
 
 fn read_is_empty(kind: ReadKind, output: &[u8]) -> bool {
+    if matches!(kind, ReadKind::Room) || output.first() != Some(&0) {
+        return false;
+    }
     match kind {
         ReadKind::Room => false,
         ReadKind::Turn => {

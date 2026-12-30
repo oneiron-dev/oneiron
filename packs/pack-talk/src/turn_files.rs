@@ -479,6 +479,7 @@ pub struct FileRead {
     pub total: u64,
     pub name: String,
     pub media_type: String,
+    #[serde(with = "core_pack_api::rows::form::bytes")]
     pub bytes: Vec<u8>,
 }
 

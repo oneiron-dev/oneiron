@@ -46,9 +46,12 @@ pub(super) use self::house_access::prefix_upper_bound;
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
 mod room_index;
-pub(super) use self::room_index::answer_end;
 pub(crate) use self::room_index::{
     AnsweringTurn, IndexedAsk, IndexedJobEnd, IndexedRoom, asks_by_index,
+};
+pub(super) use self::room_index::{
+    answer_end, message_kept, of_oldest_suffix, place_oldest_prefix, relay_ask_candidates,
+    relay_asks_indexed, relay_message_answered, turn_kept, turn_message_rows,
 };
 
 /// The threads of a room, and the turn a project's home room was born from.
@@ -1906,6 +1909,115 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
     Ok(shown_path(read, &ids))
 }
 
+/// Minimal `TurnSeen` for `wake_batch` / `owner_words::sources` on an unindexed room: skips
+/// unrelated `Sight` checks and returns `None` for incomplete turns.
+fn wake_seen_from_standing(
+    read: &Read,
+    messages: &BTreeMap<Id, Held>,
+    turn: &StandingTurn,
+) -> Option<TurnSeen> {
+    if turn.end != End::Complete {
+        return None;
+    }
+    let mut row = turn.row.clone();
+    row.asks_again = row.asks_again.filter(|ask| read.turn_shown(&ask.turn));
+    row.end = turn.end;
+    let last = turn.messages.last().and_then(|id| messages.get(id));
+    if last.is_some_and(|(_, _, host_ended)| *host_ended) {
+        row.mark = row.mark.or(Some(TurnMark::HostEnded));
+    }
+    let messages = turn
+        .messages
+        .iter()
+        .filter_map(|id| {
+            let (mrow, text, _) = messages.get(id)?;
+            Some(MessageSeen {
+                message: *id,
+                row: mrow.clone(),
+                text: Some(text.clone()),
+                reactions: Vec::new(),
+            })
+        })
+        .collect();
+    Some(TurnSeen {
+        turn: turn.id,
+        answered: None,
+        row,
+        messages,
+        end: turn.end,
+        reactions: Vec::new(),
+    })
+}
+
+/// Direct room walk for `wake_batch::since`: checks `house_access::conversation_match`, reuses
+/// one `Points` (or one `read_room` fallback) across all pages, skips `head_for_read()`,
+/// unrelated enrichers, lead/taken turn message scans, and postcard encode+decode round-trips.
+pub(super) fn for_each_wake_page(
+    call: &Call<'_>,
+    room: Id,
+    lead: Id,
+    mut read_on: Option<RoomAfter>,
+    page: usize,
+    taken: &impl Fn(Id) -> bool,
+    mut on_page: impl FnMut(usize, Vec<TurnSeen>),
+) -> Result<Option<RoomAfter>, Refusal> {
+    if house_access::conversation_match(call, room) == house_access::ConversationMatch::Mismatch {
+        return Ok(read_on);
+    }
+    let page = page.max(1);
+    if let Some(res) =
+        room_index::for_each_wake_page(call, room, lead, read_on, page, taken, &mut on_page)
+    {
+        return res;
+    }
+    let read = read_room(call, room, Roster::Unread)?;
+    let mut by_time: Vec<&StandingTurn> = read
+        .standing
+        .turns
+        .iter()
+        .filter(|t| !read.standing.unseen.contains(&t.id))
+        .collect();
+    by_time.sort_by_key(|t| (t.row.at, t.id));
+    let mut start = match read_on {
+        Some(after) => {
+            let pos = by_time
+                .iter()
+                .position(|t| t.id == after.turn)
+                .ok_or_else(|| page_refused(crate::room_pages::PageRefused::CursorNotInList))?;
+            read_on = Some(RoomAfter {
+                at: by_time[pos].row.at,
+                turn: by_time[pos].id,
+            });
+            pos + 1
+        }
+        None => 0,
+    };
+    loop {
+        let end = start.saturating_add(page).min(by_time.len());
+        let slice = &by_time[start..end];
+        let mut turns = Vec::new();
+        for t in slice {
+            if t.row.author == lead || taken(t.id) {
+                continue;
+            }
+            if let Some(seen) = wake_seen_from_standing(&read, &read.messages, t) {
+                turns.push(seen);
+            }
+        }
+        let page_read_on = slice.last().map(|t| RoomAfter {
+            at: t.row.at,
+            turn: t.id,
+        });
+        on_page(slice.len(), turns);
+        read_on = page_read_on.or(read_on);
+        if end >= by_time.len() {
+            break;
+        }
+        start = end;
+    }
+    Ok(read_on)
+}
+
 /// `talk.read.asks`: the reader's open asks in every room its view gives at the act's place. An ask is a turn that
 /// addresses the reader and answers no message; it is open while no turn (or message) the reader is shown answers one
 /// of its messages. An answer (a turn that names a message it answers) is not an ask, though it addresses the asker,
@@ -1917,50 +2029,69 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
 /// with (a message of that turn after the one the request answers, the reply's last message when it was asked).
 pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
     let me = call.cx.actor.id;
-    let mut asks: Vec<(Id, Turn)> = Vec::new();
+    let mut asks_by_room: BTreeMap<Id, Vec<(Id, Turn)>> = BTreeMap::new();
     let mut answered: BTreeSet<Id> = BTreeSet::new();
     // Each turn made again: when each turn that `regenerates` it was written.
     let mut remade: BTreeMap<Id, Vec<Moment>> = BTreeMap::new();
+    let mut conv_cache: BTreeMap<Id, core_pack_api::rows::conversation::ConversationId> =
+        BTreeMap::new();
+    // Single place shared by every visible turn in a room (`None` once turns span >1 place).
+    let mut room_place: BTreeMap<Id, Option<Place>> = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
-        let (Some(id), Some((turn, _, _))) = (own_id(&key), turn_of(&row)) else {
+        let (Some(id), Some(kept)) = (own_id(&key), room_index::turn_kept(&row)) else {
             continue;
         };
-        answered.extend(turn.answers);
-        if let Some(old) = turn.regenerates {
-            remade.entry(old).or_default().push(turn.at);
+        let conv = *conv_cache
+            .entry(kept.room)
+            .or_insert_with(|| conversation_of(kept.room));
+        let conv_ok = (key.len() == 66 && key[..33] == conv.0.to_stored())
+            || row
+                .field_in_form::<core_pack_api::rows::conversation::ConversationId>("conversation")
+                .ok()
+                == Some(conv);
+        if !conv_ok {
+            continue;
+        }
+        room_place
+            .entry(kept.room)
+            .and_modify(|p| {
+                if *p != Some(row.place) {
+                    *p = None;
+                }
+            })
+            .or_insert(Some(row.place));
+        answered.extend(kept.answers);
+        if let Some(old) = kept.regenerates
+            && let Ok(at) = row.field_in_form::<Moment>("at")
+        {
+            remade.entry(old).or_default().push(at);
         }
         // A request of `talk.turn.ask_again` names the reply's last message as its `answers` and is an ask all the same.
-        let is_answer = turn.answers.is_some() && turn.asks_again.is_none();
-        if turn.addressed_to.contains(&me) && !is_answer {
-            asks.push((id, turn));
+        let is_answer = kept.answers.is_some() && kept.asks_again.is_none();
+        if kept.addressed_to.contains(&me)
+            && !is_answer
+            && let Some((turn, _, _)) = turn_of(&row)
+        {
+            asks_by_room.entry(turn.room).or_default().push((id, turn));
         }
     }
-    let mut messages: BTreeMap<Id, Vec<(u32, Id, String)>> = BTreeMap::new();
-    // Each message of those rooms: its turn and its place in it; and each turn's newest place.
-    let mut placed: BTreeMap<Id, (Id, u32)> = BTreeMap::new();
-    let mut newest: BTreeMap<Id, u32> = BTreeMap::new();
-    for room in asks
-        .iter()
-        .map(|(_, turn)| turn.room)
-        .collect::<BTreeSet<Id>>()
-    {
-        for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(room)) {
-            let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else {
+    let gone_on = |room: Id, again_turn: Id, last: Id| -> bool {
+        let mut last_order = None;
+        let mut max_order = 0u32;
+        for (mid, row) in room_index::turn_message_rows(call, room, again_turn) {
+            if room_index::message_kept(&row).is_none() {
+                continue;
+            }
+            let Ok(order) = row.field_in_form::<u32>("order") else {
                 continue;
             };
-            answered.extend(message.answers);
-            placed.insert(id, (message.turn, message.order));
-            newest
-                .entry(message.turn)
-                .and_modify(|n| *n = (*n).max(message.order))
-                .or_insert(message.order);
-            messages
-                .entry(message.turn)
-                .or_default()
-                .push((message.order, id, text));
+            if mid == last {
+                last_order = Some(order);
+            }
+            max_order = max_order.max(order);
         }
-    }
-    // A request of `talk.turn.ask_again` is served once the turn it asks about was made again or gone on with.
+        last_order.is_some_and(|order| max_order > order)
+    };
     let served = |turn: &Turn| {
         let Some(again) = turn.asks_again else {
             return false;
@@ -1968,41 +2099,112 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
         let made_again = remade
             .get(&again.turn)
             .is_some_and(|at| at.iter().any(|at| *at >= turn.at));
-        let gone_on = turn
-            .answers
-            .and_then(|last| placed.get(&last))
-            .is_some_and(|(of, order)| {
-                *of == again.turn && newest.get(of).is_some_and(|n| n > order)
-            });
-        made_again || gone_on
+        made_again
+            || turn
+                .answers
+                .is_some_and(|last| gone_on(turn.room, again.turn, last))
     };
-    let mut open: Vec<OpenAsk> = asks
-        .into_iter()
-        .filter_map(|(id, turn)| {
-            let mut held = messages.remove(&id).unwrap_or_default();
-            held.sort_by_key(|(order, id, _)| (*order, *id));
-            if held
-                .iter()
-                .any(|(_, message, _)| answered.contains(message))
-                || served(&turn)
-                || call
-                    .view
-                    .get(&super::choice::choice_winner_key(turn.room, id))
-                    .is_some()
-            {
-                return None;
-            }
-            Some(OpenAsk {
-                turn: id,
-                room: turn.room,
-                thread: turn.thread,
-                asker: turn.author,
-                at: turn.at,
-                messages: held.iter().map(|(_, id, _)| *id).collect(),
-                text: held.into_iter().map(|(_, _, text)| text).collect(),
+    let mut open: Vec<OpenAsk> = Vec::new();
+    for (room, room_asks) in asks_by_room {
+        let prefix = conversation_prefix(room);
+        let end = prefix_upper_bound(&prefix);
+        let has_winners = !call
+            .view
+            .scan_range(&kinds::CHOICE_WINNER, &prefix, end.as_deref(), 1)
+            .is_empty();
+        let candidates: Vec<(Id, Turn)> = room_asks
+            .into_iter()
+            .filter(|(id, turn)| {
+                !served(turn)
+                    && !(has_winners
+                        && call
+                            .view
+                            .get(&super::choice::choice_winner_key(room, *id))
+                            .is_some())
             })
-        })
-        .collect();
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let asks_indexed = call
+            .view
+            .get(&room_index::asks_marker_key(room))
+            .is_some_and(|m| room_place.get(&room) == Some(&Some(m.place)));
+        if asks_indexed {
+            for (id, turn) in candidates {
+                let rows = room_index::turn_message_rows(call, room, id);
+                if rows.iter().any(|(mid, _)| {
+                    answered.contains(mid)
+                        || room_index::message_answered_by_message(call, room, *mid)
+                }) {
+                    continue;
+                }
+                let mut held: Vec<(u32, Id, String)> = rows
+                    .into_iter()
+                    .filter_map(|(mid, row)| {
+                        let (message, text, _) = message_of(&row)?;
+                        (message.turn == id).then_some((message.order, mid, text))
+                    })
+                    .collect();
+                held.sort_by_key(|(order, mid, _)| (*order, *mid));
+                open.push(OpenAsk {
+                    turn: id,
+                    room: turn.room,
+                    thread: turn.thread,
+                    asker: turn.author,
+                    at: turn.at,
+                    messages: held.iter().map(|(_, mid, _)| *mid).collect(),
+                    text: held.into_iter().map(|(_, _, text)| text).collect(),
+                });
+            }
+        } else {
+            let candidate_ids: BTreeSet<Id> = candidates.iter().map(|(id, _)| *id).collect();
+            let mut ask_rows: BTreeMap<Id, Vec<(Id, core_pack_api::rows::store::Row)>> =
+                BTreeMap::new();
+            for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+                let (Some(mid), Some(mk)) = (own_id(&key), room_index::message_kept(&row)) else {
+                    continue;
+                };
+                answered.extend(mk.answers);
+                let turn_id = (key.len() == 99)
+                    .then(|| Id::from_stored(&key[33..66]))
+                    .flatten()
+                    .or_else(|| {
+                        row.field_in_form::<core_pack_api::rows::conversation::TurnId>("turn")
+                            .ok()
+                            .map(|t| t.0)
+                    });
+                if let Some(tid) = turn_id
+                    && candidate_ids.contains(&tid)
+                {
+                    ask_rows.entry(tid).or_default().push((mid, row));
+                }
+            }
+            for (id, turn) in candidates {
+                let rows = ask_rows.remove(&id).unwrap_or_default();
+                if rows.iter().any(|(mid, _)| answered.contains(mid)) {
+                    continue;
+                }
+                let mut held: Vec<(u32, Id, String)> = rows
+                    .into_iter()
+                    .filter_map(|(mid, row)| {
+                        let (message, text, _) = message_of(&row)?;
+                        (message.turn == id).then_some((message.order, mid, text))
+                    })
+                    .collect();
+                held.sort_by_key(|(order, mid, _)| (*order, *mid));
+                open.push(OpenAsk {
+                    turn: id,
+                    room: turn.room,
+                    thread: turn.thread,
+                    asker: turn.author,
+                    at: turn.at,
+                    messages: held.iter().map(|(_, mid, _)| *mid).collect(),
+                    text: held.into_iter().map(|(_, _, text)| text).collect(),
+                });
+            }
+        }
+    }
     open.sort_by_key(|ask| (ask.at, ask.turn));
     Ok(done(&OpenAsks { asks: open }, Batch::new()))
 }
@@ -2013,12 +2215,18 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
 /// act is shown no turn of (an empty room, one it cannot read, no such room) gives `None`,
 /// never a moment.
 pub(crate) fn last_activity(call: &Call<'_>, args: ReadLastActivityArgs) -> Answer {
+    let mut cache: BTreeMap<Id, Option<Moment>> = BTreeMap::new();
     let rooms = args
         .rooms
         .into_iter()
-        .map(|room| RoomLastActivity {
-            room,
-            last_activity_at: newest_shown(call, room),
+        .map(|room| {
+            let last_activity_at = *cache
+                .entry(room)
+                .or_insert_with(|| newest_shown(call, room));
+            RoomLastActivity {
+                room,
+                last_activity_at,
+            }
         })
         .collect();
     done(&LastActivities { rooms }, Batch::new())
@@ -2033,8 +2241,11 @@ fn newest_shown(call: &Call<'_>, room: Id) -> Option<Moment> {
         let turns = call.view.scan(&TABLE_TURN, &conversation_prefix(room));
         turns
             .iter()
-            .filter_map(|(_, row)| turn_of(row))
-            .map(|(turn, ..)| turn.at)
+            .filter_map(|(_, row)| {
+                room_index::turn_kept(row)
+                    .filter(|k| k.room == room)
+                    .and_then(|_| row.field_in_form::<Moment>("at").ok())
+            })
             .max()
     })
 }

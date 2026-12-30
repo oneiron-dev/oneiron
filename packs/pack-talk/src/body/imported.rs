@@ -74,12 +74,17 @@ fn membership(versions: &[(RowKey, Snapshot)]) -> Result<Vec<Association>, Refus
     Ok(members)
 }
 
-fn history(call: &Call<'_>, key: &RowKey) -> Result<History, Refusal> {
+fn history_versions(call: &Call<'_>, key: &RowKey) -> Result<Vec<(RowKey, Snapshot)>, Refusal> {
     let mut versions = Vec::new();
     for (bytes, row) in call.view.scan(&kinds::ROOM_INDEX, &under(key, b"/snap/")) {
         let version: Snapshot = row.read().ok_or_else(absent)?;
         versions.push((RowKey::new(kinds::ROOM_INDEX, bytes), version));
     }
+    Ok(versions)
+}
+
+fn history(call: &Call<'_>, key: &RowKey) -> Result<History, Refusal> {
+    let versions = history_versions(call, key)?;
     Ok(History {
         members: membership(&versions)?,
         versions,
@@ -751,20 +756,23 @@ fn range(
     call: &Call<'_>,
     session: &RowKey,
     c: ConversationId,
-    h: &History,
+    versions: &[(RowKey, Snapshot)],
     binding: Id,
     offset: u64,
 ) -> Result<Value, Refusal> {
     let limit = call.body.most(call.cx, &keys::MESSAGE_SPLIT_AT)? as u64;
-    if let Some((i, (_, version))) = h
-        .versions
+    if let Some((i, (_, version))) = versions
         .iter()
         .enumerate()
         .find(|(_, (_, v))| v.raw.binding == binding)
     {
-        return raw_range(call, session, &h.versions[..=i], version, offset, limit);
+        return raw_range(call, session, &versions[..=i], version, offset, limit);
     }
-    for assoc in h.versions.iter().flat_map(|(_, v)| &v.tail) {
+    let mut seen_messages = BTreeSet::new();
+    for assoc in versions.iter().flat_map(|(_, v)| &v.tail) {
+        if !seen_messages.insert(assoc.message) {
+            continue;
+        }
         let (_, key) = assoc.keys(c);
         if let Some(m) = message(call, &key)
             && let Some(p) = m.payloads.iter().find(|p| p.binding == binding)
@@ -776,11 +784,12 @@ fn range(
 }
 
 fn locate(call: &Call<'_>, s: Id) -> Option<(RowKey, SessionBody)> {
+    let suffix = s.to_stored();
     call.view
         .scan(&TABLE_SESSION, &[])
         .into_iter()
         .find_map(|(bytes, row)| {
-            if !bytes.ends_with(&s.to_stored()) || !row.place.is_inside(&call.cx.place) {
+            if !bytes.ends_with(&suffix) || !row.place.is_inside(&call.cx.place) {
                 return None;
             }
             let body: SessionBody = row.read_in_form().ok()?;
@@ -792,15 +801,22 @@ pub(super) fn read(call: &Call<'_>, args: ReadSessionArgs) -> Result<Answer, Ref
     let (key, session) = locate(call, args.session).ok_or_else(absent)?;
     let source: ImportedSession = postcard::from_bytes(&session.kept).map_err(|_| absent())?;
     let c = session.conversation;
-    let h = history(call, &key)?;
+    let versions = history_versions(call, &key)?;
     if let Some(binding) = args.binding {
-        let answer = range(call, &key, c, &h, binding, args.offset.unwrap_or_default())?;
+        let answer = range(
+            call,
+            &key,
+            c,
+            &versions,
+            binding,
+            args.offset.unwrap_or_default(),
+        )?;
         return Ok(done(&SessionRead(answer), Batch::new()));
     }
     // A cursor pins the snapshot as well as the position: an append or
     // correction between calls cannot change the page being continued.
     let (version, start) = match args.after {
-        None => (h.versions.len().checked_sub(1).ok_or_else(absent)?, 0usize),
+        None => (versions.len().checked_sub(1).ok_or_else(absent)?, 0usize),
         Some(after) => {
             let (revision, start) = after.split_once(':').ok_or_else(absent)?;
             (
@@ -809,25 +825,25 @@ pub(super) fn read(call: &Call<'_>, args: ReadSessionArgs) -> Result<Answer, Ref
             )
         }
     };
-    let (_, latest) = h.versions.get(version).ok_or_else(absent)?;
-    let members = if version + 1 == h.versions.len() {
-        h.members
-    } else {
-        membership(&h.versions[..=version])?
-    };
+    let (_, latest) = versions.get(version).ok_or_else(absent)?;
+    let members = membership(&versions[..=version])?;
     let mut messages = Vec::new();
     let mut next = None;
+    let mut turn_visible: BTreeMap<Id, bool> = BTreeMap::new();
     let limit = call
         .body
         .page_rows(call.cx, None, &keys::READ_ROOM_PAGE_MAX)?;
     for (i, a) in members.iter().enumerate().skip(start) {
         let (tk, mk) = a.keys(c);
+        let visible = *turn_visible
+            .entry(a.turn)
+            .or_insert_with(|| call.view.get(&tk).is_some());
+        if !visible {
+            continue;
+        }
         let Some(m) = message(call, &mk) else {
             continue;
         };
-        if call.view.get(&tk).is_none() {
-            continue;
-        }
         let mut value = m.message;
         value["turn"] = json!(a.turn);
         value["message"] = json!(a.message);
@@ -843,14 +859,13 @@ pub(super) fn read(call: &Call<'_>, args: ReadSessionArgs) -> Result<Answer, Ref
         (_, a) => a.filter(|t| call.view.get(&turn_key(c, *t)).is_some()),
     };
     let mut linked = BTreeSet::new();
-    let links: Vec<_> = h.versions[..=version]
+    let links: Vec<_> = versions[..=version]
         .iter()
         .flat_map(|(_, v)| &v.links)
         .filter(|l| linked.insert((l.room, l.turn)))
         .filter(|l| call.view.get(&turn_row_key(l.room, l.turn)).is_some())
         .collect();
-    let versions: Vec<_> = h
-        .versions
+    let versions: Vec<_> = versions
         .iter()
         .enumerate()
         .map(|(i, (_, v))| {

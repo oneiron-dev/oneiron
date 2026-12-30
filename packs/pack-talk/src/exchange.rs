@@ -8,10 +8,16 @@ use crate::forms::{
 use std::collections::BTreeSet;
 
 impl TurnRead {
+    #[allow(dead_code)]
     pub(crate) fn of(turn: Option<TurnSeen>) -> Self {
         let exchange = turn.as_ref().and_then(project);
         Self { turn, exchange }
     }
+}
+
+/// Projects the inline exchange from a borrowed visible turn without cloning it.
+pub(crate) fn exchange_of(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
+    project(turn)
 }
 
 /// The framed turns of a page, in its order, each with the exchange [`TurnRead::of`] gives it.

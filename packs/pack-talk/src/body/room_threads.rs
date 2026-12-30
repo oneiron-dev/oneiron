@@ -11,18 +11,17 @@ use super::room_index;
 use crate::body::{Call, done, refuse};
 use crate::forms::{LinkOriginArgs, Linked, ReadThreadsArgs, ThreadLinks, ThreadName, ThreadsRead};
 use crate::kept_forms::{
-    conversation_prefix, conversation_row_key, message_of, message_row_key, own_id, turn_of,
-    turn_row_key,
+    conversation_prefix, conversation_row_key, message_row_key, own_id, turn_row_key,
 };
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
-use core_pack_api::rows::scope::{Axis, Moment};
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN, TurnId};
+use core_pack_api::rows::scope::{Axis, Moment, Place};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The row of a home room's origin (`kinds::ROOM_ORIGIN`).
@@ -80,43 +79,65 @@ pub(crate) fn link_origin(call: &Call<'_>, args: LinkOriginArgs) -> Result<Answe
     linked(Batch::new().expect(key, Expected::Absent).put(row))
 }
 
-/// A turn as a point read gives it to this act: the thread it stands in (a trunk turn: the one that hangs on it) and
-/// its moment.
-#[derive(Clone, Copy)]
-struct Stands {
-    thread: ThreadName,
-    at: Moment,
+/// Extracts the thread a turn row belongs to without decoding `TurnBody::text` or re-encoding.
+fn row_thread(room: Id, here: Place, id: Id, row: &Row) -> Option<ThreadName> {
+    if !room_index::turn_kept(row).is_some_and(|k| k.room == room) {
+        return None;
+    }
+    let root = row
+        .field_in_form::<Option<TurnId>>("thread")
+        .ok()?
+        .map_or(id, |t| t.0);
+    Some(ThreadName {
+        root,
+        place: (!here.is_inside(&row.place)).then_some(row.place),
+    })
 }
 
 /// `talk.read.threads`.
 pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Refusal> {
     let (room, here) = (args.room, call.cx.place);
-    let turns: RefCell<BTreeMap<Id, Option<Stands>>> = RefCell::default();
-    let turn = |id: Id| -> Option<Stands> {
+    let turns: RefCell<BTreeMap<Id, Option<ThreadName>>> = RefCell::default();
+    let root_ats: RefCell<BTreeMap<Id, Option<Moment>>> = RefCell::default();
+    let turn_thread = |id: Id| -> Option<ThreadName> {
         if let Some(held) = turns.borrow().get(&id) {
             return *held;
         }
-        let stands = call.view.get(&turn_row_key(room, id)).and_then(|row| {
-            let (turn, ..) = turn_of(&row)?;
-            let thread = ThreadName {
-                root: turn.thread.unwrap_or(id),
-                place: (!here.is_inside(&row.place)).then_some(row.place),
-            };
-            Some(Stands {
-                thread,
-                at: turn.at,
-            })
+        let thread = call
+            .view
+            .get(&turn_row_key(room, id))
+            .and_then(|row| row_thread(room, here, id, &row));
+        turns.borrow_mut().insert(id, thread);
+        thread
+    };
+    let root_at = |id: Id| -> Option<Moment> {
+        if let Some(held) = root_ats.borrow().get(&id) {
+            return *held;
+        }
+        let at = call.view.get(&turn_row_key(room, id)).and_then(|row| {
+            let thread = row_thread(room, here, id, &row)?;
+            turns.borrow_mut().entry(id).or_insert(Some(thread));
+            row.field_in_form::<Moment>("at").ok()
         });
-        turns.borrow_mut().insert(id, stands);
-        stands
+        root_ats.borrow_mut().insert(id, at);
+        at
     };
 
     // Every reply by its thread, oldest first.
     let mut replies: BTreeMap<ThreadName, Vec<(Moment, Id)>> = BTreeMap::new();
     let (trunk, linked) = match room_index::thread_replies(call, room) {
         Some((trunk, linked)) => (Some(trunk), linked),
-        // A room written before its index is read whole, as its page is.
-        None => (None, whole_room(call, room)),
+        // A room written before its index is read whole, as its page is, populating the caches once.
+        None => (
+            None,
+            whole_room(
+                call,
+                room,
+                here,
+                &mut turns.borrow_mut(),
+                &mut root_ats.borrow_mut(),
+            ),
+        ),
     };
     for (root, at, reply) in linked {
         let thread = ThreadName { root, place: None };
@@ -124,11 +145,12 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
     }
     let apart = room_index::turns_apart(call, room, trunk);
     for (at, id) in &apart {
-        if let Some(stands) = turn(*id).filter(|stands| stands.thread.root != *id) {
-            replies.entry(stands.thread).or_default().push((*at, *id));
+        if let Some(thread) = turn_thread(*id).filter(|thread| thread.root != *id) {
+            replies.entry(thread).or_default().push((*at, *id));
         }
     }
 
+    let whole_messages: OnceCell<BTreeMap<Id, Id>> = OnceCell::new();
     let of_message = |message: Id| {
         let under = |turn: &Id| {
             call.view
@@ -138,16 +160,24 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
         let private = || apart.iter().map(|(_, turn)| *turn).find(under);
         room_index::turn_of_message(call, room, message)
             .or_else(|| {
-                trunk
-                    .is_none()
-                    .then(|| whole_room_message(call, room, message))?
+                trunk.is_none().then(|| {
+                    whole_messages
+                        .get_or_init(|| whole_room_messages(call, room))
+                        .get(&message)
+                        .copied()
+                })?
             })
             .or_else(private)
     };
     let of: Vec<(Id, ThreadName)> = args
         .of
         .iter()
-        .filter_map(|id| Some((*id, turn(*id).or_else(|| turn(of_message(*id)?))?.thread)))
+        .filter_map(|id| {
+            Some((
+                *id,
+                turn_thread(*id).or_else(|| turn_thread(of_message(*id)?))?,
+            ))
+        })
         .collect();
     // The project of each thread that was turned into one: of two such rooms, the one linked first.
     let mut projects: BTreeMap<ThreadName, (Moment, Id)> = BTreeMap::new();
@@ -155,9 +185,9 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
         let Ok(born) = row.read_in_form::<RoomOrigin>() else {
             continue;
         };
-        if let Some(stands) = turn(born.origin) {
+        if let Some(thread) = turn_thread(born.origin) {
             let link = (row.stamp.when, born.project);
-            let first = projects.entry(stands.thread).or_insert(link);
+            let first = projects.entry(thread).or_insert(link);
             *first = link.min(*first);
         }
     }
@@ -170,21 +200,27 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
         replies.entry(*thread).or_default();
     }
 
-    let shown = |thread: &ThreadName, reply: &Id| {
-        turn(*reply).is_some_and(|stands| stands.thread == *thread)
-    };
+    let shown = |thread: &ThreadName, reply: &Id| turn_thread(*reply).is_some_and(|t| t == *thread);
     for held in replies.values_mut() {
         held.sort_unstable();
         held.dedup();
     }
+    let mut last_pos: BTreeMap<ThreadName, usize> = BTreeMap::new();
     let mut threads: Vec<ThreadLinks> = replies
         .iter()
         .filter_map(|(thread, held)| {
-            let last = held.iter().rev().find(|(_, reply)| shown(thread, reply));
+            let last = held
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, (_, reply))| shown(thread, reply));
+            if let Some((idx, _)) = last {
+                last_pos.insert(*thread, idx);
+            }
             (last.is_some() || named.contains(thread)).then(|| ThreadLinks {
                 thread: *thread,
-                root_at: turn(thread.root).map(|root| root.at),
-                last_reply_at: last.map(|(at, _)| *at),
+                root_at: root_at(thread.root),
+                last_reply_at: last.map(|(_, (at, _))| *at),
                 replies: None,
                 project: projects.get(thread).map(|(_, project)| *project),
             })
@@ -197,11 +233,17 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
         .filter(|thread| from.is_none_or(|from| from < thread.stands().order()))
         .take(args.rows as usize);
     for links in counted {
-        let held = replies[&links.thread].iter();
-        links.replies = Some(
-            held.filter(|(_, reply)| shown(&links.thread, reply))
-                .count() as u64,
-        );
+        let count = match last_pos.get(&links.thread) {
+            None => 0,
+            Some(&0) => 1,
+            Some(&last_idx) => {
+                1 + replies[&links.thread][..last_idx]
+                    .iter()
+                    .filter(|(_, reply)| shown(&links.thread, reply))
+                    .count() as u64
+            }
+        };
+        links.replies = Some(count);
     }
     let fresh_for = call.body.int(call.cx, &keys::THREAD_FRESH_FOR)?;
     let read = ThreadsRead {
@@ -212,21 +254,62 @@ pub(crate) fn read(call: &Call<'_>, args: ReadThreadsArgs) -> Result<Answer, Ref
     Ok(done(&read, Batch::new()))
 }
 
-/// The replies of a room this act is shown no index of: each one's thread, moment and id, from the turns the view gives.
-fn whole_room(call: &Call<'_>, room: Id) -> Vec<(Id, Moment, Id)> {
-    let rows = call.view.scan(&TABLE_TURN, &conversation_prefix(room));
-    rows.iter()
-        .filter_map(|(key, row)| {
-            let (turn, ..) = turn_of(row)?;
-            Some((turn.thread?, turn.at, own_id(key)?))
-        })
-        .collect()
+/// The replies of a room this act is shown no index of: each one's thread, moment and id, from the turns the view gives,
+/// caching every scanned turn's thread and root moment to avoid redundant point-gets.
+fn whole_room(
+    call: &Call<'_>,
+    room: Id,
+    here: Place,
+    turns: &mut BTreeMap<Id, Option<ThreadName>>,
+    root_ats: &mut BTreeMap<Id, Option<Moment>>,
+) -> Vec<(Id, Moment, Id)> {
+    let mut out = Vec::new();
+    for (key, row) in call.view.scan(&TABLE_TURN, &conversation_prefix(room)) {
+        let Some(id) = own_id(&key) else {
+            continue;
+        };
+        if !room_index::turn_kept(&row).is_some_and(|k| k.room == room) {
+            continue;
+        }
+        let Ok(raw_thread) = row.field_in_form::<Option<TurnId>>("thread") else {
+            continue;
+        };
+        let Ok(at) = row.field_in_form::<Moment>("at") else {
+            continue;
+        };
+        let raw_thread = raw_thread.map(|t| t.0);
+        let thread = ThreadName {
+            root: raw_thread.unwrap_or(id),
+            place: (!here.is_inside(&row.place)).then_some(row.place),
+        };
+        turns.insert(id, Some(thread));
+        if let Some(root) = raw_thread {
+            out.push((root, at, id));
+        } else {
+            root_ats.insert(id, Some(at));
+        }
+    }
+    out
 }
 
-/// The turn a message of such a room stands in.
-fn whole_room_message(call: &Call<'_>, room: Id, message: Id) -> Option<Id> {
-    let rows = call.view.scan(&TABLE_MESSAGE, &conversation_prefix(room));
-    let row = rows.iter().find(|(key, _)| own_id(key) == Some(message));
-    row.and_then(|(_, row)| message_of(row))
-        .map(|(message, ..)| message.turn)
+/// Maps every visible Talk message id of an unindexed room to its turn id in one scan without
+/// decoding message text.
+fn whole_room_messages(call: &Call<'_>, room: Id) -> BTreeMap<Id, Id> {
+    let mut out = BTreeMap::new();
+    for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(room)) {
+        let Some(message) = own_id(&key) else {
+            continue;
+        };
+        if room_index::message_kept(&row).is_none() {
+            continue;
+        }
+        let turn = (key.len() == 99)
+            .then(|| Id::from_stored(&key[33..66]))
+            .flatten()
+            .or_else(|| row.field_in_form::<TurnId>("turn").ok().map(|t| t.0));
+        if let Some(turn) = turn {
+            out.insert(message, turn);
+        }
+    }
+    out
 }

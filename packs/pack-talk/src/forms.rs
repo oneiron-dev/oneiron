@@ -778,12 +778,88 @@ pub(crate) fn opens_carried(start: Option<&str>) -> bool {
 }
 
 /// A turn of a page's text, with its exchange when it is a framed turn and the read asked.
-#[derive(Serialize)]
 struct TurnText<'a> {
-    #[serde(flatten)]
     turn: &'a TurnSeen,
-    #[serde(skip_serializing_if = "Option::is_none")]
     exchange: Option<&'a [ExchangeRun; 2]>,
+}
+
+impl Serialize for TurnText<'_> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let has_reactions = !self.turn.reactions.is_empty();
+        let has_exchange = self.exchange.is_some();
+        let fields = 5 + usize::from(has_reactions) + usize::from(has_exchange);
+        let mut out = to.serialize_struct("TurnText", fields)?;
+        out.serialize_field("turn", &self.turn.turn)?;
+        out.serialize_field("row", &self.turn.row)?;
+        out.serialize_field("messages", &self.turn.messages)?;
+        out.serialize_field("end", &self.turn.end)?;
+        out.serialize_field("answered", &self.turn.answered)?;
+        if has_reactions {
+            out.serialize_field("reactions", &self.turn.reactions)?;
+        }
+        if let Some(exchange) = self.exchange {
+            out.serialize_field("exchange", exchange)?;
+        }
+        out.end()
+    }
+}
+
+struct TurnsWithExchanges<'a> {
+    turns: &'a [TurnSeen],
+    exchanges: &'a [TurnExchange],
+}
+
+impl Serialize for TurnsWithExchanges<'_> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = to.serialize_seq(Some(self.turns.len()))?;
+        let mut exchanges = self.exchanges.iter().peekable();
+        for turn in self.turns {
+            let exchange = exchanges
+                .next_if(|e| e.turn == turn.turn)
+                .map(|e| &e.exchange);
+            seq.serialize_element(&TurnText { turn, exchange })?;
+        }
+        seq.end()
+    }
+}
+
+fn serialize_page_json<S: serde::Serializer>(
+    page: &RoomPageWithSources,
+    turn_files: Option<&[TurnFiles]>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    let headers = !page.page.turn_headers.is_empty();
+    let fields = 7 + usize::from(headers) + usize::from(turn_files.is_some());
+    let mut out = to.serialize_struct("RoomPage", fields)?;
+    out.serialize_field("after", &page.page.read_on)?;
+    out.serialize_field("head", &page.page.head)?;
+    out.serialize_field("more", &page.page.next_after.is_some())?;
+    out.serialize_field("next_after", &page.page.next_after)?;
+    out.serialize_field("read_on", &page.page.read_on)?;
+    if headers {
+        out.serialize_field("turn_headers", &page.page.turn_headers)?;
+    } else {
+        out.skip_field("turn_headers")?;
+    }
+    if page.exchanges.is_empty() {
+        out.serialize_field("turns", &page.page.turns)?;
+    } else {
+        out.serialize_field(
+            "turns",
+            &TurnsWithExchanges {
+                turns: &page.page.turns,
+                exchanges: &page.exchanges,
+            },
+        )?;
+    }
+    out.serialize_field("word_sources", &page.word_sources)?;
+    if let Some(files) = turn_files {
+        out.serialize_field("turn_files", files)?;
+    }
+    out.end()
 }
 
 /// A turn on this page that carries the Owner's words for the reader.
@@ -822,39 +898,7 @@ impl Serialize for RoomPageWithSources {
             }
             return (unasked, &self.exchanges).serialize(to);
         }
-        #[derive(Serialize)]
-        struct Text<'a, P> {
-            #[serde(flatten)]
-            page: P,
-            word_sources: &'a [WordSource],
-        }
-        if self.exchanges.is_empty() {
-            return Text {
-                page: &self.page,
-                word_sources: &self.word_sources,
-            }
-            .serialize(to);
-        }
-        let mut exchanges = self.exchanges.iter().peekable();
-        let turns: Vec<_> = self
-            .page
-            .turns
-            .iter()
-            .map(|turn| TurnText {
-                turn,
-                exchange: exchanges
-                    .next_if(|e| e.turn == turn.turn)
-                    .map(|e| &e.exchange),
-            })
-            .collect();
-        Text {
-            page: PageText {
-                page: &self.page,
-                turns: &turns,
-            },
-            word_sources: &self.word_sources,
-        }
-        .serialize(to)
+        serialize_page_json(self, None, to)
     }
 }
 
@@ -938,19 +982,40 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
 struct Parts<'a>(#[serde(serialize_with = "write_parts")] &'a [TurnFiles]);
 
 fn write_parts<S: serde::Serializer>(parts: &[TurnFiles], to: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
     if to.is_human_readable() {
         return parts.serialize(to);
     }
-    let files: Vec<_> = parts.iter().map(|p| (p.turn, &p.parts)).collect();
-    let rich: Vec<_> = parts
+    struct FilesSeq<'a>(&'a [TurnFiles]);
+    impl Serialize for FilesSeq<'_> {
+        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            let mut seq = to.serialize_seq(Some(self.0.len()))?;
+            for p in self.0 {
+                seq.serialize_element(&(p.turn, &p.parts))?;
+            }
+            seq.end()
+        }
+    }
+    struct RichSeq<'a>(&'a [TurnFiles], usize);
+    impl Serialize for RichSeq<'_> {
+        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            let mut seq = to.serialize_seq(Some(self.1))?;
+            for p in self.0 {
+                if !p.views.is_empty() || !p.comments.is_empty() {
+                    seq.serialize_element(&(p.turn, &p.views, &p.comments))?;
+                }
+            }
+            seq.end()
+        }
+    }
+    let rich_count = parts
         .iter()
         .filter(|p| !p.views.is_empty() || !p.comments.is_empty())
-        .map(|p| (p.turn, &p.views, &p.comments))
-        .collect();
-    if rich.is_empty() {
-        files.serialize(to)
+        .count();
+    if rich_count == 0 {
+        FilesSeq(parts).serialize(to)
     } else {
-        (files, rich).serialize(to)
+        (FilesSeq(parts), RichSeq(parts, rich_count)).serialize(to)
     }
 }
 
@@ -1006,13 +1071,7 @@ impl Serialize for RoomPageWithFiles {
             let unasked = (&page.page, &page.word_sources);
             return (unasked, &page.exchanges, Parts(turn_files)).serialize(to);
         }
-        #[derive(Serialize)]
-        struct Text<'a> {
-            #[serde(flatten)]
-            page: &'a RoomPageWithSources,
-            turn_files: &'a [TurnFiles],
-        }
-        Text { page, turn_files }.serialize(to)
+        serialize_page_json(page, Some(turn_files), to)
     }
 }
 
@@ -1647,7 +1706,7 @@ pub struct RelayTurnRead {
     pub turn_files: Vec<TurnFiles>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct AttributedTurn {
     #[serde(flatten)]
     turn: TurnSeen,
@@ -1655,10 +1714,47 @@ struct AttributedTurn {
     relay: Option<RelayEvidence>,
 }
 
+#[derive(Serialize)]
+struct TurnReadRef<'a> {
+    turn: Option<&'a TurnSeen>,
+    exchange: &'a Option<[ExchangeRun; 2]>,
+}
+
+struct AttributedTurnRef<'a> {
+    turn: &'a TurnSeen,
+    relay: Option<&'a RelayEvidence>,
+}
+
+impl Serialize for AttributedTurnRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let has_reactions = !self.turn.reactions.is_empty();
+        let has_relay = self.relay.is_some();
+        let fields = 5 + usize::from(has_reactions) + usize::from(has_relay);
+        let mut out = to.serialize_struct("AttributedTurn", fields)?;
+        out.serialize_field("turn", &self.turn.turn)?;
+        out.serialize_field("row", &self.turn.row)?;
+        out.serialize_field("messages", &self.turn.messages)?;
+        out.serialize_field("end", &self.turn.end)?;
+        out.serialize_field("answered", &self.turn.answered)?;
+        if has_reactions {
+            out.serialize_field("reactions", &self.turn.reactions)?;
+        }
+        if let Some(relay) = self.relay {
+            out.serialize_field("relay", relay)?;
+        }
+        out.end()
+    }
+}
+
 impl Serialize for RelayTurnRead {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let read = TurnRead::of(self.turn.clone());
-        let relay = self.relay.as_ref().filter(|_| read.turn.is_some());
+        let exchange = self.turn.as_ref().and_then(crate::exchange::exchange_of);
+        let read = TurnReadRef {
+            turn: self.turn.as_ref(),
+            exchange: &exchange,
+        };
+        let relay = self.relay.as_ref().filter(|_| self.turn.is_some());
         let files = &self.turn_files;
         if relay.is_none() && files.is_empty() {
             return read.serialize(to);
@@ -1671,13 +1767,13 @@ impl Serialize for RelayTurnRead {
             return (read, relay, Parts(files)).serialize(to);
         }
         use serde::ser::SerializeStruct;
-        let turn = read.turn.map(|turn| AttributedTurn {
-            turn,
-            relay: relay.cloned(),
-        });
+        let turn = self
+            .turn
+            .as_ref()
+            .map(|turn| AttributedTurnRef { turn, relay });
         let mut out = to.serialize_struct("TurnRead", 2 + usize::from(!files.is_empty()))?;
         out.serialize_field("turn", &turn)?;
-        out.serialize_field("exchange", &read.exchange)?;
+        out.serialize_field("exchange", &exchange)?;
         if !files.is_empty() {
             out.serialize_field("turn_files", files)?;
         }

@@ -383,18 +383,25 @@ impl Due {
 /// of each rule in force that names the room, the lead and this exact place, whose reader is in
 /// the room now (`in_now`, for this act's caller), the present hits.
 pub(crate) fn due(call: &Call<'_>, args: &WakeArgs, paused: bool) -> Due {
+    if paused {
+        return Due::default();
+    }
     let mut due = Due::default();
     let mut roster = None;
     let place = call.cx.place;
     let named =
         |rule: &Rule| rule.room == args.room && rule.lead == args.lead && rule.place == place;
-    for rule in rules(call.cx)
-        .into_iter()
-        .filter(|rule| !paused && named(rule))
-    {
-        let rows = call.view.scan(&kinds::WATCH_HIT, &rule.prefix());
+    for rule in rules(call.cx).into_iter().filter(named) {
+        let rule_id = rule.id();
+        let prefix = [
+            conversation_row_key(rule.room).key.as_slice(),
+            b"/watch/",
+            &rule_id.to_stored(),
+        ]
+        .concat();
+        let rows = call.view.scan(&kinds::WATCH_HIT, &prefix);
         due.rows += rows.len() as u64;
-        let found = present(call, &rule, rows);
+        let found = present(call, &rule, rule_id, &prefix, rows);
         if found.is_empty() {
             continue;
         }
@@ -409,12 +416,17 @@ pub(crate) fn due(call: &Call<'_>, args: &WakeArgs, paused: bool) -> Due {
 
 /// The rule's present hits, one at most for each subject it has sampled (`due_now`), in the order
 /// of the subjects' ids.
-fn present(call: &Call<'_>, rule: &Rule, rows: Vec<(Vec<u8>, Row)>) -> Vec<Found> {
-    let prefix = rule.prefix();
+fn present(
+    call: &Call<'_>,
+    rule: &Rule,
+    rule_id: Id,
+    prefix: &[u8],
+    rows: Vec<(Vec<u8>, Row)>,
+) -> Vec<Found> {
     let mut seen: BTreeMap<Id, Seen> = BTreeMap::new();
     let mut kept: BTreeMap<Vec<u8>, Row> = BTreeMap::new();
     for (key, row) in rows {
-        let Some((subject, tail)) = key.strip_prefix(prefix.as_slice()).and_then(subject_of) else {
+        let Some((subject, tail)) = key.strip_prefix(prefix).and_then(subject_of) else {
             continue;
         };
         if tail == SEEN {
@@ -424,7 +436,7 @@ fn present(call: &Call<'_>, rule: &Rule, rows: Vec<(Vec<u8>, Row)>) -> Vec<Found
         }
     }
     seen.into_iter()
-        .filter_map(|(subject, last)| due_now(call, rule, subject, &last, &kept))
+        .filter_map(|(subject, last)| due_now(call, rule, rule_id, prefix, subject, &last, &kept))
         .collect()
 }
 
@@ -435,35 +447,48 @@ fn present(call: &Call<'_>, rule: &Rule, rows: Vec<(Vec<u8>, Row)>) -> Vec<Found
 fn due_now(
     call: &Call<'_>,
     rule: &Rule,
+    rule_id: Id,
+    prefix: &[u8],
     subject: Id,
     last: &Seen,
     kept: &BTreeMap<Vec<u8>, Row>,
 ) -> Option<Found> {
     let slot = rule.due_slot(last.since?, call.cx.at)?;
-    live(call, subject).filter(|note| last.versions == [note.version])?;
-    let key = rule.hit_key(subject, slot);
-    let Some(row) = kept.get(&key.key) else {
-        let hit = Hit {
-            id: rule.hit_id(subject, slot),
-            at: call.cx.at,
-            taken: false,
-        };
-        let (place, expected) = (call.cx.place, Expected::Absent);
-        return Some(Found {
-            key,
-            place,
-            expected,
-            hit,
-        });
-    };
-    let hit = read_back::<Hit>(row).filter(|hit| !hit.taken)?;
-    let (place, expected) = (row.place, Expected::Version(row.version()));
-    Some(Found {
-        key,
-        place,
-        expected,
-        hit,
-    })
+    let key = RowKey::new(
+        kinds::WATCH_HIT,
+        [prefix, &subject.to_stored(), HITS, &slot.to_be_bytes()].concat(),
+    );
+    match kept.get(&key.key) {
+        None => {
+            live_version(call, subject).filter(|version| last.versions == [*version])?;
+            let parts: [&[u8]; 3] = [
+                &rule_id.to_stored(),
+                &subject.to_stored(),
+                &slot.to_be_bytes(),
+            ];
+            let hit = Hit {
+                id: Id::of(HIT, &parts),
+                at: call.cx.at,
+                taken: false,
+            };
+            Some(Found {
+                key,
+                place: call.cx.place,
+                expected: Expected::Absent,
+                hit,
+            })
+        }
+        Some(row) => {
+            let hit = read_back::<Hit>(row).filter(|hit| !hit.taken)?;
+            live_version(call, subject).filter(|version| last.versions == [*version])?;
+            Some(Found {
+                key,
+                place: row.place,
+                expected: Expected::Version(row.version()),
+                hit,
+            })
+        }
+    }
 }
 
 /// A watch key's subject, and what follows it.
@@ -491,6 +516,13 @@ impl Note {
             && values.is_some_and(|values| sample.values == values)
             && (self.written.0..=at.0).contains(&sample.cut)
     }
+}
+
+/// Version of a live note `subject` at the act's exact place without decoding its `EntityBody`.
+fn live_version(call: &Call<'_>, subject: Id) -> Option<Id> {
+    let key = RowKey::by_id(TABLE_ENTITY, subject);
+    let row = call.core.memory().read_row(call.view, &key)?;
+    (row.kind == NOTE && row.place == call.cx.place).then(|| row.version())
 }
 
 /// The live note `subject` at the act's exact place, as Memory gives it through the act's view:

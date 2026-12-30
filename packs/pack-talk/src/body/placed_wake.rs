@@ -284,8 +284,8 @@ fn check_slot_fence_for_plain_take(call: &Call<'_>, args: &WakeArgs) -> Result<(
     if !slot.existed {
         return Ok(());
     }
-    let eval = carrier::evaluate_wake(call, args)?;
-    if let Control::Resumed { clock, .. } = eval.control
+    let control = carrier::wake_control(call, args);
+    if let Control::Resumed { clock, .. } = control
         && !slot
             .state
             .allows_start(clock.gap_s, clock.per_hour, call.cx.at.0)

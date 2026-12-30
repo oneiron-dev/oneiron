@@ -531,9 +531,7 @@ impl<'de> Deserialize<'de> for GuardedTailProbe {
     }
 }
 
-#[derive(Serialize)]
 struct HumanGuardedOutputRef<'a> {
-    #[serde(flatten)]
     line: &'a WakeLine,
     binding: &'a Binding,
     revision: Id,
@@ -541,6 +539,27 @@ struct HumanGuardedOutputRef<'a> {
     active: Option<Win>,
     last_complete: &'a Option<OutcomeRef>,
     last_failure: &'a Option<OutcomeRef>,
+}
+
+impl Serialize for HumanGuardedOutputRef<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut out = s.serialize_struct("HumanGuardedOutputRef", 13)?;
+        out.serialize_field("line", &self.line.line)?;
+        out.serialize_field("taken", &self.line.taken)?;
+        out.serialize_field("rows", &self.line.rows)?;
+        out.serialize_field("takes", &self.line.takes)?;
+        out.serialize_field("clock", &self.line.clock)?;
+        out.serialize_field("watch_ids", &self.line.watch_ids)?;
+        out.serialize_field("entry", &self.line.entry)?;
+        out.serialize_field("binding", self.binding)?;
+        out.serialize_field("revision", &self.revision)?;
+        out.serialize_field("admitted", &self.admitted)?;
+        out.serialize_field("active", &self.active)?;
+        out.serialize_field("last_complete", self.last_complete)?;
+        out.serialize_field("last_failure", self.last_failure)?;
+        out.end()
+    }
 }
 
 #[derive(Deserialize)]

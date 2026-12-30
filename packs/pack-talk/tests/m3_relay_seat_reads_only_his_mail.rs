@@ -412,6 +412,22 @@ fn relay_bind_refuses_invalid_scope_before_checkin_hold() {
     assert!(serde_json::from_value::<RelayBindArgs>(wrong).is_err());
 }
 
+/// An older writer can leave the markers in place but add mail outside the index.
+#[test]
+fn relay_poll_keeps_both_indexed_and_unindexed_asks() {
+    let (mut lab, lead, relay) = seats();
+    let grant = lab.delegate(relay, READ);
+    let binding = lab.bind(grant, lead, "phone");
+    lab.post(Some(lead.key), lab.to(&[lab.owner]), "indexed");
+    let mark = lab.mail(relay, binding, None).mark.unwrap();
+
+    pack_talk::writes_room_index(false);
+    lab.post(Some(lead.key), lab.to(&[lab.owner]), "unindexed");
+    pack_talk::writes_room_index(true);
+    let page = lab.mail(relay, binding, Some(&mark));
+    assert_eq!(said(&page), [("ask", "indexed"), ("ask", "unindexed")]);
+}
+
 /// A vault of talk 0.8.0, which has no relay, takes the relay up, and a room whose turns have no index is read whole.
 #[test]
 fn relay_upgrade_accepts_and_reads_old_unindexed_room() {

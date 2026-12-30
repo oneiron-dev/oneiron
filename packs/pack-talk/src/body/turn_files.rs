@@ -276,6 +276,70 @@ fn held(call: &Call<'_>, room: Id, turn: Id) -> Vec<(Id, FileRow, Row)> {
         .collect()
 }
 
+/// Maximum room-wide file or view rows prefetched in a single bounded scan on multi-turn pages.
+const PREFETCH_LIMIT: usize = 64;
+
+enum FileLookup {
+    None,
+    Prefetched(std::collections::BTreeMap<Id, Vec<(Id, FileRow, Row)>>),
+    PerTurn,
+}
+
+enum ViewLookup {
+    None,
+    Prefetched(std::collections::BTreeMap<(Id, Id), Row>),
+    PerMessage,
+}
+
+fn prefetch_files(call: &Call<'_>, prefix: &[u8], end: Option<&[u8]>) -> FileLookup {
+    let rows = call
+        .view
+        .scan_range(&kinds::TURN_FILE, prefix, end, PREFETCH_LIMIT + 1);
+    if rows.is_empty() {
+        return FileLookup::None;
+    }
+    if rows.len() > PREFETCH_LIMIT {
+        return FileLookup::PerTurn;
+    }
+    let mut by_turn: std::collections::BTreeMap<Id, Vec<(Id, FileRow, Row)>> =
+        std::collections::BTreeMap::new();
+    for (key, row) in rows {
+        if key.len() != 105 || &key[66..72] != b"/file/" {
+            return FileLookup::PerTurn;
+        }
+        let (Some(turn), Some(part)) = (Id::from_stored(&key[33..66]), own_id(&key)) else {
+            return FileLookup::PerTurn;
+        };
+        if let Ok(parsed) = row.read_in_form::<FileRow>() {
+            by_turn.entry(turn).or_default().push((part, parsed, row));
+        }
+    }
+    FileLookup::Prefetched(by_turn)
+}
+
+fn prefetch_views(call: &Call<'_>, prefix: &[u8], end: Option<&[u8]>) -> ViewLookup {
+    let rows = call
+        .view
+        .scan_range(&kinds::TURN_VIEW, prefix, end, PREFETCH_LIMIT + 1);
+    if rows.is_empty() {
+        return ViewLookup::None;
+    }
+    if rows.len() > PREFETCH_LIMIT {
+        return ViewLookup::PerMessage;
+    }
+    let mut by_part: std::collections::BTreeMap<(Id, Id), Row> = std::collections::BTreeMap::new();
+    for (key, row) in rows {
+        if key.len() != 105 || &key[66..72] != b"/view/" {
+            return ViewLookup::PerMessage;
+        }
+        let (Some(turn), Some(part)) = (Id::from_stored(&key[33..66]), own_id(&key)) else {
+            return ViewLookup::PerMessage;
+        };
+        by_part.insert((turn, part), row);
+    }
+    ViewLookup::Prefetched(by_part)
+}
+
 /// The files of each of `turns` that holds one, for the reads that give a turn to their caller, beside its marks.
 pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     if !super::reactions::GIVES_TURNS.contains(call.verb) {
@@ -284,26 +348,40 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     let Some(room) = turns.first().map(|seen| seen.row.room) else {
         return Vec::new();
     };
-    // One look for the whole page: in a room that never held a file no turn of it is asked.
-    let prefix = conversation_prefix(room);
-    let end = prefix_upper_bound(&prefix);
-    let any = |kind: &core_pack_api::base::register::Name| {
-        !call
-            .view
-            .scan_range(kind, &prefix, end.as_deref(), 1)
-            .is_empty()
+    let (mut file_lookup, view_lookup) = if turns.len() == 1 {
+        let single = &turns[0];
+        let views = if call.headers_only || single.messages.is_empty() {
+            ViewLookup::None
+        } else {
+            ViewLookup::PerMessage
+        };
+        (FileLookup::PerTurn, views)
+    } else {
+        // One bounded look for the whole page: in a room that never held a file/view no turn is
+        // asked; in a room with up to PREFETCH_LIMIT rows the single scan serves the entire page.
+        let prefix = conversation_prefix(room);
+        let end = prefix_upper_bound(&prefix);
+        let files = prefetch_files(call, &prefix, end.as_deref());
+        let views = if call.headers_only {
+            ViewLookup::None
+        } else {
+            prefetch_views(call, &prefix, end.as_deref())
+        };
+        (files, views)
     };
-    let files = any(&kinds::TURN_FILE);
-    let rich = !call.headers_only && any(&kinds::TURN_VIEW);
-    if !files && !rich {
+    let rich = !matches!(view_lookup, ViewLookup::None);
+    if matches!(file_lookup, FileLookup::None) && !rich {
         return Vec::new();
     }
     let mut sources = None;
-    let of = |seen: &TurnSeen| {
-        let mut held = if files {
-            held(call, room, seen.turn)
-        } else {
-            Vec::new()
+    let mut validated: std::collections::BTreeMap<(Id, Id), Option<ValidatedSource>> =
+        std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    for seen in turns {
+        let mut held = match &mut file_lookup {
+            FileLookup::None => Vec::new(),
+            FileLookup::Prefetched(by_turn) => by_turn.remove(&seen.turn).unwrap_or_default(),
+            FileLookup::PerTurn => held(call, room, seen.turn),
         };
         held.sort_by_key(|(part, row, _)| (row.order, row.index, *part));
         let parts: Vec<FilePartSeen> = held
@@ -318,51 +396,75 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
             .collect();
         let turn = seen.turn;
         let (views, comments) = if rich {
-            let views = shown_views(call, seen);
+            let views = shown_views(call, seen, &view_lookup);
             let mut comments = Vec::new();
             for message in &seen.messages {
                 let Some(quote) = message.row.quote else {
                     continue;
                 };
-                if seen.row.answers != Some(quote.message) {
+                if seen.row.answers != Some(quote.message) || quote.start >= quote.end {
                     continue;
                 }
                 let sources = sources.get_or_insert_with(|| comment_sources(call, room));
                 if let Some(row) = sources.get(&quote.message)
-                    && let Some(source) = anchor_for(call, room, row.turn, row, quote)
+                    && let Some(&first_msg) = row.messages.first()
                 {
-                    comments.push(CommentSeen {
-                        by_message: message.message,
-                        source,
-                        authors: [row.writer, seen.row.author],
-                    });
+                    let source = validated
+                        .entry((row.turn, first_msg))
+                        .or_insert_with(|| validate_source(call, room, row.turn, row))
+                        .as_ref()
+                        .and_then(|v| anchor_from_validated(v, row.turn, row, quote));
+                    if let Some(source) = source {
+                        comments.push(CommentSeen {
+                            by_message: message.message,
+                            source,
+                            authors: [row.writer, seen.row.author],
+                        });
+                    }
                 }
             }
             (views, comments)
         } else {
             (Vec::new(), Vec::new())
         };
-        (!parts.is_empty() || !views.is_empty() || !comments.is_empty()).then_some(TurnFiles {
-            turn,
-            parts,
-            views,
-            comments,
-        })
-    };
-    turns.iter().filter_map(of).collect()
+        if !parts.is_empty() || !views.is_empty() || !comments.is_empty() {
+            out.push(TurnFiles {
+                turn,
+                parts,
+                views,
+                comments,
+            });
+        }
+    }
+    out
 }
 
 /// Join only to the messages this read actually returned, not merely to a visible turn.
-fn shown_views(call: &Call<'_>, seen: &TurnSeen) -> Vec<ViewSeen> {
+fn shown_views(call: &Call<'_>, seen: &TurnSeen, lookup: &ViewLookup) -> Vec<ViewSeen> {
     let (room, turn) = (seen.row.room, seen.turn);
     let mut views = Vec::new();
     for (at, first) in seen.messages.iter().enumerate() {
         let part = view_part_id(turn, first.message);
-        let Some(stored) = call.view.get(&view_key(room, turn, part)) else {
-            continue;
-        };
-        let Ok(row) = stored.read_in_form::<ViewRow>() else {
-            continue;
+        let row = match lookup {
+            ViewLookup::None => continue,
+            ViewLookup::Prefetched(by_part) => {
+                let Some(stored) = by_part.get(&(turn, part)) else {
+                    continue;
+                };
+                let Ok(row) = stored.read_in_form::<ViewRow>() else {
+                    continue;
+                };
+                row
+            }
+            ViewLookup::PerMessage => {
+                let Some(stored) = call.view.get(&view_key(room, turn, part)) else {
+                    continue;
+                };
+                let Ok(row) = stored.read_in_form::<ViewRow>() else {
+                    continue;
+                };
+                row
+            }
         };
         if row.turn != turn
             || row.writer != seen.row.author
@@ -370,25 +472,37 @@ fn shown_views(call: &Call<'_>, seen: &TurnSeen) -> Vec<ViewSeen> {
         {
             continue;
         }
-        let text: Option<String> = row
-            .messages
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                let piece = seen.messages.get(at + i)?;
-                if piece.message != *id {
-                    return None;
-                }
-                piece.text.as_deref()
-            })
-            .collect();
-        if text.is_none_or(|text| revision(part, &text, &row.view) != row.revision) {
+        let valid = if row.messages.len() == 1 {
+            first
+                .text
+                .as_deref()
+                .is_some_and(|text| revision(part, text, &row.view) == row.revision)
+        } else {
+            let text: Option<String> = row
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    let piece = seen.messages.get(at + i)?;
+                    if piece.message != *id {
+                        return None;
+                    }
+                    piece.text.as_deref()
+                })
+                .collect();
+            text.is_some_and(|text| revision(part, &text, &row.view) == row.revision)
+        };
+        if !valid {
             continue;
         }
         let blocks = (0..row.view.blocks.len())
             .map(|i| block_id(part, i as u32))
             .collect();
-        let options = super::choice::shown_options(call, room, turn, row.revision);
+        let options = if row.view.component == "choice" && row.view.pack == crate::PACK.as_str() {
+            super::choice::shown_options(call, room, turn, row.revision)
+        } else {
+            Vec::new()
+        };
         views.push(ViewSeen {
             part,
             blocks,
@@ -421,39 +535,56 @@ fn comment_sources(
     sources
 }
 
-fn anchor_for(
-    call: &Call<'_>,
-    room: Id,
-    turn: Id,
-    row: &ViewRow,
-    quote: QuoteArgs,
-) -> Option<ViewAnchor> {
+struct ValidatedSource {
+    part: Id,
+    pieces: Vec<(Id, u32, u32)>,
+}
+
+fn validate_source(call: &Call<'_>, room: Id, turn: Id, row: &ViewRow) -> Option<ValidatedSource> {
     let source = call.view.get(&turn_row_key(room, turn))?;
-    if row.turn != turn || turn_of(&source)?.0.author != row.writer || quote.start >= quote.end {
+    if row.turn != turn || turn_of(&source)?.0.author != row.writer {
         return None;
     }
     let part = view_part_id(turn, *row.messages.first()?);
     let mut text = String::new();
-    let mut base = None;
+    let mut pieces = Vec::with_capacity(row.messages.len());
+    let mut base: u32 = 0;
     for &id in &row.messages {
         let stored = call.view.get(&message_row_key(room, turn, id))?;
         let (message, piece, _) = message_of(&stored)?;
         if message.turn != turn {
             return None;
         }
-        if id == quote.message {
-            if quote.end as usize > piece.chars().count() {
-                return None;
-            }
-            base = Some(text.chars().count() as u32);
-        }
+        let len = u32::try_from(piece.chars().count()).ok()?;
+        pieces.push((id, base, len));
+        base = base.checked_add(len)?;
         text.push_str(&piece);
     }
     if revision(part, &text, &row.view) != row.revision {
         return None;
     }
-    let start = base?.checked_add(quote.start)?;
-    let end = base?.checked_add(quote.end)?;
+    Some(ValidatedSource { part, pieces })
+}
+
+fn anchor_from_validated(
+    validated: &ValidatedSource,
+    turn: Id,
+    row: &ViewRow,
+    quote: QuoteArgs,
+) -> Option<ViewAnchor> {
+    if quote.start >= quote.end {
+        return None;
+    }
+    let (_, base, len) = validated
+        .pieces
+        .iter()
+        .copied()
+        .find(|(id, _, _)| *id == quote.message)?;
+    if quote.end > len {
+        return None;
+    }
+    let start = base.checked_add(quote.start)?;
+    let end = base.checked_add(quote.end)?;
     let i = row
         .view
         .blocks
@@ -461,40 +592,70 @@ fn anchor_for(
         .position(|b| b.start <= start && end <= b.end)?;
     Some(ViewAnchor {
         turn,
-        part,
-        block: block_id(part, i as u32),
+        part: validated.part,
+        block: block_id(validated.part, i as u32),
         revision: row.revision,
         quote,
     })
 }
 
-/// What this act is given of the file `pin` names, a part of a turn it is shown.
-fn state(call: &Call<'_>, row: &FileRow, pin: &FilePart, stored: &Row) -> FileState {
+fn anchor_for(
+    call: &Call<'_>,
+    room: Id,
+    turn: Id,
+    row: &ViewRow,
+    quote: QuoteArgs,
+) -> Option<ViewAnchor> {
+    if quote.start >= quote.end {
+        return None;
+    }
+    let validated = validate_source(call, room, turn, row)?;
+    anchor_from_validated(&validated, turn, row, quote)
+}
+
+/// What this act is given of the file `pin` names, a part of a turn it is shown, together with
+/// whether the shown version row is archived.
+fn state_with_archived(
+    call: &Call<'_>,
+    row: &FileRow,
+    pin: &FilePart,
+    stored: &Row,
+) -> (FileState, bool) {
     let key = version_key(pin.file, pin.version);
     if let Some(found) = call.view.get(&key) {
-        return version_of(&found, pin).map_or(FileState::Withheld, |version| {
-            FileState::Shown(FileFacts {
-                file: pin.file,
-                version: pin.version,
-                name: version.name,
-                media_type: version.media_type,
-                bytes: pin.bytes,
-                hash: pin.hash,
-                width: pin.width,
-                height: pin.height,
-                length_ms: pin.length_ms,
-            })
+        return version_of(&found, pin).map_or((FileState::Withheld, false), |version| {
+            let archived = version.archived;
+            (
+                FileState::Shown(FileFacts {
+                    file: pin.file,
+                    version: pin.version,
+                    name: version.name,
+                    media_type: version.media_type,
+                    bytes: pin.bytes,
+                    hash: pin.hash,
+                    width: pin.width,
+                    height: pin.height,
+                    length_ms: pin.length_ms,
+                }),
+                archived,
+            )
         });
     }
     // Not given, and "erased" is said of it only where the core has its erase on record. A file the post found at the
     // turn's own place stood there: so a run whose view is narrowed to the room is told of that erase too.
     let stood_at = row.here.then_some(stored.place);
     let memory = call.core.memory();
-    if memory.erase_recorded(call.view, &key, stood_at) {
+    let state = if memory.erase_recorded(call.view, &key, stood_at) {
         FileState::Erased
     } else {
         FileState::Withheld
-    }
+    };
+    (state, false)
+}
+
+/// What this act is given of the file `pin` names, a part of a turn it is shown.
+fn state(call: &Call<'_>, row: &FileRow, pin: &FilePart, stored: &Row) -> FileState {
+    state_with_archived(call, row, pin, stored).0
 }
 
 /// `talk.read.turn_file`: a stretch of one part's bytes, for whoever is shown the turn and may read the file.
@@ -507,22 +668,21 @@ pub(super) fn read(call: &Call<'_>, asked: ReadFileArgs) -> Result<Answer, Refus
         len,
     } = asked;
     let (_, row, pin, stored) = part_of(call, FileNamed { room, turn, part })?;
-    let facts = match state(call, &row, &pin, &stored) {
-        FileState::Shown(facts) => facts,
-        FileState::Withheld => {
+    let (facts, archived) = match state_with_archived(call, &row, &pin, &stored) {
+        (FileState::Shown(facts), archived) => (facts, archived),
+        (FileState::Withheld, _) => {
             return Err(file_refused(
                 "the file of this part is withheld: this reader is given no version that holds the bytes the part names",
             ));
         }
-        FileState::Erased => return Err(file_refused("the file of this part was erased")),
+        (FileState::Erased, _) => return Err(file_refused("the file of this part was erased")),
     };
-    let key = version_key(pin.file, pin.version);
-    let version = call.view.get(&key).and_then(|row| version_of(&row, &pin));
-    if version.is_none_or(|version| version.archived) {
+    if archived {
         return Err(file_refused(
             "the file's version is archived: artifacts.version.restore brings its bytes back",
         ));
     }
+    let key = version_key(pin.file, pin.version);
     let Some(rest) = pin.bytes.checked_sub(from) else {
         return Err(file_refused(
             "the stretch asked for starts past the end of the file",

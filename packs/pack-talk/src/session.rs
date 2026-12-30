@@ -13,14 +13,13 @@ use serde_json::{Value, json};
 // A caller mirrors these fields as Vec<u8> on postcard. A human-readable
 // codec still sees objects and arrays, including unknown source metadata.
 mod flexible {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+    use serde::{Deserializer, Serialize, Serializer, de::DeserializeOwned};
     pub fn serialize<S: Serializer, T: Serialize>(v: &T, s: S) -> Result<S::Ok, S::Error> {
         if s.is_human_readable() {
             v.serialize(s)
         } else {
-            serde_json::to_vec(v)
-                .map_err(serde::ser::Error::custom)?
-                .serialize(s)
+            let bytes = serde_json::to_vec(v).map_err(serde::ser::Error::custom)?;
+            core_pack_api::rows::form::bytes::serialize(&bytes, s)
         }
     }
     pub fn deserialize<'de, D: Deserializer<'de>, T: DeserializeOwned>(
@@ -29,7 +28,8 @@ mod flexible {
         if d.is_human_readable() {
             T::deserialize(d)
         } else {
-            serde_json::from_slice(&Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
+            let bytes = core_pack_api::rows::form::bytes::deserialize(d)?;
+            serde_json::from_slice(&bytes).map_err(serde::de::Error::custom)
         }
     }
 }
@@ -74,6 +74,7 @@ pub struct IngestSession {
     pub links: Vec<RoomLink>,
     #[serde(with = "flexible")]
     pub messages: Vec<Value>,
+    #[serde(with = "core_pack_api::rows::form::bytes")]
     pub raw: Vec<u8>,
     #[serde(default, with = "flexible")]
     pub metadata: Value,
