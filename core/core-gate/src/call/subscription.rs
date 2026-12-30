@@ -21,9 +21,9 @@ use core_store::{FeedItem, ReadTrace};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Structural, authority, visibility, and schema tables whose mutation may alter authorization,
-/// key standing, room rosters, held-row visibility, Settings, or verb definitions for any
-/// subscription (including currently refused ones).
+/// Structural, authority, visibility, lineage, check-in, and schema tables whose mutation may
+/// alter authorization, key standing, room rosters, held-row visibility, lineage, check-in state,
+/// Settings, or verb definitions for any subscription (including currently refused ones).
 pub fn is_structural_table(table: &Name) -> bool {
     matches!(
         table.as_str(),
@@ -37,6 +37,7 @@ pub fn is_structural_table(table: &Name) -> bool {
             | "grant.grant"
             | "grant.pass"
             | "grant.guest"
+            | "grant.last_use"
             | "people.invitation"
             | "scope.room"
             | "scope.room_project"
@@ -44,6 +45,7 @@ pub fn is_structural_table(table: &Name) -> bool {
             | "scope.contact"
             | "scope.house_agents"
             | "scope.room_description"
+            | "scope.release"
             | "setting.value"
             | "setting.default"
             | "setting.accepted"
@@ -63,8 +65,12 @@ pub fn is_structural_table(table: &Name) -> bool {
             | "memory.archived"
             | "memory.mark"
             | "memory.goes_with_row"
+            | "memory.lineage"
             | "checkin.mode_row"
             | "checkin.sudo"
+            | "checkin.ask"
+            | "checkin.answer_given"
+            | "checkin.handover_request"
             | "gate.carry_session"
     )
 }
@@ -312,6 +318,7 @@ pub(super) fn run_nested_read_only(
     mut f: Box<Flight>,
     times: Times,
 ) -> CallAnswer {
+    let unread_before = gate.store.unread_so_far();
     let read = gate.read_state(times);
     if !is_pure_read_decl(&read.tables, &f.row.entry.decl) {
         return unstored(Refusal::new(
@@ -323,7 +330,7 @@ pub(super) fn run_nested_read_only(
         ));
     }
     let staged_before = gate.staged_parts.len();
-    let answer = run_nested_inner(gate, &read, &mut f, times);
+    let answer = run_nested_inner(gate, &read, &mut f, times, unread_before);
     for part in gate.staged_parts.split_off(staged_before) {
         commit::unstage_blob(gate, &part);
     }
@@ -335,6 +342,7 @@ fn run_nested_inner(
     read: &crate::types::ReadState,
     f: &mut Flight,
     times: Times,
+    unread_before: u64,
 ) -> CallAnswer {
     let (judged, _notes) = match to_the_hold_boxed(gate, read, f) {
         Ok(reached) => reached,
@@ -383,6 +391,13 @@ fn run_nested_inner(
     if let Err(refusal) = judged.audience.bind_sources(&out.sources, times.authority) {
         return unstored(refusal);
     }
+    if let Some(refusal) = read
+        .snapshot
+        .fault()
+        .or_else(|| gate.store.unread_since(unread_before))
+    {
+        return unstored(refusal);
+    }
     gate.read_inside = Some(InnerRead {
         served: out
             .served
@@ -396,6 +411,13 @@ fn run_nested_inner(
         held_from_helper: out.held_from_helper,
     });
     let output = session_evidence::reconstruct_reply(gate, read, f, &judged, out.output);
+    if let Some(refusal) = read
+        .snapshot
+        .fault()
+        .or_else(|| gate.store.unread_since(unread_before))
+    {
+        return unstored(refusal);
+    }
     CallAnswer::Done {
         output,
         receipt: unstored_nested_receipt(gate, f, &judged, times, out.partial),
@@ -415,6 +437,7 @@ impl Gate {
         times: Times,
     ) -> SubscriptionEval {
         let seq_before = self.seq();
+        let unread_before = self.store.unread_so_far();
         if let Err(refusal) = self.serves() {
             return SubscriptionEval::Refused {
                 refusal,
@@ -598,8 +621,49 @@ impl Gate {
             };
         }
 
+        if let Some(refusal) = read
+            .snapshot
+            .fault()
+            .or_else(|| guard.gate.store.unread_since(unread_before))
+        {
+            let deps = ReadDeps::from_trace(
+                &trace,
+                Some(judged.input.place),
+                &out.served,
+                &out.read_inside,
+                true,
+            );
+            drop(guard);
+            debug_assert_eq!(self.seq(), seq_before);
+            return SubscriptionEval::Refused {
+                refusal,
+                disconnect: false,
+                deps,
+            };
+        }
+
         let output =
             session_evidence::reconstruct_reply(guard.gate, &read, &flight, &judged, out.output);
+        if let Some(refusal) = read
+            .snapshot
+            .fault()
+            .or_else(|| guard.gate.store.unread_since(unread_before))
+        {
+            let deps = ReadDeps::from_trace(
+                &trace,
+                Some(judged.input.place),
+                &out.served,
+                &out.read_inside,
+                true,
+            );
+            drop(guard);
+            debug_assert_eq!(self.seq(), seq_before);
+            return SubscriptionEval::Refused {
+                refusal,
+                disconnect: false,
+                deps,
+            };
+        }
         let deps = ReadDeps::from_trace(
             &trace,
             Some(judged.input.place),
@@ -624,7 +688,9 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use crate::core_body::part_a::memory::{
+        KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND,
+    };
     use crate::core_body::part_b::vault as vault_verbs;
     use crate::open::{OpenArgs, Start, StoreAt};
     use crate::types::Ports;
@@ -1023,5 +1089,240 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
         assert_eq!(gate.seq(), seq_before);
+    }
+
+    #[test]
+    fn structural_tables_cover_grant_last_use_scope_release_lineage_and_checkin() {
+        let added = [
+            "grant.last_use",
+            "scope.release",
+            "memory.lineage",
+            "checkin.ask",
+            "checkin.answer_given",
+            "checkin.handover_request",
+        ];
+        let w1 = Place::whole_world(Id::of(Purpose::new("test.sub.structural"), &[b"w1"]));
+        let w2 = Place::whole_world(Id::of(Purpose::new("test.sub.structural"), &[b"w2"]));
+        let mut deps = ReadDeps {
+            place: Some(w1),
+            whole: false,
+            ..ReadDeps::default()
+        };
+        deps.tables.insert(Name::new("memory.entity"));
+        deps.keys.insert(RowKey::new(
+            Name::new("memory.entity"),
+            b"unrelated".to_vec(),
+        ));
+        assert!(!deps.whole);
+
+        let unrelated = FeedItem {
+            entry: FeedEntry {
+                seq: 1,
+                key: RowKey::new(Name::new("memory.entity"), b"other".to_vec()),
+                kind: Name::new("memory.entity"),
+                deleted: false,
+            },
+            place: w2,
+            written: Moment(2_000),
+        };
+        assert!(!deps.matches_item(&unrelated));
+
+        for table in added {
+            let name = Name::new(table);
+            assert!(
+                is_structural_table(&name),
+                "is_structural_table must return true for {table}"
+            );
+            let item = FeedItem {
+                entry: FeedEntry {
+                    seq: 2,
+                    key: RowKey::new(name.clone(), b"row-1".to_vec()),
+                    kind: name,
+                    deleted: false,
+                },
+                place: w2,
+                written: Moment(2_100),
+            };
+            assert!(
+                deps.matches_item(&item),
+                "ReadDeps::matches_item must match structural table {table} even with whole == false and unrelated place/tables"
+            );
+        }
+    }
+
+    #[test]
+    fn eval_subscription_read_refuses_when_snapshot_faults() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault_dir = dir.path().join("vault");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(vault_dir.clone()),
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("disk-backed gate opens");
+        gate.writer.handle.hold_pages_under(Some(0));
+        gate.writer.handle.compact().expect("initial compact");
+
+        let owner = bind_owner(&gate, b"owner-fault", 1_100);
+        let home = Place::whole_world(Id::of(Purpose::new("test.sub.fault"), &[b"home"]));
+        let put_call = CallId::of(&[b"sub-fault-put"]);
+        let presented = gate
+            .present_signing_key(put_call, at(1_150))
+            .expect("owner signing key");
+        let put_input = ActInput {
+            place: Some(home),
+            args: postcard::to_allocvec(&PutRecordInput {
+                kind: Name::new("memory.record"),
+                text: "backed by flushed page".into(),
+                fields: Default::default(),
+                source: core_rows::memory::Source::UserStated,
+                level: 0,
+                written_from: Vec::new(),
+                origin: b"sub-fault-record".to_vec(),
+                occurred: None,
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let put_ans = gate.call(
+            CallReq {
+                call: put_call,
+                verb: PUT_RECORD,
+                input: put_input,
+                presented,
+                for_whom: None,
+                place: home,
+            },
+            at(1_150),
+        );
+        assert!(
+            matches!(put_ans, CallAnswer::Done { .. }),
+            "put_record must succeed: {put_ans:?}"
+        );
+
+        let page_files = |dir: &std::path::Path| -> BTreeSet<String> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("oneiron.pages."))
+                .collect()
+        };
+        let before_files = page_files(&vault_dir);
+        gate.writer.handle.compact().expect("delta compact");
+        let after_files = page_files(&vault_dir);
+        let added_files: Vec<String> = after_files.difference(&before_files).cloned().collect();
+        assert!(
+            !added_files.is_empty(),
+            "compacting PUT_RECORD must write at least one new page file"
+        );
+
+        let receipts_input = ActInput {
+            args: postcard::to_allocvec(&vault_verbs::ReceiptsAsk {
+                from: Moment(0),
+                to: Moment(u64::MAX),
+                after: None,
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let records_input = ActInput {
+            args: postcard::to_allocvec(&KindSelection {
+                kind: Name::new("memory.record"),
+                limit: 0,
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+
+        let healthy_receipts = gate.eval_subscription_read(
+            &owner,
+            &vault_verbs::RECEIPTS,
+            receipts_input.clone(),
+            core_vault::log::log_place(),
+            at(1_200),
+        );
+        assert!(
+            matches!(healthy_receipts, SubscriptionEval::Done { .. }),
+            "vault.receipts subscription must succeed before page damage: {healthy_receipts:?}"
+        );
+        let healthy_records = gate.eval_subscription_read(
+            &owner,
+            &READ_BY_KIND,
+            records_input.clone(),
+            core_vault::log::log_place(),
+            at(1_205),
+        );
+        assert!(
+            matches!(healthy_records, SubscriptionEval::Done { .. }),
+            "memory.read_by_kind subscription must succeed before page damage: {healthy_records:?}"
+        );
+
+        // Corrupt every page payload byte in the flushed delta page file(s) while leaving front,
+        // head, and index intact so the open file stays valid and reads fault with `store.damaged`.
+        for file in &added_files {
+            let path = vault_dir.join(file);
+            let mut bytes = std::fs::read(&path).unwrap();
+            let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+            let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
+            let start = 44 + head_len;
+            assert!(
+                index_at > start,
+                "page file must hold at least one page byte"
+            );
+            for b in &mut bytes[start..index_at] {
+                *b ^= 0x55;
+            }
+            std::fs::write(&path, &bytes).unwrap();
+        }
+
+        let seq_before = gate.seq();
+        for (label, verb, input, ms) in [
+            (
+                "vault.receipts",
+                &vault_verbs::RECEIPTS,
+                receipts_input,
+                1_210,
+            ),
+            ("memory.read_by_kind", &READ_BY_KIND, records_input, 1_220),
+        ] {
+            let eval = gate.eval_subscription_read(
+                &owner,
+                verb,
+                input,
+                core_vault::log::log_place(),
+                at(ms),
+            );
+            let SubscriptionEval::Refused {
+                refusal,
+                disconnect,
+                deps,
+            } = eval
+            else {
+                panic!("{label} must refuse on faulted snapshot, never return Done: {eval:?}");
+            };
+            assert!(
+                !disconnect,
+                "{label} snapshot fault must not disconnect the bound key"
+            );
+            assert_eq!(
+                refusal.word,
+                core_rows::store::words::DAMAGED,
+                "{label} must surface store.damaged refusal: {refusal:?}"
+            );
+            assert!(deps.refused, "{label} refused eval must mark deps.refused");
+            assert_eq!(
+                gate.seq(),
+                seq_before,
+                "{label} faulted subscription read must write nothing"
+            );
+        }
     }
 }
