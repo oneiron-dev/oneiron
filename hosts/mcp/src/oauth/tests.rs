@@ -1,5 +1,10 @@
+use super::server::{
+    list_clients_in, list_connections_in, remove_client_in, revoke_connection_in,
+    set_connection_length_in,
+};
+use super::store::{REFRESH_GRACE_WINDOW_SECS, RefreshGraceSlot, SessionLength};
 use super::*;
-use crate::http::books::{Books, DEFAULT_SCOPE};
+use crate::http::books::{BearerDigest, Books, DEFAULT_SCOPE};
 use crate::http::{Request, Response};
 use host_door_client::{OwnKey, mcp_books_in};
 use serde_json::{Value, json};
@@ -1287,9 +1292,9 @@ fn refresh_rotation_reuse_family_revocation_and_isolation() {
     assert_eq!(bad_scope.status, 400);
     assert_eq!(resp_json(&bad_scope)["error"], json!("invalid_scope"));
 
-    // REUSE DETECTION: replaying retired refresh_a1 revokes entire Family A in Books + state,
-    // while leaving sibling Family B completely active!
-    let reuse = svc.handle(
+    // GRACE WINDOW (60s): 1st retry of refresh_a1 within 60s (same client_id) succeeds cleanly,
+    // retiring refresh_a1 out of the grace slot and replacing access_a2 with access_a2b in Books.
+    let grace_retry = svc.handle(
         Request {
             method: "POST",
             target: "/oauth/token",
@@ -1306,15 +1311,53 @@ fn refresh_rotation_reuse_family_revocation_and_isolation() {
         },
         now + 20,
     );
+    assert_eq!(grace_retry.status, 200, "{}", grace_retry.body);
+    let grace_json = resp_json(&grace_retry);
+    let access_a2b = grace_json["access_token"].as_str().unwrap().to_string();
+    let refresh_a2b = grace_json["refresh_token"].as_str().unwrap().to_string();
+    let books_after_grace = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_after_grace
+            .lookup_token(PUBLIC_ISSUER, &access_a2, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked,
+        "grace retry must revoke superseded access_a2 in Books"
+    );
+    assert!(
+        !books_after_grace
+            .lookup_token(PUBLIC_ISSUER, &access_a2b, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked,
+        "grace retry access_a2b must be active in Books"
+    );
+
+    // REUSE DETECTION: 2nd replay of now-retired refresh_a1 immediately revokes entire Family A
+    // in Books + state, while leaving sibling Family B completely active!
+    let reuse = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/token",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form_encode(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh_a1),
+                ("client_id", &client_id),
+                ("resource", PUBLIC_RESOURCE),
+            ]),
+        },
+        now + 21,
+    );
     assert_eq!(reuse.status, 400);
     assert_eq!(resp_json(&reuse)["error"], json!("invalid_grant"));
 
     let books_after_reuse = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
     assert!(
         books_after_reuse
-            .lookup_token(PUBLIC_ISSUER, &access_a2, PUBLIC_RESOURCE)
-            .unwrap()
-            .revoked,
+            .lookup_token(PUBLIC_ISSUER, &access_a2b, PUBLIC_RESOURCE)
+            .is_none(),
         "retired refresh reuse must immediately revoke Family A active access token in Books"
     );
     assert!(
@@ -1325,26 +1368,28 @@ fn refresh_rotation_reuse_family_revocation_and_isolation() {
         "sibling Family B access token must stay active"
     );
 
-    // Family A's latest refresh_a2 is also revoked now.
-    let dead_a2 = svc.handle(
-        Request {
-            method: "POST",
-            target: "/oauth/token",
-            headers: &[
-                ("Host", PUBLIC_HOST),
-                ("Content-Type", "application/x-www-form-urlencoded"),
-            ],
-            body: &form_encode(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", &refresh_a2),
-                ("client_id", &client_id),
-                ("resource", PUBLIC_RESOURCE),
-            ]),
-        },
-        now + 21,
-    );
-    assert_eq!(dead_a2.status, 400);
-    assert_eq!(resp_json(&dead_a2)["error"], json!("invalid_grant"));
+    // Family A's latest refresh_a2b (and superseded refresh_a2) are also revoked now.
+    for dead_tok in [&refresh_a2b, &refresh_a2] {
+        let dead = svc.handle(
+            Request {
+                method: "POST",
+                target: "/oauth/token",
+                headers: &[
+                    ("Host", PUBLIC_HOST),
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                ],
+                body: &form_encode(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", dead_tok),
+                    ("client_id", &client_id),
+                    ("resource", PUBLIC_RESOURCE),
+                ]),
+            },
+            now + 21,
+        );
+        assert_eq!(dead.status, 400);
+        assert_eq!(resp_json(&dead)["error"], json!("invalid_grant"));
+    }
 
     // Sibling Family B can still rotate cleanly.
     let rot_b = svc.handle(
@@ -1414,8 +1459,10 @@ fn refresh_rotation_reuse_family_revocation_and_isolation() {
         code_b.as_str(),
         access_a1.as_str(),
         access_a2.as_str(),
+        access_a2b.as_str(),
         refresh_a1.as_str(),
         refresh_a2.as_str(),
+        refresh_a2b.as_str(),
         access_b1.as_str(),
         access_b2.as_str(),
         refresh_b1.as_str(),
@@ -1990,5 +2037,1006 @@ fn stored_clients_file_holds_redirect_uris_to_the_shared_shape() {
         let mut clients = OAuthClients::new();
         clients.clients.push(client(bad));
         assert!(clients.validate().is_err(), "stored {bad} must be refused");
+    }
+}
+
+fn approve_and_exchange_with_length(
+    svc: &OAuthService,
+    client_id: &str,
+    client_secret: Option<&str>,
+    verifier: &str,
+    state_val: &str,
+    session_length: Option<&str>,
+    now: u64,
+) -> (String, String, String, String) {
+    let challenge = pkce_s256_challenge(verifier);
+    let (consent_code, _) = svc.mint_consent_code("alice", 300, now).unwrap();
+    let mut auth_pairs: Vec<(&str, &str)> = vec![
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("resource", PUBLIC_RESOURCE),
+        ("scope", DEFAULT_SCOPE),
+        ("state", state_val),
+        ("subject", "alice"),
+        ("consent_code", &consent_code),
+        ("decision", "approve"),
+    ];
+    if let Some(len) = session_length {
+        auth_pairs.push(("session_length", len));
+    }
+    let form = form_encode(&auth_pairs);
+    let auth_resp = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/authorize",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form,
+        },
+        now,
+    );
+    assert_eq!(auth_resp.status, 302, "{}", auth_resp.body);
+    let loc = header_of(&auth_resp, "Location").expect("Location header");
+    let q = parse_redirect_query(loc);
+    let auth_code = q.get("code").expect("code in redirect").clone();
+
+    let mut tok_pairs: Vec<(&str, &str)> = vec![
+        ("grant_type", "authorization_code"),
+        ("code", &auth_code),
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("resource", PUBLIC_RESOURCE),
+        ("code_verifier", verifier),
+    ];
+    if let Some(secret) = client_secret {
+        tok_pairs.push(("client_secret", secret));
+    }
+    let tok_form = form_encode(&tok_pairs);
+    let tok_resp = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/token",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &tok_form,
+        },
+        now + 1,
+    );
+    assert_eq!(tok_resp.status, 200, "{}", tok_resp.body);
+    let tok_json = resp_json(&tok_resp);
+    (
+        consent_code.to_string(),
+        auth_code,
+        tok_json["access_token"].as_str().unwrap().to_string(),
+        tok_json["refresh_token"].as_str().unwrap().to_string(),
+    )
+}
+
+fn post_refresh_req(
+    svc: &OAuthService,
+    client_id: &str,
+    client_secret: Option<&str>,
+    refresh_token: &str,
+    now: u64,
+) -> Response {
+    let mut pairs: Vec<(&str, &str)> = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("client_id", client_id),
+        ("resource", PUBLIC_RESOURCE),
+    ];
+    if let Some(secret) = client_secret {
+        pairs.push(("client_secret", secret));
+    }
+    svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/token",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form_encode(&pairs),
+        },
+        now,
+    )
+}
+
+#[test]
+fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
+    let bx = TestBox::new("consent-tea-paper");
+    bx.register_alice();
+    let svc = bx.make_service();
+    let now = 1_800_100_000;
+    let client_id = register_public_client(&svc, now);
+
+    // State with HTML metacharacters must be fully escaped, never injecting raw tags.
+    let xss_state = r#"<script>alert("xss")</script>&'test'"#;
+    let resp = svc.handle(
+        Request {
+            method: "GET",
+            target: &format!(
+                "/oauth/authorize?{}",
+                form_encode(&[
+                    ("response_type", "code"),
+                    ("client_id", &client_id),
+                    ("redirect_uri", REDIRECT_URI),
+                    ("code_challenge", RFC7636_CHALLENGE),
+                    ("code_challenge_method", "S256"),
+                    ("resource", PUBLIC_RESOURCE),
+                    ("scope", DEFAULT_SCOPE),
+                    ("state", xss_state),
+                ])
+            ),
+            headers: &[("Host", PUBLIC_HOST)],
+            body: "",
+        },
+        now,
+    );
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(header_of(&resp, "Cache-Control"), Some("no-store"));
+    assert_eq!(header_of(&resp, "X-Frame-Options"), Some("DENY"));
+    let csp = header_of(&resp, "Content-Security-Policy").expect("CSP header");
+    assert!(csp.contains("default-src 'none'"), "CSP={csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "CSP={csp}");
+    assert!(csp.contains("form-action 'self'"), "CSP={csp}");
+    assert!(
+        !csp.contains("script-src"),
+        "CSP must allow no scripts: {csp}"
+    );
+    assert!(
+        !csp.contains("http:") && !csp.contains("https:"),
+        "CSP must allow no external origins: {csp}"
+    );
+
+    let html = &resp.body;
+    // Inline CSS only: zero external fonts, CDN links, remote images, or <script> tags.
+    let style_start = html.find("<style>").expect("inline <style> tag");
+    let style_end = html[style_start..]
+        .find("</style>")
+        .expect("closing </style>")
+        + style_start;
+    let css = &html[style_start + "<style>".len()..style_end];
+    assert!(
+        !css.contains("@import"),
+        "CSS must not @import external fonts"
+    );
+    assert!(
+        !css.contains("http://") && !css.contains("https://"),
+        "CSS must not reference external URLs"
+    );
+    assert!(
+        !css.contains("url("),
+        "CSS must not reference remote assets"
+    );
+    assert!(
+        !html.to_ascii_lowercase().contains("<script"),
+        "HTML must contain zero <script> tags"
+    );
+    assert!(
+        !html.to_ascii_lowercase().contains("<link"),
+        "HTML must contain zero <link> tags"
+    );
+    assert!(
+        !html.to_ascii_lowercase().contains("<img"),
+        "HTML must contain zero <img> tags"
+    );
+    assert!(
+        html.contains("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;&amp;&#x27;test&#x27;"),
+        "dynamic state field must be fully HTML-escaped"
+    );
+
+    // Tea-Paper light palette tokens.
+    for token in [
+        "#F6F2EB", "#FBF9F5", "#1C1B19", "#5A564F", "#C26D4A", "#E2DBD0",
+    ] {
+        assert!(css.contains(token), "missing Tea-Paper color {token}");
+    }
+    // Safelight dark palette tokens under prefers-color-scheme: dark.
+    assert!(
+        css.contains("@media (prefers-color-scheme: dark)"),
+        "missing dark-mode media query"
+    );
+    for token in [
+        "#151311", "#1E1B18", "#EFECE6", "#A7A096", "#D68562", "#302B26",
+    ] {
+        assert!(css.contains(token), "missing Safelight color {token}");
+    }
+
+    // Seat permission summary (subject, place, tools, reply budget, reply view), client & request info.
+    assert!(html.contains(&client_id));
+    assert!(html.contains(REDIRECT_URI));
+    assert!(html.contains(PUBLIC_RESOURCE));
+    assert!(html.contains(DEFAULT_SCOPE));
+    assert!(html.contains("alice"));
+    assert!(html.contains("{&quot;world&quot;:&quot;w1&quot;}"));
+    assert!(html.contains("notes.list, notes.create"));
+    assert!(html.contains("16000 bytes"));
+    assert!(html.contains("model"));
+    assert!(html.contains(r#"name="consent_code""#));
+    assert!(html.contains(r#"name="decision" value="approve""#));
+    assert!(html.contains(">Allow</button>"));
+    assert!(html.contains(r#"name="decision" value="deny""#));
+    assert!(html.contains(">Deny</button>"));
+
+    // Session Length selector (7d, 30d default, 90d, until_revoked).
+    assert!(html.contains(r#"name="session_length""#));
+    assert!(html.contains(r#"value="7d""#));
+    assert!(html.contains(r#"value="30d" selected"#));
+    assert!(html.contains(r#"value="90d""#));
+    assert!(html.contains(r#"value="until_revoked""#));
+
+    // POST /authorize rejects unknown or empty session_length with 400 invalid_request WITHOUT
+    // consuming the one-time consent code.
+    let (consent_code, _) = svc.mint_consent_code("alice", 300, now).unwrap();
+    for (decision, bad_len) in [
+        ("approve", "1y"),
+        ("approve", "14d"),
+        ("approve", "forever"),
+        ("approve", ""),
+        ("deny", "1y"),
+    ] {
+        let bad = svc.handle(
+            Request {
+                method: "POST",
+                target: "/oauth/authorize",
+                headers: &[
+                    ("Host", PUBLIC_HOST),
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                ],
+                body: &form_encode(&[
+                    ("response_type", "code"),
+                    ("client_id", &client_id),
+                    ("redirect_uri", REDIRECT_URI),
+                    ("code_challenge", RFC7636_CHALLENGE),
+                    ("code_challenge_method", "S256"),
+                    ("resource", PUBLIC_RESOURCE),
+                    ("scope", DEFAULT_SCOPE),
+                    ("subject", "alice"),
+                    ("consent_code", &consent_code),
+                    ("session_length", bad_len),
+                    ("decision", decision),
+                ]),
+            },
+            now + 1,
+        );
+        assert_eq!(bad.status, 400, "bad_len={bad_len:?} body={}", bad.body);
+        assert_eq!(resp_json(&bad)["error"], json!("invalid_request"));
+        assert!(header_of(&bad, "Location").is_none());
+    }
+    // Same consent code still works after invalid session_length rejections!
+    let ok = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/authorize",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form_encode(&[
+                ("response_type", "code"),
+                ("client_id", &client_id),
+                ("redirect_uri", REDIRECT_URI),
+                ("code_challenge", RFC7636_CHALLENGE),
+                ("code_challenge_method", "S256"),
+                ("resource", PUBLIC_RESOURCE),
+                ("scope", DEFAULT_SCOPE),
+                ("subject", "alice"),
+                ("consent_code", &consent_code),
+                ("session_length", "7d"),
+                ("decision", "approve"),
+            ]),
+        },
+        now + 2,
+    );
+    assert_eq!(ok.status, 302, "{}", ok.body);
+}
+
+#[test]
+fn oauth_sliding_session_length_extends_on_refresh_and_supports_until_revoked() {
+    let bx = TestBox::new("sliding-session");
+    bx.register_alice();
+    let svc = bx.make_service();
+    let now = 1_800_200_000u64;
+    let day = 86_400u64;
+    let client_id = register_public_client(&svc, now);
+
+    // 1. Backward-compatible deserialization of pre-sliding mcp-oauth-state.json (omitting
+    //    session_length, created_at, last_used_at, grace_refresh; integer expires_at).
+    let legacy_json = json!({
+        "version": OAUTH_STORE_VERSION,
+        "consent_codes": [],
+        "auth_codes": [{
+            "code_digest": AuthCodeDigest::for_auth_code("legacy-auth-code").to_hex(),
+            "client_id": &client_id,
+            "redirect_uri": REDIRECT_URI,
+            "resource": PUBLIC_RESOURCE,
+            "scope": DEFAULT_SCOPE,
+            "code_challenge": RFC7636_CHALLENGE,
+            "subject": "alice",
+            "expires_at": now + 60,
+            "used": true,
+            "minted_family_id": "fam_legacy"
+        }],
+        "families": [{
+            "family_id": "fam_legacy",
+            "client_id": &client_id,
+            "subject": "alice",
+            "resource": PUBLIC_RESOURCE,
+            "scope": DEFAULT_SCOPE,
+            "revoked": false,
+            "active_access_digest": BearerDigest::for_bearer(PUBLIC_ISSUER, "legacy-bearer").to_hex(),
+            "active_refresh_digest": RefreshDigest::for_refresh_token("legacy-refresh").to_hex(),
+            "retired_refresh_digests": [],
+            "expires_at": now + 14 * day
+        }]
+    });
+    let legacy: OAuthState = serde_json::from_value(legacy_json).expect("legacy OAuthState parses");
+    legacy.validate().expect("legacy OAuthState validates");
+    assert_eq!(legacy.auth_codes[0].session_length, SessionLength::Days30);
+    assert_eq!(legacy.families[0].session_length, SessionLength::Days30);
+    assert_eq!(legacy.families[0].created_at, 0);
+    assert_eq!(legacy.families[0].last_used_at, 0);
+    assert_eq!(legacy.families[0].expires_at, Some(now + 14 * day));
+    assert!(legacy.families[0].grace_refresh.is_none());
+
+    // 2. Omitted session_length on /authorize defaults to 30d.
+    let (_, _, _, _refresh_default) = approve_and_exchange_with_length(
+        &svc,
+        &client_id,
+        None,
+        "verifier-default-30d-with-plenty-of-unreserved-chars-01234",
+        "st-default",
+        None,
+        now,
+    );
+    let conns = list_connections_in(&bx.keys_dir).unwrap();
+    assert_eq!(conns.len(), 1);
+    assert_eq!(conns[0].session_length, SessionLength::Days30);
+    assert_eq!(conns[0].created_at, now + 1);
+    assert_eq!(conns[0].last_used_at, now + 1);
+    assert_eq!(conns[0].expires_at, Some(now + 1 + 30 * day));
+
+    // 3. 7d sliding session extends forward from `now` on every refresh and expires after 7d idle.
+    let (_, _, _, r7_1) = approve_and_exchange_with_length(
+        &svc,
+        &client_id,
+        None,
+        "verifier-sliding-7d-with-plenty-of-unreserved-chars-012345",
+        "st-7d",
+        Some("7d"),
+        now + 10,
+    );
+    let fam7_id = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.session_length == SessionLength::Days7)
+        .expect("7d family")
+        .family_id;
+    let init7 = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.family_id == fam7_id)
+        .unwrap();
+    assert_eq!(init7.created_at, now + 11);
+    assert_eq!(init7.last_used_at, now + 11);
+    assert_eq!(init7.expires_at, Some(now + 11 + 7 * day));
+
+    let t_rot1 = now + 11 + 6 * day;
+    let rot1 = post_refresh_req(&svc, &client_id, None, &r7_1, t_rot1);
+    assert_eq!(rot1.status, 200, "{}", rot1.body);
+    let r7_2 = resp_json(&rot1)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let after_rot1 = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.family_id == fam7_id)
+        .unwrap();
+    assert_eq!(after_rot1.created_at, now + 11);
+    assert_eq!(after_rot1.last_used_at, t_rot1);
+    assert_eq!(after_rot1.expires_at, Some(t_rot1 + 7 * day));
+
+    // Refresh past the ORIGINAL 7d expiry (day 12), still inside the slid expiry (day 13) -> 200!
+    let t_rot2 = now + 11 + 12 * day;
+    let rot2 = post_refresh_req(&svc, &client_id, None, &r7_2, t_rot2);
+    assert_eq!(rot2.status, 200, "{}", rot2.body);
+    let r7_3 = resp_json(&rot2)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let after_rot2 = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.family_id == fam7_id)
+        .unwrap();
+    assert_eq!(after_rot2.last_used_at, t_rot2);
+    assert_eq!(after_rot2.expires_at, Some(t_rot2 + 7 * day));
+
+    // Idle for exact 7 days -> expired (400 invalid_grant).
+    let expired7 = post_refresh_req(&svc, &client_id, None, &r7_3, t_rot2 + 7 * day);
+    assert_eq!(expired7.status, 400, "{}", expired7.body);
+    assert_eq!(resp_json(&expired7)["error"], json!("invalid_grant"));
+
+    // 4. 90d sliding session + set_connection_length_in updates.
+    let (_, _, _, r90_1) = approve_and_exchange_with_length(
+        &svc,
+        &client_id,
+        None,
+        "verifier-sliding-90d-with-plenty-of-unreserved-chars-01234",
+        "st-90d",
+        Some("90d"),
+        now + 20,
+    );
+    let fam90 = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.session_length == SessionLength::Days90)
+        .expect("90d family");
+    assert_eq!(fam90.expires_at, Some(now + 21 + 90 * day));
+    let t_rot90 = now + 21 + 80 * day;
+    let rot90 = post_refresh_req(&svc, &client_id, None, &r90_1, t_rot90);
+    assert_eq!(rot90.status, 200, "{}", rot90.body);
+    let after_rot90 = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.family_id == fam90.family_id)
+        .unwrap();
+    assert_eq!(after_rot90.expires_at, Some(t_rot90 + 90 * day));
+
+    let switched = set_connection_length_in(
+        &bx.keys_dir,
+        &fam90.family_id,
+        SessionLength::UntilRevoked,
+        t_rot90 + 10,
+    )
+    .unwrap();
+    assert_eq!(switched.session_length, SessionLength::UntilRevoked);
+    assert_eq!(switched.expires_at, None);
+
+    // 5. until_revoked has no idle expiry even 10 years later.
+    let (_, _, _, r_inf_1) = approve_and_exchange_with_length(
+        &svc,
+        &client_id,
+        None,
+        "verifier-until-revoked-with-plenty-of-unreserved-chars-012",
+        "st-inf",
+        Some("until_revoked"),
+        now + 30,
+    );
+    let fam_inf = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.family_id != fam90.family_id && c.session_length == SessionLength::UntilRevoked)
+        .expect("until_revoked family");
+    assert_eq!(fam_inf.expires_at, None);
+
+    let ten_years_later = now + 31 + 10 * 365 * day;
+    let rot_inf = post_refresh_req(&svc, &client_id, None, &r_inf_1, ten_years_later);
+    assert_eq!(rot_inf.status, 200, "{}", rot_inf.body);
+    let after_inf = list_connections_in(&bx.keys_dir)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.family_id == fam_inf.family_id)
+        .unwrap();
+    assert_eq!(after_inf.session_length, SessionLength::UntilRevoked);
+    assert_eq!(after_inf.expires_at, None);
+    assert_eq!(after_inf.last_used_at, ten_years_later);
+}
+
+#[test]
+fn oauth_refresh_grace_window_allows_within_60s_and_revokes_after_60s_or_replay() {
+    assert_eq!(REFRESH_GRACE_WINDOW_SECS, 60);
+    let bx = TestBox::new("refresh-grace");
+    bx.register_alice();
+    let svc = bx.make_service();
+    let now = 1_800_300_000u64;
+    let client_a = register_public_client(&svc, now);
+    let client_b = register_public_client(&svc, now + 1);
+    let mut secrets: Vec<String> = Vec::new();
+
+    // Untouched control family that must stay active throughout all revocations.
+    let (_, _, access_ctrl, _refresh_ctrl) = approve_and_exchange_with_length(
+        &svc,
+        &client_a,
+        None,
+        "verifier-grace-ctrl-with-plenty-of-unreserved-chars-012345",
+        "st-ctrl",
+        Some("30d"),
+        now + 2,
+    );
+
+    // Case 1: Single retry within 60s (same client_id, exact boundary t1 + 60) succeeds cleanly;
+    //         2nd replay of the same refresh token immediately revokes the family & books!
+    let (_, _, a1, r1) = approve_and_exchange_with_length(
+        &svc,
+        &client_a,
+        None,
+        "verifier-grace-case1-with-plenty-of-unreserved-chars-01234",
+        "st-c1",
+        Some("30d"),
+        now + 10,
+    );
+    secrets.extend([a1.clone(), r1.clone()]);
+    let t1 = now + 20;
+    let rot1 = post_refresh_req(&svc, &client_a, None, &r1, t1);
+    assert_eq!(rot1.status, 200, "{}", rot1.body);
+    let a2 = resp_json(&rot1)["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r2 = resp_json(&rot1)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    secrets.extend([a2.clone(), r2.clone()]);
+
+    // Confirm grace slot holds ONLY digest + grace_until == t1 + 60.
+    let st_after_rot1 = OAuthState::load(&oauth_state_in(&bx.keys_dir)).unwrap();
+    let fam1 = st_after_rot1
+        .families
+        .iter()
+        .find(|f| f.active_refresh_digest == RefreshDigest::for_refresh_token(&r2))
+        .expect("case 1 family");
+    assert_eq!(
+        fam1.grace_refresh,
+        Some(RefreshGraceSlot {
+            digest: RefreshDigest::for_refresh_token(&r1),
+            grace_until: t1 + 60,
+        })
+    );
+
+    // Exact inclusive boundary (t1 + 60): 1st retry of r1 succeeds cleanly!
+    let retry1 = post_refresh_req(&svc, &client_a, None, &r1, t1 + 60);
+    assert_eq!(retry1.status, 200, "{}", retry1.body);
+    let a2b = resp_json(&retry1)["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r2b = resp_json(&retry1)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    secrets.extend([a2b.clone(), r2b.clone()]);
+
+    let books_c1 = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_c1
+            .lookup_token(PUBLIC_ISSUER, &a2, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked
+    );
+    assert!(
+        !books_c1
+            .lookup_token(PUBLIC_ISSUER, &a2b, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked
+    );
+    let st_after_retry = OAuthState::load(&oauth_state_in(&bx.keys_dir)).unwrap();
+    let fam1_after = st_after_retry
+        .families
+        .iter()
+        .find(|f| f.family_id == fam1.family_id)
+        .unwrap();
+    assert_eq!(fam1_after.last_used_at, t1 + 60);
+    assert_eq!(fam1_after.expires_at, Some(t1 + 60 + 30 * 86_400));
+    assert!(
+        fam1_after.grace_refresh.is_none(),
+        "grace slot must be cleared after single retry"
+    );
+    assert!(
+        fam1_after
+            .retired_refresh_digests
+            .contains(&RefreshDigest::for_refresh_token(&r1))
+    );
+    assert!(
+        fam1_after
+            .retired_refresh_digests
+            .contains(&RefreshDigest::for_refresh_token(&r2))
+    );
+
+    // 2nd replay of r1 (within 60s) MUST immediately revoke the entire family & purge books!
+    let replay1 = post_refresh_req(&svc, &client_a, None, &r1, t1 + 60);
+    assert_eq!(replay1.status, 400, "{}", replay1.body);
+    assert_eq!(resp_json(&replay1)["error"], json!("invalid_grant"));
+    let books_c1_rev = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_c1_rev
+            .lookup_token(PUBLIC_ISSUER, &a2b, PUBLIC_RESOURCE)
+            .is_none()
+    );
+    assert!(
+        list_connections_in(&bx.keys_dir)
+            .unwrap()
+            .iter()
+            .any(|c| c.family_id == fam1.family_id && c.revoked)
+    );
+    let dead_r2b = post_refresh_req(&svc, &client_a, None, &r2b, t1 + 60);
+    assert_eq!(dead_r2b.status, 400);
+    assert_eq!(resp_json(&dead_r2b)["error"], json!("invalid_grant"));
+
+    // Case 2: 1st replay AFTER 60s (t2 + 61, now > grace_until) immediately revokes family & books!
+    let (_, _, _, rb1) = approve_and_exchange_with_length(
+        &svc,
+        &client_a,
+        None,
+        "verifier-grace-case2-with-plenty-of-unreserved-chars-01234",
+        "st-c2",
+        Some("30d"),
+        now + 100,
+    );
+    let t2 = now + 110;
+    let rot_b = post_refresh_req(&svc, &client_a, None, &rb1, t2);
+    assert_eq!(rot_b.status, 200, "{}", rot_b.body);
+    let ab2 = resp_json(&rot_b)["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rb2 = resp_json(&rot_b)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    secrets.extend([rb1.clone(), ab2.clone(), rb2.clone()]);
+
+    let late_replay = post_refresh_req(&svc, &client_a, None, &rb1, t2 + 61);
+    assert_eq!(late_replay.status, 400, "{}", late_replay.body);
+    assert_eq!(resp_json(&late_replay)["error"], json!("invalid_grant"));
+    let books_c2 = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_c2
+            .lookup_token(PUBLIC_ISSUER, &ab2, PUBLIC_RESOURCE)
+            .is_none(),
+        "replay at now + 61 must immediately revoke active access token in Books"
+    );
+    let dead_rb2 = post_refresh_req(&svc, &client_a, None, &rb2, t2 + 62);
+    assert_eq!(dead_rb2.status, 400);
+    assert_eq!(resp_json(&dead_rb2)["error"], json!("invalid_grant"));
+
+    // Case 3: Older retired refresh token replayed even within 60s revokes family immediately!
+    let (_, _, _, rc1) = approve_and_exchange_with_length(
+        &svc,
+        &client_a,
+        None,
+        "verifier-grace-case3-with-plenty-of-unreserved-chars-01234",
+        "st-c3",
+        Some("30d"),
+        now + 200,
+    );
+    let t3 = now + 210;
+    let rot_c1 = post_refresh_req(&svc, &client_a, None, &rc1, t3);
+    assert_eq!(rot_c1.status, 200);
+    let rc2 = resp_json(&rot_c1)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rot_c2 = post_refresh_req(&svc, &client_a, None, &rc2, t3 + 5);
+    assert_eq!(rot_c2.status, 200);
+    let ac3 = resp_json(&rot_c2)["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rc3 = resp_json(&rot_c2)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    secrets.extend([rc1.clone(), rc2.clone(), ac3.clone(), rc3.clone()]);
+
+    // rc1 was pushed out of grace into retired when rc2 rotated; replaying rc1 at t3 + 10 revokes!
+    let old_replay = post_refresh_req(&svc, &client_a, None, &rc1, t3 + 10);
+    assert_eq!(old_replay.status, 400);
+    assert_eq!(resp_json(&old_replay)["error"], json!("invalid_grant"));
+    let books_c3 = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_c3
+            .lookup_token(PUBLIC_ISSUER, &ac3, PUBLIC_RESOURCE)
+            .is_none()
+    );
+    assert_eq!(
+        post_refresh_req(&svc, &client_a, None, &rc3, t3 + 11).status,
+        400
+    );
+
+    // Case 4: Cross-client replay within 60s IMMEDIATELY revokes the victim client's family!
+    let (_, _, _, rd1) = approve_and_exchange_with_length(
+        &svc,
+        &client_a,
+        None,
+        "verifier-grace-case4-with-plenty-of-unreserved-chars-01234",
+        "st-c4",
+        Some("30d"),
+        now + 300,
+    );
+    let t4 = now + 310;
+    let rot_d = post_refresh_req(&svc, &client_a, None, &rd1, t4);
+    assert_eq!(rot_d.status, 200);
+    let ad2 = resp_json(&rot_d)["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rd2 = resp_json(&rot_d)["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    secrets.extend([rd1.clone(), ad2.clone(), rd2.clone()]);
+
+    let cross_client = post_refresh_req(&svc, &client_b, None, &rd1, t4 + 5);
+    assert_eq!(cross_client.status, 400, "{}", cross_client.body);
+    assert_eq!(resp_json(&cross_client)["error"], json!("invalid_grant"));
+    let books_c4 = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_c4
+            .lookup_token(PUBLIC_ISSUER, &ad2, PUBLIC_RESOURCE)
+            .is_none(),
+        "cross-client replay within 60s must immediately revoke victim's active access token"
+    );
+    assert_eq!(
+        post_refresh_req(&svc, &client_a, None, &rd2, t4 + 6).status,
+        400
+    );
+
+    // A different authenticated client cannot use the current token either. A mismatched
+    // optional resource must not mask the cross-client replay or prevent revocation.
+    let (_, _, access, refresh) = approve_and_exchange(
+        &svc,
+        &client_a,
+        RFC7636_VERIFIER,
+        "st-cross-client-active",
+        now + 400,
+    );
+    let cross_active = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/token",
+            headers: &[
+                ("Host", PUBLIC_HOST),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body: &form_encode(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh),
+                ("client_id", &client_b),
+                ("resource", "https://other.example.test/mcp"),
+            ]),
+        },
+        now + 405,
+    );
+    assert_eq!(cross_active.status, 400);
+    assert_eq!(resp_json(&cross_active)["error"], json!("invalid_grant"));
+    secrets.extend([access.clone(), refresh]);
+
+    // Control family stayed completely untouched, and zero raw tokens appear on disk.
+    let books_final = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_final
+            .lookup_token(PUBLIC_ISSUER, &access, PUBLIC_RESOURCE)
+            .is_none()
+    );
+    assert!(
+        !books_final
+            .lookup_token(PUBLIC_ISSUER, &access_ctrl, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked
+    );
+    let on_disk = bx.disk_files_concat();
+    for secret in &secrets {
+        assert!(
+            !on_disk.contains(secret.as_str()),
+            "raw token leaked on disk"
+        );
+    }
+}
+
+#[test]
+fn oauth_revoke_connection_and_remove_client_purge_books_immediately() {
+    let bx = TestBox::new("mgmt-revoke-remove");
+    bx.register_alice();
+    let svc = bx.make_service();
+    let now = 1_800_400_000u64;
+
+    // Register one public client and one confidential client (client_secret_post).
+    let client_pub = register_public_client(&svc, now);
+    let conf_resp = svc.handle(
+        Request {
+            method: "POST",
+            target: "/oauth/register",
+            headers: &[("Host", PUBLIC_HOST), ("Content-Type", "application/json")],
+            body: &json!({
+                "redirect_uris": [REDIRECT_URI],
+                "token_endpoint_auth_method": "client_secret_post",
+            })
+            .to_string(),
+        },
+        now + 1,
+    );
+    assert_eq!(conf_resp.status, 201, "{}", conf_resp.body);
+    let conf_json = resp_json(&conf_resp);
+    let client_conf = conf_json["client_id"].as_str().unwrap().to_string();
+    let client_secret = conf_json["client_secret"].as_str().unwrap().to_string();
+
+    // Mint 2 families for client_conf and 1 family for client_pub.
+    let (_, _, access_c1, refresh_c1) = approve_and_exchange_with_length(
+        &svc,
+        &client_conf,
+        Some(&client_secret),
+        "verifier-mgmt-c1-with-plenty-of-unreserved-chars-012345678",
+        "st-m1",
+        Some("30d"),
+        now + 10,
+    );
+    let (_, _, access_c2, refresh_c2) = approve_and_exchange_with_length(
+        &svc,
+        &client_conf,
+        Some(&client_secret),
+        "verifier-mgmt-c2-with-plenty-of-unreserved-chars-012345678",
+        "st-m2",
+        Some("90d"),
+        now + 20,
+    );
+    let (_, _, access_p1, refresh_p1) = approve_and_exchange_with_length(
+        &svc,
+        &client_pub,
+        None,
+        "verifier-mgmt-p1-with-plenty-of-unreserved-chars-012345678",
+        "st-m3",
+        Some("7d"),
+        now + 30,
+    );
+
+    // Digest-free listing for connections and clients: zero secrets and zero digests in JSON!
+    let conns = list_connections_in(&bx.keys_dir).unwrap();
+    assert_eq!(conns.len(), 3);
+    let conns_json = serde_json::to_string(&conns).unwrap();
+    let clients = list_clients_in(&bx.keys_dir).unwrap();
+    assert_eq!(clients.len(), 2);
+    let clients_json = serde_json::to_string(&clients).unwrap();
+    let secret_digest_hex = ClientSecretDigest::for_client(&client_conf, &client_secret).to_hex();
+    let c1_access_hex = BearerDigest::for_bearer(PUBLIC_ISSUER, &access_c1).to_hex();
+    let c1_refresh_hex = RefreshDigest::for_refresh_token(&refresh_c1).to_hex();
+
+    for forbidden in [
+        access_c1.as_str(),
+        refresh_c1.as_str(),
+        access_c2.as_str(),
+        refresh_c2.as_str(),
+        access_p1.as_str(),
+        refresh_p1.as_str(),
+        client_secret.as_str(),
+        secret_digest_hex.as_str(),
+        c1_access_hex.as_str(),
+        c1_refresh_hex.as_str(),
+    ] {
+        assert!(
+            !conns_json.contains(forbidden),
+            "connection JSON leaked secret/digest"
+        );
+        assert!(
+            !clients_json.contains(forbidden),
+            "client JSON leaked secret/digest"
+        );
+    }
+    assert!(
+        clients
+            .iter()
+            .any(|c| c.client_id == client_conf && c.has_client_secret)
+    );
+    assert!(
+        clients
+            .iter()
+            .any(|c| c.client_id == client_pub && !c.has_client_secret)
+    );
+
+    // Revoke client_pub's connection: immediately revokes state AND active bearer in books.
+    let fam_pub_id = conns
+        .iter()
+        .find(|c| c.client_id == client_pub)
+        .unwrap()
+        .family_id
+        .clone();
+    let revoked_pub = revoke_connection_in(&bx.keys_dir, &fam_pub_id).unwrap();
+    assert!(revoked_pub.revoked);
+    let books_after_conn_rev = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_after_conn_rev
+            .lookup_token(PUBLIC_ISSUER, &access_p1, PUBLIC_RESOURCE)
+            .is_none(),
+        "revoke_connection_in must immediately revoke active access token in Books"
+    );
+    assert!(
+        !books_after_conn_rev
+            .lookup_token(PUBLIC_ISSUER, &access_c1, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked
+    );
+    assert!(
+        !books_after_conn_rev
+            .lookup_token(PUBLIC_ISSUER, &access_c2, PUBLIC_RESOURCE)
+            .unwrap()
+            .revoked
+    );
+
+    // set_connection_length_in refuses revoked connections; refresh is rejected too.
+    assert!(
+        set_connection_length_in(&bx.keys_dir, &fam_pub_id, SessionLength::Days90, now + 40)
+            .is_err()
+    );
+    assert_eq!(
+        post_refresh_req(&svc, &client_pub, None, &refresh_p1, now + 40).status,
+        400
+    );
+
+    // remove_client_in removes client_conf, revokes BOTH its families, and purges BOTH bearers!
+    let removed = remove_client_in(&bx.keys_dir, &client_conf).unwrap();
+    assert_eq!(removed.client_id, client_conf);
+    assert!(removed.removed_registration);
+    assert_eq!(removed.revoked_connections, 2);
+    assert_eq!(removed.revoked_family_ids.len(), 2);
+
+    let remaining_clients = list_clients_in(&bx.keys_dir).unwrap();
+    assert_eq!(remaining_clients.len(), 1);
+    assert_eq!(remaining_clients[0].client_id, client_pub);
+
+    let books_after_client_rm = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books_after_client_rm
+            .lookup_token(PUBLIC_ISSUER, &access_c1, PUBLIC_RESOURCE)
+            .is_none(),
+        "remove_client_in must revoke family 1 bearer in Books"
+    );
+    assert!(
+        books_after_client_rm
+            .lookup_token(PUBLIC_ISSUER, &access_c2, PUBLIC_RESOURCE)
+            .is_none(),
+        "remove_client_in must revoke family 2 bearer in Books"
+    );
+    assert!(
+        list_connections_in(&bx.keys_dir)
+            .unwrap()
+            .iter()
+            .all(|c| c.revoked)
+    );
+    assert_eq!(
+        post_refresh_req(
+            &svc,
+            &client_conf,
+            Some(&client_secret),
+            &refresh_c1,
+            now + 50
+        )
+        .status,
+        401
+    );
+
+    // Unknown IDs return NotFound; zero raw secrets on disk.
+    assert_eq!(
+        revoke_connection_in(&bx.keys_dir, "fam_missing")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        remove_client_in(&bx.keys_dir, "dcr_missing")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    let on_disk = bx.disk_files_concat();
+    for secret in [
+        access_c1.as_str(),
+        refresh_c1.as_str(),
+        access_c2.as_str(),
+        refresh_c2.as_str(),
+        access_p1.as_str(),
+        refresh_p1.as_str(),
+        client_secret.as_str(),
+    ] {
+        assert!(!on_disk.contains(secret), "raw secret leaked on disk");
     }
 }

@@ -4466,6 +4466,7 @@ fn declared_core_body(
 
 /// Display lists only. Removing a row may remove an entry or its description, never an
 /// authority check, a negative fact, or one side of a roster intersection.
+/// Includes `memory.read_row` and `memory.search` so TK1's `TABLE_DOCUMENT` reads also honor the full audience (H-6).
 const CORE_LISTS_OF_ROWS: [Name; 3] = [
     crate::core_body::part_a::scope::READ_ROOMS,
     crate::core_body::part_a::memory::READ_ROW,

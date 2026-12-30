@@ -18,6 +18,10 @@ use super::store::{
     mint_opaque_token, mint_random_id, oauth_clients_in, oauth_seats_in, oauth_state_in,
     validate_client_redirect_uris, verify_seat_key_folder,
 };
+pub use super::store::{
+    ClientSummary, ConnectionSummary, REFRESH_GRACE_WINDOW_SECS, RefreshGraceSlot,
+    RemovedClientSummary, SessionLength,
+};
 use crate::http::books::{
     BearerDigest, Books, DEFAULT_SCOPE, SeatEntry, valid_bearer, validate_public_endpoint,
 };
@@ -181,6 +185,135 @@ pub fn mint_consent_code_in(
         Ok(())
     })?;
     Ok((raw_code, expires_at))
+}
+
+/// Lists all OAuth connections (refresh token families) under `keys_dir` as digest-free summaries.
+pub fn list_connections_in(keys_dir: &Path) -> io::Result<Vec<ConnectionSummary>> {
+    let state = OAuthState::load_or_empty(&oauth_state_in(keys_dir))?;
+    Ok(state.families.iter().map(ConnectionSummary::from).collect())
+}
+
+/// Permanently revokes one OAuth connection (`family_id`) and immediately removes its active
+/// bearer digest from `<keys>/mcp-books.json`.
+pub fn revoke_connection_in(keys_dir: &Path, family_id: &str) -> io::Result<ConnectionSummary> {
+    let state_path = oauth_state_in(keys_dir);
+    OAuthState::with_lock(&state_path, || {
+        let mut state = OAuthState::load_or_empty(&state_path)?;
+        let Some(fam) = state.families.iter_mut().find(|f| f.family_id == family_id) else {
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                format!("OAuth connection {family_id:?} not found"),
+            ));
+        };
+        let changed = fam.mark_revoked();
+        let digest = fam.active_access_digest;
+        let summary = ConnectionSummary::from(&*fam);
+        if changed {
+            state.save_atomic(&state_path)?;
+        }
+        purge_digests_in_books(&mcp_books_in(keys_dir), &[digest])?;
+        Ok(summary)
+    })
+}
+
+/// Updates the sliding `session_length` (and recomputes `expires_at` from `now`) for one active
+/// OAuth connection. Refuses revoked connections.
+pub fn set_connection_length_in(
+    keys_dir: &Path,
+    family_id: &str,
+    length: SessionLength,
+    now: u64,
+) -> io::Result<ConnectionSummary> {
+    let state_path = oauth_state_in(keys_dir);
+    OAuthState::with_lock(&state_path, || {
+        let mut state = OAuthState::load_or_empty(&state_path)?;
+        let Some(fam) = state.families.iter_mut().find(|f| f.family_id == family_id) else {
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                format!("OAuth connection {family_id:?} not found"),
+            ));
+        };
+        if fam.revoked {
+            return Err(invalid_input(format!(
+                "cannot change session length of revoked OAuth connection {family_id:?}"
+            )));
+        }
+        fam.session_length = length;
+        fam.expires_at = length.expires_at_from(now);
+        let summary = ConnectionSummary::from(&*fam);
+        state.save_atomic(&state_path)?;
+        Ok(summary)
+    })
+}
+
+/// Lists all dynamically registered OAuth clients under `keys_dir` as digest-free summaries.
+pub fn list_clients_in(keys_dir: &Path) -> io::Result<Vec<ClientSummary>> {
+    let clients = OAuthClients::load_or_empty(&oauth_clients_in(keys_dir))?;
+    Ok(clients.clients.iter().map(ClientSummary::from).collect())
+}
+
+/// Removes an OAuth client registration (if present in `<keys>/mcp-oauth-clients.json`),
+/// permanently revokes every token family bound to `client_id`, invalidates any pending auth
+/// codes for `client_id`, and immediately removes all active bearer digests from `<keys>/mcp-books.json`.
+pub fn remove_client_in(keys_dir: &Path, client_id: &str) -> io::Result<RemovedClientSummary> {
+    let clients_path = oauth_clients_in(keys_dir);
+    let state_path = oauth_state_in(keys_dir);
+    let books_path = mcp_books_in(keys_dir);
+    OAuthClients::with_lock(&clients_path, || {
+        OAuthState::with_lock(&state_path, || {
+            let mut clients = OAuthClients::load_or_empty(&clients_path)?;
+            let removed_client = clients
+                .clients
+                .iter()
+                .position(|c| c.client_id == client_id)
+                .map(|idx| clients.clients.remove(idx));
+
+            let mut state = OAuthState::load_or_empty(&state_path)?;
+            let mut digests_to_revoke = Vec::new();
+            let mut revoked_family_ids = Vec::new();
+            let mut matched_any_family = false;
+            let mut state_changed = false;
+
+            for code in &mut state.auth_codes {
+                if code.client_id == client_id && !code.used {
+                    code.used = true;
+                    state_changed = true;
+                }
+            }
+            for fam in &mut state.families {
+                if fam.client_id == client_id {
+                    matched_any_family = true;
+                    if fam.mark_revoked() {
+                        state_changed = true;
+                    }
+                    revoked_family_ids.push(fam.family_id.clone());
+                    digests_to_revoke.push(fam.active_access_digest);
+                }
+            }
+
+            if removed_client.is_none() && !matched_any_family {
+                return Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    format!("OAuth client {client_id:?} not found"),
+                ));
+            }
+            if removed_client.is_some() {
+                clients.save_atomic(&clients_path)?;
+            }
+            if state_changed {
+                state.save_atomic(&state_path)?;
+            }
+            if !digests_to_revoke.is_empty() {
+                purge_digests_in_books(&books_path, &digests_to_revoke)?;
+            }
+            Ok(RemovedClientSummary {
+                client_id: client_id.to_string(),
+                removed_registration: removed_client.is_some(),
+                revoked_connections: revoked_family_ids.len(),
+                revoked_family_ids,
+            })
+        })
+    })
 }
 
 struct ResolvedClient {
@@ -710,6 +843,19 @@ impl OAuthService {
             Ok(a) => a,
             Err(resp) => return resp,
         };
+        let session_length = match params.get("session_length") {
+            None => SessionLength::default(),
+            Some(raw) => match SessionLength::parse(raw) {
+                Some(len) => len,
+                None => {
+                    return error_json(
+                        400,
+                        "invalid_request",
+                        "invalid session_length: expected 7d, 30d, 90d, or until_revoked",
+                    );
+                }
+            },
+        };
         let Some(decision) = params.get("decision").map(String::as_str) else {
             return bad_authorize_html("missing Owner decision (approve or deny)");
         };
@@ -776,6 +922,7 @@ impl OAuthService {
                 expires_at: now.saturating_add(AUTH_CODE_TTL_SECS),
                 used: false,
                 minted_family_id: None,
+                session_length,
             });
             state.save_atomic(&state_path)?;
             Ok(raw_code)
@@ -988,7 +1135,7 @@ impl OAuthService {
                 let access_digest = BearerDigest::for_bearer(&books.issuer, &access_token);
                 let refresh_digest = RefreshDigest::for_refresh_token(&refresh_token);
                 let access_exp = now.saturating_add(self.config.access_ttl_secs);
-                let refresh_exp = now.saturating_add(self.config.refresh_ttl_secs);
+                let refresh_exp = rec.session_length.expires_at_from(now);
 
                 state.auth_codes[idx].minted_family_id = Some(family_id.clone());
                 state.families.push(RefreshFamily {
@@ -1000,7 +1147,11 @@ impl OAuthService {
                     revoked: false,
                     active_access_digest: access_digest,
                     active_refresh_digest: refresh_digest,
+                    grace_refresh: None,
                     retired_refresh_digests: Vec::new(),
+                    session_length: rec.session_length,
+                    created_at: now,
+                    last_used_at: now,
                     expires_at: refresh_exp,
                 });
                 state.save_atomic(&state_path)?;
@@ -1034,7 +1185,7 @@ impl OAuthService {
                 if let Err(err) = books_update {
                     if let Some(fam) = state.families.iter_mut().find(|f| f.family_id == family_id)
                     {
-                        fam.revoked = true;
+                        fam.mark_revoked();
                     }
                     let _ = state.save_atomic(&state_path);
                     return Ok(Err(error_json(
@@ -1078,11 +1229,6 @@ impl OAuthService {
         let Some(refresh_token) = params.get("refresh_token").filter(|s| !s.is_empty()) else {
             return error_json(400, "invalid_request", "missing refresh_token");
         };
-        if let Some(res) = params.get("resource")
-            && res != expected_resource
-        {
-            return error_json(400, "invalid_target", "RFC 8707 resource mismatch");
-        }
         let wanted_refresh = RefreshDigest::for_refresh_token(refresh_token);
         let state_path = self.state_path();
         let books_path = self.books_path();
@@ -1090,63 +1236,73 @@ impl OAuthService {
         let result: io::Result<Result<Response, Response>> =
             OAuthState::with_lock(&state_path, || {
                 let mut state = OAuthState::load_or_empty(&state_path)?;
-                let mut active_idx: Option<usize> = None;
-                let mut retired_idx: Option<usize> = None;
+                // State validation makes the three kinds of digest disjoint. Scan all of
+                // them, including retired digests, before deciding how to handle a match.
+                enum RefreshUse {
+                    Active,
+                    Retry,
+                    Replay,
+                }
+                let mut matched = None;
                 for (i, fam) in state.families.iter().enumerate() {
                     if fam.active_refresh_digest.ct_eq(&wanted_refresh) {
-                        active_idx = Some(i);
+                        matched = Some((i, RefreshUse::Active));
+                    }
+                    if let Some(slot) = fam.grace_refresh
+                        && slot.digest.ct_eq(&wanted_refresh)
+                    {
+                        let usage = if now > slot.grace_until {
+                            RefreshUse::Replay
+                        } else {
+                            RefreshUse::Retry
+                        };
+                        matched = Some((i, usage));
                     }
                     for retired in &fam.retired_refresh_digests {
                         if retired.ct_eq(&wanted_refresh) {
-                            retired_idx = Some(i);
+                            matched = Some((i, RefreshUse::Replay));
                         }
                     }
                 }
-
-                // Retired refresh reuse OR already-revoked family -> REUSE DETECTION!
-                let compromised_idx =
-                    retired_idx.or_else(|| active_idx.filter(|&idx| state.families[idx].revoked));
-                if let Some(idx) = compromised_idx {
-                    state.families[idx].revoked = true;
-                    let to_revoke = state.families[idx].active_access_digest;
-                    state.save_atomic(&state_path)?;
-                    revoke_digests_in_books(&books_path, &[to_revoke])?;
-                    return Ok(Err(error_json(
-                        400,
-                        "invalid_grant",
-                        "refresh token reuse detected; token family revoked",
-                    )));
-                }
-
-                // Unknown refresh token -> reject WITHOUT revoking any active family.
-                let Some(idx) = active_idx else {
+                let Some((idx, usage)) = matched else {
                     return Ok(Err(error_json(
                         400,
                         "invalid_grant",
                         "unknown refresh token",
                     )));
                 };
-
-                let fam = state.families[idx].clone();
-                if now >= fam.expires_at {
+                let fam = &state.families[idx];
+                if fam.revoked
+                    || fam.client_id != client.client_id
+                    || matches!(usage, RefreshUse::Replay)
+                {
+                    let digest = fam.active_access_digest;
+                    if state.families[idx].mark_revoked() {
+                        state.save_atomic(&state_path)?;
+                    }
+                    purge_digests_in_books(&books_path, &[digest])?;
+                    return Ok(Err(error_json(
+                        400,
+                        "invalid_grant",
+                        "refresh token reuse detected; token family revoked",
+                    )));
+                }
+                if fam.expires_at.is_some_and(|exp| now >= exp) {
                     return Ok(Err(error_json(
                         400,
                         "invalid_grant",
                         "refresh token expired",
                     )));
                 }
-                if fam.client_id != client.client_id {
-                    return Ok(Err(error_json(
-                        400,
-                        "invalid_grant",
-                        "refresh token is bound to a different client_id",
-                    )));
-                }
-                if fam.resource != expected_resource {
+                if fam.resource != expected_resource
+                    || params
+                        .get("resource")
+                        .is_some_and(|r| r != expected_resource)
+                {
                     return Ok(Err(error_json(
                         400,
                         "invalid_target",
-                        "refresh token resource no longer matches endpoint",
+                        "refresh token resource does not match endpoint",
                     )));
                 }
                 if let Some(requested_scope) = params.get("scope")
@@ -1213,7 +1369,7 @@ impl OAuthService {
                 })?;
 
                 if externally_revoked {
-                    state.families[idx].revoked = true;
+                    state.families[idx].mark_revoked();
                     state.save_atomic(&state_path)?;
                     return Ok(Err(error_json(
                         400,
@@ -1223,16 +1379,28 @@ impl OAuthService {
                 }
 
                 let live_fam = &mut state.families[idx];
-                live_fam.retired_refresh_digests.push(old_refresh_digest);
+                if let Some(previous) = live_fam.grace_refresh.take() {
+                    live_fam.retired_refresh_digests.push(previous.digest);
+                }
+                if matches!(usage, RefreshUse::Retry) {
+                    live_fam.retired_refresh_digests.push(old_refresh_digest);
+                } else {
+                    live_fam.grace_refresh = Some(RefreshGraceSlot {
+                        digest: old_refresh_digest,
+                        grace_until: now.saturating_add(REFRESH_GRACE_WINDOW_SECS),
+                    });
+                }
                 live_fam.active_refresh_digest = new_refresh_digest;
                 live_fam.active_access_digest = new_access_digest;
+                live_fam.last_used_at = now;
+                live_fam.expires_at = live_fam.session_length.expires_at_from(now);
                 state.save_atomic(&state_path)?;
 
                 let resp = token_json_response(
                     &new_access,
                     &new_refresh,
                     self.config.access_ttl_secs,
-                    &fam.scope,
+                    &state.families[idx].scope,
                 );
                 drop(new_access);
                 drop(new_refresh);
@@ -1308,6 +1476,11 @@ impl OAuthService {
 
             for fam in &mut state.families {
                 let mut matches_refresh = fam.active_refresh_digest.ct_eq(&refresh_digest);
+                if let Some(slot) = fam.grace_refresh
+                    && slot.digest.ct_eq(&refresh_digest)
+                {
+                    matches_refresh = true;
+                }
                 for retired in &fam.retired_refresh_digests {
                     if retired.ct_eq(&refresh_digest) {
                         matches_refresh = true;
@@ -1323,8 +1496,7 @@ impl OAuthService {
                     .as_deref()
                     .is_none_or(|cid| fam.client_id == cid);
                 if (matches_refresh || matches_access) && client_allowed {
-                    if !fam.revoked {
-                        fam.revoked = true;
+                    if fam.mark_revoked() {
                         state_changed = true;
                     }
                     digests_to_revoke.push(fam.active_access_digest);
@@ -1359,7 +1531,7 @@ impl OAuthService {
         let mut to_revoke = Vec::new();
         for fam in &mut state.families {
             if fam.family_id == family_id {
-                fam.revoked = true;
+                fam.mark_revoked();
                 to_revoke.push(fam.active_access_digest);
             }
         }
@@ -1370,20 +1542,32 @@ impl OAuthService {
     }
 }
 
+fn purge_digests_in_books(books_path: &Path, digests: &[BearerDigest]) -> io::Result<()> {
+    update_books(books_path, |books| {
+        let before = books.entries.len();
+        books.entries.retain(|e| !digests.contains(&e.digest));
+        books.entries.len() != before
+    })
+}
+
 fn revoke_digests_in_books(books_path: &Path, digests: &[BearerDigest]) -> io::Result<()> {
+    update_books(books_path, |books| {
+        let mut changed = false;
+        for digest in digests {
+            changed |= books.revoke_by_digest(digest);
+        }
+        changed
+    })
+}
+
+fn update_books(books_path: &Path, update: impl FnOnce(&mut Books) -> bool) -> io::Result<()> {
     Books::with_lock(books_path, || {
         let mut books = match Books::load(books_path) {
             Ok(b) => b,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
-        let mut changed = false;
-        for digest in digests {
-            if books.revoke_by_digest(digest) {
-                changed = true;
-            }
-        }
-        if changed {
+        if update(&mut books) {
             books.save_atomic(books_path)?;
         }
         Ok(())
@@ -1429,6 +1613,179 @@ fn build_redirect_location(
     loc
 }
 
+const CONSENT_PAGE_CSS: &str = r#":root {
+  color-scheme: light dark;
+  --bg: #F6F2EB;
+  --card: #FBF9F5;
+  --ink: #1C1B19;
+  --muted: #5A564F;
+  --accent: #C26D4A;
+  --border: #E2DBD0;
+  --code-bg: #EFE9DF;
+  --btn-ink: #FBF9F5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151311;
+    --card: #1E1B18;
+    --ink: #EFECE6;
+    --muted: #A7A096;
+    --accent: #D68562;
+    --border: #302B26;
+    --code-bg: #27231F;
+    --btn-ink: #151311;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: 2rem 1rem;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  line-height: 1.5;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+main {
+  width: 100%;
+  max-width: 40rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.75rem 1.75rem 2rem;
+}
+h1 {
+  margin: 0 0 0.35rem;
+  font-family: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.subtitle {
+  margin: 0 0 1.25rem;
+  color: var(--muted);
+  font-size: 0.94rem;
+}
+dl.meta {
+  margin: 0 0 1.35rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+dl.meta dt {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-top: 0.65rem;
+}
+dl.meta dt:first-child { margin-top: 0; }
+dl.meta dd {
+  margin: 0.15rem 0 0;
+  word-break: break-all;
+}
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  background: var(--code-bg);
+  padding: 0.12rem 0.35rem;
+  border-radius: 4px;
+}
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.9rem 1rem;
+  margin: 0 0 1.25rem;
+}
+legend {
+  padding: 0 0.4rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.seat-option {
+  display: block;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 0.65rem;
+  cursor: pointer;
+}
+.seat-option:last-child { margin-bottom: 0; }
+.seat-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+.seat-perms {
+  margin: 0.45rem 0 0 1.45rem;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.seat-perms div { margin-top: 0.2rem; }
+.field {
+  margin-bottom: 1.15rem;
+}
+.field label {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+.field .hint {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+input[type="password"], select {
+  width: 100%;
+  padding: 0.58rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+input[type="password"]:focus, select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1.35rem;
+}
+button {
+  flex: 1;
+  padding: 0.68rem 1rem;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-allow {
+  background: var(--accent);
+  color: var(--btn-ink);
+  border: 1px solid var(--accent);
+}
+.btn-deny {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--border);
+}
+.empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}"#;
+
 fn render_consent_page(
     issuer: &PublicIssuer,
     auth: &AuthorizeParams,
@@ -1456,24 +1813,50 @@ fn render_consent_page(
             Some(list) => html_escape(&list.join(", ")),
             None => "(default granted tools)".to_string(),
         };
+        let reply_budget = match seat.reply_budget {
+            Some(bytes) => format!("{bytes} bytes"),
+            None => "default".to_string(),
+        };
+        let reply_view = match &seat.reply_view {
+            Some(view) => html_escape(view),
+            None => "default".to_string(),
+        };
         seat_options.push_str(&format!(
-            r#"<label><input type="radio" name="subject" value="{subj}"{checked}> <strong>{subj}</strong> — place: <code>{place}</code> — tools: <code>{tools}</code></label><br>"#
+            concat!(
+                r#"<label class="seat-option">"#,
+                r#"<span class="seat-header"><input type="radio" name="subject" value="{subj}"{checked}> <strong>{subj}</strong></span>"#,
+                r#"<div class="seat-perms">"#,
+                r#"<div>Place: <code>{place}</code></div>"#,
+                r#"<div>Tools: <code>{tools}</code></div>"#,
+                r#"<div>Reply budget: <code>{reply_budget}</code> &middot; Reply view: <code>{reply_view}</code></div>"#,
+                r#"</div></label>"#
+            ),
+            subj = subj,
+            checked = checked,
+            place = place,
+            tools = tools,
+            reply_budget = reply_budget,
+            reply_view = reply_view,
         ));
     }
     if seat_options.is_empty() {
         seat_options.push_str(
-            "<p>No OAuth seats are registered. Run <code>oneiron mcp-oauth seat add</code> first.</p>",
+            r#"<p class="empty">No OAuth seats are registered. Run <code>oneiron mcp-oauth seat add</code> first.</p>"#,
         );
     }
     format!(
         concat!(
-            "<!doctype html><html><head><meta charset=\"utf-8\">",
-            "<title>Oneiron OAuth Owner Consent</title></head><body>",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+            "<meta name=\"color-scheme\" content=\"light dark\">",
+            "<title>Oneiron OAuth Owner Consent</title>",
+            "<style>{css}</style></head><body><main>",
             "<h1>Authorize MCP Remote Client</h1>",
-            "<dl>",
+            "<p class=\"subtitle\">Review the client identity, seat permissions, and sliding session length before approving.</p>",
+            "<dl class=\"meta\">",
             "<dt>Client ID</dt><dd><code>{client_id}</code></dd>",
             "<dt>Redirect URI</dt><dd><code>{redirect_uri}</code></dd>",
-            "<dt>Resource</dt><dd><code>{resource}</code></dd>",
+            "<dt>Resource (RFC 8707)</dt><dd><code>{resource}</code></dd>",
             "<dt>Scope</dt><dd><code>{scope}</code></dd>",
             "</dl>",
             "<form method=\"post\" action=\"{action}\">",
@@ -1485,13 +1868,28 @@ fn render_consent_page(
             "<input type=\"hidden\" name=\"resource\" value=\"{resource}\">",
             "<input type=\"hidden\" name=\"scope\" value=\"{scope}\">",
             "{state_input}",
-            "<fieldset><legend>Select Pre-Approved Seat</legend>{seat_options}</fieldset>",
-            "<p><label>One-time Owner consent code (<code>oneiron mcp-oauth consent-code</code>): ",
-            "<input type=\"password\" name=\"consent_code\" autocomplete=\"off\"></label></p>",
-            "<button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button> ",
-            "<button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button>",
-            "</form></body></html>"
+            "<fieldset><legend>Seat Permission Summary</legend>{seat_options}</fieldset>",
+            "<div class=\"field\">",
+            "<label for=\"session_length\">Session Length</label>",
+            "<span class=\"hint\">Slides forward on each refresh rotation; revoke anytime.</span>",
+            "<select id=\"session_length\" name=\"session_length\">",
+            "<option value=\"7d\">7 days (7d)</option>",
+            "<option value=\"30d\" selected>30 days (30d, default)</option>",
+            "<option value=\"90d\">90 days (90d)</option>",
+            "<option value=\"until_revoked\">Until revoked (until_revoked)</option>",
+            "</select></div>",
+            "<div class=\"field\">",
+            "<label for=\"consent_code\">One-time Owner consent code</label>",
+            "<span class=\"hint\">Mint with <code>oneiron mcp-oauth consent-code</code>.</span>",
+            "<input id=\"consent_code\" type=\"password\" name=\"consent_code\" autocomplete=\"off\">",
+            "</div>",
+            "<div class=\"actions\">",
+            "<button type=\"submit\" class=\"btn-allow\" name=\"decision\" value=\"approve\">Allow</button>",
+            "<button type=\"submit\" class=\"btn-deny\" name=\"decision\" value=\"deny\">Deny</button>",
+            "</div>",
+            "</form></main></body></html>"
         ),
+        css = CONSENT_PAGE_CSS,
         client_id = client_id,
         redirect_uri = redirect_uri,
         resource = resource,
@@ -1533,7 +1931,8 @@ fn html_response(status: u16, html: String) -> Response {
     headers.push(("X-Frame-Options".into(), "DENY".into()));
     headers.push((
         "Content-Security-Policy".into(),
-        "default-src 'none'; frame-ancestors 'none'; form-action 'self'".into(),
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"
+            .into(),
     ));
     Response {
         status,

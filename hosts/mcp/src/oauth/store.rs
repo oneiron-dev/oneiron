@@ -35,6 +35,13 @@ pub const OAUTH_STORE_VERSION: u32 = 1;
 pub const MAX_DCR_CLIENTS: usize = 64;
 /// Default TTL (7 days) after which an unused DCR client may be evicted when capacity is reached.
 pub const DEFAULT_UNUSED_DCR_CLIENT_TTL_SECS: u64 = 7 * 24 * 3_600;
+/// Single-retry grace window in seconds for the immediately-preceding rotated refresh token digest.
+pub const REFRESH_GRACE_WINDOW_SECS: u64 = 60;
+
+pub use super::server::{
+    list_clients_in, list_connections_in, remove_client_in, revoke_connection_in,
+    set_connection_length_in,
+};
 
 const CONSENT_CODE_CTX: &str = "oneiron.host.mcp.oauth.consent-code.v1";
 const AUTH_CODE_CTX: &str = "oneiron.host.mcp.oauth.auth-code.v1";
@@ -602,6 +609,84 @@ pub struct ConsentCodeRecord {
     pub used: bool,
 }
 
+/// Sliding idle session length for an OAuth refresh token family.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum SessionLength {
+    #[serde(rename = "7d")]
+    Days7,
+    #[default]
+    #[serde(rename = "30d")]
+    Days30,
+    #[serde(rename = "90d")]
+    Days90,
+    #[serde(rename = "until_revoked")]
+    UntilRevoked,
+}
+
+impl SessionLength {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Days7 => "7d",
+            Self::Days30 => "30d",
+            Self::Days90 => "90d",
+            Self::UntilRevoked => "until_revoked",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "7d" => Some(Self::Days7),
+            "30d" => Some(Self::Days30),
+            "90d" => Some(Self::Days90),
+            "until_revoked" => Some(Self::UntilRevoked),
+            _ => None,
+        }
+    }
+
+    pub const fn ttl_secs(self) -> Option<u64> {
+        match self {
+            Self::Days7 => Some(7 * 86_400),
+            Self::Days30 => Some(30 * 86_400),
+            Self::Days90 => Some(90 * 86_400),
+            Self::UntilRevoked => None,
+        }
+    }
+
+    pub const fn expires_at_from(self, now: u64) -> Option<u64> {
+        match self.ttl_secs() {
+            Some(secs) => Some(now.saturating_add(secs)),
+            None => None,
+        }
+    }
+}
+
+impl fmt::Display for SessionLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for SessionLength {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| {
+            format!("invalid session_length {s:?}: expected 7d, 30d, 90d, or until_revoked")
+        })
+    }
+}
+
+/// Single-retry grace slot holding ONLY the immediately-preceding rotated refresh token digest
+/// and its inclusive expiry timestamp (`grace_until`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshGraceSlot {
+    pub digest: RefreshDigest,
+    pub grace_until: u64,
+}
+
 /// Single-use authorization code record (digest only, 60s TTL).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -617,9 +702,12 @@ pub struct AuthCodeRecord {
     pub used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minted_family_id: Option<String>,
+    #[serde(default)]
+    pub session_length: SessionLength,
 }
 
-/// Refresh token family tracking rotation, reuse detection, and active access digest.
+/// Refresh token family tracking rotation, single-retry grace window, reuse detection,
+/// sliding session length, and active access digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefreshFamily {
@@ -631,9 +719,100 @@ pub struct RefreshFamily {
     pub revoked: bool,
     pub active_access_digest: BearerDigest,
     pub active_refresh_digest: RefreshDigest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_refresh: Option<RefreshGraceSlot>,
     #[serde(default)]
     pub retired_refresh_digests: Vec<RefreshDigest>,
-    pub expires_at: u64,
+    #[serde(default)]
+    pub session_length: SessionLength,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub last_used_at: u64,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
+impl RefreshFamily {
+    /// Marks this family permanently revoked and moves any pending grace-window digest into
+    /// `retired_refresh_digests` so a revoked family never holds an active grace slot.
+    pub fn mark_revoked(&mut self) -> bool {
+        let mut changed = false;
+        if !self.revoked {
+            self.revoked = true;
+            changed = true;
+        }
+        if let Some(slot) = self.grace_refresh.take() {
+            self.retired_refresh_digests.push(slot.digest);
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// Digest-free summary of one OAuth connection (refresh token family).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionSummary {
+    pub family_id: String,
+    pub client_id: String,
+    pub subject: String,
+    pub resource: String,
+    pub scope: String,
+    pub session_length: SessionLength,
+    pub created_at: u64,
+    pub last_used_at: u64,
+    pub expires_at: Option<u64>,
+    pub revoked: bool,
+}
+
+impl From<&RefreshFamily> for ConnectionSummary {
+    fn from(fam: &RefreshFamily) -> Self {
+        Self {
+            family_id: fam.family_id.clone(),
+            client_id: fam.client_id.clone(),
+            subject: fam.subject.clone(),
+            resource: fam.resource.clone(),
+            scope: fam.scope.clone(),
+            session_length: fam.session_length,
+            created_at: fam.created_at,
+            last_used_at: fam.last_used_at,
+            expires_at: fam.expires_at,
+            revoked: fam.revoked,
+        }
+    }
+}
+
+/// Digest-free summary of one dynamically registered OAuth client.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientSummary {
+    pub client_id: String,
+    pub redirect_uris: Vec<String>,
+    pub token_endpoint_auth_method: TokenEndpointAuthMethod,
+    pub created_at: u64,
+    pub last_used_at: u64,
+    pub has_client_secret: bool,
+}
+
+impl From<&RegisteredClient> for ClientSummary {
+    fn from(client: &RegisteredClient) -> Self {
+        Self {
+            client_id: client.client_id.clone(),
+            redirect_uris: client.redirect_uris.clone(),
+            token_endpoint_auth_method: client.token_endpoint_auth_method,
+            created_at: client.created_at,
+            last_used_at: client.last_used_at,
+            has_client_secret: client.client_secret_digest.is_some(),
+        }
+    }
+}
+
+/// Digest-free result of removing an OAuth client and revoking its token families.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedClientSummary {
+    pub client_id: String,
+    pub removed_registration: bool,
+    pub revoked_connections: usize,
+    pub revoked_family_ids: Vec<String>,
 }
 
 /// Host-kept OAuth runtime state (`<keys>/mcp-oauth-state.json`): digests only, zero raw secrets.
@@ -724,8 +903,28 @@ impl OAuthState {
             if !seen_families.insert(fam.family_id.as_str()) {
                 return Err(invalid_data("duplicate family_id in mcp-oauth-state"));
             }
+            match (fam.session_length, fam.expires_at) {
+                (SessionLength::UntilRevoked, Some(_)) => {
+                    return Err(invalid_data(
+                        "until_revoked refresh family must not have expires_at",
+                    ));
+                }
+                (SessionLength::Days7 | SessionLength::Days30 | SessionLength::Days90, None) => {
+                    return Err(invalid_data(
+                        "bounded-length refresh family must have expires_at",
+                    ));
+                }
+                _ => {}
+            }
             if !seen_refresh.insert(fam.active_refresh_digest) {
                 return Err(invalid_data("duplicate refresh digest in mcp-oauth-state"));
+            }
+            if let Some(slot) = fam.grace_refresh
+                && !seen_refresh.insert(slot.digest)
+            {
+                return Err(invalid_data(
+                    "duplicate grace refresh digest in mcp-oauth-state",
+                ));
             }
             for retired in &fam.retired_refresh_digests {
                 if !seen_refresh.insert(*retired) {

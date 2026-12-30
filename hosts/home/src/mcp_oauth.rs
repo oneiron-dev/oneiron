@@ -4,6 +4,11 @@
 //! - `oneiron mcp-oauth seat add --subject <seat> --as <key-folder> --place <place-json> [--tools <csv>] [--reply-budget <n>] [--reply-view model|whole] [--keys <dir>]`
 //! - `oneiron mcp-oauth seat list [--keys <dir>]`
 //! - `oneiron mcp-oauth seat remove --subject <seat> [--keys <dir>]`
+//! - `oneiron mcp-oauth connection list [--keys <dir>]`
+//! - `oneiron mcp-oauth connection revoke --id <family-id> [--keys <dir>]`
+//! - `oneiron mcp-oauth connection set-length --id <family-id> --length 7d|30d|90d|until_revoked [--keys <dir>]`
+//! - `oneiron mcp-oauth client list [--keys <dir>]`
+//! - `oneiron mcp-oauth client remove --client-id <id> [--keys <dir>]`
 //! - `oneiron mcp-oauth consent-code --seat <subject> [--ttl <secs>] [--keys <dir>]`
 //! - `oneiron mcp-oauth serve --listen 127.0.0.1:<port> --public-issuer <https-url> [--allow-redirect-host <host>]... [--allow-cimd-host <host>]... [--access-ttl <secs>] [--refresh-ttl <secs>] [--keys <dir>]`
 //!
@@ -13,6 +18,11 @@
 //! at `/authorize` on any port, with the same host and path+query.
 
 use host_mcp::http::books::{MAX_HTTP_REPLY_BUDGET, canonical_place_json};
+use host_mcp::oauth::server::{
+    list_clients_in, list_connections_in, remove_client_in, revoke_connection_in,
+    set_connection_length_in,
+};
+use host_mcp::oauth::store::SessionLength;
 use host_mcp::oauth::{
     DEFAULT_ACCESS_TTL_SECS, DEFAULT_CONSENT_CODE_TTL_SECS, DEFAULT_REFRESH_TTL_SECS, OAuthConfig,
     OAuthSeat, OAuthSeats, OAuthServer, OAuthService, mint_consent_code_in, oauth_seats_in,
@@ -35,6 +45,11 @@ const USAGE: &str = concat!(
     "[--tools <csv>] [--reply-budget <n>] [--reply-view model|whole] [--keys <dir>]\n",
     "       oneiron mcp-oauth seat list [--keys <dir>]\n",
     "       oneiron mcp-oauth seat remove --subject <seat> [--keys <dir>]\n",
+    "       oneiron mcp-oauth connection list [--keys <dir>]\n",
+    "       oneiron mcp-oauth connection revoke --id <family-id> [--keys <dir>]\n",
+    "       oneiron mcp-oauth connection set-length --id <family-id> --length 7d|30d|90d|until_revoked [--keys <dir>]\n",
+    "       oneiron mcp-oauth client list [--keys <dir>]\n",
+    "       oneiron mcp-oauth client remove --client-id <id> [--keys <dir>]\n",
     "       oneiron mcp-oauth consent-code --seat <subject> [--ttl <secs>] [--keys <dir>]\n",
     "       oneiron mcp-oauth serve --listen 127.0.0.1:<port> --public-issuer <https-url> ",
     "[--allow-redirect-host <host>]... [--allow-cimd-host <host>]... ",
@@ -63,6 +78,11 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
         ["seat", "add", rest @ ..] => seat_add_command(rest),
         ["seat", "list", rest @ ..] => seat_list_command(rest),
         ["seat", "remove", rest @ ..] => seat_remove_command(rest),
+        ["connection", "list", rest @ ..] => connection_list_command(rest),
+        ["connection", "revoke", rest @ ..] => connection_revoke_command(rest),
+        ["connection", "set-length", rest @ ..] => connection_set_length_command(rest),
+        ["client", "list", rest @ ..] => client_list_command(rest),
+        ["client", "remove", rest @ ..] => client_remove_command(rest),
         _ => Err(CommandError::usage(USAGE)),
     };
     Some(match outcome {
@@ -295,6 +315,131 @@ fn seat_remove_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     .map_err(|e| CommandError::failed(format!("mcp-oauth seat remove: {e}")))?;
 
     Ok(json!({ "removed": subject }))
+}
+
+fn connection_list_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+    let mut keys_dir: Option<PathBuf> = None;
+    while !rest.is_empty() {
+        match rest {
+            ["--keys", val, after @ ..] => {
+                keys_dir = Some(PathBuf::from(val));
+                rest = after;
+            }
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+    }
+    let keys_dir = resolve_keys_dir(keys_dir)?;
+    let connections = list_connections_in(&keys_dir)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth connection list: {e}")))?;
+    Ok(json!({ "connections": connections }))
+}
+
+fn connection_revoke_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+    let mut family_id: Option<String> = None;
+    let mut keys_dir: Option<PathBuf> = None;
+    while !rest.is_empty() {
+        match rest {
+            ["--id", val, after @ ..] => {
+                family_id = Some((*val).to_string());
+                rest = after;
+            }
+            ["--keys", val, after @ ..] => {
+                keys_dir = Some(PathBuf::from(val));
+                rest = after;
+            }
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+    }
+    let family_id = family_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CommandError::usage("mcp-oauth connection revoke: --id is required"))?;
+    let keys_dir = resolve_keys_dir(keys_dir)?;
+    let revoked = revoke_connection_in(&keys_dir, &family_id)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth connection revoke: {e}")))?;
+    serde_json::to_value(&revoked)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth connection revoke: {e}")))
+}
+
+fn connection_set_length_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+    let mut family_id: Option<String> = None;
+    let mut raw_length: Option<String> = None;
+    let mut keys_dir: Option<PathBuf> = None;
+    while !rest.is_empty() {
+        match rest {
+            ["--id", val, after @ ..] => {
+                family_id = Some((*val).to_string());
+                rest = after;
+            }
+            ["--length", val, after @ ..] => {
+                raw_length = Some((*val).to_string());
+                rest = after;
+            }
+            ["--keys", val, after @ ..] => {
+                keys_dir = Some(PathBuf::from(val));
+                rest = after;
+            }
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+    }
+    let family_id = family_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CommandError::usage("mcp-oauth connection set-length: --id is required"))?;
+    let raw_length = raw_length.ok_or_else(|| {
+        CommandError::usage("mcp-oauth connection set-length: --length is required")
+    })?;
+    let length = SessionLength::parse(&raw_length).ok_or_else(|| {
+        CommandError::usage(format!(
+            "mcp-oauth connection set-length: invalid --length {raw_length:?} (expected 7d, 30d, 90d, or until_revoked)"
+        ))
+    })?;
+    let keys_dir = resolve_keys_dir(keys_dir)?;
+    let updated = set_connection_length_in(&keys_dir, &family_id, length, now_unix_secs())
+        .map_err(|e| CommandError::failed(format!("mcp-oauth connection set-length: {e}")))?;
+    serde_json::to_value(&updated)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth connection set-length: {e}")))
+}
+
+fn client_list_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+    let mut keys_dir: Option<PathBuf> = None;
+    while !rest.is_empty() {
+        match rest {
+            ["--keys", val, after @ ..] => {
+                keys_dir = Some(PathBuf::from(val));
+                rest = after;
+            }
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+    }
+    let keys_dir = resolve_keys_dir(keys_dir)?;
+    let clients = list_clients_in(&keys_dir)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth client list: {e}")))?;
+    Ok(json!({ "clients": clients }))
+}
+
+fn client_remove_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+    let mut client_id: Option<String> = None;
+    let mut keys_dir: Option<PathBuf> = None;
+    while !rest.is_empty() {
+        match rest {
+            ["--client-id", val, after @ ..] => {
+                client_id = Some((*val).to_string());
+                rest = after;
+            }
+            ["--keys", val, after @ ..] => {
+                keys_dir = Some(PathBuf::from(val));
+                rest = after;
+            }
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+    }
+    let client_id = client_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CommandError::usage("mcp-oauth client remove: --client-id is required"))?;
+    let keys_dir = resolve_keys_dir(keys_dir)?;
+    let removed = remove_client_in(&keys_dir, &client_id)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth client remove: {e}")))?;
+    serde_json::to_value(&removed)
+        .map_err(|e| CommandError::failed(format!("mcp-oauth client remove: {e}")))
 }
 
 fn run_consent_code(mut rest: &[&str]) -> ExitCode {

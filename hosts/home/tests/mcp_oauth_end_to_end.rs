@@ -548,6 +548,17 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     .expect("GET /oauth/authorize");
     assert_eq!(get_auth.status, 200, "{}", get_auth.body);
     assert!(get_auth.body.contains("alice"));
+    assert!(get_auth.body.contains("#F6F2EB"));
+    assert!(
+        get_auth
+            .body
+            .contains("@media (prefers-color-scheme: dark)")
+    );
+    assert!(get_auth.body.contains("#151311"));
+    assert!(get_auth.body.contains(r#"name="session_length""#));
+    assert!(get_auth.body.contains(r#"value="30d" selected"#));
+    assert!(get_auth.body.contains(r#"value="until_revoked""#));
+    assert!(!get_auth.body.to_ascii_lowercase().contains("<script"));
 
     // 4. Mint grant 1 (consent-code -> POST /oauth/authorize -> POST /oauth/token).
     let mut secrets = Vec::new();
@@ -664,7 +675,56 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     );
     assert_eq!(fresh_2.status, 200, "{}", fresh_2.body);
 
-    // 7. Replay retired refresh_1 -> 400 invalid_grant AND access_2 immediately returns 401 invalid_token!
+    // 7a. Within the 60s single-retry grace window, ONE retry of refresh_1 (same client_id)
+    //     returns 200 with fresh (access_2b, refresh_2b), retiring refresh_1 out of the grace slot
+    //     and replacing access_2 in mcp-books.json.
+    let grace_retry = raw_http(
+        oauth_addr,
+        "POST",
+        "/oauth/token",
+        &[
+            ("Host", PUBLIC_HOST),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        &form_encode(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh_1),
+            ("client_id", &client_id),
+            ("resource", PUBLIC_ENDPOINT),
+        ]),
+    )
+    .expect("POST /oauth/token grace retry");
+    assert_eq!(grace_retry.status, 200, "{}", grace_retry.body);
+    let grace_json = grace_retry.json();
+    let access_2b = grace_json["access_token"].as_str().unwrap().to_string();
+    let refresh_2b = grace_json["refresh_token"].as_str().unwrap().to_string();
+    assert!(access_2b != access_2 && access_2b != access_1);
+    assert!(refresh_2b != refresh_2 && refresh_2b != refresh_1);
+    secrets.push(access_2b.clone());
+    secrets.push(refresh_2b.clone());
+
+    let superseded_2 = post_mcp(
+        door_addr,
+        &access_2,
+        &current_msg(6, "tools/list", json!({})),
+    );
+    assert_eq!(superseded_2.status, 401, "{}", superseded_2.body);
+    assert!(
+        superseded_2
+            .header("WWW-Authenticate")
+            .is_some_and(|w| w.contains("invalid_token")),
+        "expected invalid_token for superseded access_2 after grace retry: {:?}",
+        superseded_2.headers
+    );
+    let fresh_2b = post_mcp(
+        door_addr,
+        &access_2b,
+        &current_msg(60, "tools/list", json!({})),
+    );
+    assert_eq!(fresh_2b.status, 200, "{}", fresh_2b.body);
+
+    // 7b. A SECOND replay of refresh_1 (now strictly retired!) immediately returns 400 invalid_grant
+    //     AND revokes the entire token family so access_2b immediately returns 401 invalid_token!
     let replay = raw_http(
         oauth_addr,
         "POST",
@@ -684,18 +744,18 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     assert_eq!(replay.status, 400, "{}", replay.body);
     assert_eq!(replay.json()["error"], json!("invalid_grant"));
 
-    let revoked_2 = post_mcp(
+    let revoked_2b = post_mcp(
         door_addr,
-        &access_2,
-        &current_msg(6, "tools/list", json!({})),
+        &access_2b,
+        &current_msg(61, "tools/list", json!({})),
     );
-    assert_eq!(revoked_2.status, 401, "{}", revoked_2.body);
+    assert_eq!(revoked_2b.status, 401, "{}", revoked_2b.body);
     assert!(
-        revoked_2
+        revoked_2b
             .header("WWW-Authenticate")
             .is_some_and(|w| w.contains("invalid_token")),
         "expected invalid_token after family revocation: {:?}",
-        revoked_2.headers
+        revoked_2b.headers
     );
 
     // 8. Mint fresh grant 2, verify 200 on POST /mcp, call POST /oauth/revoke -> immediate 401 invalid_token!
@@ -808,6 +868,167 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
         refresh_after_books_revoke.json()["error"],
         json!("invalid_grant")
     );
+
+    // 9b. Exercise connection & client management CLI subcommands live against the MCP HTTP door.
+    let (access_5, _refresh_5) = mint_grant(
+        &home,
+        oauth_addr,
+        &client_id,
+        "e2e-verifier-five-with-plenty-of-unreserved-chars-012345678",
+        "e2e-state-5",
+        &mut secrets,
+    );
+    let ok_5 = post_mcp(
+        door_addr,
+        &access_5,
+        &current_msg(11, "tools/list", json!({})),
+    );
+    assert_eq!(ok_5.status, 200, "{}", ok_5.body);
+
+    let conn_list = run_oneiron_json(
+        &home,
+        &["mcp-oauth", "connection", "list", "--keys", &keys_str],
+    );
+    let conn_list_str = conn_list.to_string();
+    for secret in &secrets {
+        assert!(
+            !conn_list_str.contains(secret.as_str()),
+            "connection list JSON must never leak raw secrets"
+        );
+    }
+    let active_fam_5 = conn_list["connections"]
+        .as_array()
+        .expect("connections array")
+        .iter()
+        .find(|c| c["revoked"] == json!(false))
+        .expect("active family 5")["family_id"]
+        .as_str()
+        .expect("family_id")
+        .to_string();
+
+    let updated_5 = run_oneiron_json(
+        &home,
+        &[
+            "mcp-oauth",
+            "connection",
+            "set-length",
+            "--id",
+            &active_fam_5,
+            "--length",
+            "until_revoked",
+            "--keys",
+            &keys_str,
+        ],
+    );
+    assert_eq!(updated_5["session_length"], json!("until_revoked"));
+    assert!(updated_5["expires_at"].is_null());
+
+    let revoked_5 = run_oneiron_json(
+        &home,
+        &[
+            "mcp-oauth",
+            "connection",
+            "revoke",
+            "--id",
+            &active_fam_5,
+            "--keys",
+            &keys_str,
+        ],
+    );
+    assert_eq!(revoked_5["revoked"], json!(true));
+    let after_cli_revoke = post_mcp(
+        door_addr,
+        &access_5,
+        &current_msg(12, "tools/list", json!({})),
+    );
+    assert_eq!(after_cli_revoke.status, 401, "{}", after_cli_revoke.body);
+    assert!(
+        after_cli_revoke
+            .header("WWW-Authenticate")
+            .is_some_and(|w| w.contains("invalid_token"))
+    );
+    let set_len_revoked = run_oneiron(
+        &home,
+        &[
+            "mcp-oauth",
+            "connection",
+            "set-length",
+            "--id",
+            &active_fam_5,
+            "--length",
+            "7d",
+            "--keys",
+            &keys_str,
+        ],
+    );
+    assert!(
+        !set_len_revoked.status.success(),
+        "connection set-length must refuse revoked connection"
+    );
+
+    // Mint grant 6, inspect via client list, then remove client -> immediately revokes access_6!
+    let (access_6, _refresh_6) = mint_grant(
+        &home,
+        oauth_addr,
+        &client_id,
+        "e2e-verifier-six-with-plenty-of-unreserved-chars-0123456789",
+        "e2e-state-6",
+        &mut secrets,
+    );
+    let ok_6 = post_mcp(
+        door_addr,
+        &access_6,
+        &current_msg(13, "tools/list", json!({})),
+    );
+    assert_eq!(ok_6.status, 200, "{}", ok_6.body);
+
+    let client_list =
+        run_oneiron_json(&home, &["mcp-oauth", "client", "list", "--keys", &keys_str]);
+    let client_list_str = client_list.to_string();
+    for secret in &secrets {
+        assert!(
+            !client_list_str.contains(secret.as_str()),
+            "client list JSON must never leak raw secrets"
+        );
+    }
+    assert!(
+        client_list["clients"]
+            .as_array()
+            .expect("clients array")
+            .iter()
+            .any(|c| c["client_id"] == json!(client_id))
+    );
+
+    let client_rm = run_oneiron_json(
+        &home,
+        &[
+            "mcp-oauth",
+            "client",
+            "remove",
+            "--client-id",
+            &client_id,
+            "--keys",
+            &keys_str,
+        ],
+    );
+    assert_eq!(client_rm["client_id"], json!(client_id));
+    assert_eq!(client_rm["removed_registration"], json!(true));
+    assert!(client_rm["revoked_connections"].as_u64().unwrap() >= 1);
+
+    let after_client_rm = post_mcp(
+        door_addr,
+        &access_6,
+        &current_msg(14, "tools/list", json!({})),
+    );
+    assert_eq!(after_client_rm.status, 401, "{}", after_client_rm.body);
+    assert!(
+        after_client_rm
+            .header("WWW-Authenticate")
+            .is_some_and(|w| w.contains("invalid_token"))
+    );
+    let empty_clients =
+        run_oneiron_json(&home, &["mcp-oauth", "client", "list", "--keys", &keys_str]);
+    assert_eq!(empty_clients["clients"], json!([]));
 
     // 10. Scan <keys>/mcp-books.json and all <keys>/mcp-oauth-*.json on disk: zero raw secrets & mode 0o600.
     let mut scanned = 0usize;
