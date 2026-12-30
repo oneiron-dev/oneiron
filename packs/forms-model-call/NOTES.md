@@ -1,0 +1,10 @@
+# forms-model-call: notes
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green.
+
+- **owner locked out**: Deserializing `Bind::OnDevice` rejects nesting past depth 2 without recursing, preventing stack-overflow denial of service from crafted payloads. Guard: `bind_on_device_deserialize_rejects_deep_nesting_without_stack_overflow`. Break: in `src/lib.rs`, `Depth0::decode_on_device`, `Err(de::Error::custom(ON_DEVICE_DEPTH_ERR))` becomes `_access.newtype_variant::<Bind>().map(|inner| Bind::OnDevice(Box::new(inner)))`.
+- **secret leaves**: A binding is reported as served on this machine only when at least one offer is able and every able offer runs on this device. Guard: `home_only_tests::only_a_binding_whose_every_able_offer_runs_here_is_served_on_this_machine`. Break: in `src/lib.rs`, `served_on_this_machine_only`, `able.locality == Locality::OnDevice` becomes `true`.
+- **secret leaves**: Any non-`RouteRefused` unable entry in `OffersShown` fails closed so a cooling or otherwise unable off-device offer cannot mark a binding on-device-only. Guard: `home_only_tests::resting_or_unable_offer_in_shown_unable_fails_closed_unless_route_refused`. Break: in `src/lib.rs`, `served_on_this_machine_only`, `matches!(passed.why, Unable::Failed(FailureClass::RouteRefused))` becomes `true`.
+- **secret leaves**: Private and unstamped words may be handed to a model only when the binding is served on this machine, and restricted or sealed words never may. Guard: `home_only_tests::private_and_unstamped_words_go_to_a_model_on_this_machine_alone`. Break: in `src/lib.rs`, `may_hand_to_model`, `band == level::PUBLIC || (on_this_machine_only && band <= level::UNSTAMPED)` becomes `band == level::PUBLIC || band <= level::UNSTAMPED`.

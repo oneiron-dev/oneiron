@@ -248,7 +248,7 @@ pub enum SlotAnswer {
 }
 
 /// What a caller names to be bound to offers.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum Bind {
     /// A role of `model.roles` (`chat`, `compaction`).
     Role(String),
@@ -287,6 +287,287 @@ impl Bind {
                 base => Some((base, true)),
             },
             base => Some((base, false)),
+        }
+    }
+}
+
+mod bind_de {
+    use super::Bind;
+    use serde::de::{
+        self, Deserialize, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess,
+        VariantAccess, Visitor,
+    };
+    use std::fmt;
+    use std::marker::PhantomData;
+
+    const BIND_VARIANTS: &[&str] = &["Role", "Purpose", "Scoped", "OnDevice"];
+    const SCOPED_FIELDS: &[&str] = &["role", "models"];
+    const ON_DEVICE_DEPTH_ERR: &str = "nested Bind::OnDevice exceeds maximum depth";
+
+    enum BindVariant {
+        Role,
+        Purpose,
+        Scoped,
+        OnDevice,
+    }
+
+    struct BindVariantVisitor;
+
+    impl Visitor<'_> for BindVariantVisitor {
+        type Value = BindVariant;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("variant identifier")
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match value {
+                0 => Ok(BindVariant::Role),
+                1 => Ok(BindVariant::Purpose),
+                2 => Ok(BindVariant::Scoped),
+                3 => Ok(BindVariant::OnDevice),
+                _ => Err(de::Error::invalid_value(
+                    de::Unexpected::Unsigned(value),
+                    &"variant index 0 <= i < 4",
+                )),
+            }
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match value {
+                "Role" => Ok(BindVariant::Role),
+                "Purpose" => Ok(BindVariant::Purpose),
+                "Scoped" => Ok(BindVariant::Scoped),
+                "OnDevice" => Ok(BindVariant::OnDevice),
+                _ => Err(de::Error::unknown_variant(value, BIND_VARIANTS)),
+            }
+        }
+
+        fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match value {
+                b"Role" => Ok(BindVariant::Role),
+                b"Purpose" => Ok(BindVariant::Purpose),
+                b"Scoped" => Ok(BindVariant::Scoped),
+                b"OnDevice" => Ok(BindVariant::OnDevice),
+                _ => {
+                    let value = String::from_utf8_lossy(value);
+                    Err(de::Error::unknown_variant(&value, BIND_VARIANTS))
+                }
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for BindVariant {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_identifier(BindVariantVisitor)
+        }
+    }
+
+    enum ScopedField {
+        Role,
+        Models,
+        Ignore,
+    }
+
+    struct ScopedFieldVisitor;
+
+    impl Visitor<'_> for ScopedFieldVisitor {
+        type Value = ScopedField;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("field identifier")
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match value {
+                0 => Ok(ScopedField::Role),
+                1 => Ok(ScopedField::Models),
+                _ => Ok(ScopedField::Ignore),
+            }
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match value {
+                "role" => Ok(ScopedField::Role),
+                "models" => Ok(ScopedField::Models),
+                _ => Ok(ScopedField::Ignore),
+            }
+        }
+
+        fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match value {
+                b"role" => Ok(ScopedField::Role),
+                b"models" => Ok(ScopedField::Models),
+                _ => Ok(ScopedField::Ignore),
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for ScopedField {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_identifier(ScopedFieldVisitor)
+        }
+    }
+
+    struct ScopedVisitor;
+
+    impl<'de> Visitor<'de> for ScopedVisitor {
+        type Value = Bind;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("struct variant Bind::Scoped")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let role = seq.next_element()?.ok_or_else(|| {
+                de::Error::invalid_length(0, &"struct variant Bind::Scoped with 2 elements")
+            })?;
+            let models = seq.next_element()?.ok_or_else(|| {
+                de::Error::invalid_length(1, &"struct variant Bind::Scoped with 2 elements")
+            })?;
+            Ok(Bind::Scoped { role, models })
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut role: Option<String> = None;
+            let mut models: Option<Vec<String>> = None;
+            while let Some(key) = map.next_key::<ScopedField>()? {
+                match key {
+                    ScopedField::Role => {
+                        if role.is_some() {
+                            return Err(de::Error::duplicate_field("role"));
+                        }
+                        role = Some(map.next_value()?);
+                    }
+                    ScopedField::Models => {
+                        if models.is_some() {
+                            return Err(de::Error::duplicate_field("models"));
+                        }
+                        models = Some(map.next_value()?);
+                    }
+                    ScopedField::Ignore => {
+                        let _ = map.next_value::<de::IgnoredAny>()?;
+                    }
+                }
+            }
+            let role = role.ok_or_else(|| de::Error::missing_field("role"))?;
+            let models = models.ok_or_else(|| de::Error::missing_field("models"))?;
+            Ok(Bind::Scoped { role, models })
+        }
+    }
+
+    /// Type-level remaining `Bind::OnDevice` depth budget: statically non-recursive (at most 3
+    /// frames: `Depth2 -> Depth1 -> Depth0`), rejecting a third nested `OnDevice` without
+    /// recursing.
+    trait OnDeviceDepth<'de> {
+        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
+        where
+            V: VariantAccess<'de>;
+    }
+
+    struct Depth0;
+    struct Depth1;
+    struct Depth2;
+
+    impl<'de> OnDeviceDepth<'de> for Depth0 {
+        fn decode_on_device<V>(_access: V) -> Result<Bind, V::Error>
+        where
+            V: VariantAccess<'de>,
+        {
+            Err(de::Error::custom(ON_DEVICE_DEPTH_ERR))
+        }
+    }
+
+    impl<'de> OnDeviceDepth<'de> for Depth1 {
+        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
+        where
+            V: VariantAccess<'de>,
+        {
+            let inner = access.newtype_variant_seed(BindLayer::<Depth0>(PhantomData))?;
+            Ok(Bind::OnDevice(Box::new(inner)))
+        }
+    }
+
+    impl<'de> OnDeviceDepth<'de> for Depth2 {
+        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
+        where
+            V: VariantAccess<'de>,
+        {
+            let inner = access.newtype_variant_seed(BindLayer::<Depth1>(PhantomData))?;
+            Ok(Bind::OnDevice(Box::new(inner)))
+        }
+    }
+
+    struct BindLayer<L>(PhantomData<L>);
+
+    impl<'de, L: OnDeviceDepth<'de>> Visitor<'de> for BindLayer<L> {
+        type Value = Bind;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("enum Bind")
+        }
+
+        fn visit_enum<A>(self, data: A) -> Result<Self::Value, A::Error>
+        where
+            A: EnumAccess<'de>,
+        {
+            let (variant, access) = data.variant::<BindVariant>()?;
+            match variant {
+                BindVariant::Role => access.newtype_variant::<String>().map(Bind::Role),
+                BindVariant::Purpose => access.newtype_variant::<String>().map(Bind::Purpose),
+                BindVariant::Scoped => access.struct_variant(SCOPED_FIELDS, ScopedVisitor),
+                BindVariant::OnDevice => L::decode_on_device(access),
+            }
+        }
+    }
+
+    impl<'de, L: OnDeviceDepth<'de>> DeserializeSeed<'de> for BindLayer<L> {
+        type Value = Bind;
+
+        fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_enum("Bind", BIND_VARIANTS, self)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Bind {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            BindLayer::<Depth2>(PhantomData).deserialize(deserializer)
         }
     }
 }
@@ -1346,4 +1627,192 @@ mod home_only_tests {
         assert!(double.is_on_device());
         assert_eq!(double.peel_on_device(), None);
     }
+}
+
+#[test]
+fn bind_on_device_deserialize_rejects_deep_nesting_without_stack_overflow() {
+    // 1. Wire compatibility: depth-0 variants, depth-1 OnDevice, and depth-2 OnDevice(OnDevice(...))
+    //    round-trip identically in postcard and serde_json with exact expected postcard tag bytes.
+    let role = Bind::Role("chat".into());
+    let purpose = Bind::Purpose("extraction".into());
+    let scoped = Bind::Scoped {
+        role: "chat".into(),
+        models: vec!["m1".into(), "m2".into()],
+    };
+    let depth1_role = Bind::OnDevice(Box::new(role.clone()));
+    let depth1_purpose = Bind::OnDevice(Box::new(purpose.clone()));
+    let depth1_scoped = Bind::OnDevice(Box::new(scoped.clone()));
+    let depth2_role = Bind::OnDevice(Box::new(depth1_role.clone()));
+    let depth2_scoped = Bind::OnDevice(Box::new(depth1_scoped.clone()));
+
+    let cases: [(&str, &Bind, &[u8], &str); 8] = [
+        (
+            "Role",
+            &role,
+            &[0x00, 4, b'c', b'h', b'a', b't'],
+            r#"{"Role":"chat"}"#,
+        ),
+        (
+            "Purpose",
+            &purpose,
+            &[
+                0x01, 10, b'e', b'x', b't', b'r', b'a', b'c', b't', b'i', b'o', b'n',
+            ],
+            r#"{"Purpose":"extraction"}"#,
+        ),
+        (
+            "Scoped",
+            &scoped,
+            &[
+                0x02, 4, b'c', b'h', b'a', b't', 2, 2, b'm', b'1', 2, b'm', b'2',
+            ],
+            r#"{"Scoped":{"role":"chat","models":["m1","m2"]}}"#,
+        ),
+        (
+            "depth-1 OnDevice(Role)",
+            &depth1_role,
+            &[0x03, 0x00, 4, b'c', b'h', b'a', b't'],
+            r#"{"OnDevice":{"Role":"chat"}}"#,
+        ),
+        (
+            "depth-1 OnDevice(Purpose)",
+            &depth1_purpose,
+            &[
+                0x03, 0x01, 10, b'e', b'x', b't', b'r', b'a', b'c', b't', b'i', b'o', b'n',
+            ],
+            r#"{"OnDevice":{"Purpose":"extraction"}}"#,
+        ),
+        (
+            "depth-1 OnDevice(Scoped)",
+            &depth1_scoped,
+            &[
+                0x03, 0x02, 4, b'c', b'h', b'a', b't', 2, 2, b'm', b'1', 2, b'm', b'2',
+            ],
+            r#"{"OnDevice":{"Scoped":{"role":"chat","models":["m1","m2"]}}}"#,
+        ),
+        (
+            "depth-2 OnDevice(OnDevice(Role))",
+            &depth2_role,
+            &[0x03, 0x03, 0x00, 4, b'c', b'h', b'a', b't'],
+            r#"{"OnDevice":{"OnDevice":{"Role":"chat"}}}"#,
+        ),
+        (
+            "depth-2 OnDevice(OnDevice(Scoped))",
+            &depth2_scoped,
+            &[
+                0x03, 0x03, 0x02, 4, b'c', b'h', b'a', b't', 2, 2, b'm', b'1', 2, b'm', b'2',
+            ],
+            r#"{"OnDevice":{"OnDevice":{"Scoped":{"role":"chat","models":["m1","m2"]}}}}"#,
+        ),
+    ];
+
+    for (label, value, expected_bytes, expected_json) in cases {
+        let encoded = postcard::to_allocvec(value).unwrap();
+        assert_eq!(
+            encoded.as_slice(),
+            expected_bytes,
+            "{label}: postcard bytes"
+        );
+        let decoded: Bind = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(&decoded, value, "{label}: postcard round-trip");
+
+        let json = serde_json::to_string(value).unwrap();
+        assert_eq!(json, expected_json, "{label}: json text");
+        let from_json: Bind = serde_json::from_str(&json).unwrap();
+        assert_eq!(&from_json, value, "{label}: json round-trip");
+    }
+
+    // Also verify JSON field reordering and ignored unknown fields on Bind::Scoped.
+    let reordered: Bind =
+        serde_json::from_str(r#"{"Scoped":{"models":["m1","m2"],"extra":1,"role":"chat"}}"#)
+            .unwrap();
+    assert_eq!(reordered, scoped);
+
+    // 2. Crafted depth-3 postcard payload is cleanly rejected.
+    let depth3_postcard = [3u8, 3, 3, 0, 4, b'c', b'h', b'a', b't'];
+    assert!(
+        postcard::from_bytes::<Bind>(&depth3_postcard).is_err(),
+        "depth-3 Bind::OnDevice postcard payload must be rejected"
+    );
+
+    // 3. Crafted 100,000-deep postcard payloads (standalone Bind, OffersAsked, CallAsked)
+    //    are cleanly rejected in O(1) stack space, even on a small 256 KiB thread stack.
+    let offers_tail = postcard::to_allocvec(&OffersAsked {
+        bind: role.clone(),
+        kind: CallKind::Generate,
+    })
+    .unwrap();
+    let call_tail = postcard::to_allocvec(&CallAsked {
+        bind: role.clone(),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        params: BTreeMap::new(),
+        schema: None,
+        deadline: None,
+        nobody_waits: false,
+        voice: None,
+    })
+    .unwrap();
+    let bind_tail = postcard::to_allocvec(&role).unwrap();
+
+    let mut deep_bind = vec![0x03u8; 100_000];
+    deep_bind.extend_from_slice(&bind_tail);
+    let mut deep_offers = vec![0x03u8; 100_000];
+    deep_offers.extend_from_slice(&offers_tail);
+    let mut deep_call = vec![0x03u8; 100_000];
+    deep_call.extend_from_slice(&call_tail);
+
+    // Depth-2 embedded in OffersAsked and CallAsked still decodes cleanly so routing can refuse it.
+    let mut depth2_offers = vec![0x03u8, 0x03];
+    depth2_offers.extend_from_slice(&offers_tail);
+    let decoded_offers: OffersAsked = postcard::from_bytes(&depth2_offers).unwrap();
+    assert_eq!(decoded_offers.bind, depth2_role);
+    let mut depth2_call = vec![0x03u8, 0x03];
+    depth2_call.extend_from_slice(&call_tail);
+    let decoded_call: CallAsked = postcard::from_bytes(&depth2_call).unwrap();
+    assert_eq!(decoded_call.bind, depth2_role);
+
+    // 4. Crafted deeply nested JSON payloads (depth 3 and deeply nested) are cleanly rejected.
+    let depth3_json = r#"{"OnDevice":{"OnDevice":{"OnDevice":{"Role":"chat"}}}}"#;
+    let deep_json = format!(
+        "{}{}{}",
+        r#"{"OnDevice":"#.repeat(10_000),
+        r#"{"Role":"chat"}"#,
+        "}".repeat(10_000)
+    );
+
+    std::thread::Builder::new()
+        .name("bind-de-small-stack".into())
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            assert!(
+                postcard::from_bytes::<Bind>(&deep_bind).is_err(),
+                "100,000-deep Bind postcard payload must be rejected"
+            );
+            assert!(
+                postcard::from_bytes::<OffersAsked>(&deep_offers).is_err(),
+                "100,000-deep OffersAsked postcard payload must be rejected"
+            );
+            assert!(
+                postcard::from_bytes::<CallAsked>(&deep_call).is_err(),
+                "100,000-deep CallAsked postcard payload must be rejected"
+            );
+
+            let err3 = serde_json::from_str::<Bind>(depth3_json).unwrap_err();
+            assert!(
+                err3.to_string()
+                    .contains("nested Bind::OnDevice exceeds maximum depth"),
+                "unexpected depth-3 JSON error: {err3}"
+            );
+            let err_deep = serde_json::from_str::<Bind>(&deep_json).unwrap_err();
+            assert!(
+                err_deep
+                    .to_string()
+                    .contains("nested Bind::OnDevice exceeds maximum depth"),
+                "unexpected deep JSON error: {err_deep}"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
