@@ -40,7 +40,7 @@ pub(crate) mod arming;
 mod closed_write;
 pub mod connection;
 mod funding;
-mod hands;
+pub(crate) mod hands;
 pub(crate) mod heard;
 mod held;
 mod inward;
@@ -2983,7 +2983,7 @@ fn to_the_hold(
         if matches!(judged.wait, Waits::Ask { .. })
             && let VerbBody::Core(_) = &f.row.body
             && hands::route_of(&judged.verb.name, read.folded.rooted)
-                .is_some_and(hands::carries_a_value)
+                .is_some_and(|route| hands::carries_value_after_door(route, &f.input))
         {
             let r = Refusal::new(
                 words::VALUE_NEVER_HELD,

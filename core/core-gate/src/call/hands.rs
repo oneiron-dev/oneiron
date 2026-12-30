@@ -372,13 +372,43 @@ pub(crate) fn refuse_body_drafts_naming_readers(
     }
 }
 
-/// True for a route whose act is never held. The invitee's accept carries the link's secret in its
-/// input, which would be frozen in `gate.held`, outside custody (verbs-b-14). A put's and a
-/// rotation's input carries only the handle of a deposit ([`deposit_at_the_door`]), and still they
-/// are not held:
-// TRIAL[join-T27-open-acts]: the sweep of deposits (`tick::deposits`) names no held act yet, so the deposit of a held put would be dropped at the next tick and the put could never resume. Once the sweep counts the deposit each held act's input names as open, `Step::Put` and `Step::Rotate` leave this list and a put waits for an ask as any act.
+/// True for a route whose pre-deposit input carries raw secret bytes and must never be frozen in
+/// `gate.held` outside custody (verbs-b-14). Pre-deposit hold helpers (`held/power.rs`,
+/// `opening.rs`, `nested/opening.rs`) call this because [`deposit_at_the_door`] has not rewritten
+/// `PutArgs`/`RotateArgs` on those paths.
 pub(crate) fn carries_a_value(route: &HandRoute) -> bool {
     matches!(route.step, Step::Put | Step::Rotate | Step::AcceptInvite)
+}
+
+/// The pending deposit handle named by a deposited `secret.put` or `secret.rotate` input frame,
+/// or `None` for any other verb or any input that does not decode as deposited args.
+pub(crate) fn deposit_named_by(
+    verb: &Name,
+    input: &[u8],
+) -> Option<core_secret::custody::PendingHandle> {
+    if *verb == secret::PUT {
+        part_b::args::<secret::PutDepositedArgs>(verb, input)
+            .ok()
+            .map(|a| a.pending)
+    } else if *verb == secret::ROTATE {
+        part_b::args::<secret::RotateDepositedArgs>(verb, input)
+            .ok()
+            .map(|a| a.pending)
+    } else {
+        None
+    }
+}
+
+/// True for a route whose input still carries raw secret bytes after [`deposit_at_the_door`] has
+/// run. `Step::AcceptInvite` still carries the link's secret in its input and is never held;
+/// `Step::Put` and `Step::Rotate` may hold only once their input already decodes as deposited args
+/// naming a [`core_secret::custody::PendingHandle`], failing closed on any un-deposited raw args.
+pub(crate) fn carries_value_after_door(route: &HandRoute, input: &[u8]) -> bool {
+    match route.step {
+        Step::AcceptInvite => true,
+        Step::Put | Step::Rotate => deposit_named_by(&route.verb, input).is_none(),
+        _ => false,
+    }
 }
 
 /// The door of a put and of a rotation (card T27, "a value never rides in an act"): the bytes the
@@ -1577,4 +1607,89 @@ fn accept_proof_differs() -> Refusal {
         core_people::words::KEY_NOT_BOUND,
         "the accept's arguments name another proof than the one its caller was proved by",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_pack_api::ActInput;
+    use core_secret::broker::{Binding, Destination, Placement};
+    use core_secret::custody::PendingHandle;
+    use core_secret::{SecretId, WrapKeyHandle};
+
+    fn frame<T: Serialize>(args: &T) -> Vec<u8> {
+        ActInput {
+            args: postcard::to_allocvec(args).expect("args encode"),
+            ..ActInput::default()
+        }
+        .encode()
+    }
+
+    #[test]
+    fn carries_value_after_door_rejects_raw_args_and_accept_invite_and_allows_deposited() {
+        let put_route = route_of(&secret::PUT, true).expect("secret.put route");
+        let rotate_route = route_of(&secret::ROTATE, true).expect("secret.rotate route");
+        let accept_route = route_of(&people::ACCEPT_INVITE, true).expect("accept_invite route");
+        let erase_route = route_of(&secret::ERASE, true).expect("secret.erase route");
+
+        assert!(carries_a_value(put_route));
+        assert!(carries_a_value(rotate_route));
+        assert!(carries_a_value(accept_route));
+        assert!(!carries_a_value(erase_route));
+
+        let binding = Binding {
+            account: Id::of(Purpose::new("test.gate.hands"), &[b"account"]),
+            destination: Destination {
+                host: "api.example.com".into(),
+                subdomains: false,
+            },
+            purpose: secret::USE,
+        };
+        let pending = PendingHandle(WrapKeyHandle(Id::of(
+            Purpose::new("test.gate.hands"),
+            &[b"wrap"],
+        )));
+        let secret_id = SecretId::of(&[b"secret"]);
+
+        let raw_put = frame(&secret::PutArgs {
+            bindings: vec![binding.clone()],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: b"raw-secret-put-bytes".to_vec(),
+        });
+        let deposited_put = frame(&secret::PutDepositedArgs {
+            bindings: vec![binding],
+            placement: Placement::BearerHeader,
+            paid: false,
+            pending,
+        });
+        let raw_rotate = frame(&secret::RotateArgs {
+            secret: secret_id,
+            value: b"raw-secret-rotate-bytes".to_vec(),
+        });
+        let deposited_rotate = frame(&secret::RotateDepositedArgs {
+            secret: secret_id,
+            pending,
+        });
+
+        assert_eq!(deposit_named_by(&secret::PUT, &raw_put), None);
+        assert_eq!(
+            deposit_named_by(&secret::PUT, &deposited_put),
+            Some(pending)
+        );
+        assert_eq!(deposit_named_by(&secret::ROTATE, &raw_rotate), None);
+        assert_eq!(
+            deposit_named_by(&secret::ROTATE, &deposited_rotate),
+            Some(pending)
+        );
+        assert_eq!(deposit_named_by(&secret::ERASE, &deposited_put), None);
+
+        assert!(carries_value_after_door(put_route, &raw_put));
+        assert!(!carries_value_after_door(put_route, &deposited_put));
+        assert!(carries_value_after_door(rotate_route, &raw_rotate));
+        assert!(!carries_value_after_door(rotate_route, &deposited_rotate));
+        assert!(carries_value_after_door(accept_route, &deposited_put));
+        assert!(!carries_value_after_door(erase_route, &raw_put));
+    }
 }

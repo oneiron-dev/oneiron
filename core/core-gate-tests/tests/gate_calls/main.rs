@@ -10,4 +10,5 @@ mod people_read_brought_by;
 mod people_set_own_face;
 mod port_fill_judgement;
 mod rename_person;
+mod secret_put_rotate_held;
 mod seen_row_version;
