@@ -3861,14 +3861,19 @@ pub fn does_it_wait_paying(
     // table, this lookup and the rule of a pack's standing Grant all read it, and Pack's build refuses an install
     // whose verb names a class that is not in that list. Packs have no table of their own classes.
     let class = classes.iter().find(|c| c.class == facts.act.class);
-    let (sure_at, veto) = if facts.act.reads_only {
-        (u16::MAX, 0)
+    let (sure_at, veto, quorum_holders) = if facts.act.reads_only {
+        (u16::MAX, 0, None)
     } else {
         let sure = int_in_force(read, &core_checkin::keys::SURE_AT_PERMILLE, &power.chain)?
             .map_or(u16::MAX, |n| u16::try_from(n).unwrap_or(u16::MAX));
         let veto = int_in_force(read, &core_checkin::keys::VETO_WINDOW_MS, &power.chain)?
             .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
-        (sure, veto)
+        let quorum = core_checkin::quorum_of_int(int_in_force(
+            read,
+            &core_checkin::keys::QUORUM_HOLDERS,
+            &power.chain,
+        )?);
+        (sure, veto, quorum)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
     let input = DecideIn {
@@ -3881,6 +3886,7 @@ pub fn does_it_wait_paying(
         model: model.map(|a| sureness(a, sure_at)),
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
+        quorum_holders,
     };
     let decision = proposal_grant::proposal_wait(&input, &guards, proposal_wait);
     let plan = match (decision, pays) {
@@ -5462,14 +5468,19 @@ pub fn does_it_wait_with_contributors(
         .flatten();
     let classes = act_classes();
     let class = classes.iter().find(|c| c.class == facts.act.class);
-    let (sure_at, veto) = if facts.act.reads_only {
-        (u16::MAX, 0)
+    let (sure_at, veto, quorum_holders) = if facts.act.reads_only {
+        (u16::MAX, 0, None)
     } else {
         let sure = int_in_force(read, &core_checkin::keys::SURE_AT_PERMILLE, &power.chain)?
             .map_or(u16::MAX, |n| u16::try_from(n).unwrap_or(u16::MAX));
         let veto = int_in_force(read, &core_checkin::keys::VETO_WINDOW_MS, &power.chain)?
             .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
-        (sure, veto)
+        let quorum = core_checkin::quorum_of_int(int_in_force(
+            read,
+            &core_checkin::keys::QUORUM_HOLDERS,
+            &power.chain,
+        )?);
+        (sure, veto, quorum)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
     let input = DecideIn {
@@ -5482,6 +5493,7 @@ pub fn does_it_wait_with_contributors(
         model: model.map(|a| sureness(a, sure_at)),
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
+        quorum_holders,
     };
     let requested_basis = contributor_basis_in_force(read);
     let basis_override_authorized = contributor_basis_override_authorized(read);
@@ -9697,5 +9709,86 @@ mod tests {
             Some(&frozen_beta_cut_alpha),
             &w_a
         ));
+    }
+
+    #[test]
+    fn quorum_holders_setting_flows_into_both_wait_judgements() {
+        let mut p = People::new(&["ann", "bea"], &["scribe"]);
+        let scribe = p.holder("scribe");
+        p.give(
+            scribe,
+            &[powers::READ, n("notes.write"), n("notes.list")],
+            Reach::At(world("a")),
+        );
+
+        let cases: &[(Option<Value>, Option<u32>)] = &[
+            (None, None),
+            (Some(Value::Int(1)), None),
+            (Some(Value::Int(2)), Some(2)),
+            (Some(Value::Int(-1)), Some(u32::MAX)),
+        ];
+        for (setting, expected_quorum) in cases {
+            let v = match setting {
+                None => vault(),
+                Some(val) => {
+                    vault_with(&[(core_checkin::keys::QUORUM_HOLDERS, val.clone())], false)
+                }
+            };
+            let read = read_state(&v, &p, MachinePart::default(), true);
+
+            let w_req = request(&p, "scribe", "notes.write", ActInput::default());
+            let w_j = judged(&read, &w_req).expect("scribe holds notes.write");
+            let mut w_facts = wait_facts(
+                &read,
+                w_j.call,
+                &w_j.verb,
+                &w_req.input,
+                &w_j.actor,
+                &w_j.power,
+            );
+            w_facts.run_proposal = true;
+
+            let Waits::Ask {
+                plan: plain_plan, ..
+            } = does_it_wait(&read, &w_facts, &w_j.power, None).expect("does_it_wait")
+            else {
+                panic!("write proposal must ask");
+            };
+            let (
+                Waits::Ask {
+                    plan: contrib_plan, ..
+                },
+                _,
+            ) = does_it_wait_with_contributors(&read, &w_facts, &w_j.power, None, None, &[])
+                .expect("does_it_wait_with_contributors")
+            else {
+                panic!("write proposal with contributors must ask");
+            };
+            assert_eq!(plain_plan.to, core_checkin::AskTo::Ladder);
+            assert_eq!(plain_plan.proof.quorum, *expected_quorum, "{setting:?}");
+            assert_eq!(contrib_plan.to, core_checkin::AskTo::Ladder);
+            assert_eq!(contrib_plan.proof.quorum, *expected_quorum, "{setting:?}");
+
+            // Reads never wait regardless of quorum setting.
+            let r_req = request(&p, "scribe", "notes.list", ActInput::default());
+            let r_j = judged(&read, &r_req).expect("scribe holds notes.list");
+            let mut r_facts = wait_facts(
+                &read,
+                r_j.call,
+                &r_j.verb,
+                &r_req.input,
+                &r_j.actor,
+                &r_j.power,
+            );
+            r_facts.run_proposal = true;
+            assert!(matches!(
+                does_it_wait(&read, &r_facts, &r_j.power, None),
+                Ok(Waits::Go(GoBasis::Read))
+            ));
+            assert!(matches!(
+                does_it_wait_with_contributors(&read, &r_facts, &r_j.power, None, None, &[]),
+                Ok((Waits::Go(GoBasis::Read), _))
+            ));
+        }
     }
 }

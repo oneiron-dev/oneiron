@@ -3912,6 +3912,7 @@ mod tests {
                 model: Some(Sureness::Sure),
                 live_owners: 1,
                 veto_window_ms: 0,
+                quorum_holders: None,
             };
             let (dec, ev) = decide_with_contributors(
                 &din,
@@ -3962,6 +3963,7 @@ mod tests {
             model: None,
             live_owners: 2,
             veto_window_ms: 5_000,
+            quorum_holders: None,
         };
         // Verify base alone produces a window-only Ask with Mode::NeverAsk and proof.answer == None.
         let base_window = core_checkin::decide_with_guards(&window_only_in, &guards);

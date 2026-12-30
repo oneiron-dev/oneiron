@@ -372,6 +372,26 @@ pub fn agent_rung_wait_of(value: &Value) -> Option<u64> {
     }
 }
 
+/// Fail-closed quorum conversion from an integer `checkin.quorum_holders` read: `None` (unreadable
+/// or non-integer) and negative integers map to `Some(u32::MAX)` (never met -> holds), `0` or `1`
+/// maps to `None` (no quorum wanted), and `n >= 2` maps to `Some(n)` saturated at `u32::MAX`.
+pub fn quorum_of_int(value: Option<i64>) -> Option<u32> {
+    match value {
+        None => Some(u32::MAX),
+        Some(n) if n < 0 => Some(u32::MAX),
+        Some(n) if n <= 1 => None,
+        Some(n) => Some(u32::try_from(n).unwrap_or(u32::MAX)),
+    }
+}
+
+/// How many distinct live holders make a quorum (`checkin.quorum_holders`), for
+/// [`ProofWanted::quorum`]: `None` for `0` or `1` (one answer is no quorum); `Some(n)` for
+/// `n >= 2` (saturated at `u32::MAX`); `Some(u32::MAX)` fail-closed for negative integers or
+/// non-integer values (never met -> holds).
+pub fn quorum_of(value: &Value) -> Option<u32> {
+    quorum_of_int(value.as_int())
+}
+
 /// The declarations of Check-in's Setting keys. A longer wait and a higher threshold are stricter;
 /// an unreadable row reads as the strictest value, which never climbs, never lets a window pass on
 /// silence, and is never sure.

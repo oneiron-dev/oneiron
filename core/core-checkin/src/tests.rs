@@ -120,7 +120,21 @@ fn decide_for(act: &Act, actor: &Actor, power: &Verdict, mode: &ModeInForce, mod
 fn decide_under(act: &Act, actor: &Actor, power: &Verdict, mode: &ModeInForce, model: Option<port::Sureness>, owners: usize, guards: &Guards) -> Decision {
     let classes = act_classes();
     let class = classes.iter().find(|c| c.class == act.class);
-    decide_with_guards(&DecideIn { act, actor, power, mode, class, standing: None, model, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 }, guards)
+    decide_with_guards(
+        &DecideIn {
+            act,
+            actor,
+            power,
+            mode,
+            class,
+            standing: None,
+            model,
+            live_owners: owners,
+            veto_window_ms: 7 * DAY_MS as u64,
+            quorum_holders: None,
+        },
+        guards,
+    )
 }
 fn word(r: Result<impl std::fmt::Debug, Refusal>) -> Name {
     r.expect_err("a refusal was expected").word
@@ -1407,7 +1421,18 @@ fn a_models_judgement_is_never_proof() {
     let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
     let b = act(classes::BILLING, &[], Undo::Unstated);
     let m = mode_in(Mode::AlwaysAsk);
-    let input = DecideIn { act: &b, actor: &deputy, power: &yes(), mode: &m, class: Some(&decl), standing: None, model: None, live_owners: 1, veto_window_ms: 1 };
+    let input = DecideIn {
+        act: &b,
+        actor: &deputy,
+        power: &yes(),
+        mode: &m,
+        class: Some(&decl),
+        standing: None,
+        model: None,
+        live_owners: 1,
+        veto_window_ms: 1,
+        quorum_holders: None,
+    };
     let Decision::Ask(plan) = decide(&input) else { panic!("asks") };
     assert_eq!(plan.proof.answer, Some(hk()));
 }
@@ -1426,7 +1451,18 @@ fn stop_asking_writes_a_rung_0_row() {
     assert_eq!(m.mode, Mode::AlwaysAsk, "the standing row is no mode");
     let classes = act_classes();
     let class = classes.iter().find(|c| c.class == a.class);
-    let input = DecideIn { act: &a, actor: &agent, power: &yes(), mode: &m, class, standing: Some(standing), model: None, live_owners: 1, veto_window_ms: 1 };
+    let input = DecideIn {
+        act: &a,
+        actor: &agent,
+        power: &yes(),
+        mode: &m,
+        class,
+        standing: Some(standing),
+        model: None,
+        live_owners: 1,
+        veto_window_ms: 1,
+        quorum_holders: None,
+    };
     assert_eq!(decide(&input), Decision::Go(GoBasis::StandingRow(standing)));
     // No stop-asking reaches a guarded act.
     let mut v = Vault::new();
@@ -1455,7 +1491,18 @@ fn a_standing_row_never_covers_a_guarded_act() {
     let class = declared.iter().find(|c| c.class == guarded.class);
     let m = mode_in(Mode::AlwaysAsk);
     let standing = standing_row(&rows, &guarded, &agent, &chain);
-    let input = DecideIn { act: &guarded, actor: &agent, power: &yes(), mode: &m, class, standing, model: None, live_owners: 1, veto_window_ms: 1 };
+    let input = DecideIn {
+        act: &guarded,
+        actor: &agent,
+        power: &yes(),
+        mode: &m,
+        class,
+        standing,
+        model: None,
+        live_owners: 1,
+        veto_window_ms: 1,
+        quorum_holders: None,
+    };
     assert!(matches!(decide_with_guards(&input, &Guards::default()), Decision::Ask(_)), "a guarded act under a standing row still asks");
 }
 

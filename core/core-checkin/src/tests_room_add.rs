@@ -25,7 +25,18 @@ fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     others.off.remove(&widening);
     others.granted.remove(&widening);
     for mode in [Mode::NeverAsk, Mode::AskWhenUnsure, Mode::AlwaysAsk] {
-        let input = DecideIn { act: &a, actor: &agent, power: &yes(), mode: &mode_in(mode), class: classes.iter().find(|c| c.class == a.class), standing: None, model: Some(port::Sureness::Sure), live_owners: 1, veto_window_ms: 0 };
+        let input = DecideIn {
+            act: &a,
+            actor: &agent,
+            power: &yes(),
+            mode: &mode_in(mode),
+            class: classes.iter().find(|c| c.class == a.class),
+            standing: None,
+            model: Some(port::Sureness::Sure),
+            live_owners: 1,
+            veto_window_ms: 0,
+            quorum_holders: None,
+        };
         let d = decide_with_guards(&input, &others);
         assert!(matches!(d, Decision::Ask(p) if p.to == AskTo::Affected
             && p.mode == Mode::AlwaysAsk && p.silence == Silence::Hold));

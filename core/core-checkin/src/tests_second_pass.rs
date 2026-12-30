@@ -95,6 +95,172 @@ fn the_quorum_and_an_agent_rungs_wait_are_settings() {
     assert!(same.rungs.iter().all(|r| r.waits_ms == Some(1_000)), "the old call waits one wait everywhere");
 }
 
+#[test]
+fn quorum_holders_populates_ladder_and_affected_plans() {
+    for (value, expected) in [
+        (Value::Int(0), None),
+        (Value::Int(1), None),
+        (Value::Int(2), Some(2)),
+        (Value::Int(3), Some(3)),
+        (Value::Int(i64::MAX), Some(u32::MAX)),
+        (Value::Int(-1), Some(u32::MAX)),
+        (Value::Bool(false), Some(u32::MAX)),
+        (Value::Absent, Some(u32::MAX)),
+    ] {
+        assert_eq!(quorum_of(&value), expected, "{value:?}");
+    }
+    assert_eq!(quorum_of_int(None), Some(u32::MAX));
+    assert_eq!(quorum_of_int(Some(-5)), Some(u32::MAX));
+    assert_eq!(quorum_of_int(Some(0)), None);
+    assert_eq!(quorum_of_int(Some(1)), None);
+    assert_eq!(quorum_of_int(Some(2)), Some(2));
+
+    let agent = actor("agent", PersonKind::Agent, roles::DEPUTY);
+    let owner = actor("owner", PersonKind::Human, roles::OWNER);
+    let work = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
+    let widening = act(classes::MEMBER_ADD, &[effects::WORLD_WIDENING], Undo::Undoable);
+    let own = Act {
+        own_data: Some(OwnData {
+            about: owner.person,
+            standing_yes: false,
+        }),
+        ..work.clone()
+    };
+    let input = DecideIn {
+        act: &work,
+        actor: &agent,
+        power: &yes(),
+        mode: &mode_in(Mode::AlwaysAsk),
+        class: None,
+        standing: None,
+        model: None,
+        live_owners: 1,
+        veto_window_ms: 0,
+        quorum_holders: Some(2),
+    };
+    let guards = Guards::default();
+    for (act_case, actor_case, expected_to, expected_quorum) in [
+        (&work, &agent, AskTo::Ladder, Some(2)),
+        (&widening, &agent, AskTo::Affected, Some(2)),
+        (&own, &agent, AskTo::OwnData(owner.person), None),
+        (&erase(), &owner, AskTo::OwnProof(owner.person), None),
+    ] {
+        let case = DecideIn {
+            act: act_case,
+            actor: actor_case,
+            ..input
+        };
+        let Decision::Ask(plan) = decide_with_guards(&case, &guards) else {
+            panic!("expected {expected_to:?}");
+        };
+        assert_eq!((plan.to, plan.proof.quorum), (expected_to, expected_quorum));
+    }
+
+    for quorum_holders in [None, Some(0), Some(1)] {
+        let ladder_case = DecideIn { quorum_holders, ..input };
+        let Decision::Ask(ladder_plan) = decide_with_guards(&ladder_case, &guards) else {
+            panic!("expected ladder ask");
+        };
+        assert_eq!(ladder_plan.to, AskTo::Ladder);
+        assert_eq!(ladder_plan.proof.quorum, None);
+
+        let affected_case = DecideIn {
+            act: &widening,
+            quorum_holders,
+            ..input
+        };
+        let Decision::Ask(affected_plan) = decide_with_guards(&affected_case, &guards) else {
+            panic!("expected affected ask");
+        };
+        assert_eq!(affected_plan.to, AskTo::Affected);
+        assert_eq!(affected_plan.proof.quorum, None);
+    }
+
+    let read = Act {
+        reads_only: true,
+        ..work.clone()
+    };
+    let read_case = DecideIn { act: &read, ..input };
+    assert_eq!(decide_with_guards(&read_case, &guards), Decision::Go(GoBasis::Read));
+    assert_eq!(ask_the_payer(owner.person, None).proof.quorum, None);
+
+    // Proposal and contributor upgrades apply quorum to Ladder asks (including Go and window-only
+    // upgrades) while keeping OwnData quorum-free and preserving any existing quorum.
+    let guest = ContributorSubject {
+        person: person("guest"),
+        kind: ContributorKind::Human,
+        mode: Mode::AlwaysAsk,
+        rate_exceeded: false,
+        spend_exceeded: false,
+    };
+    let mut granted_erase = Guards::default();
+    granted_erase.granted.insert(GuardedEffect::Erase);
+    for (act_case, expected_window) in [(&work, None), (&erase(), Some(100))] {
+        let up_in = DecideIn {
+            act: act_case,
+            actor: &agent,
+            power: &yes(),
+            mode: &mode_in(Mode::NeverAsk),
+            class: None,
+            standing: None,
+            model: None,
+            live_owners: 2,
+            veto_window_ms: 100,
+            quorum_holders: Some(3),
+        };
+        let base = decide_with_guards(&up_in, &granted_erase);
+        let proposal = decide::require_proposal_ask(&up_in, base);
+        let (contributed, _) = decide_with_contributors(
+            &up_in,
+            &granted_erase,
+            ContributorBasis::Contributors,
+            false,
+            std::slice::from_ref(&guest),
+        );
+        for decision in [proposal, contributed] {
+            let Decision::Ask(plan) = decision else {
+                panic!("expected upgraded ask");
+            };
+            assert_eq!(plan.to, AskTo::Ladder);
+            assert_eq!(plan.proof.quorum, Some(3));
+            assert_eq!(plan.proof.window_ms, expected_window);
+        }
+    }
+
+    let own_standing = Act {
+        own_data: Some(OwnData {
+            about: owner.person,
+            standing_yes: true,
+        }),
+        ..work.clone()
+    };
+    let own_prop_in = DecideIn {
+        act: &own_standing,
+        quorum_holders: Some(3),
+        ..input
+    };
+    let Decision::Ask(own_prop) =
+        decide::require_proposal_ask(&own_prop_in, Decision::Go(GoBasis::OwnDataYes))
+    else {
+        panic!("expected OwnData proposal ask");
+    };
+    assert_eq!(own_prop.to, AskTo::OwnData(owner.person));
+    assert_eq!(own_prop.proof.quorum, None);
+
+    let mut existing = ladder_plan(Mode::AskWhenUnsure, Silence::GoAheadWithUndo);
+    existing.proof.quorum = Some(4);
+    let no_quorum_in = DecideIn {
+        quorum_holders: None,
+        ..input
+    };
+    let Decision::Ask(preserved) =
+        decide::require_proposal_ask(&no_quorum_in, Decision::Ask(existing))
+    else {
+        panic!("expected preserved ask");
+    };
+    assert_eq!(preserved.proof.quorum, Some(4));
+}
+
 // ---------------------------------------------------------------------------------------------
 // 5. Jobs may be taken again; 6. a Setting that switches off a security control
 // ---------------------------------------------------------------------------------------------

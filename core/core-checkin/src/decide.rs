@@ -118,7 +118,6 @@ pub struct ProofWanted {
     /// The proofs one answer may carry; `None` when no answer is wanted (a delay window alone).
     pub answer: Option<BTreeSet<ProofKind>>,
     /// The number of distinct live holders whose answers make a quorum, when one is asked for.
-    // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when it is wanted; [`decide`] never asks for one, the Gate may set it.
     pub quorum: Option<u32>,
     /// A delay window with notice, in milliseconds: silence at its end is the proof.
     pub window_ms: Option<u64>,
@@ -167,6 +166,9 @@ pub struct DecideIn<'a> {
     pub live_owners: usize,
     /// The veto window in force (`checkin.veto_window_ms`); 0 is no window.
     pub veto_window_ms: u64,
+    /// The quorum in force for multi-holder asks (`checkin.quorum_holders`);
+    /// `None` or `<= 1` means no quorum.
+    pub quorum_holders: Option<u32>,
 }
 
 fn proofs_of(class: Option<&ActClassDecl>, guarded: bool) -> BTreeSet<ProofKind> {
@@ -234,6 +236,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     }
     let mut guarded = act.guarded(actor.kind);
     let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
+    let quorum = input.quorum_holders.filter(|&q| q > 1);
 
     if let Some(own) = act.own_data {
         if own.about == actor.person {
@@ -257,7 +260,11 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     if ungranted && !widening_off && !loosened_by_row {
         return Decision::Ask(AskPlan {
             to: AskTo::Affected,
-            proof: ProofWanted { answer: Some(proofs_of(input.class, true)), quorum: None, window_ms: None },
+            proof: ProofWanted {
+                answer: Some(proofs_of(input.class, true)),
+                quorum,
+                window_ms: None,
+            },
             silence: Silence::Hold,
             mode: Mode::AlwaysAsk,
             bypassed_by: Vec::new(),
@@ -336,7 +343,11 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     let plan = |mode: Mode, silence: Silence| {
         Decision::Ask(AskPlan {
             to: AskTo::Ladder,
-            proof: ProofWanted { answer: Some(proofs_of(input.class, !guarded.is_empty())), quorum: None, window_ms: window },
+            proof: ProofWanted {
+                answer: Some(proofs_of(input.class, !guarded.is_empty())),
+                quorum,
+                window_ms: window,
+            },
             silence,
             mode,
             bypassed_by: bypassed_by.to_vec(),
@@ -399,6 +410,7 @@ pub fn require_proposal_ask(input: &DecideIn<'_>, decision: Decision) -> Decisio
     }
     let guarded = input.act.guarded(input.actor.kind);
     let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
+    let quorum = input.quorum_holders.filter(|&q| q > 1);
     let required_proofs = proofs_of(input.class, !guarded.is_empty());
     match decision {
         Decision::Refuse(r) => Decision::Refuse(r),
@@ -408,23 +420,30 @@ pub fn require_proposal_ask(input: &DecideIn<'_>, decision: Decision) -> Decisio
                 .own_data
                 .filter(|o| o.about != input.actor.person)
                 .map_or(AskTo::Ladder, |o| AskTo::OwnData(o.about));
-            Decision::Ask(proposal_plan(to, required_proofs, window))
+            let plan_quorum = matches!(to, AskTo::Ladder | AskTo::Affected)
+                .then_some(quorum)
+                .flatten();
+            Decision::Ask(proposal_plan(to, required_proofs, plan_quorum, window))
         }
-        Decision::Ask(plan) => {
-            Decision::Ask(strengthen_proposal_plan(
-                plan,
-                required_proofs,
-                !guarded.is_empty(),
-                window,
-            ))
-        }
+        Decision::Ask(plan) => Decision::Ask(strengthen_proposal_plan(
+            plan,
+            required_proofs,
+            !guarded.is_empty(),
+            quorum,
+            window,
+        )),
     }
 }
 
-fn proposal_plan(to: AskTo, proofs: BTreeSet<ProofKind>, window_ms: Option<u64>) -> AskPlan {
+fn proposal_plan(
+    to: AskTo,
+    proofs: BTreeSet<ProofKind>,
+    quorum: Option<u32>,
+    window_ms: Option<u64>,
+) -> AskPlan {
     AskPlan {
         to,
-        proof: ProofWanted { answer: Some(proofs), quorum: None, window_ms },
+        proof: ProofWanted { answer: Some(proofs), quorum, window_ms },
         silence: Silence::Hold,
         mode: Mode::AlwaysAsk,
         bypassed_by: Vec::new(),
@@ -435,15 +454,22 @@ fn strengthen_proposal_plan(
     mut plan: AskPlan,
     required_proofs: BTreeSet<ProofKind>,
     is_guarded: bool,
+    quorum: Option<u32>,
     window_ms: Option<u64>,
 ) -> AskPlan {
     if plan.to == AskTo::OtherOwners || plan.proof.answer.is_none() {
         plan.to = AskTo::Ladder;
         plan.proof.answer = Some(required_proofs);
-    } else if let Some(answer) = &mut plan.proof.answer
-        && (answer.is_empty() || is_guarded)
-    {
-        answer.extend(floor_answer_proofs());
+        plan.proof.quorum = plan.proof.quorum.or(quorum);
+    } else {
+        if let Some(answer) = &mut plan.proof.answer
+            && (answer.is_empty() || is_guarded)
+        {
+            answer.extend(floor_answer_proofs());
+        }
+        if matches!(plan.to, AskTo::Ladder | AskTo::Affected) {
+            plan.proof.quorum = plan.proof.quorum.or(quorum);
+        }
     }
     if plan.proof.window_ms.is_none() {
         plan.proof.window_ms = window_ms;
@@ -618,6 +644,7 @@ pub fn decide_with_contributors(
     } else {
         let guarded = input.act.guarded(input.actor.kind);
         let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
+        let quorum = input.quorum_holders.filter(|&q| q > 1);
         let required_proofs = proofs_of(input.class, !guarded.is_empty());
         let target_mode = if requires_always_ask {
             Mode::AlwaysAsk
@@ -635,7 +662,7 @@ pub fn decide_with_contributors(
                 to: AskTo::Ladder,
                 proof: ProofWanted {
                     answer: Some(required_proofs),
-                    quorum: None,
+                    quorum,
                     window_ms: window,
                 },
                 silence: target_silence,
@@ -659,6 +686,7 @@ pub fn decide_with_contributors(
                 if plan.proof.answer.is_none() {
                     plan.to = AskTo::Ladder;
                     plan.proof.answer = Some(required_proofs);
+                    plan.proof.quorum = plan.proof.quorum.or(quorum);
                 }
                 Decision::Ask(plan)
             }
@@ -751,6 +779,7 @@ mod proposal_tests {
             model: None,
             live_owners: 1,
             veto_window_ms: 0,
+            quorum_holders: None,
         };
         assert_eq!(
             require_proposal_ask(&read_in, Decision::Go(GoBasis::Read)),
@@ -771,6 +800,7 @@ mod proposal_tests {
             model: None,
             live_owners: 1,
             veto_window_ms: 0,
+            quorum_holders: None,
         };
         assert_eq!(
             require_proposal_ask(&no_in, Decision::Refuse(missing.clone())),
@@ -788,6 +818,7 @@ mod proposal_tests {
             model: Some(Sureness::Sure),
             live_owners: 1,
             veto_window_ms: 0,
+            quorum_holders: None,
         };
         let bases = [
             GoBasis::NeverAsk { bypassed_by: vec![ModeRowId::of(&[b"b"])] },
@@ -920,6 +951,7 @@ mod proposal_tests {
             model: None,
             live_owners: 1,
             veto_window_ms: 0,
+            quorum_holders: None,
         };
         let (owner_dec, owner_ev) = decide_with_contributors(
             &owner_in,
@@ -974,6 +1006,7 @@ mod proposal_tests {
                 model: None,
                 live_owners: 1,
                 veto_window_ms: 0,
+                quorum_holders: None,
             };
             let (dec, ev) = decide_with_contributors(
                 &act_in,
