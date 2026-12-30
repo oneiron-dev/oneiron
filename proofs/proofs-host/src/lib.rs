@@ -39,6 +39,7 @@ pub mod read_pair;
 pub mod cards;
 pub mod copies;
 pub mod embedder;
+pub mod http;
 pub mod javascript;
 pub mod joined;
 mod kept_login;

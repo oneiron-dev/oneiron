@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Page review · Oneiron</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; padding: clamp(1rem, 4vw, 3rem); color: #193833; background: #eef3ee;
+  font: 1rem/1.5 system-ui, sans-serif }
+header, main { max-width: 90rem; margin: auto }
+header, #open { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap }
+header { justify-content: space-between; margin-bottom: 1.5rem }
+h1, h2 { font-weight: 620; letter-spacing: -.035em; margin: 0 }
+h1 { font-size: 1.65rem }
+h2 { font-size: 1.2rem }
+small { color: #48726a; letter-spacing: .12em; text-transform: uppercase }
+main:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 1.5rem }
+iframe, aside { border: 0; background: white; border-radius: 1.25rem;
+  box-shadow: 0 1rem 3rem #173a2a10, 0 .25rem .875rem #173a2a08 }
+iframe { width: 100%; height: 76vh }
+aside { align-self: start; padding: 1.5rem; min-width: 0 }
+input, button, textarea { font: inherit; color: inherit; background: #f1f5f2;
+  border: 0; border-radius: .8rem; padding: .75rem 1rem }
+input { background: white; width: min(60vw, 24rem) }
+textarea { display: block; width: 100%; margin: .4rem 0 1rem }
+textarea { resize: vertical }
+button { cursor: pointer; background: #14604f; color: white }
+button:disabled { opacity: .6; cursor: wait }
+:focus-visible { outline: 3px solid #69ac99; outline-offset: 2px }
+#settle { margin-top: 1rem }
+#recipient { width: 100%; background: #f1f5f2; margin: .4rem 0 1rem }
+#status { color: #49685f; overflow-wrap: anywhere }
+@media (max-width: 52rem) {
+  main:not([hidden]) { grid-template-columns: 1fr }
+  iframe { height: 60vh }
+}
+</style>
+<header>
+  <div><small>Oneiron</small><h1>Page review</h1></div>
+  <form id="open">
+    <input id="file" aria-label="Artifact ID" placeholder="Enter an artifact ID" required
+      pattern="[0-9a-f]{66}" value="{{file}}" spellcheck="false" autocomplete="off">
+    <button>Open</button>
+  </form>
+</header>
+<template id="page"><iframe sandbox="allow-scripts" src="{{origin}}/u/{{file}}" title="Published page"></iframe></template>
+<main hidden>
+  <aside>
+    <h2>Review</h2>
+    <p id="status" role="status">Loading review…</p>
+    <form hidden id="comment">
+      <label>Revision text<textarea id="passage" rows="5" readonly></textarea></label>
+      <small>Select text or comment on all</small>
+      <label>Comment<textarea rows="4" required id="note"></textarea></label>
+      <button>Post comment</button>
+    </form>
+    <form hidden id="settle">
+      <label>Recipient ID<input required id="recipient" pattern="[0-9a-f]{66}"></label>
+      <button id="send"></button>
+    </form>
+  </aside>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const file = el('file').value;
+el('open').onsubmit = event => {
+  event.preventDefault();
+  location.assign('/p/' + el('file').value);
+};
+async function api(route, data) {
+  const request = data && {method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(data)};
+  const response = await fetch('/api/' + route, request);
+  if (!response.ok) throw new Error('Request declined (' + response.status + ').');
+  return response.status === 202 ? null : response.json();
+}
+async function submit(button, route, data, done) {
+  button.disabled = true;
+  try {
+    const answer = await api(route, data);
+    done();
+    if (!answer) el('status').textContent = 'Sent. It waits for the owner to confirm it.';
+  } catch (error) {
+    el('status').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+async function review() {
+  const main = document.querySelector('main');
+  main.prepend(el('page').content.cloneNode(true));
+  main.hidden = false;
+  const [page, view] = await Promise.all([api('page/' + file), api('review/' + file)]);
+  if (view.basis.version !== page.version) throw new Error('Revision changed. Reopen the page.');
+  el('status').textContent = 'Reviewing revision ' + page.version;
+  const passage = el('passage');
+  passage.value = new TextDecoder().decode(Uint8Array.from(page.bytes));
+  el('comment').hidden = false;
+  el('comment').onsubmit = event => {
+    event.preventDefault();
+    const count = offset => Array.from(passage.value.slice(0, offset)).length;
+    const start = count(passage.selectionStart), end = count(passage.selectionEnd);
+    const locator = start === end ? {start: 0, end: count()} : {start, end};
+    const on = {NewThread: {version: page.version, locator}};
+    const data = {artifact: file, on, text: el('note').value};
+    submit(event.submitter, 'comment', data, () => {
+      el('note').value = '';
+      el('status').textContent = 'Comment posted.';
+    });
+  };
+  const pending = view.picks.filter(item => !item.settled && !item.needs_reconfirmation);
+  if (!pending.length) return;
+  const settle = el('settle');
+  settle.hidden = false;
+  el('send').textContent = 'Send decisions (' + pending.length + ')';
+  settle.onsubmit = event => {
+    event.preventDefault();
+    const data = {basis: view.basis, picks: pending.map(item => item.pick.id), recipients: [el('recipient').value]};
+    submit(el('send'), 'settle', data, () => {
+      settle.hidden = true;
+      el('status').textContent = 'Decisions sent.';
+    });
+  };
+}
+if (file) review().catch(error => { el('status').textContent = error.message; });
+</script>
+</html>

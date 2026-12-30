@@ -8,6 +8,8 @@
 //! takes it back ([`seat_choice`]). `oneiron --as <folder> companion (--name <name> | --agent <person-id>) [--behind
 //! <person-id>]` names the vault's companion, the agent that leads its root project, and binds it to the person behind
 //! it; `make` and `host init` with `--companion <name>` do so for the vault they make ([`companion`]).
+//! `oneiron host pages` serves the vault's pages and files to reviewers over Tailscale Serve, with a page's content on an
+//! origin of its own ([`pages_host`]).
 //! `oneiron built-from` prints the stamp of the sources this program is built from, and needs no vault for it; the
 //! door's `status` tells the same (`build.rs`).
 //!
@@ -23,6 +25,7 @@ mod mcp_http_door;
 mod mcp_oauth;
 #[cfg(target_os = "linux")]
 mod native;
+pub mod pages_host;
 mod resident_command;
 mod seat_choice;
 mod session_out;
@@ -80,6 +83,12 @@ pub fn run_with(
         && flag == "--vault-id"
     {
         return attach(vault, wanted);
+    }
+    if let [host, pages, rest @ ..] = args.as_slice()
+        && host == "host"
+        && pages == "pages"
+    {
+        return pages_host::command(rest);
     }
     if let Some(code) = resident_command::command(&args) {
         return code;
