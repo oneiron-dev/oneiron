@@ -677,7 +677,7 @@ fn dispatch_inbox_projects_wake_record_job_id() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.11.0 1cd973b4454f30d576233fce6738f9e759cadfa71d1a0028496a1d2b8ca7bbfc",
+        "0.12.0 fb7a3f0c629c01382ad8ae7174e1d96cda7b67a3f18179dfb3d48317b7c57018",
     );
 }
 
