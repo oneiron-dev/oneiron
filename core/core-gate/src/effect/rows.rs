@@ -940,6 +940,23 @@ pub fn intents_of_act(view: &dyn View, call: &CallId) -> Result<Vec<IntentRow>, 
         .collect()
 }
 
+/// The intent in `gate.intent` whose open ask is `ask` (or whose `key.id()` equals `held_act`).
+pub fn intent_for_ask(view: &dyn View, ask: AskId, held_act: Id) -> Option<IntentRow> {
+    let mut by_id = None;
+    for (_, row) in view.scan(&TABLE_INTENT, &[]) {
+        let Ok(intent) = row.read_in_form::<IntentRow>() else {
+            continue;
+        };
+        if intent.ask.as_ref().is_some_and(|a| a.ask == ask) {
+            return Some(intent);
+        }
+        if by_id.is_none() && intent.key.id() == held_act {
+            by_id = Some(intent);
+        }
+    }
+    by_id
+}
+
 /// The marker `gate.intent_open` of one intent, as this moment holds it (with its token: ST-3).
 pub fn marker_of(snapshot: &Snapshot, key: &IntentKey) -> Option<Marker> {
     let bytes = key.bytes();

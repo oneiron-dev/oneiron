@@ -313,7 +313,7 @@ impl Transition<'_> {
             cap: self.bound.cap,
         };
         if first {
-            let (ask, opened) = review(gate, &hit, place, times)?;
+            let (ask, opened) = review(gate, header, &hit, place, times)?;
             let fact = Fact {
                 snapshot: snapshot.clone(),
                 trigger: self.trigger,
@@ -352,16 +352,97 @@ fn identity(hit: &RowKey) -> (Id, Id) {
         Id::of(PURPOSE, &[b"acknowledge", &hit.key]),
     )
 }
+/// Attributes an Owner-reviewed Check-in ask to its real originating person with full CK-2 safety:
+/// an Owner originating the act uses `AskTo::OwnProof(owner)` (rung 0 `Owners([owner])`, optional
+/// rung 1 `OtherOwners(others)`), an Agent or non-Owner Member uses `AskTo::Ladder` to `Owners`,
+/// and only a truly non-person act falls back to `(PersonId(machine), PersonKind::Agent)`.
+pub(crate) fn owner_or_ladder_ask(
+    originating: Option<(core_people::PersonId, core_people::PersonKind)>,
+    machine: Id,
+    owners: Vec<core_people::PersonId>,
+) -> (
+    core_people::PersonId,
+    core_people::PersonKind,
+    core_checkin::AskTo,
+    core_checkin::Ladder,
+) {
+    use core_checkin::{AskTo, Rung, RungKind};
+    match originating {
+        Some((person, kind)) if owners.contains(&person) => {
+            let mut rungs = vec![Rung {
+                kind: RungKind::Owners,
+                people: vec![person],
+                waits_ms: None,
+            }];
+            let others: Vec<_> = owners.into_iter().filter(|p| *p != person).collect();
+            if !others.is_empty() {
+                rungs.push(Rung {
+                    kind: RungKind::OtherOwners,
+                    people: others,
+                    waits_ms: None,
+                });
+            }
+            (
+                person,
+                kind,
+                AskTo::OwnProof(person),
+                core_checkin::Ladder {
+                    rungs,
+                    skipped: Vec::new(),
+                },
+            )
+        }
+        Some((person, kind)) => {
+            let rungs = if owners.is_empty() {
+                Vec::new()
+            } else {
+                vec![Rung {
+                    kind: RungKind::Owners,
+                    people: owners,
+                    waits_ms: None,
+                }]
+            };
+            (
+                person,
+                kind,
+                AskTo::Ladder,
+                core_checkin::Ladder {
+                    rungs,
+                    skipped: Vec::new(),
+                },
+            )
+        }
+        None => {
+            let rungs = if owners.is_empty() {
+                Vec::new()
+            } else {
+                vec![Rung {
+                    kind: RungKind::Owners,
+                    people: owners,
+                    waits_ms: None,
+                }]
+            };
+            (
+                core_people::PersonId(machine),
+                core_people::PersonKind::Agent,
+                AskTo::Ladder,
+                core_checkin::Ladder {
+                    rungs,
+                    skipped: Vec::new(),
+                },
+            )
+        }
+    }
+}
+
 fn review(
     gate: &Gate,
+    header: &ActHeader,
     hit: &RowKey,
     place: Place,
     times: Times,
 ) -> Result<(AskId, Batch), Refusal> {
-    use core_checkin::{
-        Act, AskPlan, AskTo, Asker, Ladder, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence,
-        classes,
-    };
+    use core_checkin::{Act, AskPlan, Asker, Mode, ProofKind, ProofWanted, Silence, classes};
     let (held_act, effect) = identity(hit);
     let act = Act {
         held_act,
@@ -376,8 +457,33 @@ fn review(
         owner_own: None,
         statutory_request: false,
     };
+    let originating = header
+        .actor
+        .person_id()
+        .filter(|id| gate.folded.people.is_in(&core_people::PersonId(*id)))
+        .or_else(|| {
+            header
+                .for_whom
+                .person_id()
+                .filter(|id| gate.folded.people.is_in(&core_people::PersonId(*id)))
+        })
+        .or_else(|| header.actor.person_id())
+        .or_else(|| header.for_whom.person_id())
+        .map(|id| {
+            let person = core_people::PersonId(id);
+            let kind = gate
+                .folded
+                .people
+                .kind(&person)
+                .unwrap_or(core_people::PersonKind::Agent);
+            (person, kind)
+        });
+    let (person, kind, to, ladder) =
+        owner_or_ladder_ask(originating, gate.machine, gate.folded.owners().to_vec());
+    let pack =
+        (header.actor.kind == core_decls::grant::HolderKind::Pack).then_some(header.actor.id);
     let plan = AskPlan {
-        to: AskTo::Ladder,
+        to,
         proof: ProofWanted {
             answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
             quorum: None,
@@ -388,29 +494,15 @@ fn review(
         bypassed_by: vec![],
     };
     let asker = Asker {
-        person: core_people::PersonId(gate.machine),
-        kind: core_people::PersonKind::Agent,
+        person,
+        kind,
         lineage: BTreeSet::new(),
         run: None,
         fork: None,
-        pack: None,
+        pack,
         slot: None,
         longer_wait_ms: None,
         cutoff: None,
-    };
-    let owners = gate.folded.owners().to_vec();
-    let rungs = if owners.is_empty() {
-        vec![]
-    } else {
-        vec![Rung {
-            kind: RungKind::Owners,
-            people: owners,
-            waits_ms: None,
-        }]
-    };
-    let ladder = Ladder {
-        rungs,
-        skipped: vec![],
     };
     let here = Here {
         machine: gate.machine,
@@ -1534,5 +1626,283 @@ mod tests {
             (v0, d0),
             "no-Pin policy digest is byte-identical"
         );
+    }
+
+    #[test]
+    fn checkin_asker_target_budget_review_attributes_originating_person() {
+        use crate::call::{HandedValue, invitee::accept_on_own_proof};
+        use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
+        use crate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+        use crate::open::vault_place;
+        use crate::types::{CallAnswer, CallReq};
+        use core_checkin::{AskTo, ProofKind, Reply};
+        use core_decls::grant::Holder;
+        use core_pack_api::ActInput;
+        use core_people::{PersonId, PersonKind};
+
+        let mut clock = 1_000u64;
+        let mut next_times = || {
+            clock += 10;
+            Times {
+                recording: Moment(clock),
+                authority: Moment(clock),
+            }
+        };
+        let t0 = next_times();
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![],
+            bodies: vec![],
+            ports: Default::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: t0,
+        })
+        .expect("gate opens");
+        let owner = gate.first_person().expect("owner");
+        let place = vault_place();
+
+        let owner_call = |gate: &mut Gate, label: &str, verb: Name, args: Vec<u8>, t: Times| {
+            let call = CallId::of(&[label.as_bytes(), &t.recording.0.to_le_bytes()]);
+            let presented = gate.present_signing_key(call, t).expect("owner key");
+            let input = ActInput {
+                args,
+                ..ActInput::default()
+            }
+            .encode();
+            match gate.call(
+                CallReq {
+                    call,
+                    verb,
+                    input,
+                    presented,
+                    for_whom: None,
+                    place,
+                },
+                t,
+            ) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("{label}: expected Done, got {other:?}"),
+            }
+        };
+
+        // Invite and accept a real Agent person.
+        let t = next_times();
+        let invite_out = owner_call(
+            &mut gate,
+            "invite-agent",
+            INVITE,
+            postcard::to_allocvec(&InviteArgs {
+                kind: PersonKind::Agent,
+                label: "Agent".into(),
+                lasts: 86_400_000,
+                by_link: true,
+                asks_account: false,
+            })
+            .expect("encode"),
+            t,
+        );
+        let handed: HandedValue = postcard::from_bytes(&invite_out).expect("handed");
+        let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+        let mut agent_ks = core_secret::Keystore::in_memory();
+        let agent_key = agent_ks.generate();
+        let t = next_times();
+        let accepted = accept_on_own_proof(
+            &mut gate,
+            &agent_ks,
+            &agent_key,
+            invited.invitation,
+            handed.value.as_slice().try_into().expect("32 bytes"),
+            "Agent",
+            place,
+            t,
+        )
+        .expect("accept");
+        assert!(matches!(accepted, CallAnswer::Done { .. }));
+        let agent = invited.person;
+        assert_ne!(agent, PersonId(gate.machine));
+        assert_ne!(owner, PersonId(gate.machine));
+
+        let open_capped_line = |gate: &mut Gate, tag: &str, t: Times| -> LineRow {
+            let unit = core_line::Unit::new(
+                core_line::UnitClass::Cash,
+                Name::parse(&format!("test.{tag}")).expect("unit name"),
+            );
+            let spec = core_line::LineSpec {
+                payer: owner.0,
+                issuer: Some(core_machine::MachineId(gate.machine)),
+                place,
+                unit,
+            };
+            let here = crate::effect::this_machine(gate);
+            let open_act = Id::of(PURPOSE, &[b"open-line", tag.as_bytes()]);
+            let (line_id, open) =
+                core_line::open_line(&gate.store.snapshot(), &here, &spec, open_act)
+                    .expect("open line");
+            let set = core_setting::set(
+                &gate.store.snapshot(),
+                &gate.tables.keys,
+                &core_line::KEY_CAP,
+                core_line::cap_place(&line_id),
+                core_setting::Value::Int(5),
+            )
+            .expect("set cap");
+            let setup = CoreCommit::new(gate, EVENT, tag.as_bytes()).batch(open.and(set));
+            land(gate, setup, t).expect("land line");
+            core_line::read_line(&gate.store.snapshot(), &line_id).expect("line exists")
+        };
+
+        let trigger_review = |gate: &mut Gate,
+                              line: &LineRow,
+                              tag: &str,
+                              actor: Holder,
+                              for_whom: Holder,
+                              t: Times|
+         -> AskRow {
+            let header = ActHeader {
+                call: CallId(Id::of(PURPOSE, &[tag.as_bytes()])),
+                verb: EVENT,
+                actor,
+                for_whom,
+                place,
+                under: Vec::new(),
+                origin: crate::Origin::Host,
+                proved: None,
+            };
+            let tr = Transition {
+                line,
+                period: 1,
+                bound: Bound {
+                    used: LineCount { held: 5, spent: 0 },
+                    cap: 5,
+                },
+                trigger: Trigger::Hold,
+                receipt: ReceiptId(Id::of(PURPOSE, &[b"rcpt", tag.as_bytes()])),
+            };
+            let batch = tr.record(gate, &header, t).expect("record transition");
+            let hit = key(
+                FACT,
+                b'h',
+                &[line.line.0.to_stored().as_slice(), &1u64.to_be_bytes()].concat(),
+            );
+            let commit_plan = CoreCommit::new(gate, EVENT, tag.as_bytes()).batch(batch);
+            land(gate, commit_plan, t).expect("land transition");
+            let snap = gate.store.snapshot();
+            let fact: Fact = snap.get(&hit).and_then(|r| r.read()).expect("fact");
+            core_checkin::read_ask(&snap, fact.ask).expect("ask").0
+        };
+
+        // 1. Agent-triggered budget review -> asker == agent, AskTo::Ladder, Owner can acknowledge.
+        let t = next_times();
+        let line_agent = open_capped_line(&mut gate, "agent", t);
+        let t = next_times();
+        let ask_agent = trigger_review(
+            &mut gate,
+            &line_agent,
+            "hit-agent",
+            Holder::person(agent),
+            Holder::person(agent),
+            t,
+        );
+        assert_eq!(ask_agent.asker, agent);
+        assert_ne!(ask_agent.asker, PersonId(gate.machine));
+        assert_eq!(ask_agent.to, AskTo::Ladder);
+
+        let t = next_times();
+        let seen_raw = owner_call(&mut gate, "open-asks-agent", OPEN_ASKS, vec![], t);
+        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&seen_raw).expect("open asks");
+        let agent_seen = seen
+            .iter()
+            .find(|a| a.ask == ask_agent.id)
+            .expect("owner sees agent budget review");
+        assert_eq!(agent_seen.asker, agent);
+
+        let t = next_times();
+        owner_call(
+            &mut gate,
+            "ack-agent",
+            ANSWER,
+            postcard::to_allocvec(&AnswerArgs {
+                ask: ask_agent.id,
+                reply: Reply::ApproveOnce,
+                proof: ProofKind::ConfirmByHand,
+                effect: ask_agent.act.effect,
+            })
+            .expect("encode"),
+            t,
+        );
+        assert!(
+            core_checkin::read_ask(&gate.store.snapshot(), ask_agent.id)
+                .expect("read")
+                .0
+                .settlement
+                .is_some(),
+            "owner acknowledged agent budget review"
+        );
+
+        // 2. Owner-triggered budget review -> asker == owner, AskTo::OwnProof(owner), Owner acknowledges under CK-2.
+        let t = next_times();
+        let line_owner = open_capped_line(&mut gate, "owner", t);
+        let t = next_times();
+        let ask_owner = trigger_review(
+            &mut gate,
+            &line_owner,
+            "hit-owner",
+            Holder::person(owner),
+            Holder::person(owner),
+            t,
+        );
+        assert_eq!(ask_owner.asker, owner);
+        assert_ne!(ask_owner.asker, PersonId(gate.machine));
+        assert_eq!(ask_owner.to, AskTo::OwnProof(owner));
+
+        let t = next_times();
+        let seen_raw = owner_call(&mut gate, "open-asks-owner", OPEN_ASKS, vec![], t);
+        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&seen_raw).expect("open asks");
+        let owner_seen = seen
+            .iter()
+            .find(|a| a.ask == ask_owner.id)
+            .expect("owner sees own budget review");
+        assert_eq!(owner_seen.asker, owner);
+
+        let t = next_times();
+        owner_call(
+            &mut gate,
+            "ack-owner",
+            ANSWER,
+            postcard::to_allocvec(&AnswerArgs {
+                ask: ask_owner.id,
+                reply: Reply::ApproveOnce,
+                proof: ProofKind::ConfirmByHand,
+                effect: ask_owner.act.effect,
+            })
+            .expect("encode"),
+            t,
+        );
+        assert!(
+            core_checkin::read_ask(&gate.store.snapshot(), ask_owner.id)
+                .expect("read")
+                .0
+                .settlement
+                .is_some(),
+            "owner acknowledged own budget review under CK-2"
+        );
+
+        // 3. Machine-only fixture falls back cleanly without panic.
+        let t = next_times();
+        let line_machine = open_capped_line(&mut gate, "machine", t);
+        let t = next_times();
+        let machine_id = gate.machine;
+        let ask_machine = trigger_review(
+            &mut gate,
+            &line_machine,
+            "hit-machine",
+            Holder::machine(machine_id),
+            Holder::machine(machine_id),
+            t,
+        );
+        assert_eq!(ask_machine.asker, PersonId(gate.machine));
+        assert_eq!(ask_machine.to, AskTo::Ladder);
     }
 }

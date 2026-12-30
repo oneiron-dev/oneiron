@@ -1871,3 +1871,941 @@ fn a_hook_before_the_verb_may_skip_it_or_rewrite_its_arguments_which_are_then_ju
             .is_none()
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Row fix-checkin-asker-and-wire-chat-target regression tests (K=20)
+// ---------------------------------------------------------------------------------------------
+
+mod checkin_asker_target_fixtures {
+    use super::*;
+    use crate::call::invitee::accept_on_own_proof;
+    use crate::core_body::part_b::checkin::{
+        ANSWER, AnswerArgs as CheckinAnswerArgs, OPEN_ASKS, OpenAskSeen,
+    };
+    use crate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::tick::TickBudget;
+    use core_pack_api::{PortDecl, PortOperation};
+
+    pub const WIRE_CHAT: Name = Name::new("wire_chat");
+    pub const WIRE_CHAT_SERVE: Name = Name::new("wire_chat.serve");
+    pub const MAIL_PACK: Name = Name::new("mail");
+    pub const MAIL_SEND: Name = Name::new("mail.send");
+    pub const MAIL_SMTP: Name = Name::new("mail.smtp");
+
+    pub struct WireChatBody {
+        pub pin: Pin,
+    }
+
+    impl CompiledBody for WireChatBody {
+        fn pin(&self) -> Pin {
+            self.pin.clone()
+        }
+
+        fn call(
+            &self,
+            _verb: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            _core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            Ok(Answer::default())
+        }
+
+        fn reads_input(&self, _verb: &Name, _input: &[u8]) -> bool {
+            true
+        }
+
+        fn hook(
+            &self,
+            _hook: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(vec![HookOutcome::Continue])
+        }
+    }
+
+    pub fn wire_chat_decl() -> Declaration {
+        let mut d = Declaration::new(WIRE_CHAT, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        let eff = Name::new("wire_chat.sent");
+        d.effects = vec![EffectDecl {
+            name: eff.clone(),
+            guarded: false,
+        }];
+        d.verbs = vec![VerbDecl::write(
+            WIRE_CHAT_SERVE,
+            Name::new("wire_chat.request"),
+            Name::new("wire_chat.answer"),
+            core_checkin::classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[eff],
+        )];
+        d
+    }
+
+    pub fn mail_decl() -> Declaration {
+        let mut d = Declaration::new(MAIL_PACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        let eff = Name::new("mail.sent");
+        d.effects = vec![EffectDecl {
+            name: eff.clone(),
+            guarded: false,
+        }];
+        d.verbs = vec![VerbDecl::write(
+            MAIL_SEND,
+            Name::new("mail.message"),
+            Name::new("mail.done"),
+            core_checkin::classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[eff],
+        )];
+        let mut smtp = PortDecl::new(MAIL_SMTP, Name::new("mail.message"), Name::new("mail.done"));
+        smtp.operations = vec![PortOperation {
+            name: Name::new("mail.smtp.send"),
+            reach: core_pack_api::Reach::EffectOutside,
+            request: Name::new("mail.message"),
+            answer: Name::new("mail.done"),
+            look_up: false,
+            safe_to_repeat: false,
+            awaited: false,
+            host_filled: false,
+        }];
+        d.ports_offered = vec![smtp];
+        d.requests.shapes = vec![core_decls::secret::RequestShape {
+            host: "smtp.example".into(),
+            method: "POST".into(),
+            path: "/send".into(),
+            class: core_decls::secret::RequestClass::Send,
+        }];
+        d
+    }
+
+    pub struct UnknownSendPort;
+
+    impl crate::effect::OutsidePort for UnknownSendPort {
+        fn send(&self, _act: Id, _request: &[u8]) -> crate::effect::SendOutcome {
+            crate::effect::SendOutcome::Unknown
+        }
+
+        fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
+            crate::effect::LookUp::CannotTell
+        }
+    }
+
+    pub struct AgentDev {
+        pub id: PersonId,
+        pub keys: core_secret::Keystore,
+        pub handle: core_secret::KeyHandle,
+    }
+
+    impl AgentDev {
+        pub fn present(&self, gate: &Gate, call: CallId, t: Times) -> Presented {
+            let msg = gate.challenge_for(call, t).message();
+            Presented::Key {
+                key: self.keys.public(&self.handle).expect("agent pub"),
+                signature: self
+                    .keys
+                    .sign(&self.handle, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                    .expect("agent sign"),
+            }
+        }
+    }
+
+    pub struct Fixture {
+        pub gate: Gate,
+        pub owner: PersonId,
+        pub agent: AgentDev,
+        pub place: Place,
+        clock: u64,
+    }
+
+    impl Fixture {
+        pub fn open(
+            compiled: Vec<Declaration>,
+            bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>,
+            ports: Ports,
+        ) -> Self {
+            let mut clock = 1_000u64;
+            let t0 = Times {
+                recording: Moment(clock),
+                authority: Moment(clock),
+            };
+            let gate = Gate::open(OpenArgs {
+                store: StoreAt::InMemory,
+                keystore: core_secret::Keystore::in_memory(),
+                compiled: compiled.clone(),
+                bodies,
+                ports,
+                start: Start::OwnersKey,
+                first_person: "Owner".into(),
+                times: t0,
+            })
+            .expect("gate opens");
+            let owner = gate.first_person().expect("owner");
+            let place = vault_place();
+            let mut this = Self {
+                gate,
+                owner,
+                agent: AgentDev {
+                    id: owner,
+                    keys: core_secret::Keystore::in_memory(),
+                    handle: core_secret::Keystore::in_memory().generate(),
+                },
+                place,
+                clock,
+            };
+            for decl in &compiled {
+                let install_frame = ActInput {
+                    args: decl.encode(),
+                    ..ActInput::default()
+                }
+                .encode();
+                this.owner_done(
+                    &format!("install-{}", decl.name),
+                    Name::new("pack.install"),
+                    install_frame,
+                );
+            }
+            let t = this.next_time();
+            let rep = this.gate.tick(t, TickBudget::default());
+            assert!(rep.refused.is_empty(), "install tick: {:?}", rep.refused);
+
+            // Invite & accept a real Agent person.
+            let inv_out = this.owner_done(
+                "invite-agent",
+                INVITE,
+                args_frame(&InviteArgs {
+                    kind: PersonKind::Agent,
+                    label: "Agent".into(),
+                    lasts: 86_400_000,
+                    by_link: true,
+                    asks_account: false,
+                }),
+            );
+            let handed: crate::call::HandedValue = postcard::from_bytes(&inv_out).expect("handed");
+            let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+            let mut keys = core_secret::Keystore::in_memory();
+            let handle = keys.generate();
+            let t = this.next_time();
+            let ans = accept_on_own_proof(
+                &mut this.gate,
+                &keys,
+                &handle,
+                invited.invitation,
+                handed.value.as_slice().try_into().expect("32 bytes"),
+                "Agent",
+                place,
+                t,
+            )
+            .expect("accept");
+            assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+            this.agent = AgentDev {
+                id: invited.person,
+                keys,
+                handle,
+            };
+            clock = this.clock;
+            this.clock = clock;
+            this
+        }
+
+        pub fn next_time(&mut self) -> Times {
+            self.clock += 10;
+            Times {
+                recording: Moment(self.clock),
+                authority: Moment(self.clock),
+            }
+        }
+
+        pub fn owner_done(&mut self, label: &str, verb: Name, input: Vec<u8>) -> Vec<u8> {
+            let t = self.next_time();
+            let call = CallId::of(&[label.as_bytes(), &t.recording.0.to_le_bytes()]);
+            let presented = self.gate.present_signing_key(call, t).expect("owner key");
+            match self.gate.call(
+                CallReq {
+                    call,
+                    verb,
+                    input,
+                    presented,
+                    for_whom: None,
+                    place: self.place,
+                },
+                t,
+            ) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("{label}: expected Done, got {other:?}"),
+            }
+        }
+
+        pub fn grant_agent(&mut self, powers: &[Name]) {
+            let g = Give {
+                holder: Holder::person(self.agent.id),
+                role: None,
+                powers: powers.iter().cloned().collect(),
+                reach: Reach::At(self.place),
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            self.owner_done("grant-agent", Name::new("grant.give"), args_frame(&g));
+        }
+
+        pub fn owner_open_asks(&mut self) -> Vec<OpenAskSeen> {
+            let raw = self.owner_done("open-asks", OPEN_ASKS, args_frame(&()));
+            postcard::from_bytes(&raw).expect("open asks decode")
+        }
+
+        pub fn owner_answer(&mut self, label: &str, ask: AskId, effect: Id, reply: Reply) {
+            self.owner_done(
+                label,
+                ANSWER,
+                args_frame(&CheckinAnswerArgs {
+                    ask,
+                    reply,
+                    proof: ProofKind::ConfirmByHand,
+                    effect,
+                }),
+            );
+        }
+    }
+
+    // Wire-compatible mirror of `forms-model-slot`'s `SlotRequestOnRoute` / `SlotRequest`
+    // postcard layout for testing non-secret target extraction without touching Cargo.toml.
+    #[derive(Serialize)]
+    pub enum WireCallKind {
+        Generate,
+    }
+
+    #[derive(Serialize)]
+    pub struct WireLoginHandle {
+        pub login: Id,
+        pub account: Id,
+    }
+
+    #[derive(Serialize)]
+    pub struct WireRoute {
+        pub provider: String,
+        pub codec: String,
+        pub host: Option<String>,
+        pub base_path: String,
+        pub login: Option<WireLoginHandle>,
+    }
+
+    #[derive(Serialize)]
+    pub enum WireRole {
+        User,
+    }
+
+    #[derive(Serialize)]
+    pub enum WirePart {
+        Text {
+            text: String,
+            signature: Option<String>,
+        },
+    }
+
+    #[derive(Serialize)]
+    pub struct WireMessage {
+        pub role: WireRole,
+        pub parts: Vec<WirePart>,
+    }
+
+    #[derive(Serialize)]
+    pub struct WireToolSpec {
+        pub name: String,
+        pub description: String,
+        pub input_schema: String,
+    }
+
+    #[derive(Serialize, Default)]
+    pub struct WireModelLimits {
+        pub streaming: bool,
+        pub tool_calling: bool,
+        pub tool_results: bool,
+        pub image_input: bool,
+        pub audio_input: bool,
+        pub json_response: bool,
+        pub reasoning: bool,
+        pub context_tokens: u64,
+        pub max_output_tokens: u64,
+        pub prefill: bool,
+        pub reasoning_history: bool,
+        pub provider_max_output_tokens: u64,
+    }
+
+    #[derive(Serialize)]
+    pub struct WireSlotRequest {
+        pub kind: WireCallKind,
+        pub model: String,
+        pub route: WireRoute,
+        pub messages: Vec<WireMessage>,
+        pub tools: Vec<WireToolSpec>,
+        pub params: BTreeMap<String, String>,
+        pub provider_options: BTreeMap<String, String>,
+        pub schema: Option<String>,
+        pub deadline: Option<Moment>,
+        pub limits: WireModelLimits,
+        pub voice: Option<String>,
+        pub raw_controls: Vec<String>,
+    }
+
+    #[derive(Serialize)]
+    pub struct WireSlotRequestOnRoute {
+        pub request: WireSlotRequest,
+        pub route_name: String,
+    }
+}
+
+#[test]
+fn checkin_asker_target_policy_hold_attributes_agent_and_owner_without_machine_id() {
+    use checkin_asker_target_fixtures::*;
+    let decl = wire_chat_decl();
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(WireChatBody { pin: decl.pin() });
+    let mut fx = Fixture::open(vec![decl], vec![body], Ports::default());
+    fx.grant_agent(&[WIRE_CHAT_SERVE]);
+
+    let machine_person = PersonId(fx.gate.machine);
+    assert_ne!(fx.agent.id, machine_person);
+    assert_ne!(fx.owner, machine_person);
+
+    // 1. Agent calling wire_chat.serve hitting policy hold -> asker == agent, AskTo::Ladder.
+    let t = fx.next_time();
+    let agent_call_id = CallId::of(&[b"agent-policy-hold"]);
+    let agent_req = CallReq {
+        call: agent_call_id,
+        verb: WIRE_CHAT_SERVE,
+        input: args_frame(&()),
+        presented: fx.agent.present(&fx.gate, agent_call_id, t),
+        for_whom: None,
+        place: fx.place,
+    };
+    let read = fx.gate.read_state(t);
+    let f = flight_of(
+        &fx.gate,
+        &read,
+        agent_req,
+        Origin::Host,
+        judge::FirstProof::default(),
+        t,
+    )
+    .expect("agent flight");
+    let judged = judge_flight(&fx.gate, &read, &f, false).expect("agent judged");
+    let (agent_held_id, _) = held_of(held::policy_hold_with_decision(
+        &mut fx.gate,
+        &f,
+        &judged,
+        Name::new("gate.egress_policy"),
+        Some(crate::meter::EgressDecision {
+            effect: id("eff-agent"),
+            call: agent_call_id,
+            verb: WIRE_CHAT_SERVE,
+            place: fx.place,
+            person: Some(fx.agent.id.0),
+            provider: Some("anthropic".into()),
+            account: Some("acct-agent".into()),
+            line: None,
+            hold: None,
+            quote_amount: None,
+            room: None,
+            shortfall: None,
+            policy_version: 1,
+            policy_digest: id("pol-1"),
+            outcome: crate::meter::EgressOutcome::Held,
+            word: None,
+            at: t.authority,
+        }),
+        t,
+    ));
+    let (agent_held, _) = read_held(&fx.gate.store.snapshot(), &agent_held_id).expect("held");
+    let (agent_ask, _) =
+        core_checkin::read_ask(&fx.gate.store.snapshot(), agent_held.ask).expect("ask");
+    assert_eq!(agent_ask.asker, fx.agent.id);
+    assert_ne!(agent_ask.asker, machine_person);
+    assert_eq!(agent_ask.to, core_checkin::AskTo::Ladder);
+
+    let open = fx.owner_open_asks();
+    let seen = open
+        .iter()
+        .find(|a| a.ask == agent_ask.id)
+        .expect("owner sees agent policy hold");
+    assert_eq!(seen.asker, fx.agent.id);
+    fx.owner_answer(
+        "approve-agent-policy",
+        agent_ask.id,
+        agent_ask.act.effect,
+        Reply::ApproveOnce,
+    );
+    assert!(
+        core_checkin::read_ask(&fx.gate.store.snapshot(), agent_ask.id)
+            .expect("read")
+            .0
+            .settlement
+            .is_some()
+    );
+
+    // 2. Owner calling wire_chat.serve hitting policy hold -> asker == owner, AskTo::OwnProof(owner).
+    let t = fx.next_time();
+    let owner_call_id = CallId::of(&[b"owner-policy-hold"]);
+    let owner_req = CallReq {
+        call: owner_call_id,
+        verb: WIRE_CHAT_SERVE,
+        input: args_frame(&()),
+        presented: fx
+            .gate
+            .present_signing_key(owner_call_id, t)
+            .expect("owner key"),
+        for_whom: None,
+        place: fx.place,
+    };
+    let read = fx.gate.read_state(t);
+    let f = flight_of(
+        &fx.gate,
+        &read,
+        owner_req,
+        Origin::Host,
+        judge::FirstProof::default(),
+        t,
+    )
+    .expect("owner flight");
+    let judged = judge_flight(&fx.gate, &read, &f, false).expect("owner judged");
+    let (owner_held_id, _) = held_of(held::policy_hold_with_decision(
+        &mut fx.gate,
+        &f,
+        &judged,
+        Name::new("gate.egress_policy"),
+        None,
+        t,
+    ));
+    let (owner_held, _) = read_held(&fx.gate.store.snapshot(), &owner_held_id).expect("held");
+    let (owner_ask, _) =
+        core_checkin::read_ask(&fx.gate.store.snapshot(), owner_held.ask).expect("ask");
+    assert_eq!(owner_ask.asker, fx.owner);
+    assert_ne!(owner_ask.asker, machine_person);
+    assert_eq!(owner_ask.to, core_checkin::AskTo::OwnProof(fx.owner));
+
+    let open = fx.owner_open_asks();
+    let seen = open
+        .iter()
+        .find(|a| a.ask == owner_ask.id)
+        .expect("owner sees own policy hold");
+    assert_eq!(seen.asker, fx.owner);
+    fx.owner_answer(
+        "approve-owner-policy",
+        owner_ask.id,
+        owner_ask.act.effect,
+        Reply::ApproveOnce,
+    );
+    assert!(
+        core_checkin::read_ask(&fx.gate.store.snapshot(), owner_ask.id)
+            .expect("read")
+            .0
+            .settlement
+            .is_some(),
+        "owner confirms own policy hold by hand under CK-2"
+    );
+}
+
+#[test]
+fn checkin_asker_target_effect_unknown_send_attributes_originating_person() {
+    use checkin_asker_target_fixtures::*;
+    let decl = mail_decl();
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(WireChatBody { pin: decl.pin() });
+    let mut ports = Ports::default();
+    ports.outside.insert(MAIL_SMTP, Arc::new(UnknownSendPort));
+    let mut fx = Fixture::open(vec![decl], vec![body], ports);
+    fx.grant_agent(&[MAIL_SEND]);
+
+    let machine_person = PersonId(fx.gate.machine);
+    let journal_and_trigger = |fx: &mut Fixture, tag: &str, actor: Holder, req_bytes: Vec<u8>| {
+        let t_j = fx.next_time();
+        let call = CallId::of(&[tag.as_bytes()]);
+        let header = crate::types::ActHeader {
+            call,
+            verb: MAIL_SEND,
+            actor,
+            for_whom: actor,
+            place: fx.place,
+            under: Vec::new(),
+            origin: Origin::Host,
+            proved: None,
+        };
+        let req = crate::effect::OutsideRequest::new(MAIL_SMTP, req_bytes);
+        let batch = crate::effect::journal_with(
+            &fx.gate.store.snapshot(),
+            &header,
+            &[req],
+            None,
+            &crate::effect::JournalFacts::default(),
+            t_j,
+        )
+        .expect("journal");
+        let plan = CommitPlan {
+            header,
+            end: ReceiptEnd::IntentWritten,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        crate::commit::commit_call_at(&mut fx.gate, plan, t_j, id(tag)).expect("commit intent");
+        let t_w = fx.next_time();
+        crate::effect::work(&mut fx.gate, t_w);
+        let key = crate::effect::IntentKey { call, number: 0 };
+        let row = crate::effect::rows::read_intent(&fx.gate.store.snapshot(), &key)
+            .expect("read intent")
+            .expect("intent exists");
+        assert_eq!(row.state, crate::effect::IntentState::Unknown);
+        let ask_ref = row.ask.expect("unknown-send ask opened");
+        let (ask, _) = core_checkin::read_ask(&fx.gate.store.snapshot(), ask_ref.ask).expect("ask");
+        ask
+    };
+
+    // 1. Agent IntentRow -> asker == agent, AskTo::Ladder; open_asks fills verb, place, named (no secrets).
+    let secret_req = core_pack_api::RequestFrame {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/send".into(),
+        headers: vec![("authorization".into(), "Bearer SECRET_MAIL_TOKEN_42".into())],
+        body: b"PRIVATE_EMAIL_BODY_SECRET_99".to_vec(),
+        ..core_pack_api::RequestFrame::default()
+    }
+    .encode();
+    let agent_id = fx.agent.id;
+    let agent_ask = journal_and_trigger(
+        &mut fx,
+        "unknown-agent",
+        Holder::person(agent_id),
+        secret_req,
+    );
+    assert_eq!(agent_ask.asker, fx.agent.id);
+    assert_ne!(agent_ask.asker, machine_person);
+    assert_eq!(agent_ask.to, core_checkin::AskTo::Ladder);
+
+    let open = fx.owner_open_asks();
+    let seen = open
+        .iter()
+        .find(|a| a.ask == agent_ask.id)
+        .expect("owner sees agent unknown-send ask");
+    assert_eq!(seen.asker, fx.agent.id);
+    assert_eq!(seen.verb, Some(MAIL_SEND));
+    assert_eq!(seen.place, Some(fx.place));
+    assert!(
+        seen.named
+            .iter()
+            .any(|n| n.key.table == MAIL_SMTP && n.key.key == b"smtp.example"),
+        "named should identify smtp.example: {:?}",
+        seen.named
+    );
+    let seen_bytes = encode(seen);
+    assert!(!seen_bytes.windows(18).any(|w| w == b"SECRET_MAIL_TOKEN_"));
+    assert!(!seen_bytes.windows(20).any(|w| w == b"PRIVATE_EMAIL_BODY_S"));
+
+    fx.owner_answer(
+        "resolve-agent-unknown",
+        agent_ask.id,
+        agent_ask.act.effect,
+        Reply::Deny,
+    );
+    assert!(
+        core_checkin::read_ask(&fx.gate.store.snapshot(), agent_ask.id)
+            .expect("read")
+            .0
+            .settlement
+            .is_some()
+    );
+
+    // 2. Owner IntentRow -> asker == owner, AskTo::OwnProof(owner), Owner resolves under CK-2.
+    let owner_req = core_pack_api::RequestFrame {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/send".into(),
+        body: b"OWNER_SECRET_BODY".to_vec(),
+        ..core_pack_api::RequestFrame::default()
+    }
+    .encode();
+    let owner_id = fx.owner;
+    let owner_ask = journal_and_trigger(
+        &mut fx,
+        "unknown-owner",
+        Holder::person(owner_id),
+        owner_req,
+    );
+    assert_eq!(owner_ask.asker, fx.owner);
+    assert_ne!(owner_ask.asker, machine_person);
+    assert_eq!(owner_ask.to, core_checkin::AskTo::OwnProof(fx.owner));
+
+    let open = fx.owner_open_asks();
+    let seen = open
+        .iter()
+        .find(|a| a.ask == owner_ask.id)
+        .expect("owner sees own unknown-send ask");
+    assert_eq!(seen.asker, fx.owner);
+    assert_eq!(seen.verb, Some(MAIL_SEND));
+    assert_eq!(seen.place, Some(fx.place));
+    assert!(!seen.named.is_empty());
+
+    fx.owner_answer(
+        "resolve-owner-unknown",
+        owner_ask.id,
+        owner_ask.act.effect,
+        Reply::Deny,
+    );
+    assert!(
+        core_checkin::read_ask(&fx.gate.store.snapshot(), owner_ask.id)
+            .expect("read")
+            .0
+            .settlement
+            .is_some(),
+        "owner resolves own unknown-send ask cleanly under CK-2"
+    );
+}
+
+#[test]
+fn checkin_asker_target_wire_chat_serve_populates_named_provider_model_and_route() {
+    use checkin_asker_target_fixtures::*;
+    let decl = wire_chat_decl();
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(WireChatBody { pin: decl.pin() });
+    let mut fx = Fixture::open(vec![decl], vec![body], Ports::default());
+    fx.grant_agent(&[WIRE_CHAT_SERVE]);
+
+    let make_slot_input = |provider: &str, model: &str, route_name: &str| {
+        let mut params = BTreeMap::new();
+        params.insert("temperature".into(), "SECRET_PARAM_0.7".into());
+        let mut provider_options = BTreeMap::new();
+        provider_options.insert("secret_opt".into(), "SECRET_PROVIDER_OPT".into());
+        let slot_on_route = WireSlotRequestOnRoute {
+            request: WireSlotRequest {
+                kind: WireCallKind::Generate,
+                model: model.into(),
+                route: WireRoute {
+                    provider: provider.into(),
+                    codec: "anthropic.messages".into(),
+                    host: Some("api.anthropic.com".into()),
+                    base_path: "/v1".into(),
+                    login: Some(WireLoginHandle {
+                        login: id("SECRET_LOGIN_HANDLE"),
+                        account: id("SECRET_ACCOUNT_HANDLE"),
+                    }),
+                },
+                messages: vec![WireMessage {
+                    role: WireRole::User,
+                    parts: vec![WirePart::Text {
+                        text: "TOP_SECRET_PROMPT_DO_NOT_LEAK".into(),
+                        signature: Some("SECRET_SIG".into()),
+                    }],
+                }],
+                tools: vec![WireToolSpec {
+                    name: "secret_tool".into(),
+                    description: "SECRET_TOOL_DESC".into(),
+                    input_schema: "{\"secret\":true}".into(),
+                }],
+                params,
+                provider_options,
+                schema: Some("SECRET_SCHEMA".into()),
+                deadline: Some(Moment(99_999)),
+                limits: WireModelLimits::default(),
+                voice: Some("SECRET_VOICE".into()),
+                raw_controls: vec!["SECRET_RAW_CONTROL".into()],
+            },
+            route_name: route_name.into(),
+        };
+        ActInput {
+            args: encode(&slot_on_route),
+            ..ActInput::default()
+        }
+        .encode()
+    };
+
+    let assert_no_secrets = |seen: &crate::core_body::part_b::checkin::OpenAskSeen| {
+        let bytes = encode(seen);
+        for needle in [
+            b"TOP_SECRET_PROMPT_DO_NOT_LEAK".as_slice(),
+            b"SECRET_SIG".as_slice(),
+            b"SECRET_TOOL_DESC".as_slice(),
+            b"SECRET_PARAM_0.7".as_slice(),
+            b"SECRET_PROVIDER_OPT".as_slice(),
+            b"SECRET_SCHEMA".as_slice(),
+            b"SECRET_VOICE".as_slice(),
+            b"SECRET_RAW_CONTROL".as_slice(),
+            &id("SECRET_LOGIN_HANDLE").to_stored(),
+            &id("SECRET_ACCOUNT_HANDLE").to_stored(),
+        ] {
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle),
+                "leaked secret bytes in OpenAskSeen"
+            );
+        }
+    };
+
+    // 1. Ordinary Check-in hold on a model.slot.serve / wire_chat.serve call.
+    let t = fx.next_time();
+    let ord_call_id = CallId::of(&[b"ordinary-wire-chat-hold"]);
+    let ord_req = CallReq {
+        call: ord_call_id,
+        verb: WIRE_CHAT_SERVE,
+        input: make_slot_input(
+            "anthropic",
+            "claude-sonnet-4-6",
+            "model.route.anthropic-primary",
+        ),
+        presented: fx.agent.present(&fx.gate, ord_call_id, t),
+        for_whom: None,
+        place: fx.place,
+    };
+    let read = fx.gate.read_state(t);
+    let f = flight_of(
+        &fx.gate,
+        &read,
+        ord_req,
+        Origin::Host,
+        judge::FirstProof::default(),
+        t,
+    )
+    .expect("ord flight");
+    let judged = judge_flight(&fx.gate, &read, &f, false).expect("ord judged");
+    let plan = core_checkin::AskPlan {
+        to: core_checkin::AskTo::Ladder,
+        proof: core_checkin::ProofWanted {
+            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
+            quorum: None,
+            window_ms: None,
+        },
+        silence: core_checkin::Silence::Hold,
+        mode: core_checkin::Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    };
+    let ladder = core_checkin::Ladder {
+        rungs: vec![core_checkin::Rung {
+            kind: core_checkin::RungKind::Owners,
+            people: vec![fx.owner],
+            waits_ms: None,
+        }],
+        skipped: Vec::new(),
+    };
+    let (ord_held_id, _) = held_of(held::hold_act(
+        &mut fx.gate,
+        &read,
+        &f,
+        &judged,
+        &plan,
+        ladder,
+        t,
+    ));
+    let (ord_held, _) = read_held(&fx.gate.store.snapshot(), &ord_held_id).expect("ord held");
+
+    let open = fx.owner_open_asks();
+    let ord_seen = open
+        .iter()
+        .find(|a| a.ask == ord_held.ask)
+        .expect("owner sees ordinary wire_chat.serve ask");
+    assert_eq!(ord_seen.asker, fx.agent.id);
+    assert_eq!(ord_seen.verb, Some(WIRE_CHAT_SERVE));
+    assert!(ord_seen.named.iter().any(|n| {
+        n.key == RowKey::new(Name::new("checkin.target.provider"), b"anthropic".to_vec())
+            && n.shown.is_none()
+            && n.through.is_none()
+    }));
+    assert!(ord_seen.named.iter().any(|n| {
+        n.key
+            == RowKey::new(
+                Name::new("checkin.target.model"),
+                b"claude-sonnet-4-6".to_vec(),
+            )
+            && n.shown.is_none()
+            && n.through.is_none()
+    }));
+    assert!(ord_seen.named.iter().any(|n| {
+        n.key
+            == RowKey::new(
+                Name::new("checkin.target.route"),
+                b"model.route.anthropic-primary".to_vec(),
+            )
+            && n.shown.is_none()
+            && n.through.is_none()
+    }));
+    assert_no_secrets(ord_seen);
+
+    // 2. Named-send policy hold on wire_chat.serve.
+    let t = fx.next_time();
+    let pol_call_id = CallId::of(&[b"policy-wire-chat-hold"]);
+    let pol_req = CallReq {
+        call: pol_call_id,
+        verb: WIRE_CHAT_SERVE,
+        input: make_slot_input("openrouter", "openai/gpt-5", "model.route.openrouter-chat"),
+        presented: fx.agent.present(&fx.gate, pol_call_id, t),
+        for_whom: None,
+        place: fx.place,
+    };
+    let read = fx.gate.read_state(t);
+    let f = flight_of(
+        &fx.gate,
+        &read,
+        pol_req,
+        Origin::Host,
+        judge::FirstProof::default(),
+        t,
+    )
+    .expect("pol flight");
+    let judged = judge_flight(&fx.gate, &read, &f, false).expect("pol judged");
+    let (pol_held_id, _) = held_of(held::policy_hold_with_decision(
+        &mut fx.gate,
+        &f,
+        &judged,
+        Name::new("gate.egress_policy"),
+        Some(crate::meter::EgressDecision {
+            effect: id("eff-pol"),
+            call: pol_call_id,
+            verb: WIRE_CHAT_SERVE,
+            place: fx.place,
+            person: Some(fx.agent.id.0),
+            provider: Some("openrouter".into()),
+            account: Some("model.route.openrouter-chat".into()),
+            line: None,
+            hold: None,
+            quote_amount: None,
+            room: None,
+            shortfall: None,
+            policy_version: 1,
+            policy_digest: id("pol-2"),
+            outcome: crate::meter::EgressOutcome::Held,
+            word: None,
+            at: t.authority,
+        }),
+        t,
+    ));
+    let (pol_held, _) = read_held(&fx.gate.store.snapshot(), &pol_held_id).expect("pol held");
+
+    let open = fx.owner_open_asks();
+    let pol_seen = open
+        .iter()
+        .find(|a| a.ask == pol_held.ask)
+        .expect("owner sees policy-held wire_chat.serve ask");
+    assert_eq!(pol_seen.asker, fx.agent.id);
+    assert_eq!(pol_seen.verb, Some(WIRE_CHAT_SERVE));
+    assert!(pol_seen.named.iter().any(|n| {
+        n.key == RowKey::new(Name::new("checkin.target.provider"), b"openrouter".to_vec())
+            && n.shown.is_none()
+            && n.through.is_none()
+    }));
+    assert!(pol_seen.named.iter().any(|n| {
+        n.key == RowKey::new(Name::new("checkin.target.model"), b"openai/gpt-5".to_vec())
+            && n.shown.is_none()
+            && n.through.is_none()
+    }));
+    assert!(pol_seen.named.iter().any(|n| {
+        n.key
+            == RowKey::new(
+                Name::new("checkin.target.route"),
+                b"model.route.openrouter-chat".to_vec(),
+            )
+            && n.shown.is_none()
+            && n.through.is_none()
+    }));
+    assert_no_secrets(pol_seen);
+}

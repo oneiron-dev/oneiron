@@ -801,7 +801,7 @@ pub(super) fn seen(
             }
     });
     let mut seen = OpenAskSeen::from(open);
-    show_held(&mut seen, &held);
+    show_held(read, &mut seen, &held);
     seen.risky = ask.is_risky();
     seen.opening = Some(preview);
     Some(seen)
@@ -878,7 +878,7 @@ fn seen_program(
             }
     });
     let mut item = OpenAskSeen::from(open);
-    show_held(&mut item, &held);
+    show_held(read, &mut item, &held);
     item.risky = true;
     item.opening = Some(preview);
     Some(item)

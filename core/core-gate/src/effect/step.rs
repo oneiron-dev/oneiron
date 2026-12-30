@@ -33,8 +33,7 @@ use crate::types::{ActHeader, CallId, CommitPlan, Origin, Receipt, ReceiptEnd, T
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{
-    Act, AskPlan, AskRow, AskState, AskTo, Asker, Ladder, Mode, ProofKind, ProofWanted, Rung,
-    RungKind, Silence, classes,
+    Act, AskPlan, AskRow, AskState, Asker, Mode, ProofKind, ProofWanted, Silence, classes,
 };
 use core_grant::Reach;
 use core_line::{HoldId, NotHappened, ThisMachine};
@@ -1720,7 +1719,10 @@ fn look_up(
                 idempotent(gate, &row)
             };
             if !quarantined
-                && !missing_work && can_repeat && super::check_sender(gate, &view, &row).is_ok() {
+                && !missing_work
+                && can_repeat
+                && super::check_sender(gate, &view, &row).is_ok()
+            {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".
@@ -1856,8 +1858,33 @@ fn open_ask(
         owner_own: None,
         statutory_request: false,
     };
+    let originating = row
+        .actor
+        .person_id()
+        .filter(|id| gate.folded.people.is_in(&PersonId(*id)))
+        .or_else(|| {
+            row.for_whom
+                .person_id()
+                .filter(|id| gate.folded.people.is_in(&PersonId(*id)))
+        })
+        .or_else(|| row.actor.person_id())
+        .or_else(|| row.for_whom.person_id())
+        .or(row.again_by)
+        .map(|id| {
+            let person = PersonId(id);
+            let kind = gate
+                .folded
+                .people
+                .kind(&person)
+                .unwrap_or(PersonKind::Agent);
+            (person, kind)
+        });
+    let owners: Vec<PersonId> = gate.folded.owners().to_vec();
+    let (person, kind, to, ladder) =
+        crate::budget::owner_or_ladder_ask(originating, gate.machine, owners);
+    let pack = (row.actor.kind == core_decls::grant::HolderKind::Pack).then_some(row.actor.id);
     let plan = AskPlan {
-        to: AskTo::Ladder,
+        to,
         proof: ProofWanted {
             answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
             quorum: None,
@@ -1867,39 +1894,24 @@ fn open_ask(
         mode: Mode::AlwaysAsk,
         bypassed_by: Vec::new(),
     };
-    // TRIAL[gate-g7-8]: Check-in's asker is a person and never answers its own ask (CK-2); the Gate's own ask has no person behind it, so this machine's id stands as the asker.
     let asker = Asker {
-        person: PersonId(gate.machine),
-        kind: PersonKind::Agent,
+        person,
+        kind,
         lineage: BTreeSet::new(),
         run: Some(row.work.0),
         fork: None,
-        pack: None,
+        pack,
         slot: None,
         longer_wait_ms: None,
         cutoff: None,
     };
     // TRIAL[gate-g7-19]: no wait runs out on the Owners' rung, so an ask nobody answers keeps the intent unknown, its hold held and its marker read at every tick, for ever.
-    let owners: Vec<PersonId> = gate.folded.owners().to_vec();
-    // With no Owner to ask the ladder is used up at once and the ask holds (Check-in's own rule).
-    let rungs = if owners.is_empty() {
-        Vec::new()
-    } else {
-        vec![Rung {
-            kind: RungKind::Owners,
-            people: owners,
-            waits_ms: None,
-        }]
-    };
     let (ask, batch) = core_checkin::open(
         view,
         &plan,
         &act,
         &asker,
-        Ladder {
-            rungs,
-            skipped: Vec::new(),
-        },
+        ladder,
         &checkin_here(gate, times),
     )?;
     Ok((

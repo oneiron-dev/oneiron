@@ -602,6 +602,32 @@ impl FrozenOrigin {
         }
     }
 
+    /// The port and operation filled by a held port-fill act, unwrapping every origin wrapper.
+    pub(crate) fn fills_port_operation(&self) -> Option<(&Name, &Name)> {
+        match self {
+            FrozenOrigin::Fills {
+                port, operation, ..
+            } => Some((port, operation)),
+            FrozenOrigin::BoundFill { fill, .. } => fill.fills_port_operation(),
+            FrozenOrigin::ReadRows { act, .. }
+            | FrozenOrigin::NamedRows { act, .. }
+            | FrozenOrigin::CalledBy { act, .. }
+            | FrozenOrigin::CalleeRows { act, .. }
+            | FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
+            | FrozenOrigin::RunBound { act, .. }
+            | FrozenOrigin::HeardRows { act, .. }
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.fills_port_operation(),
+            FrozenOrigin::Host
+            | FrozenOrigin::Job { .. }
+            | FrozenOrigin::Nested { .. }
+            | FrozenOrigin::NestedCarrying { .. } => None,
+        }
+    }
+
     /// The reserved job work id of a held or waiting firing, unwrapping every origin wrapper.
     pub(crate) fn job_work(&self) -> Option<Id> {
         match self {
@@ -1370,6 +1396,7 @@ pub(super) fn hold_act(
         ladder,
         times,
         None,
+        None,
         Batch::new(),
     )
 }
@@ -1412,7 +1439,9 @@ pub(super) fn hold_act_with_hook_asks(
             batch
         }
     };
-    open_hold(gate, read, f, judged, plan, ladder, times, None, extra)
+    open_hold(
+        gate, read, f, judged, plan, ladder, times, None, None, extra,
+    )
 }
 
 pub(crate) use shipped_text::{ask_an_owner, no_longer_asked};
@@ -1718,6 +1747,7 @@ pub(super) const PURPOSE_POLICY_HOLD_EFFECT: core_base::fingerprint::Purpose =
     core_base::fingerprint::Purpose::new("gate.policy_hold_effect");
 
 const POLICY_HOLD_PREFIX: &[u8] = b"named_policy_hold:";
+const POLICY_HOLD_TARGET_PREFIX: &[u8] = b"policy_hold_target:";
 const NAMED_REFUSAL_PREFIX: &[u8] = b"named_refusal:";
 const HOOK_ASK_PREFIX: &[u8] = b"hook_ask:";
 
@@ -1799,6 +1829,15 @@ pub(super) fn clear_hook_asks(view: &dyn View, id: &HeldId) -> Batch {
             .delete(key),
         None => Batch::new(),
     }
+}
+
+/// Non-secret egress target metadata stored beside `PolicyHoldState::Held` in `gate.local`,
+/// keeping `PolicyHoldState`'s positional postcard encoding backward compatible.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PolicyHoldTarget {
+    pub ask: AskId,
+    pub provider: Option<String>,
+    pub route: Option<String>,
 }
 
 /// Gate-local record in `gate.local` tracking a named-send policy hold on a held id.
@@ -1912,14 +1951,53 @@ pub(super) fn put_policy_hold(
     ))
 }
 
-pub(super) fn clear_policy_hold(view: &dyn View, id: &HeldId) -> Batch {
-    let key = policy_hold_key(id);
+fn policy_hold_target_key(id: &HeldId) -> RowKey {
+    let stored = id.0.to_stored();
+    let mut key = Vec::with_capacity(POLICY_HOLD_TARGET_PREFIX.len() + stored.len());
+    key.extend_from_slice(POLICY_HOLD_TARGET_PREFIX);
+    key.extend_from_slice(&stored);
+    RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+pub(crate) fn read_policy_hold_target(view: &dyn View, held: &HeldAct) -> Option<PolicyHoldTarget> {
+    let target: PolicyHoldTarget = view.get(&policy_hold_target_key(&held.id))?.read()?;
+    (target.ask == held.ask).then_some(target)
+}
+
+fn put_policy_hold_target(
+    view: &dyn View,
+    id: HeldId,
+    place: Place,
+    target: PolicyHoldTarget,
+) -> Batch {
+    let key = policy_hold_target_key(&id);
+    crate::budget::pin(view, key.clone()).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        place,
+        &target,
+    ))
+}
+
+fn clear_policy_hold_target(view: &dyn View, id: &HeldId) -> Batch {
+    let key = policy_hold_target_key(id);
     match view.get(&key) {
         Some(row) => Batch::new()
             .expect(key.clone(), Expected::Version(row.version()))
             .delete(key),
         None => Batch::new(),
     }
+}
+
+pub(super) fn clear_policy_hold(view: &dyn View, id: &HeldId) -> Batch {
+    let key = policy_hold_key(id);
+    let base = match view.get(&key) {
+        Some(row) => Batch::new()
+            .expect(key.clone(), Expected::Version(row.version()))
+            .delete(key),
+        None => Batch::new(),
+    };
+    base.and(clear_policy_hold_target(view, id))
 }
 
 pub(super) fn read_named_refusal(view: &dyn View, call: &CallId) -> Option<NamedRefusal> {
@@ -1961,7 +2039,7 @@ pub(super) fn policy_hold_with_decision(
     decision: Option<crate::meter::EgressDecision>,
     times: Times,
 ) -> CallAnswer {
-    use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
+    use core_checkin::{Mode, ProofKind, ProofWanted, Silence};
     let read = gate.read_state(times);
     if let Some((held, _)) = &f.resumed
         && is_policy_hold(&read.snapshot, held)
@@ -1994,6 +2072,20 @@ pub(super) fn policy_hold_with_decision(
             mark,
         );
     }
+    let policy_target = decision.as_ref().and_then(|d| {
+        let scrub = |opt: &Option<String>| -> Option<String> {
+            opt.as_ref().and_then(|text| {
+                if text.is_empty() {
+                    return None;
+                }
+                let released = core_secret::broker::release(&gate.keystore, None, text.as_bytes());
+                (released == text.as_bytes()).then(|| text.clone())
+            })
+        };
+        let provider = scrub(&d.provider);
+        let route = scrub(&d.account);
+        (provider.is_some() || route.is_some()).then_some((provider, route))
+    });
     let dec_batch = match decision {
         Some(mut d) => {
             d.outcome = crate::meter::EgressOutcome::Held;
@@ -2005,8 +2097,13 @@ pub(super) fn policy_hold_with_decision(
         }
         None => Batch::new(),
     };
+    let (_, _, to, ladder) = crate::budget::owner_or_ladder_ask(
+        policy_hold_originating(&read, f),
+        gate.machine,
+        read.folded.owners().to_vec(),
+    );
     let plan = AskPlan {
-        to: AskTo::Ladder,
+        to,
         proof: ProofWanted {
             answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
             quorum: None,
@@ -2015,15 +2112,6 @@ pub(super) fn policy_hold_with_decision(
         silence: Silence::Hold,
         mode: Mode::AlwaysAsk,
         bypassed_by: Vec::new(),
-    };
-    let rung = Rung {
-        kind: RungKind::Owners,
-        people: read.folded.owners().to_vec(),
-        waits_ms: None,
-    };
-    let ladder = Ladder {
-        rungs: vec![rung],
-        skipped: Vec::new(),
     };
     open_hold(
         gate,
@@ -2034,8 +2122,32 @@ pub(super) fn policy_hold_with_decision(
         ladder,
         times,
         Some(reason),
+        policy_target,
         dec_batch,
     )
+}
+
+fn policy_hold_originating(
+    read: &ReadState,
+    f: &Flight,
+) -> Option<(core_people::PersonId, core_people::PersonKind)> {
+    let person = f
+        .actor
+        .holder()
+        .person_id()
+        .or_else(|| f.for_whom.and_then(|h| h.person_id()))
+        .map(core_people::PersonId)?;
+    let kind = match &f.actor {
+        ProvedActor::Invitee { kind, .. } if f.actor.holder().person_id() == Some(person.0) => {
+            *kind
+        }
+        _ => read
+            .folded
+            .people
+            .kind(&person)
+            .unwrap_or(core_people::PersonKind::Agent),
+    };
+    Some((person, kind))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2048,6 +2160,7 @@ fn open_hold(
     ladder: Ladder,
     times: Times,
     word: Option<Name>,
+    policy_target: Option<(Option<String>, Option<String>)>,
     extra: Batch,
 ) -> CallAnswer {
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
@@ -2135,17 +2248,15 @@ fn open_hold(
         ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
         _ => None,
     };
-    // A policy notice is the issuer's question (as for an unknown send),
-    // not the person's own ask. The frozen act still names its proved actor.
     let (run, mut lineage) = match active_cut.as_ref() {
         Some(active) => super::run_proposal::asker_run_and_lineage(read, active),
         None => (None, BTreeSet::new()),
     };
     let (person, kind) = if word.is_some() {
-        (
+        policy_hold_originating(read, f).unwrap_or((
             core_people::PersonId(gate.machine),
             core_people::PersonKind::Agent,
-        )
+        ))
     } else if let Some(standing) = judged.power.setting_proposal() {
         let proposer = standing.proposer();
         let kind = read
@@ -2252,15 +2363,30 @@ fn open_hold(
         .expect(key.clone(), held_expected)
         .put(Draft::of(key, KIND_HELD, judged.input.place, &row));
     let batch = if word.is_some() {
-        batch.and(put_policy_hold(
-            &read.snapshot,
-            row.id,
-            judged.input.place,
-            PolicyHoldState::Held {
-                ask: ask.id,
-                round: policy_round,
-            },
-        ))
+        let target_batch = match policy_target {
+            Some((provider, route)) => put_policy_hold_target(
+                &read.snapshot,
+                row.id,
+                judged.input.place,
+                PolicyHoldTarget {
+                    ask: ask.id,
+                    provider,
+                    route,
+                },
+            ),
+            None => clear_policy_hold_target(&read.snapshot, &row.id),
+        };
+        batch
+            .and(put_policy_hold(
+                &read.snapshot,
+                row.id,
+                judged.input.place,
+                PolicyHoldState::Held {
+                    ask: ask.id,
+                    round: policy_round,
+                },
+            ))
+            .and(target_batch)
     } else if judged.power.is_setting_proposal() {
         let bound_batch = match super::setting_proposal::attach_record(
             gate,
