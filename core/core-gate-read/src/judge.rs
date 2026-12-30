@@ -2188,9 +2188,9 @@ fn read_suppressed_below_reach(
     false
 }
 
-fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) -> bool {
+fn active_pack_row(read: &ReadState, holder: &Holder) -> Option<(Row, core_pack::CatalogueRow)> {
     if holder.kind != HolderKind::Pack {
-        return true;
+        return None;
     }
     let pack_name = read
         .tables
@@ -2205,22 +2205,91 @@ fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) 
                 .filter_map(|k| read.tables.kinds.owner_of(&k.name)),
         )
         .find(|owner| pack_holder(owner) == *holder);
-    let Some(name) = pack_name else {
-        let (rows, _) = core_pack::catalogue::read_catalogue(&read.snapshot);
-        return rows
-            .iter()
-            .find(|cat| pack_holder(cat.name()) == *holder)
-            .is_some_and(|cat| {
-                cat.state == core_pack::catalogue::PackState::Active
-                    && core_pack::grant_counts(cat, grant_id)
-            });
+    let (store_row, row) = match pack_name {
+        Some(name) => core_pack::read_row(&read.snapshot, name).ok().flatten()?,
+        None => {
+            let (rows, _) = core_pack::catalogue::read_catalogue(&read.snapshot);
+            let cat = rows
+                .into_iter()
+                .find(|cat| pack_holder(cat.name()) == *holder)?;
+            if cat.state != core_pack::catalogue::PackState::Active {
+                return None;
+            }
+            core_pack::read_row(&read.snapshot, cat.name())
+                .ok()
+                .flatten()?
+        }
     };
-    matches!(
-        core_pack::read_row(&read.snapshot, name),
-        Ok(Some((_, row)))
-            if row.state == core_pack::catalogue::PackState::Active
-                && core_pack::grant_counts(&row, grant_id)
-    )
+    (row.state == core_pack::catalogue::PackState::Active).then_some((store_row, row))
+}
+
+fn destination_holder(read: &ReadState, id: Id) -> Holder {
+    let person = PersonId(id);
+    if read.folded.people.standing(&person).is_some() {
+        return Holder::person(person);
+    }
+    let pack = Holder {
+        kind: HolderKind::Pack,
+        id,
+    };
+    if active_pack_row(read, &pack).is_some() {
+        return pack;
+    }
+    Holder::person(person)
+}
+
+fn mix_subject_holder_epoch(
+    read: &ReadState,
+    subj: Id,
+    holder: Holder,
+    membership_bytes: &mut Vec<u8>,
+    grant_bytes: &mut Vec<u8>,
+) {
+    let kind_tag = match holder.kind {
+        HolderKind::Person => 0u8,
+        HolderKind::Pack => 1u8,
+        HolderKind::Machine => 2u8,
+    };
+    let subj_bytes = subj.to_stored();
+    membership_bytes.extend_from_slice(&subj_bytes);
+    membership_bytes.push(kind_tag);
+    grant_bytes.extend_from_slice(&subj_bytes);
+    grant_bytes.push(kind_tag);
+    if holder.kind == HolderKind::Pack
+        && let Some((store_row, cat)) = active_pack_row(read, &holder)
+    {
+        let state_tag = match cat.state {
+            core_pack::catalogue::PackState::Absent => 0u8,
+            core_pack::catalogue::PackState::Candidate => 1u8,
+            core_pack::catalogue::PackState::RefusedCandidate => 2u8,
+            core_pack::catalogue::PackState::Active => 3u8,
+            core_pack::catalogue::PackState::Off => 4u8,
+            core_pack::catalogue::PackState::Removed => 5u8,
+        };
+        let row_ver = store_row.version().to_stored();
+        let pin = cat.pin_in_force();
+        for out in [membership_bytes, grant_bytes] {
+            out.push(state_tag);
+            out.extend_from_slice(&row_ver);
+            match &pin {
+                Some(pin) => {
+                    out.push(1u8);
+                    out.extend_from_slice(&pin.version.major.to_le_bytes());
+                    out.extend_from_slice(&pin.version.minor.to_le_bytes());
+                    out.extend_from_slice(&pin.version.patch.to_le_bytes());
+                    out.extend_from_slice(&pin.hash.0);
+                }
+                None => out.push(0u8),
+            }
+        }
+    }
+}
+
+fn pack_grant_counts_for_scope(read: &ReadState, holder: &Holder, grant_id: Id) -> bool {
+    if holder.kind != HolderKind::Pack {
+        return true;
+    }
+    active_pack_row(read, holder).is_some_and(|(_, row)| core_pack::grant_counts(&row, grant_id))
 }
 
 /// A sight is positive only. Keep the exceptions of a narrowed Grant on the
@@ -3269,7 +3338,7 @@ pub fn readers_of(
     public: &[Place],
 ) -> Vec<Reader> {
     let reader = |named: &Named| match named {
-        Named::Person(who) => scope_of(read, &Holder::person(PersonId(*who)), role_table),
+        Named::Person(who) => scope_of(read, &destination_holder(read, *who), role_table),
         Named::Contact(contact) => contact_reader(read, *contact, public),
     };
     named.iter().map(reader).collect()
@@ -6599,14 +6668,21 @@ pub fn audience_epoch(
     let live_profile = disclosure_profile_in_force(read);
     grant_bytes.extend_from_slice(live_profile.as_str().as_bytes());
     grant_bytes.push(0u8);
+    let resolved_subjects: Vec<Holder> = subjects
+        .iter()
+        .map(|subj| {
+            let holder = destination_holder(read, *subj);
+            mix_subject_holder_epoch(read, *subj, holder, &mut membership_bytes, &mut grant_bytes);
+            holder
+        })
+        .collect();
     for circle_id in &circle_ids {
         membership_bytes.extend_from_slice(&circle_id.0.to_stored());
-        for subj in &subjects {
-            let eff = read.folded.grant.effective(
-                Holder::person(PersonId(*subj)),
-                *circle_id,
-                read.times.authority,
-            );
+        for &holder in &resolved_subjects {
+            let eff = read
+                .folded
+                .grant
+                .effective(holder, *circle_id, read.times.authority);
             membership_bytes.extend_from_slice(&eff.pins.membership.to_stored());
             membership_bytes.extend_from_slice(&eff.pins.circle.to_stored());
             grant_bytes.extend_from_slice(&eff.pins.subject.to_stored());
@@ -16915,6 +16991,585 @@ mod tests {
             audience_epoch(&r_drop_owner2, &room_place),
             ep_room_bob,
             "removing Owner-only seat on root_project must not alter audience_epoch at room_place"
+        );
+    }
+
+    #[test]
+    fn readers_of_and_audience_epoch_resolve_active_pack_members_and_reject_inactive_or_departed() {
+        use core_grant::{Change as GrantChange, ChangeSet, Circle, CircleRef, Membership};
+        use core_pack_api::BodyForm;
+        use core_scope::disclosure::{DisclosureProfile, Tier};
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::{Actor, ActorKind};
+
+        let mut core = core_declaration();
+        core.kinds.extend(core_project::kinds());
+        core.kinds.extend(core_grant::kinds());
+        for sk in core_scope::kinds() {
+            core.kinds
+                .push(KindDecl::new(sk.kind, sk.table, Shape::Table));
+        }
+        core.keys.extend(core_grant::access::setting_keys());
+        let tables =
+            Arc::new(put_together(&core, &[notes(), mail()]).expect("pack member test tables"));
+        let verbs = Arc::new(VerbTable::from_rows(
+            tables
+                .verbs
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        VerbRow {
+                            entry: d.what.clone(),
+                            owner: d.owner.clone(),
+                            body: VerbBody::NotHere,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds set");
+
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let ann_p = p.person("ann");
+        let bob_p = p.person("bob");
+        let cy_p = p.person("cy");
+        let owner_grant = p
+            .grants
+            .standing_of(&p.holder("ann"))
+            .into_iter()
+            .find(|g| g.role == Some(core_grant::roles::OWNER))
+            .expect("ann owner grant")
+            .id;
+
+        let w_a = world("pack-member-world-a");
+        let w_b = world("pack-member-world-b");
+        let room_place = Place {
+            facet: Axis::One(id("pack-member-room-facet")),
+            ..w_a
+        };
+        let thread_place = Place {
+            facet: Axis::One(id("pack-member-thread-facet")),
+            ..w_a
+        };
+        let unknown_id = id("unknown-nonexistent-roster-member");
+
+        let mail_pack = pack_holder(&n("mail"));
+        let extra_active_pack = pack_holder(&n("extra_active"));
+        let notes_pack = pack_holder(&n("notes"));
+        let cand_only_pack = pack_holder(&n("cand_only"));
+        let removed_pack = pack_holder(&n("removed_pack"));
+        let corrupt_absent_pack = pack_holder(&n("corrupt_absent"));
+        let misfiled_pack = pack_holder(&n("misfiled_pack"));
+
+        p.give(p.holder("bob"), &[powers::READ], Reach::At(w_a));
+        p.give(p.holder("cy"), &[powers::READ], Reach::Vault);
+        p.people.put_out(&cy_p);
+
+        let g_mail = p.give(mail_pack, &[powers::READ], Reach::At(w_a));
+        let g_extra = p.give(extra_active_pack, &[powers::READ], Reach::At(w_a));
+        let g_notes = p.give(notes_pack, &[powers::READ], Reach::At(w_a));
+        let g_cand = p.give(cand_only_pack, &[powers::READ], Reach::At(w_a));
+        let g_removed = p.give(removed_pack, &[powers::READ], Reach::At(w_a));
+        p.give(corrupt_absent_pack, &[powers::READ], Reach::At(w_a));
+        p.give(misfiled_pack, &[powers::READ], Reach::At(w_a));
+
+        let stamp = Stamp {
+            who: ann_p.0,
+            when: Moment(10),
+            basis: id("pack-member-setup"),
+            machine: id("this machine"),
+        };
+        let mut apply = |b: Batch, tag: &str, when: u64| {
+            write
+                .apply(Change::from_batch(
+                    b,
+                    &Stamp {
+                        when: Moment(when),
+                        basis: id(tag),
+                        ..stamp
+                    },
+                ))
+                .expect("apply batch");
+        };
+        apply(core_setting::first_commit(&tables.keys), "first-commit", 5);
+
+        // Active pack present in `read.tables`.
+        let mail_decl = mail();
+        let (_, mail_batch) =
+            core_pack::install(&store.snapshot(), &mail_decl, w_a).expect("install mail active");
+        apply(
+            core_pack::grant_came_with(
+                mail_batch,
+                &mail_decl.name,
+                mail_decl.content_hash(),
+                g_mail.0,
+            ),
+            "install-mail-active",
+            6,
+        );
+
+        // Active pack absent from `read.tables` (catalogue fallback path).
+        let extra_decl = Declaration::new(n("extra_active"), Version::new(1, 0, 0));
+        let (_, extra_batch) =
+            core_pack::install(&store.snapshot(), &extra_decl, w_a).expect("install extra_active");
+        apply(
+            core_pack::grant_came_with(
+                extra_batch,
+                &extra_decl.name,
+                extra_decl.content_hash(),
+                g_extra.0,
+            ),
+            "install-extra-active",
+            7,
+        );
+
+        // Candidate pack present in `read.tables`.
+        let notes_decl = notes();
+        let (_, notes_batch) = core_pack::install(&store.snapshot(), &notes_decl, w_a)
+            .expect("install notes candidate");
+        apply(
+            core_pack::grant_came_with(
+                notes_batch,
+                &notes_decl.name,
+                notes_decl.content_hash(),
+                g_notes.0,
+            ),
+            "install-notes-cand",
+            8,
+        );
+
+        // Candidate pack only in `TABLE_CATALOGUE`.
+        let mut cand_decl = Declaration::new(n("cand_only"), Version::new(1, 0, 0));
+        cand_decl.body = BodyForm::Compiled;
+        let (_, cand_batch) = core_pack::install(&store.snapshot(), &cand_decl, w_a)
+            .expect("install cand_only candidate");
+        apply(
+            core_pack::grant_came_with(
+                cand_batch,
+                &cand_decl.name,
+                cand_decl.content_hash(),
+                g_cand.0,
+            ),
+            "install-cand-only",
+            9,
+        );
+
+        // Removed pack (`Active` then `remove` -> `PackState::Removed`).
+        let removed_decl = Declaration::new(n("removed_pack"), Version::new(1, 0, 0));
+        let (_, rem_batch) = core_pack::install(&store.snapshot(), &removed_decl, w_a)
+            .expect("install removed_pack");
+        apply(
+            core_pack::grant_came_with(
+                rem_batch,
+                &removed_decl.name,
+                removed_decl.content_hash(),
+                g_removed.0,
+            ),
+            "install-removed-pack",
+            10,
+        );
+        apply(
+            core_pack::remove(&store.snapshot(), &removed_decl.name, w_a)
+                .expect("remove removed_pack"),
+            "remove-removed-pack",
+            11,
+        );
+
+        // Corrupt-absent and misfiled catalogue rows.
+        let mail_raw = store
+            .snapshot()
+            .get(&core_pack::catalogue::row_key(&n("mail")))
+            .expect("mail catalogue row")
+            .body;
+        apply(
+            Batch::new()
+                .put(Draft::new(
+                    core_pack::catalogue::row_key(&n("corrupt_absent")),
+                    core_pack::catalogue::KIND_CATALOGUE,
+                    w_a,
+                    vec![0xff, 0x00, 0xde, 0xad],
+                ))
+                .put(Draft::new(
+                    core_pack::catalogue::row_key(&n("misfiled_pack")),
+                    core_pack::catalogue::KIND_CATALOGUE,
+                    w_a,
+                    mail_raw,
+                )),
+            "plant-corrupt-and-misfiled",
+            12,
+        );
+
+        let ann_actor = Actor {
+            who: ann_p.0,
+            kind: ActorKind::Human,
+        };
+        let room_id = id("pack-member-room");
+        let mut room = RoomRoster::make(
+            room_id,
+            room_place,
+            RoomRoles::shipped(),
+            &ann_actor,
+            Moment(15),
+        )
+        .expect("make room")
+        .roster;
+        for (idx, member_id) in [
+            mail_pack.id,
+            extra_active_pack.id,
+            bob_p.0,
+            cy_p.0,
+            unknown_id,
+            notes_pack.id,
+            cand_only_pack.id,
+            removed_pack.id,
+            corrupt_absent_pack.id,
+            misfiled_pack.id,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            room = room
+                .add(
+                    &ann_actor,
+                    member_id,
+                    History::Full,
+                    None,
+                    Moment(16 + idx as u64),
+                )
+                .expect("add room member")
+                .roster;
+        }
+        let thread_id = id("pack-member-thread");
+        let thread = PrivateThread::start(thread_id, room_id, thread_place, &ann_actor, Moment(30))
+            .expect("start private thread")
+            .roster
+            .add(&ann_actor, bob_p.0, History::Full, Moment(31))
+            .expect("add bob to thread")
+            .roster
+            .add(&ann_actor, mail_pack.id, History::Full, Moment(32))
+            .expect("add mail pack to thread")
+            .roster;
+        apply(
+            Batch::new()
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    room_place,
+                    room.to_bytes(),
+                ))
+                .put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_THREAD, thread_id),
+                    core_scope::KIND_THREAD_AUDIENCE,
+                    thread_place,
+                    thread.to_bytes(),
+                )),
+            "put-room-and-thread",
+            35,
+        );
+
+        let people_snapshot = p.people.clone();
+        let make_read = |grants: &GrantPart| {
+            let snapshot = store.snapshot();
+            let mut folded = Folded::empty();
+            folded.people = people_snapshot.clone().into();
+            folded.grant = grants.clone().into();
+            folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+            folded.refresh_role_table(&snapshot, &tables.keys);
+            folded.store_seq = snapshot.seq();
+            ReadState {
+                snapshot,
+                folded: Arc::new(folded),
+                tables: tables.clone(),
+                verbs: verbs.clone(),
+                copy: CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("this machine"),
+                times: at(),
+            }
+        };
+
+        let r0 = make_read(&p.grants);
+        let rt0 = r0.folded.role_value();
+
+        // `destination_holder` resolves active packs to `HolderKind::Pack` and every person
+        // (including departed `Out`), unknown ID, or inactive/corrupt pack to `HolderKind::Person`.
+        assert_eq!(destination_holder(&r0, mail_pack.id), mail_pack);
+        assert_eq!(
+            destination_holder(&r0, extra_active_pack.id),
+            extra_active_pack
+        );
+        assert_eq!(destination_holder(&r0, bob_p.0), Holder::person(bob_p));
+        assert_eq!(destination_holder(&r0, cy_p.0), Holder::person(cy_p));
+        assert_eq!(
+            destination_holder(&r0, unknown_id),
+            Holder::person(PersonId(unknown_id))
+        );
+        for (label, inactive_id) in [
+            ("notes candidate", notes_pack.id),
+            ("cand_only candidate", cand_only_pack.id),
+            ("removed_pack", removed_pack.id),
+            ("corrupt_absent", corrupt_absent_pack.id),
+            ("misfiled_pack", misfiled_pack.id),
+        ] {
+            assert_eq!(
+                destination_holder(&r0, inactive_id),
+                Holder::person(PersonId(inactive_id)),
+                "{label} must never resolve as an active Pack holder"
+            );
+        }
+
+        // (a) Active packs resolve via `readers_of` to their granted non-empty `ScopeValue`
+        // (never Owner `Reader::Everything`), while (b) departed `cy`, `unknown_id`, and
+        // candidate/removed/corrupt/misfiled packs in the same roster resolve to `ScopeValue::nothing`.
+        let roster_named = vec![
+            Named::Person(mail_pack.id),
+            Named::Person(extra_active_pack.id),
+            Named::Person(bob_p.0),
+            Named::Person(cy_p.0),
+            Named::Person(unknown_id),
+            Named::Person(notes_pack.id),
+            Named::Person(cand_only_pack.id),
+            Named::Person(removed_pack.id),
+            Named::Person(corrupt_absent_pack.id),
+            Named::Person(misfiled_pack.id),
+        ];
+        let resolved = readers_of(&r0, &roster_named, rt0, &[]);
+        for (idx, label) in [(0, "mail active"), (1, "extra_active catalogue fallback")] {
+            assert!(
+                !matches!(resolved[idx], Reader::Everything { .. }),
+                "{label} must never obtain Owner Reader::Everything"
+            );
+            assert!(
+                resolved[idx].admits_at_in(Some(&r0.snapshot), &w_a, Moment(20), level::PRIVATE),
+                "{label} must resolve to its granted w_a sight via readers_of"
+            );
+            assert!(
+                !resolved[idx].admits_at_in(Some(&r0.snapshot), &w_b, Moment(20), level::PRIVATE),
+                "{label} must not see ungranted world w_b"
+            );
+        }
+        assert!(resolved[2].admits_at_in(Some(&r0.snapshot), &w_a, Moment(20), level::PRIVATE));
+        for (idx, label, who) in [
+            (3, "departed Out person cy", cy_p.0),
+            (4, "unknown ID", unknown_id),
+            (5, "notes Candidate pack", notes_pack.id),
+            (6, "cand_only Candidate pack", cand_only_pack.id),
+            (7, "removed_pack Removed pack", removed_pack.id),
+            (8, "corrupt_absent pack", corrupt_absent_pack.id),
+            (9, "misfiled_pack", misfiled_pack.id),
+        ] {
+            assert_eq!(
+                resolved[idx],
+                Reader::Value(ScopeValue::nothing(who, r0.times.authority)),
+                "{label} in roster must resolve to ScopeValue::nothing"
+            );
+        }
+
+        // End-to-end private-thread projection & revalidation with active pack `mail` under
+        // `MeetAllReaders`: succeeds while `mail` is `Active`, fails closed after `switch_off`.
+        let thread_proj =
+            project_audience(&r0, &thread_place, &[], DisclosureProfile::MeetAllReaders);
+        let thread_shown = Shown {
+            row: id("thread-shown-row"),
+            place: thread_place,
+            written: Moment(40),
+            level: level::PRIVATE,
+        };
+        let (_, verdict_active) = revalidate_projected_audience_with_clamp(
+            &r0,
+            &thread_proj,
+            &thread_place,
+            &[],
+            rt0,
+            &[],
+            &[thread_shown],
+            None,
+            Tier::B,
+        )
+        .expect("active pack member in private thread must pass MeetAllReaders revalidation");
+        assert!(verdict_active.admitted);
+
+        // `audience_epoch` advances on Active -> Off (even with zero circles) and Off -> Active
+        // (no ABA reuse of the pre-suspension epoch).
+        let ep_room_active_1 = audience_epoch(&r0, &room_place);
+        let ep_thread_active_1 = audience_epoch(&r0, &thread_place);
+
+        apply(
+            core_pack::switch_off(&store.snapshot(), &n("mail"), w_a).expect("switch off mail"),
+            "switch-off-mail",
+            45,
+        );
+        let r_off = make_read(&p.grants);
+        let ep_room_off = audience_epoch(&r_off, &room_place);
+        let ep_thread_off = audience_epoch(&r_off, &thread_place);
+        assert_ne!(
+            ep_room_off, ep_room_active_1,
+            "suspending active pack member must advance room audience_epoch even with 0 circles"
+        );
+        assert_ne!(
+            ep_thread_off, ep_thread_active_1,
+            "suspending active pack member must advance thread audience_epoch"
+        );
+        assert_eq!(
+            readers_of(
+                &r_off,
+                &[Named::Person(mail_pack.id)],
+                r_off.folded.role_value(),
+                &[],
+            )[0],
+            Reader::Value(ScopeValue::nothing(mail_pack.id, r_off.times.authority)),
+            "suspended (Off) pack member must collapse to ScopeValue::nothing"
+        );
+        let err_revoked = revalidate_projected_audience_with_clamp(
+            &r_off,
+            &thread_proj,
+            &thread_place,
+            &[],
+            r_off.folded.role_value(),
+            &[],
+            &[thread_shown],
+            None,
+            Tier::B,
+        )
+        .expect_err("stale ProjectedAudience must fail closed after pack suspension");
+        assert_eq!(err_revoked.word, core_scope::words::AUDIENCE_REVOKED);
+
+        apply(
+            core_pack::switch_on(&store.snapshot(), &n("mail"), w_a).expect("switch on mail"),
+            "switch-on-mail",
+            50,
+        );
+        let r_on = make_read(&p.grants);
+        let ep_room_active_2 = audience_epoch(&r_on, &room_place);
+        assert_ne!(
+            ep_room_active_2, ep_room_off,
+            "re-activating pack member must advance audience_epoch"
+        );
+        assert_ne!(
+            ep_room_active_2, ep_room_active_1,
+            "re-activating pack member must not reuse pre-suspension audience_epoch"
+        );
+        assert!(
+            readers_of(
+                &r_on,
+                &[Named::Person(mail_pack.id)],
+                r_on.folded.role_value(),
+                &[],
+            )[0]
+            .admits_at_in(Some(&r_on.snapshot), &w_a, Moment(20), level::PRIVATE),
+            "re-activated pack member restores its granted w_a sight"
+        );
+
+        // `audience_epoch` tracks circle bindings on the resolved `HolderKind::Pack` subject.
+        let circle_id = CircleRef(id("pack-member-restrict-circle"));
+        let cs_circle = ChangeSet {
+            change_set_id: id("cs-pack-circle"),
+            authored_under: Some(owner_grant),
+            change: GrantChange::Circle(Circle {
+                id: circle_id,
+                label: "restrict-pack-read".into(),
+                reach: Reach::At(w_a),
+                membership_envelope: BTreeSet::new(),
+                restrictions: [powers::READ].into_iter().collect(),
+                obligations: BTreeSet::new(),
+            }),
+        };
+        p.fold("ann", cs_circle.kind(), payload(&cs_circle))
+            .expect("define circle");
+        let r_circle = make_read(&p.grants);
+        let ep_before_bind = audience_epoch(&r_circle, &room_place);
+        let ep_thread_before_bind = audience_epoch(&r_circle, &thread_place);
+
+        let cs_bind = ChangeSet {
+            change_set_id: id("cs-pack-bind"),
+            authored_under: Some(owner_grant),
+            change: GrantChange::Bind(Membership {
+                subject: mail_pack,
+                circle: circle_id,
+                pin: None,
+                expires: None,
+                timed_release: false,
+            }),
+        };
+        p.fold("ann", cs_bind.kind(), payload(&cs_bind))
+            .expect("bind mail pack to restrictive circle");
+        let r_bound = make_read(&p.grants);
+        let ep_after_bind = audience_epoch(&r_bound, &room_place);
+        let ep_thread_after_bind = audience_epoch(&r_bound, &thread_place);
+        assert_ne!(
+            ep_after_bind, ep_before_bind,
+            "binding active pack member to a circle must advance room audience_epoch"
+        );
+        assert_ne!(
+            ep_thread_after_bind, ep_thread_before_bind,
+            "binding active pack member to a circle must advance thread audience_epoch"
+        );
+        assert!(
+            !readers_of(
+                &r_bound,
+                &[Named::Person(mail_pack.id)],
+                r_bound.folded.role_value(),
+                &[],
+            )[0]
+            .admits_at_in(Some(&r_bound.snapshot), &w_a, Moment(20), level::PRIVATE),
+            "restrictive circle bound to active pack must suppress its w_a sight"
+        );
+
+        // Removing `mail` (`Active` -> `Removed`) advances `audience_epoch` and collapses sight.
+        apply(
+            core_pack::remove(&store.snapshot(), &n("mail"), w_a).expect("remove mail"),
+            "remove-mail",
+            55,
+        );
+        let r_removed = make_read(&p.grants);
+        assert_ne!(
+            audience_epoch(&r_removed, &room_place),
+            ep_after_bind,
+            "removing active pack member must advance room audience_epoch"
+        );
+        assert_eq!(
+            readers_of(
+                &r_removed,
+                &[Named::Person(mail_pack.id)],
+                r_removed.folded.role_value(),
+                &[],
+            )[0],
+            Reader::Value(ScopeValue::nothing(mail_pack.id, r_removed.times.authority)),
+            "removed pack member must collapse to ScopeValue::nothing"
+        );
+
+        // Suspending the catalogue-fallback active pack `extra_active` also advances `audience_epoch`
+        // and collapses its sight to `ScopeValue::nothing`.
+        let ep_before_extra_off = audience_epoch(&r_removed, &room_place);
+        apply(
+            core_pack::switch_off(&store.snapshot(), &n("extra_active"), w_a)
+                .expect("switch off extra_active"),
+            "switch-off-extra-active",
+            60,
+        );
+        let r_extra_off = make_read(&p.grants);
+        assert_ne!(
+            audience_epoch(&r_extra_off, &room_place),
+            ep_before_extra_off,
+            "suspending catalogue-fallback active pack must advance audience_epoch"
+        );
+        assert_eq!(
+            readers_of(
+                &r_extra_off,
+                &[Named::Person(extra_active_pack.id)],
+                r_extra_off.folded.role_value(),
+                &[],
+            )[0],
+            Reader::Value(ScopeValue::nothing(
+                extra_active_pack.id,
+                r_extra_off.times.authority
+            )),
+            "suspended catalogue-fallback pack must collapse to ScopeValue::nothing"
         );
     }
 }
