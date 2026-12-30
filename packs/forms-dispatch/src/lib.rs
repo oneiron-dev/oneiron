@@ -167,7 +167,7 @@ pub struct InboxMark {
 
 /// The wakes past the cursor, the oldest first, and the cursor to read on from. No wake waits: none,
 /// and the cursor as it was.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxShown {
     pub wakes: Vec<WakeShown>,
     pub cursor: Vec<InboxMark>,
@@ -184,4 +184,72 @@ pub struct WakeShown {
     pub from: Option<RowKey>,
     pub at: Moment,
     pub place: Place,
+    /// The job recorded by `dispatch.wake`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub job: Option<u8>,
+}
+
+// Postcard has no boundary between wakes, or between the last wake and the cursor. Only a
+// standalone wake can read its own tail. Keep the page's original bytes and append the jobs
+// in wake order after the cursor, only if at least one wake has a job.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "InboxShown")]
+struct InboxFields {
+    wakes: Vec<WakeShown>,
+    cursor: Vec<InboxMark>,
+}
+
+impl Serialize for InboxShown {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() || self.wakes.iter().all(|w| w.job.is_none()) {
+            return InboxFields::serialize(self, to);
+        }
+        let wakes: Vec<_> = self
+            .wakes
+            .iter()
+            .map(|w| (&w.wake, &w.cause, w.class, &w.from, w.at, &w.place))
+            .collect();
+        let jobs: Vec<_> = self.wakes.iter().map(|w| w.job).collect();
+        (wakes, &self.cursor, jobs).serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for InboxShown {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            return InboxFields::deserialize(from);
+        }
+        #[derive(Deserialize)]
+        struct Page {
+            wakes: Vec<(Id, Cause, MessageClass, Option<RowKey>, Moment, Place)>,
+            cursor: Vec<InboxMark>,
+            #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+            jobs: Vec<Option<u8>>,
+        }
+        let Page {
+            wakes,
+            cursor,
+            jobs,
+        } = Page::deserialize(from)?;
+        if !jobs.is_empty() && jobs.len() != wakes.len() {
+            return Err(serde::de::Error::custom("expected one job option per wake"));
+        }
+        let mut wakes: Vec<_> = wakes
+            .into_iter()
+            .map(|(wake, cause, class, from, at, place)| WakeShown {
+                wake,
+                cause,
+                class,
+                from,
+                at,
+                place,
+                job: None,
+            })
+            .collect();
+        for (wake, job) in wakes.iter_mut().zip(jobs) {
+            wake.job = job;
+        }
+        Ok(Self { wakes, cursor })
+    }
 }

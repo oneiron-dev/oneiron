@@ -609,6 +609,64 @@ fn wakes_of_one_moment_and_of_later_moments_come_oldest_first_then_by_id() {
     }
 }
 
+#[test]
+fn dispatch_inbox_projects_wake_record_job_id() {
+    use proofs_host::models::{encode, id};
+    use proofs_host::{Build, Vault, decode};
+
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    let desk = Place::whole_world(id("desk"));
+    let agent = vault.owner_person().0;
+    let mut wake = |text: &str, job| {
+        let row = vault.keep_record(text, desk);
+        let args = WakeArgs {
+            agent,
+            cause: Cause {
+                kind: row.table.clone(),
+                row,
+            },
+            line: None,
+            class: None,
+            job,
+            from: None,
+        };
+        let woken: Woken = vault.owner(verbs::WAKE, &args, desk);
+        woken.wake
+    };
+    let with_job = wake("mend the lock", Some(3u8));
+    let without_job = wake("trim the lamp", None);
+    let args = InboxArgs {
+        agent,
+        cursor: Vec::new(),
+        size: None,
+    };
+    let page: InboxShown = vault.owner(verbs::INBOX, &args, desk);
+    let [first, second] = page.wakes.as_slice() else {
+        panic!("expected both wakes: {page:?}");
+    };
+    assert_eq!((first.wake, first.job), (with_job, Some(3u8)));
+    assert_eq!((second.wake, second.job), (without_job, None));
+    let text = serde_json::to_value(&page).unwrap();
+    assert_eq!(text["wakes"][0]["job"], 3);
+    assert!(text["wakes"][1].get("job").is_none());
+
+    // The old six fields, both alone and before a page's cursor.
+    let legacy = (
+        second.wake,
+        &second.cause,
+        second.class,
+        &second.from,
+        second.at,
+        second.place,
+    );
+    let old: WakeShown = decode(&encode(&legacy));
+    assert_eq!(&old, second);
+    let old_page: InboxShown = decode(&encode(&(vec![legacy], &page.cursor)));
+    assert_eq!(old_page.wakes, [old]);
+    assert_eq!(old_page.cursor, page.cursor);
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
 #[test]
 fn declaration_pin() {

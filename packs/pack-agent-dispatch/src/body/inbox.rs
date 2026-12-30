@@ -42,6 +42,7 @@ pub(crate) fn run_inbox(
             from: wake.from,
             at: wake.woken_at,
             place: wake.place,
+            job: wake.job,
         };
         recorded.push((row.stamp.machine, shown));
     }
@@ -154,6 +155,7 @@ mod tests {
             from: None,
             at: Moment(at),
             place: Place::whole_world(id("world", 0)),
+            job: None,
         }
     }
 

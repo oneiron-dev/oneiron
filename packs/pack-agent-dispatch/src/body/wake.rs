@@ -523,5 +523,6 @@ pub(super) fn review_wake(
         from: Some(batch),
         at: row.stamp.when,
         place: row.place,
+        job: None,
     })
 }
