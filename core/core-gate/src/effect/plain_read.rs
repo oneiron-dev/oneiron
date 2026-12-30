@@ -147,7 +147,8 @@ fn prefix_matches(net: u128, asked: u128, width: u32, bits: u32) -> bool {
 /// - `::ffff:0:0/96` (IPv4-mapped, RFC 4291)
 /// - `::ffff:0:0:0/96` (IPv4-translated / SIIT, RFC 2765)
 /// - `64:ff9b::/96` (Well-Known NAT64, RFC 6052)
-/// - `64:ff9b:1::/48` (Local-Use NAT64, RFC 8215 — low 32 bits and RFC 6052 `/48` offset)
+/// - `64:ff9b:1::/48` (Local-Use NAT64, RFC 8215 — RFC 6052 `/48`, `/56`, `/64`, `/96` and
+///   contiguous mid)
 /// - `2002::/16` (6to4, RFC 3056)
 /// - `::/96` excluding `::` and `::1` (deprecated IPv4-compatible, RFC 4291)
 /// - `2001:0000::/32` (Teredo, RFC 4380 — server and inverted client IPv4)
@@ -161,15 +162,29 @@ fn embedded_v4s(v6: Ipv6Addr) -> Vec<Ipv4Addr> {
     ) {
         out.push(Ipv4Addr::from((bits & 0xffff_ffff) as u32));
     } else if (bits >> 80) == 0x0064_ff9b_0001 {
-        out.push(Ipv4Addr::from((bits & 0xffff_ffff) as u32));
+        let mut push_unique = |raw: u32| {
+            let addr = Ipv4Addr::from(raw);
+            if !out.contains(&addr) {
+                out.push(addr);
+            }
+        };
+        let low = (bits & 0xffff_ffff) as u32;
+        if low != 0 || ((bits >> 32) & 0xffff_ffff_ffff) == 0 {
+            push_unique(low);
+        }
         let mid = ((bits >> 48) & 0xffff_ffff) as u32;
         if mid != 0 {
-            out.push(Ipv4Addr::from(mid));
+            push_unique(mid);
         }
         if ((bits >> 56) & 0xff) == 0 {
-            let rfc48 = ((((bits >> 64) & 0xffff) << 16) | ((bits >> 40) & 0xffff)) as u32;
-            if rfc48 != 0 && rfc48 != mid {
-                out.push(Ipv4Addr::from(rfc48));
+            for raw in [
+                ((((bits >> 64) & 0xffff) << 16) | ((bits >> 40) & 0xffff)) as u32,
+                ((((bits >> 64) & 0xff) << 24) | ((bits >> 32) & 0x00ff_ffff)) as u32,
+                ((bits >> 24) & 0xffff_ffff) as u32,
+            ] {
+                if raw != 0 {
+                    push_unique(raw);
+                }
             }
         }
     } else if (bits >> 112) == 0x2002 {
@@ -453,5 +468,74 @@ mod tests {
         assert!(!zero_floor.holds("::"));
         assert!(!zero_floor.holds("::1"));
         assert!(zero_floor.holds("::0.0.0.2"));
+    }
+
+    #[test]
+    fn rfc8215_local_nat64_extracts_all_rfc6052_lengths_without_spurious_zero() {
+        let floor = floor_of(&["127.0.0.0/8", "10.0.0.0/8", "169.254.0.0/16", "0.0.0.0/8"]);
+
+        for blocked in [
+            // RFC 6052 /64 under 64:ff9b:1::/48
+            "64:ff9b:1:1234:7f:0:100:0",
+            "64:ff9b:1:1234:a9:fea9:fe00:0",
+            "64:ff9b:1:1234:a:0:100:0",
+            // RFC 6052 /56 under 64:ff9b:1::/48
+            "64:ff9b:1:127f:0:1:100:1",
+            "64:ff9b:1:127f:0:1::",
+            // RFC 6052 /48 under 64:ff9b:1::/48
+            "64:ff9b:1:7f00:0:100::",
+            // RFC 6052 /96 under 64:ff9b:1::/48 (including 0.0.0.0 at 64:ff9b:1::)
+            "64:ff9b:1::7f00:1",
+            "64:ff9b:1::",
+        ] {
+            assert!(floor.holds(blocked), "RFC 8215 floor must hold {blocked}");
+        }
+
+        // Public RFC 6052 /48, /56, and /64 destinations (93.184.216.34 / 93.184.216.0) must not
+        // be falsely blocked even when 0.0.0.0/8 is on the floor.
+        for allowed in [
+            "64:ff9b:1:5db8:d8:2200::",
+            "64:ff9b:1:125d:b8:d822::",
+            "64:ff9b:1:1234:5d:b8d8:2200:0",
+            "64:ff9b:1:1234:5d:b8d8::",
+        ] {
+            assert!(
+                !floor.holds(allowed),
+                "public RFC 8215 destination {allowed} must not match 0.0.0.0/8 or private floor"
+            );
+            let extracted = embedded_v4s(allowed.parse().expect("valid IPv6"));
+            assert!(
+                !extracted.contains(&Ipv4Addr::UNSPECIFIED),
+                "zero-suffix RFC 8215 address {allowed} must not inject spurious 0.0.0.0"
+            );
+        }
+
+        assert_eq!(
+            embedded_v4s("64:ff9b:1::".parse().expect("valid IPv6")),
+            vec![Ipv4Addr::UNSPECIFIED]
+        );
+        for (addr, expected) in [
+            ("64:ff9b:1:5db8:d8:2200::", Ipv4Addr::new(93, 184, 216, 34)),
+            ("64:ff9b:1:125d:b8:d822::", Ipv4Addr::new(93, 184, 216, 34)),
+            (
+                "64:ff9b:1:1234:5d:b8d8:2200:0",
+                Ipv4Addr::new(93, 184, 216, 34),
+            ),
+        ] {
+            let extracted = embedded_v4s(addr.parse().expect("valid IPv6"));
+            assert!(
+                extracted.contains(&expected),
+                "{addr} must extract {expected}, got {extracted:?}"
+            );
+        }
+
+        // Single-address /48 floor must match itself and its embedded 127.0.0.1, never 0.0.0.0 or
+        // unrelated public /48 destinations.
+        let single_48_floor = floor_of(&["64:ff9b:1:7f00:0:100::"]);
+        assert!(single_48_floor.holds("64:ff9b:1:7f00:0:100::"));
+        assert!(single_48_floor.holds("127.0.0.1"));
+        assert!(!single_48_floor.holds("0.0.0.0"));
+        assert!(!single_48_floor.holds("::ffff:0.0.0.0"));
+        assert!(!single_48_floor.holds("64:ff9b:1:5db8:d8:2200::"));
     }
 }

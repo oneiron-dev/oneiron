@@ -1003,7 +1003,7 @@ mod t3_broker_tests {
     const SUFFIX: &str = "/chat";
     const URL: &str = "https://t3lab.example:9443/v1";
     const HOST: &str = "t3lab.example:9443";
-    const LOGIN: &str = "sk-t3named-0123456789abcdefABCDEF";
+    const LOGIN: &str = "sk-t3named+0123/4567=89ab:cdefABCDEF";
     const RENEWED: &str = "oauth-t3-short-lived-token-987654";
     const PLACED_ONLY: &str = "placed-only-live-token-5544332211";
 
@@ -1635,6 +1635,15 @@ mod t3_broker_tests {
         // 4. recover_named strips placed logins (including percent-encoded forms of the placed
         // login) and fails closed if verification fails after revocation.
         let pct_upper = percent_encoded(LOGIN.as_bytes(), b"0123456789ABCDEF");
+        assert_ne!(
+            pct_upper.as_slice(),
+            LOGIN.as_bytes(),
+            "percent-encoded placed login must differ from raw LOGIN"
+        );
+        assert!(
+            pct_upper.contains(&b'%'),
+            "percent-encoded placed login must contain %XX escapes"
+        );
         *port.look_up_answer.lock().unwrap() = Some(Finished {
             answer: [
                 &b"recovered "[..],
@@ -1653,6 +1662,11 @@ mod t3_broker_tests {
         assert!(contains(&recovered.answer, STRIPPED));
         assert!(!contains(&recovered.answer, LOGIN.as_bytes()));
         assert!(!contains(&recovered.answer, &pct_upper));
+        assert_eq!(
+            recovered.answer,
+            [&b"recovered "[..], STRIPPED, b" ", STRIPPED].concat(),
+            "recover_named must strip both raw and percent-encoded forms of placed login"
+        );
 
         // Revoke the login: recover_named must now fail closed (None) even on a benign answer.
         let closed = take_back(&kept.record, &[], owner).expect("take_back");
