@@ -381,19 +381,24 @@ pub(crate) fn carries_a_value(route: &HandRoute) -> bool {
 }
 
 /// The pending deposit handle named by a deposited `secret.put` or `secret.rotate` input frame,
-/// or `None` for any other verb or any input that does not decode as deposited args.
+/// or `None` for any other verb, any input that does not decode cleanly as deposited args, or any
+/// input frame or args buffer with trailing bytes.
 pub(crate) fn deposit_named_by(
     verb: &Name,
     input: &[u8],
 ) -> Option<core_secret::custody::PendingHandle> {
+    let (frame, rest) = postcard::take_from_bytes::<core_pack_api::ActInput>(input).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
     if *verb == secret::PUT {
-        part_b::args::<secret::PutDepositedArgs>(verb, input)
-            .ok()
-            .map(|a| a.pending)
+        let (a, args_rest) =
+            postcard::take_from_bytes::<secret::PutDepositedArgs>(&frame.args).ok()?;
+        args_rest.is_empty().then_some(a.pending)
     } else if *verb == secret::ROTATE {
-        part_b::args::<secret::RotateDepositedArgs>(verb, input)
-            .ok()
-            .map(|a| a.pending)
+        let (a, args_rest) =
+            postcard::take_from_bytes::<secret::RotateDepositedArgs>(&frame.args).ok()?;
+        args_rest.is_empty().then_some(a.pending)
     } else {
         None
     }
@@ -401,12 +406,30 @@ pub(crate) fn deposit_named_by(
 
 /// True for a route whose input still carries raw secret bytes after [`deposit_at_the_door`] has
 /// run. `Step::AcceptInvite` still carries the link's secret in its input and is never held;
-/// `Step::Put` and `Step::Rotate` may hold only once their input already decodes as deposited args
-/// naming a [`core_secret::custody::PendingHandle`], failing closed on any un-deposited raw args.
-pub(crate) fn carries_value_after_door(route: &HandRoute, input: &[u8]) -> bool {
+/// `Step::Put` and `Step::Rotate` may hold only when all three hold:
+/// 1. [`deposit_named_by`] decodes a [`core_secret::custody::PendingHandle`] with no trailing
+///    bytes,
+/// 2. `deposited == Some(handle)` (proving [`deposit_at_the_door`] sealed that exact handle for
+///    this flight, so `hold_before` and `hooks::before` rewrites fail closed), and
+/// 3. `handle` is genuinely live in `keystore.pending_deposits()`.
+pub(crate) fn carries_value_after_door(
+    route: &HandRoute,
+    input: &[u8],
+    deposited: Option<core_secret::custody::PendingHandle>,
+    keystore: &core_secret::Keystore,
+) -> bool {
     match route.step {
         Step::AcceptInvite => true,
-        Step::Put | Step::Rotate => deposit_named_by(&route.verb, input).is_none(),
+        Step::Put | Step::Rotate => {
+            let Some(handle) = deposit_named_by(&route.verb, input) else {
+                return true;
+            };
+            deposited != Some(handle)
+                || !keystore
+                    .pending_deposits()
+                    .iter()
+                    .any(|d| d.handle == handle)
+        }
         _ => false,
     }
 }
@@ -420,18 +443,19 @@ pub(super) fn deposit_at_the_door(
     gate: &mut Gate,
     verb: &Name,
     input: &mut Vec<u8>,
-) -> Result<(), Refusal> {
+) -> Result<Option<core_secret::custody::PendingHandle>, Refusal> {
     let put = *verb == secret::PUT;
     if !put && *verb != secret::ROTATE {
-        return Ok(());
+        return Ok(None);
     }
     // An input that is no frame is refused by the judgement's own reading, with its word.
     let Ok(mut frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else {
-        return Ok(());
+        return Ok(None);
     };
+    let pending;
     frame.args = if put {
         let a: secret::PutArgs = part_b::args(verb, input)?;
-        let pending = core_secret::custody::deposit(
+        pending = core_secret::custody::deposit(
             &mut gate.keystore,
             core_secret::SecretValue::new(a.value),
             None,
@@ -444,7 +468,7 @@ pub(super) fn deposit_at_the_door(
         })
     } else {
         let a: secret::RotateArgs = part_b::args(verb, input)?;
-        let pending = core_secret::custody::deposit(
+        pending = core_secret::custody::deposit(
             &mut gate.keystore,
             core_secret::SecretValue::new(a.value),
             Some(a.secret),
@@ -455,7 +479,7 @@ pub(super) fn deposit_at_the_door(
         })
     };
     *input = frame.encode();
-    Ok(())
+    Ok(Some(pending))
 }
 
 /// The strength of the proof the Gate took from the caller: People's, for a person; a machine, a
@@ -1638,6 +1662,7 @@ mod tests {
         assert!(carries_a_value(accept_route));
         assert!(!carries_a_value(erase_route));
 
+        let mut keystore = core_secret::Keystore::in_memory();
         let binding = Binding {
             account: Id::of(Purpose::new("test.gate.hands"), &[b"account"]),
             destination: Destination {
@@ -1646,50 +1671,696 @@ mod tests {
             },
             purpose: secret::USE,
         };
-        let pending = PendingHandle(WrapKeyHandle(Id::of(
-            Purpose::new("test.gate.hands"),
-            &[b"wrap"],
-        )));
         let secret_id = SecretId::of(&[b"secret"]);
+        let put_pending = core_secret::custody::deposit(
+            &mut keystore,
+            core_secret::SecretValue::new(b"live-put-secret-value".to_vec()),
+            None,
+        )
+        .expect("live put deposit");
+        let rotate_pending = core_secret::custody::deposit(
+            &mut keystore,
+            core_secret::SecretValue::new(b"live-rotate-secret-value".to_vec()),
+            Some(secret_id),
+        )
+        .expect("live rotate deposit");
+        let forged_pending = PendingHandle(WrapKeyHandle(Id::of(
+            Purpose::new("test.gate.hands"),
+            &[b"forged-wrap"],
+        )));
 
-        let raw_put = frame(&secret::PutArgs {
+        for len in [20usize, 31, 32, 41] {
+            let raw_put = frame(&secret::PutArgs {
+                bindings: vec![binding.clone()],
+                placement: Placement::BearerHeader,
+                paid: false,
+                value: vec![b'p'; len],
+            });
+            let raw_rotate = frame(&secret::RotateArgs {
+                secret: secret_id,
+                value: vec![b'r'; len],
+            });
+            assert_eq!(
+                deposit_named_by(&secret::PUT, &raw_put),
+                None,
+                "raw put of len {len} must not decode as deposited args"
+            );
+            assert_eq!(
+                deposit_named_by(&secret::ROTATE, &raw_rotate),
+                None,
+                "raw rotate of len {len} must not decode as deposited args"
+            );
+            assert!(carries_value_after_door(
+                put_route, &raw_put, None, &keystore
+            ));
+            assert!(carries_value_after_door(
+                put_route,
+                &raw_put,
+                Some(put_pending),
+                &keystore
+            ));
+            assert!(carries_value_after_door(
+                rotate_route,
+                &raw_rotate,
+                None,
+                &keystore
+            ));
+            assert!(carries_value_after_door(
+                rotate_route,
+                &raw_rotate,
+                Some(rotate_pending),
+                &keystore
+            ));
+        }
+
+        let deposited_put = frame(&secret::PutDepositedArgs {
             bindings: vec![binding.clone()],
             placement: Placement::BearerHeader,
             paid: false,
-            value: b"raw-secret-put-bytes".to_vec(),
-        });
-        let deposited_put = frame(&secret::PutDepositedArgs {
-            bindings: vec![binding],
-            placement: Placement::BearerHeader,
-            paid: false,
-            pending,
-        });
-        let raw_rotate = frame(&secret::RotateArgs {
-            secret: secret_id,
-            value: b"raw-secret-rotate-bytes".to_vec(),
+            pending: put_pending,
         });
         let deposited_rotate = frame(&secret::RotateDepositedArgs {
             secret: secret_id,
-            pending,
+            pending: rotate_pending,
+        });
+        let forged_put = frame(&secret::PutDepositedArgs {
+            bindings: vec![binding.clone()],
+            placement: Placement::BearerHeader,
+            paid: false,
+            pending: forged_pending,
+        });
+        let forged_rotate = frame(&secret::RotateDepositedArgs {
+            secret: secret_id,
+            pending: forged_pending,
         });
 
-        assert_eq!(deposit_named_by(&secret::PUT, &raw_put), None);
+        // Trailing bytes on either the outer frame or inner args are rejected.
+        let mut trailing_frame = deposited_put.clone();
+        trailing_frame.extend_from_slice(&[0xff, 0xee]);
+        assert_eq!(deposit_named_by(&secret::PUT, &trailing_frame), None);
+        assert!(carries_value_after_door(
+            put_route,
+            &trailing_frame,
+            Some(put_pending),
+            &keystore
+        ));
+        let mut trailing_args = postcard::to_allocvec(&secret::PutDepositedArgs {
+            bindings: vec![binding.clone()],
+            placement: Placement::BearerHeader,
+            paid: false,
+            pending: put_pending,
+        })
+        .expect("deposited args encode");
+        trailing_args.push(0x01);
+        let trailing_args_frame = ActInput {
+            args: trailing_args,
+            ..ActInput::default()
+        }
+        .encode();
+        assert_eq!(deposit_named_by(&secret::PUT, &trailing_args_frame), None);
+        assert!(carries_value_after_door(
+            put_route,
+            &trailing_args_frame,
+            Some(put_pending),
+            &keystore
+        ));
+
         assert_eq!(
             deposit_named_by(&secret::PUT, &deposited_put),
-            Some(pending)
+            Some(put_pending)
         );
-        assert_eq!(deposit_named_by(&secret::ROTATE, &raw_rotate), None);
         assert_eq!(
             deposit_named_by(&secret::ROTATE, &deposited_rotate),
-            Some(pending)
+            Some(rotate_pending)
         );
         assert_eq!(deposit_named_by(&secret::ERASE, &deposited_put), None);
 
-        assert!(carries_value_after_door(put_route, &raw_put));
-        assert!(!carries_value_after_door(put_route, &deposited_put));
-        assert!(carries_value_after_door(rotate_route, &raw_rotate));
-        assert!(!carries_value_after_door(rotate_route, &deposited_rotate));
-        assert!(carries_value_after_door(accept_route, &deposited_put));
-        assert!(!carries_value_after_door(erase_route, &raw_put));
+        // Forged/unknown handle is always rejected, even when `deposited` claims it.
+        assert!(carries_value_after_door(
+            put_route,
+            &forged_put,
+            None,
+            &keystore
+        ));
+        assert!(carries_value_after_door(
+            put_route,
+            &forged_put,
+            Some(forged_pending),
+            &keystore
+        ));
+        assert!(carries_value_after_door(
+            rotate_route,
+            &forged_rotate,
+            Some(forged_pending),
+            &keystore
+        ));
+
+        // Genuine live handle requires matching `deposited`.
+        assert!(carries_value_after_door(
+            put_route,
+            &deposited_put,
+            None,
+            &keystore
+        ));
+        assert!(carries_value_after_door(
+            put_route,
+            &deposited_put,
+            Some(rotate_pending),
+            &keystore
+        ));
+        assert!(!carries_value_after_door(
+            put_route,
+            &deposited_put,
+            Some(put_pending),
+            &keystore
+        ));
+        assert!(carries_value_after_door(
+            rotate_route,
+            &deposited_rotate,
+            None,
+            &keystore
+        ));
+        assert!(carries_value_after_door(
+            rotate_route,
+            &deposited_rotate,
+            Some(put_pending),
+            &keystore
+        ));
+        assert!(!carries_value_after_door(
+            rotate_route,
+            &deposited_rotate,
+            Some(rotate_pending),
+            &keystore
+        ));
+
+        // AcceptInvite is still never held; non-secret-carrying routes stay unaffected.
+        assert!(carries_value_after_door(
+            accept_route,
+            &deposited_put,
+            Some(put_pending),
+            &keystore
+        ));
+        let raw_put_20 = frame(&secret::PutArgs {
+            bindings: vec![binding],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: vec![b'x'; 20],
+        });
+        assert!(!carries_value_after_door(
+            erase_route,
+            &raw_put_20,
+            None,
+            &keystore
+        ));
+    }
+
+    #[test]
+    fn carries_value_after_door_rejects_31_32_41_byte_raw_secret_aliasing_and_hold_before() {
+        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+        use crate::tick::TickBudget;
+        use crate::types::{CallAnswer, CallId, CallReq, Origin, Ports, ReceiptEnd};
+        use core_rows::scope::Moment;
+
+        let at = |ms: u64| Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        };
+        let put_route = route_of(&secret::PUT, true).expect("secret.put route");
+        let rotate_route = route_of(&secret::ROTATE, true).expect("secret.rotate route");
+
+        let binding = Binding {
+            account: Id::of(Purpose::new("test.gate.hands.aliasing"), &[b"account"]),
+            destination: Destination {
+                host: "api.example.com".into(),
+                subdomains: false,
+            },
+            purpose: secret::USE,
+        };
+
+        // 1. Direct unit proof: raw 31-, 32-, and 41-byte PutArgs/RotateArgs fail closed even when
+        //    `deposited` is `None`, points to a different live deposit (simulating a `hooks::before`
+        //    rewrite back to raw args), or even equals the aliased 31-byte handle (not live in
+        //    Keystore).
+        let mut ks = core_secret::Keystore::in_memory();
+        let live_put = core_secret::custody::deposit(
+            &mut ks,
+            core_secret::SecretValue::new(b"genuine-door-put-value".to_vec()),
+            None,
+        )
+        .expect("live put deposit");
+        let dummy_secret = SecretId::of(&[b"existing-secret"]);
+        let live_rotate = core_secret::custody::deposit(
+            &mut ks,
+            core_secret::SecretValue::new(b"genuine-door-rotate-value".to_vec()),
+            Some(dummy_secret),
+        )
+        .expect("live rotate deposit");
+
+        // Exact wire alias: `Id` encodes as `serialize_bytes(&[rule = 1, 32 bytes])` (33 bytes),
+        // so a raw 33-byte secret whose first byte is `1` aliases `PendingHandle` bit-for-bit in
+        // untagged `postcard` even with zero trailing bytes; `carries_value_after_door` must still
+        // fail closed on it (and on 31-, 32-, and 41-byte raw values).
+        let mut aliased_put_val = vec![b'A'; 33];
+        aliased_put_val[0] = 1;
+        let mut aliased_rotate_val = vec![b'B'; 33];
+        aliased_rotate_val[0] = 1;
+        let aliased_put_frame = frame(&secret::PutArgs {
+            bindings: vec![binding.clone()],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: aliased_put_val.clone(),
+        });
+        let aliased_rotate_frame = frame(&secret::RotateArgs {
+            secret: dummy_secret,
+            value: aliased_rotate_val.clone(),
+        });
+        let aliased_put = deposit_named_by(&secret::PUT, &aliased_put_frame);
+        let aliased_rotate = deposit_named_by(&secret::ROTATE, &aliased_rotate_frame);
+        assert!(aliased_put.is_some());
+        assert!(aliased_rotate.is_some());
+        for deposited in [None, Some(live_put), aliased_put] {
+            assert!(carries_value_after_door(
+                put_route,
+                &aliased_put_frame,
+                deposited,
+                &ks
+            ));
+        }
+        for deposited in [None, Some(live_rotate), aliased_rotate] {
+            assert!(carries_value_after_door(
+                rotate_route,
+                &aliased_rotate_frame,
+                deposited,
+                &ks
+            ));
+        }
+
+        for len in [31usize, 32, 41] {
+            let raw_put = frame(&secret::PutArgs {
+                bindings: vec![binding.clone()],
+                placement: Placement::BearerHeader,
+                paid: false,
+                value: vec![b'A'; len],
+            });
+            let raw_rotate = frame(&secret::RotateArgs {
+                secret: dummy_secret,
+                value: vec![b'B'; len],
+            });
+
+            assert_eq!(deposit_named_by(&secret::PUT, &raw_put), None);
+            assert_eq!(deposit_named_by(&secret::ROTATE, &raw_rotate), None);
+            assert!(carries_value_after_door(put_route, &raw_put, None, &ks));
+            assert!(carries_value_after_door(
+                put_route,
+                &raw_put,
+                Some(live_put),
+                &ks
+            ));
+            assert!(carries_value_after_door(
+                rotate_route,
+                &raw_rotate,
+                None,
+                &ks
+            ));
+            assert!(carries_value_after_door(
+                rotate_route,
+                &raw_rotate,
+                Some(live_rotate),
+                &ks
+            ));
+        }
+
+        // 2. End-to-end Gate proof: `hold_before` on raw 31-, 32-, and 41-byte `secret.put` and
+        //    `secret.rotate` under `AlwaysAsk` returns `VALUE_NEVER_HELD` (NOT
+        //    `PAID_FIRING_WOULD_WAIT`) and never leaks raw bytes or creates deposits.
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "owner".into(),
+            times: at(1_000),
+        })
+        .expect("rooted vault");
+        let owner = gate.folded.people.first_person().expect("owner");
+        let place = vault_place();
+
+        let owner_call = |gate: &mut Gate, tag: &[u8], verb: Name, input: Vec<u8>, ms: u64| {
+            let call = CallId::of(&[tag]);
+            let presented = gate
+                .present_signing_key(call, at(ms))
+                .expect("owner signing key");
+            gate.call(
+                CallReq {
+                    call,
+                    verb,
+                    input,
+                    presented,
+                    for_whom: None,
+                    place,
+                },
+                at(ms),
+            )
+        };
+
+        // Invite and join an agent under AlwaysAsk with [secret.put, secret.rotate].
+        let CallAnswer::Done { output, .. } = owner_call(
+            &mut gate,
+            b"invite-keeper",
+            people::INVITE,
+            frame(&core_decls::people::InviteArgs {
+                kind: core_people::PersonKind::Agent,
+                label: "keeper".into(),
+                lasts: 86_400_000,
+                by_link: true,
+                asks_account: false,
+            }),
+            2_000,
+        ) else {
+            panic!("owner invite must succeed");
+        };
+        let handed: HandedValue = postcard::from_bytes(&output).expect("handed invite value");
+        let invited: core_decls::people::Invited =
+            postcard::from_bytes(&handed.answer).expect("invited answer");
+        let link_secret: [u8; 32] = handed.value.as_slice().try_into().expect("32-byte link");
+
+        let mut agent_keys = core_secret::Keystore::in_memory();
+        let agent_key = agent_keys.generate();
+        let joined = crate::call::invitee::accept_on_own_proof(
+            &mut gate,
+            &agent_keys,
+            &agent_key,
+            invited.invitation,
+            link_secret,
+            "join-keeper",
+            place,
+            at(2_100),
+        )
+        .expect("agent accept_on_own_proof");
+        assert!(matches!(joined, CallAnswer::Done { .. }));
+
+        let machine = core_machine::MachineId(gate.machine);
+        assert!(matches!(
+            owner_call(
+                &mut gate,
+                b"name-keeper",
+                part_b::machine::NAME_AGENT,
+                frame(&core_machine::acts::AgentNamed {
+                    agent: invited.person,
+                    machine,
+                    moved_from: None,
+                }),
+                2_200,
+            ),
+            CallAnswer::Done { .. }
+        ));
+        assert!(matches!(
+            owner_call(
+                &mut gate,
+                b"grant-keeper",
+                part_b::grant::GIVE,
+                frame(&core_grant::fold::Give {
+                    holder: core_decls::grant::Holder::person(invited.person),
+                    role: None,
+                    powers: [secret::PUT, secret::ROTATE].into_iter().collect(),
+                    reach: core_grant::Reach::Vault,
+                    kind: core_grant::GrantKind::Ordinary,
+                    line_maxima: std::collections::BTreeMap::new(),
+                    widens: None,
+                }),
+                2_300,
+            ),
+            CallAnswer::Done { .. }
+        ));
+
+        let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
+        let whom = core_checkin::Whom::Person(invited.person);
+        let author = core_checkin::Author::PolicyHolder(owner);
+        let mode_row = core_checkin::ModeRow {
+            id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author),
+            about,
+            at: core_grant::Reach::Vault,
+            whom,
+            mode: core_checkin::Mode::AlwaysAsk,
+            author,
+        };
+        assert!(matches!(
+            owner_call(
+                &mut gate,
+                b"mode-always-ask",
+                part_b::checkin::WRITE_MODE_ROW,
+                frame(&part_b::checkin::ModeChange::Put(mode_row)),
+                2_400,
+            ),
+            CallAnswer::Done { .. }
+        ));
+
+        // Seed an existing secret as Owner and settle its deposit.
+        let CallAnswer::Done { output, .. } = owner_call(
+            &mut gate,
+            b"seed-secret",
+            secret::PUT,
+            frame(&secret::PutArgs {
+                bindings: vec![binding.clone()],
+                placement: Placement::BearerHeader,
+                paid: false,
+                value: b"initial-owner-secret-0001".to_vec(),
+            }),
+            2_500,
+        ) else {
+            panic!("owner secret.put must succeed");
+        };
+        let existing_secret = postcard::from_bytes::<secret::PutDone>(&output)
+            .expect("put done")
+            .secret;
+        let report = gate.tick(at(2_600), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(gate.keystore.pending_deposits().is_empty());
+
+        let agent_req = |gate: &Gate, tag: &[u8], verb: Name, input: Vec<u8>, ms: u64| {
+            let call = CallId::of(&[tag]);
+            let message = gate.challenge_for(call, at(ms)).message();
+            let presented = core_people::Presented::Key {
+                key: agent_keys.public(&agent_key).expect("agent pubkey"),
+                signature: agent_keys
+                    .sign(
+                        &agent_key,
+                        core_people::proof::PURPOSE_CALLER_PROOF,
+                        &message,
+                    )
+                    .expect("agent signs"),
+            };
+            CallReq {
+                call,
+                verb,
+                input,
+                presented,
+                for_whom: None,
+                place,
+            }
+        };
+
+        let assert_no_raw_bytes = |gate: &Gate, needle: &[u8]| {
+            for (_, row) in gate.store.snapshot().raw_rows() {
+                assert!(
+                    !row.body.windows(needle.len()).any(|w| w == needle),
+                    "raw secret bytes leaked into row of kind {}",
+                    row.kind
+                );
+            }
+        };
+
+        let mut clock = 3_000u64;
+        for (label, put_secret, rotate_secret) in [
+            ("31", vec![b'P'; 31], vec![b'R'; 31]),
+            ("32", vec![b'P'; 32], vec![b'R'; 32]),
+            ("33-alias", aliased_put_val, aliased_rotate_val),
+            ("41", vec![b'P'; 41], vec![b'R'; 41]),
+        ] {
+            let put_req = agent_req(
+                &gate,
+                format!("hold-before-put-{label}").as_bytes(),
+                secret::PUT,
+                frame(&secret::PutArgs {
+                    bindings: vec![binding.clone()],
+                    placement: Placement::BearerHeader,
+                    paid: false,
+                    value: put_secret.clone(),
+                }),
+                clock,
+            );
+            let put_err = crate::call::hold_before(&mut gate, put_req, Origin::Host, at(clock))
+                .expect_err("hold_before on raw secret.put must refuse");
+            assert_eq!(
+                put_err.word,
+                crate::call::words::VALUE_NEVER_HELD,
+                "hold_before on {label} raw secret.put returned {} instead of VALUE_NEVER_HELD",
+                put_err.word
+            );
+            assert_ne!(put_err.word, crate::call::words::PAID_FIRING_WOULD_WAIT);
+            assert_no_raw_bytes(&gate, &put_secret);
+            clock += 100;
+
+            let rotate_req = agent_req(
+                &gate,
+                format!("hold-before-rotate-{label}").as_bytes(),
+                secret::ROTATE,
+                frame(&secret::RotateArgs {
+                    secret: existing_secret,
+                    value: rotate_secret.clone(),
+                }),
+                clock,
+            );
+            let rotate_err =
+                crate::call::hold_before(&mut gate, rotate_req, Origin::Host, at(clock))
+                    .expect_err("hold_before on raw secret.rotate must refuse");
+            assert_eq!(
+                rotate_err.word,
+                crate::call::words::VALUE_NEVER_HELD,
+                "hold_before on {label} raw secret.rotate returned {} instead of VALUE_NEVER_HELD",
+                rotate_err.word
+            );
+            assert_ne!(rotate_err.word, crate::call::words::PAID_FIRING_WOULD_WAIT);
+            assert_no_raw_bytes(&gate, &rotate_secret);
+            clock += 100;
+        }
+        assert!(gate.keystore.pending_deposits().is_empty());
+
+        // 3. Genuine `deposit_at_the_door` -> held 32-byte `secret.put` and `secret.rotate` ->
+        //    approve -> resume still succeeds end-to-end with zero raw bytes in store.
+        let genuine_put_val = vec![b'G'; 32];
+        let put_req = agent_req(
+            &gate,
+            b"genuine-held-put-32",
+            secret::PUT,
+            frame(&secret::PutArgs {
+                bindings: vec![binding.clone()],
+                placement: Placement::BearerHeader,
+                paid: false,
+                value: genuine_put_val.clone(),
+            }),
+            clock,
+        );
+        let CallAnswer::Held {
+            held: put_held,
+            receipt: put_receipt,
+        } = gate.call(put_req, at(clock))
+        else {
+            panic!("genuine 32-byte secret.put under AlwaysAsk must be held");
+        };
+        assert_no_raw_bytes(&gate, &genuine_put_val);
+        assert_eq!(gate.keystore.pending_deposits().len(), 1);
+
+        // Even while a real live deposit exists in gate.keystore, `hold_before` with a forged
+        // PutDepositedArgs naming that live handle still refuses with VALUE_NEVER_HELD because
+        // `hold_before` never ran `deposit_at_the_door` (`deposited == None`).
+        let live_handle = gate.keystore.pending_deposits()[0].handle;
+        clock += 100;
+        let forged_hold_before = agent_req(
+            &gate,
+            b"hold-before-forged-live-handle",
+            secret::PUT,
+            frame(&secret::PutDepositedArgs {
+                bindings: vec![binding],
+                placement: Placement::BearerHeader,
+                paid: false,
+                pending: live_handle,
+            }),
+            clock,
+        );
+        let forged_err =
+            crate::call::hold_before(&mut gate, forged_hold_before, Origin::Host, at(clock))
+                .expect_err("hold_before with forged live PendingHandle must refuse");
+        assert_eq!(forged_err.word, crate::call::words::VALUE_NEVER_HELD);
+
+        clock += 100;
+        let (held_row, _) = read_held(&gate.store.snapshot(), &put_held).expect("held put row");
+        assert!(matches!(
+            owner_call(
+                &mut gate,
+                b"approve-held-put-32",
+                part_b::checkin::ANSWER,
+                frame(&part_b::checkin::AnswerArgs {
+                    ask: held_row.ask,
+                    reply: core_checkin::Reply::ApproveOnce,
+                    proof: core_checkin::ProofKind::HolderKey,
+                    effect: held_row.effect,
+                }),
+                clock,
+            ),
+            CallAnswer::Done { .. }
+        ));
+        clock += 100;
+        let report = gate.tick(at(clock), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(
+            report
+                .receipts
+                .iter()
+                .any(|r| r.call == put_receipt.call && r.end == ReceiptEnd::Applied),
+            "held 32-byte secret.put must resume and apply"
+        );
+        clock += 100;
+        let report = gate.tick(at(clock), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(gate.keystore.pending_deposits().is_empty());
+        assert_no_raw_bytes(&gate, &genuine_put_val);
+
+        let genuine_rotate_val = vec![b'H'; 32];
+        clock += 100;
+        let rot_req = agent_req(
+            &gate,
+            b"genuine-held-rotate-32",
+            secret::ROTATE,
+            frame(&secret::RotateArgs {
+                secret: existing_secret,
+                value: genuine_rotate_val.clone(),
+            }),
+            clock,
+        );
+        let CallAnswer::Held {
+            held: rot_held,
+            receipt: rot_receipt,
+        } = gate.call(rot_req, at(clock))
+        else {
+            panic!("genuine 32-byte secret.rotate under AlwaysAsk must be held");
+        };
+        assert_no_raw_bytes(&gate, &genuine_rotate_val);
+        assert_eq!(gate.keystore.pending_deposits().len(), 1);
+
+        clock += 100;
+        let (held_row, _) = read_held(&gate.store.snapshot(), &rot_held).expect("held rotate row");
+        assert!(matches!(
+            owner_call(
+                &mut gate,
+                b"approve-held-rotate-32",
+                part_b::checkin::ANSWER,
+                frame(&part_b::checkin::AnswerArgs {
+                    ask: held_row.ask,
+                    reply: core_checkin::Reply::ApproveOnce,
+                    proof: core_checkin::ProofKind::HolderKey,
+                    effect: held_row.effect,
+                }),
+                clock,
+            ),
+            CallAnswer::Done { .. }
+        ));
+        clock += 100;
+        let report = gate.tick(at(clock), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(
+            report
+                .receipts
+                .iter()
+                .any(|r| r.call == rot_receipt.call && r.end == ReceiptEnd::Applied),
+            "held 32-byte secret.rotate must resume and apply"
+        );
+        clock += 100;
+        let report = gate.tick(at(clock), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert!(gate.keystore.pending_deposits().is_empty());
+        assert_no_raw_bytes(&gate, &genuine_rotate_val);
     }
 }

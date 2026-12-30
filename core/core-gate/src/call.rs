@@ -851,6 +851,22 @@ pub(crate) struct FromOuter {
     /// Deduplicated Gate-proved destination places from enclosing frames (`shows_to != Caller`),
     /// propagated in-memory without altering `Origin::Nested` or `FrozenOrigin`.
     pub(crate) proved_destination_places: Vec<Place>,
+    /// Genuine door deposit handle sealed by `hands::deposit_at_the_door` for this single flight.
+    /// Defaults to `None` in every `Flight` literal (including `hold_before`) and resets to `None`
+    /// on `Clone` so no derived or nested flight can inherit another flight's door deposit.
+    deposited: DoorDeposit,
+}
+
+/// Pending deposit handle proved by `hands::deposit_at_the_door` for a single `Flight`.
+/// Private to `call.rs` and reset on `Clone` so no other module or derived flight can forge or
+/// inherit it.
+#[derive(Default)]
+struct DoorDeposit(Option<core_secret::custody::PendingHandle>);
+
+impl Clone for DoorDeposit {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
 }
 
 impl FromOuter {
@@ -1170,10 +1186,11 @@ fn through_the_door_boxed(
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
-    if let VerbBody::Core(_) = &f.row.body
-        && let Err(r) = hands::deposit_at_the_door(gate, &f.row.entry.decl.name, &mut f.input)
-    {
-        return refuse(gate, &f, None, r, Stage::Judging, times);
+    if let VerbBody::Core(_) = &f.row.body {
+        match hands::deposit_at_the_door(gate, &f.row.entry.decl.name, &mut f.input) {
+            Ok(deposited) => f.from_outer.deposited = DoorDeposit(deposited),
+            Err(r) => return refuse(gate, &f, None, r, Stage::Judging, times),
+        }
     }
     go_on_boxed(gate, f, times, asked)
 }
@@ -2982,8 +2999,14 @@ fn to_the_hold(
         }
         if matches!(judged.wait, Waits::Ask { .. })
             && let VerbBody::Core(_) = &f.row.body
-            && hands::route_of(&judged.verb.name, read.folded.rooted)
-                .is_some_and(|route| hands::carries_value_after_door(route, &f.input))
+            && hands::route_of(&judged.verb.name, read.folded.rooted).is_some_and(|route| {
+                hands::carries_value_after_door(
+                    route,
+                    &f.input,
+                    f.from_outer.deposited.0,
+                    &gate.keystore,
+                )
+            })
         {
             let r = Refusal::new(
                 words::VALUE_NEVER_HELD,
