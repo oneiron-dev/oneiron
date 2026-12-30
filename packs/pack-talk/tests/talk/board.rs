@@ -426,6 +426,9 @@ fn assert_public_only_participant_index(
     assert_eq!(authors, expected);
 }
 
+// End-to-end check of the house_access::guard refusal boundary for HolderKind::Person
+// non-thread continuations at disjoint private places; kept::tests exercises
+// thread_participants and index_post_markers directly.
 #[test]
 fn private_thread_continuation_without_thread_arg_never_writes_participant_index() {
     use pack_talk::forms::Posted;
@@ -504,6 +507,9 @@ fn private_thread_continuation_without_thread_arg_never_writes_participant_index
     assert_public_only_participant_index(&mut lab, room, root, &[agent_a.person.0, owner]);
 }
 
+// End-to-end check of the house_access::guard refusal boundary for HolderKind::Person
+// stream finishes and ask_again at disjoint private places; kept::tests exercises
+// thread_participants and index_post_markers directly.
 #[test]
 fn private_thread_stream_or_ask_again_never_writes_participant_index() {
     use pack_talk::forms::{
@@ -661,6 +667,9 @@ fn foreign_place_participant_index_rows_and_marker_are_ignored_on_public_thread_
             "early A",
         )
         .turn;
+    let prior2 = lab
+        .post(None, reply(room_marker.id, root1, prior1), "early owner")
+        .turn;
     pack_talk::writes_room_index(true);
     lab.post(None, lab.to(&[]), "indexed trunk 1");
     lab.enter(Room {
@@ -677,7 +686,7 @@ fn foreign_place_participant_index_rows_and_marker_are_ignored_on_public_thread_
     let reply1 = lab
         .post(
             None,
-            reply(room_marker.id, root1, prior1),
+            reply(room_marker.id, root1, prior2),
             "after foreign marker",
         )
         .turn;
