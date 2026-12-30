@@ -1083,6 +1083,7 @@ impl Host {
         let answer = self.gate.call_bound(&call.key, req, times);
         self.vault_ids.refresh(&self.gate);
         self.meet_paired(&call.verb, &answer);
+        self.follow_embedder_if_secret_changed(&call.verb, &answer);
         answer
     }
 }
@@ -2015,5 +2016,198 @@ pub(in crate::door) mod tests {
             let ended = doors.ended.recv_timeout(PATIENCE);
             ended.expect("connection ends").expect("closed cleanly");
         });
+    }
+
+    #[test]
+    fn call_as_bound_follows_embedder_on_secret_change() {
+        use core_base::fingerprint::{Id, Purpose};
+        use core_gate::core_body::part_a::memory::VECTOR_STATUS;
+        use core_gate::core_body::part_b::secret::{
+            PUT as SECRET_PUT, PutArgs, PutDone, SecretArgs, TAKE_BACK as SECRET_TAKE_BACK,
+        };
+        use core_memory::index::{Embedder as _, unnamed_space};
+        use core_secret::broker::{Binding, Destination, Placement};
+        use core_vault::log::log_place;
+        use pack_model_routing::forms::{
+            CacheWindows, CallKind, Locality, LoginHandle, Model, OfferRow, PaidBy, Prices,
+            Provider,
+        };
+        use pack_model_routing::{keys as model_keys, verbs as model_verbs};
+        use pack_model_wire::Wire as ModelWire;
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().expect("a folder");
+        let (data, keys) = (dir.path().join("data"), dir.path().join("keys"));
+        let decl = pack_model_routing::declaration();
+        let opening = Opening {
+            first_person: "Ann".into(),
+            compiled: vec![decl.clone()],
+            bodies: vec![Arc::new(pack_model_routing::body())],
+            forms: vec![pack_model_routing::forms::<crate::forms::Forms>],
+            ..Opening::on_this_machine(data, keys)
+        };
+        let host = Host::open(opening).expect("a vault of Ann's");
+        let mut bench = Bench { dir, host };
+
+        let place = log_place();
+        let install_input = core_pack_api::ActInput {
+            args: decl.encode(),
+            ..core_pack_api::ActInput::default()
+        }
+        .encode();
+        let installed = bench
+            .host
+            .call_with_this_machines_key(
+                CallId::of(&[b"install-model-routing"]),
+                core_pack::verbs::INSTALL,
+                install_input,
+                place,
+            )
+            .expect("owner key signs");
+        assert!(
+            matches!(installed, CallAnswer::Done { .. }),
+            "pack install failed: {installed:?}"
+        );
+        bench.host.tick(TickBudget::default());
+
+        let account = Id::of(Purpose::new("test.embed.account"), &[b"acct"]);
+        let remote_host = "embed.example.test";
+        let put_done: PutDone = serde_json::from_value(bench.ann(
+            SECRET_PUT,
+            PutArgs {
+                bindings: vec![Binding {
+                    account,
+                    destination: Destination {
+                        host: remote_host.into(),
+                        subdomains: false,
+                    },
+                    purpose: ModelWire::Embed.serve(),
+                }],
+                placement: Placement::BearerHeader,
+                paid: false,
+                value: b"ws-rpc-embedder-secret-v1".to_vec(),
+            },
+        ))
+        .expect("secret.put done");
+
+        let provider = Provider {
+            name: "remote".into(),
+            filler: ModelWire::Embed.pack(),
+            locality: Locality::OwnServer,
+            host: Some(remote_host.into()),
+            base_path: "/v1".into(),
+            login: Some(LoginHandle {
+                login: put_done.secret.0,
+                account,
+            }),
+            codecs: BTreeMap::from([(CallKind::Embed, "openai.embed".into())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: true,
+            max_output_tokens: 0,
+        };
+        let model = Model {
+            id: "remote/one".into(),
+            kinds: vec![CallKind::Embed],
+            takes_images: false,
+            takes_audio: false,
+            context_tokens: 2_048,
+            max_output_tokens: 0,
+            prices: Prices::default(),
+            descriptions: ["remote embedding model", "", "", ""].map(String::from),
+            scores: Vec::new(),
+            retires_at: None,
+            abilities: Vec::new(),
+        };
+        let offer = OfferRow {
+            name: "remote-one".into(),
+            model: model.id.clone(),
+            provider: provider.name.clone(),
+            wire_model: "remote-one".into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+            outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
+        };
+        bench.ann(model_verbs::PROVIDER_PUT, provider);
+        bench.ann(model_verbs::MODEL_PUT, model);
+        bench.ann(model_verbs::OFFER_PUT, offer);
+
+        let roles = SettingValue::Map(BTreeMap::from([(
+            crate::outside::home_embedder::ROLE.to_string(),
+            SettingValue::List(vec![SettingValue::Text("remote-one".into())]),
+        )]));
+        bench.ann(
+            SET,
+            SlotValue {
+                key: model_keys::ROLES,
+                place: SettingPlace::Vault,
+                value: roles,
+            },
+        );
+
+        // One tick binds HomeEmbedder to the remote route backed by the kept login.
+        bench.host.tick(TickBudget::default());
+        let embedder = bench
+            .host
+            .home_embedder
+            .as_ref()
+            .expect("host installed HomeEmbedder")
+            .clone();
+        assert_ne!(
+            embedder.space(),
+            unnamed_space(),
+            "HomeEmbedder must be bound before secret revocation"
+        );
+        assert_ne!(
+            bench.ann(VECTOR_STATUS, Value::Null),
+            Value::Null,
+            "gate must report bound embedder before secret revocation"
+        );
+
+        let mia = bench.let_in("Mia");
+        bench.give(&mia, &[SECRET_TAKE_BACK]);
+        bench.never_ask();
+        let (_client, (_wire, bound)) = bench.admit(&mia);
+
+        // Revoke the embedder login through `call_as_bound` WITHOUT calling `Host::tick`.
+        let payload = json!({
+            "verb": SECRET_TAKE_BACK.as_str(),
+            "args": SecretArgs { secret: put_done.secret },
+            "call": "ws-rpc-revoke-embedder-login",
+        })
+        .to_string();
+        let call = Call::read(&bound, &bench.host.forms, payload.as_bytes())
+            .expect("valid secret.take_back call");
+        let answer = bench.host.call_as_bound(&call);
+        assert!(
+            matches!(answer, CallAnswer::Done { .. }),
+            "secret.take_back via call_as_bound must commit: {answer:?}"
+        );
+
+        // HomeEmbedder must follow immediately inside `call_as_bound` without waiting for `Host::tick`.
+        assert_eq!(
+            embedder.space(),
+            unnamed_space(),
+            "HomeEmbedder must stop immediately after secret.take_back via call_as_bound"
+        );
+        assert_eq!(
+            bench.ann(VECTOR_STATUS, Value::Null),
+            Value::Null,
+            "gate must unbind the index embedder immediately without waiting for Host::tick"
+        );
+        assert!(
+            bench
+                .host
+                .embedder_diagnostics()
+                .iter()
+                .any(|line| line.contains("its login is refused")),
+            "HomeEmbedder follow must record the revoked-login diagnostic immediately: {:?}",
+            bench.host.embedder_diagnostics()
+        );
     }
 }

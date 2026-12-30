@@ -603,9 +603,15 @@ impl<S: Socket> Wire<S> {
                     Outbound::RpcResponse { id, answer }
                     | Outbound::RpcBatchResponse { id, answer } => {
                         route.pending_rpc.remove(&id);
-                        let answer = answer.ok_or_else(|| {
-                            io::Error::new(io::ErrorKind::BrokenPipe, "RPC dropped unanswered")
-                        })?;
+                        let Some(answer) = answer else {
+                            if wrote {
+                                let _ = self.tx.flush();
+                            }
+                            return Err(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "RPC dropped unanswered",
+                            ));
+                        };
                         let (bytes, last, closed_subs) = answer.into_full_parts();
                         for (sub_id, generation) in closed_subs {
                             if route.active_subs.get(&sub_id) == Some(&generation) {
@@ -1139,5 +1145,195 @@ mod tests {
         client.close(None).unwrap();
         let _ = client.read();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn buffered_frames_flush_before_dropped_rpc_ends_connection() {
+        use tungstenite::error::ProtocolError;
+
+        // Case 1: SubData + RpcResponse buffered before a dropped RpcResponse in the same drain.
+        {
+            let (mut client, mut wire) = pair(16);
+            struct DropRpcHandler {
+                sub: Option<(u64, u64, Sink)>,
+                first_rpc: Option<Complete<Answer>>,
+            }
+            impl DoorHandler for DropRpcHandler {
+                fn on_rpc(
+                    &mut self,
+                    payload: Vec<u8>,
+                    complete: Complete<Answer>,
+                ) -> io::Result<()> {
+                    if self.first_rpc.is_none() {
+                        assert_eq!(payload, b"rpc-1");
+                        self.first_rpc = Some(complete);
+                    } else {
+                        assert_eq!(payload, b"rpc-2");
+                        let (sub_id, generation, sink) =
+                            self.sub.as_ref().expect("sub opened before rpc-2");
+                        sink.push_sub(
+                            *sub_id,
+                            *generation,
+                            b"sub-data-before-drop-0123456789".to_vec(),
+                            true,
+                            false,
+                        )?;
+                        let finish_first = self.first_rpc.take().expect("rpc-1 staged");
+                        finish_first(b"rpc-answer-before-drop".to_vec().into())?;
+                        drop(complete);
+                    }
+                    Ok(())
+                }
+                fn on_sub_open(
+                    &mut self,
+                    id: u64,
+                    generation: u64,
+                    _payload: Vec<u8>,
+                    sink: Sink,
+                ) -> io::Result<()> {
+                    self.sub = Some((id, generation, sink));
+                    Ok(())
+                }
+                fn on_sub_close(&mut self, _id: u64, _generation: u64) -> io::Result<()> {
+                    Ok(())
+                }
+                fn on_close(&mut self) {}
+            }
+
+            let server = thread::spawn(move || {
+                let mut handler = DropRpcHandler {
+                    sub: None,
+                    first_rpc: None,
+                };
+                wire.pump_door(&mut handler)
+            });
+
+            send_client(&mut client, "sub.open", 10, b"");
+            send_client(&mut client, "rpc.request", 1, b"rpc-1");
+            send_client(&mut client, "rpc.request", 2, b"rpc-2");
+
+            assert_eq!(
+                read_whole(&mut client),
+                (
+                    "sub.data".into(),
+                    10,
+                    b"sub-data-before-drop-0123456789".to_vec()
+                )
+            );
+            assert_eq!(
+                read_whole(&mut client),
+                ("rpc.response".into(), 1, b"rpc-answer-before-drop".to_vec())
+            );
+            assert!(matches!(
+                client.read(),
+                Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+            ));
+            let error = server.join().unwrap().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        }
+
+        // Case 2: SubBatch + RpcBatchResponse buffered before a dropped RpcBatchResponse in the same drain.
+        {
+            let (mut client, mut wire) = pair(16);
+            struct DropBatchHandler {
+                subs: Vec<(u64, u64)>,
+                first_batch: Option<Complete<Answer>>,
+            }
+            impl DoorHandler for DropBatchHandler {
+                fn on_rpc(
+                    &mut self,
+                    _payload: Vec<u8>,
+                    complete: Complete<Answer>,
+                ) -> io::Result<()> {
+                    complete(Vec::new().into())
+                }
+                fn on_rpc_batch(
+                    &mut self,
+                    payload: Vec<u8>,
+                    _subs: &mut SubRegistrar<'_>,
+                    sink: Sink,
+                    complete: Complete<Answer>,
+                ) -> io::Result<()> {
+                    if self.first_batch.is_none() {
+                        assert_eq!(payload, b"batch-1");
+                        self.first_batch = Some(complete);
+                    } else {
+                        assert_eq!(payload, b"batch-2");
+                        let [(id1, g1), (id2, g2)] = [self.subs[0], self.subs[1]];
+                        sink.push_sub_batch(
+                            vec![
+                                SubBatchEntry {
+                                    id: id1,
+                                    generation: g1,
+                                    bytes: br#"{"v":20}"#.to_vec(),
+                                    keep_open: true,
+                                },
+                                SubBatchEntry {
+                                    id: id2,
+                                    generation: g2,
+                                    bytes: br#"{"v":21}"#.to_vec(),
+                                    keep_open: true,
+                                },
+                            ],
+                            false,
+                        )?;
+                        let finish_first = self.first_batch.take().expect("batch-1 staged");
+                        finish_first(b"batch-answer-before-drop".to_vec().into())?;
+                        drop(complete);
+                    }
+                    Ok(())
+                }
+                fn on_sub_open(
+                    &mut self,
+                    id: u64,
+                    generation: u64,
+                    _payload: Vec<u8>,
+                    _sink: Sink,
+                ) -> io::Result<()> {
+                    self.subs.push((id, generation));
+                    Ok(())
+                }
+                fn on_sub_close(&mut self, _id: u64, _generation: u64) -> io::Result<()> {
+                    Ok(())
+                }
+                fn on_close(&mut self) {}
+            }
+
+            let server = thread::spawn(move || {
+                let mut handler = DropBatchHandler {
+                    subs: Vec::new(),
+                    first_batch: None,
+                };
+                wire.pump_door(&mut handler)
+            });
+
+            send_client(&mut client, "sub.open", 20, b"");
+            send_client(&mut client, "sub.open", 21, b"");
+            send_client(&mut client, "rpc.batch", 3, b"batch-1");
+            send_client(&mut client, "rpc.batch", 4, b"batch-2");
+
+            let (kind, id, body) = read_whole(&mut client);
+            assert_eq!(kind, "sub.batch");
+            assert_eq!(id, 1);
+            let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(parsed["items"].as_array().unwrap().len(), 2);
+            assert_eq!(parsed["items"][0]["id"], 20);
+            assert_eq!(parsed["items"][1]["id"], 21);
+
+            assert_eq!(
+                read_whole(&mut client),
+                (
+                    "rpc.batch.response".into(),
+                    3,
+                    b"batch-answer-before-drop".to_vec()
+                )
+            );
+            assert!(matches!(
+                client.read(),
+                Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+            ));
+            let error = server.join().unwrap().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        }
     }
 }

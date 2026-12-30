@@ -40,21 +40,32 @@ impl<S: Socket> Wire<S> {
         let mut nonblocking = false;
         loop {
             let mut wrote = false;
-            while let Some((id, answer)) = route.ready()? {
-                if nonblocking {
-                    self.tx.socket.get_ref().nonblocking(false)?;
-                    nonblocking = false;
-                }
-                self.reply_buffered(id, &answer)?;
-                wrote = true;
-                if route.over {
-                    self.tx.flush()?;
-                    let policy = CloseFrame {
-                        code: CloseCode::Policy,
-                        reason: "".into(),
-                    };
-                    // Queues the close and flushes it before it returns.
-                    return self.tx.socket.close(Some(policy)).map_err(socket_error);
+            loop {
+                match route.ready() {
+                    Ok(Some((id, answer))) => {
+                        if nonblocking {
+                            self.tx.socket.get_ref().nonblocking(false)?;
+                            nonblocking = false;
+                        }
+                        self.reply_buffered(id, &answer)?;
+                        wrote = true;
+                        if route.over {
+                            self.tx.flush()?;
+                            let policy = CloseFrame {
+                                code: CloseCode::Policy,
+                                reason: "".into(),
+                            };
+                            // Queues the close and flushes it before it returns.
+                            return self.tx.socket.close(Some(policy)).map_err(socket_error);
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        if wrote {
+                            let _ = self.tx.flush();
+                        }
+                        return Err(err);
+                    }
                 }
             }
             if wrote {
@@ -491,6 +502,37 @@ mod tests {
         let (calls, server) = serve(wire);
         send(&mut client, "rpc.request", 1, b"");
         drop(calls.recv_timeout(WAIT).unwrap());
+        assert!(matches!(
+            client.read(),
+            Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+        ));
+        let error = server.join().unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn buffered_answer_flushes_before_dropped_call_ends_connection() {
+        let (mut client, mut wire) = pair();
+        let server = thread::spawn(move || {
+            let mut first: Option<Complete> = None;
+            wire.pump_queued(move |payload, complete: Complete| {
+                if first.is_none() {
+                    assert_eq!(payload, b"first");
+                    first = Some(complete);
+                } else {
+                    assert_eq!(payload, b"second");
+                    let finish_first = first.take().expect("first call staged");
+                    finish_first(b"answer-one".to_vec())?;
+                    drop(complete);
+                }
+                Ok(())
+            })
+        });
+
+        send(&mut client, "rpc.request", 1, b"first");
+        send(&mut client, "rpc.request", 2, b"second");
+
+        answered(&mut client, 1, b"answer-one");
         assert!(matches!(
             client.read(),
             Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
