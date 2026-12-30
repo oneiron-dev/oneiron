@@ -1,0 +1,21 @@
+[package]
+name = "pack-recall-graph"
+description = "Opt-in, viewer-local graph, lexical, and conversational reads for recall plans."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-recall-ranking = { path = "../forms-recall-ranking" }
+postcard = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+pack-recall-ranking = { path = "../pack-recall-ranking" }
+proofs-host = { workspace = true }

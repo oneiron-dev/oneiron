@@ -1,0 +1,377 @@
+use super::*;
+use crate::corpus::Hits;
+use core_pack_api::FormNames;
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;
+
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(
+        &[crate::declaration()],
+        "0.1.0 4bbf265cee02ab607ba845bc025f0800e2945200ee87909f1556ea478ae3f5f4",
+    );
+}
+
+#[test]
+fn declaration_and_forms_cover_the_thirteen_sighted_reads() {
+    let d = declaration();
+    core_pack::validate(&d).unwrap();
+    assert_eq!(body().pin(), d.pin());
+    assert_eq!(d.files, vec![FileDecl::of("PACK.md", PACK_TEXT)]);
+    assert_eq!(d.verbs.len(), 13);
+    for v in &d.verbs {
+        assert!(v.name.as_str().starts_with("recall_graph.arm."));
+        assert_eq!((&v.input, &v.output), (&names::ARM_ASKED, &names::ARM_ROWS));
+        assert!(v.answer_not_kept);
+        assert!(
+            d.verb_marks
+                .contains(&(v.name.clone(), VerbMark::RequiresReadSight))
+        );
+        for role in [MEMBER, STEWARD, DELEGATE] {
+            assert!(
+                d.words
+                    .role_presets
+                    .iter()
+                    .any(|p| p.role == role && p.powers.contains(&v.name))
+            );
+        }
+    }
+    let mut walker = FormNames::default();
+    forms(&mut walker);
+    assert_eq!(walker.against(&d), Ok(2));
+}
+
+fn docs(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn diffusion_reaches_beyond_direct_links_and_gar_adds_one_hop() {
+    let texts: Vec<_> = (0..26)
+        .map(|i| format!("Station {i} connects to station {}", i + 1))
+        .collect();
+    let times: Vec<_> = (0..26).map(|i| i * 90).collect();
+    let graph = MemoryGraph::build(&texts, &times);
+    let seeds = [(0, 1.0)];
+    let (ppr, discover) = graph.run_ppr_both(&seeds, 0.24, 16, 26);
+    let heat = graph.run_heat_kernel(&seeds, 1.35, 5, 26);
+    let (gar, support) = run_gar_corpus_graph(&graph, &seeds, 26);
+    assert!(ppr.iter().any(|x| x.0 == 0));
+    assert!(!discover.iter().any(|x| x.0 == 0));
+    assert!(gar.iter().any(|&(id, s)| id != 0 && s > 0.0));
+    for hits in [ppr, discover, heat] {
+        assert!(
+            hits.iter()
+                .any(|&(id, s)| id != 0 && s > 0.0 && !support.contains_key(&id))
+        );
+    }
+}
+
+#[test]
+fn phase_follows_causal_direction_not_insertion_order() {
+    let texts = vec!["itinerary revision".into(); 3];
+    let graph = MemoryGraph::build(&texts, &[2000, 0, 1000]);
+    let neighbor = |q| {
+        graph
+            .run_temporal_phase_ppr(q, &[(2, 1.)], 3)
+            .into_iter()
+            .find(|x| x.0 != 2)
+            .unwrap()
+            .0
+    };
+    assert_eq!(neighbor("before revision"), 1);
+    assert_eq!(neighbor("after revision"), 0);
+}
+
+#[test]
+fn strata_cover_the_timeline_despite_a_dense_early_peak() {
+    let texts = vec!["milestone".into(); 16];
+    let times: Vec<u64> = (0..16).map(|i| i * 7 % 16).collect();
+    let graph = MemoryGraph::build(&texts, &times);
+    let base: Hits = (0..16)
+        .map(|i| (i, 1.0 / (1.0 + times[i] as f32)))
+        .collect();
+    let ppr = graph.run_ppr(&[(0, 1.0)], 0.24, 16, 16, false);
+    let hits = run_temporal_strata_ppr("timeline", &texts, &base, &ppr, &graph, 8);
+    let mut epochs: Vec<_> = hits.iter().map(|&(id, _)| times[id] / 2).collect();
+    epochs.sort_unstable();
+    assert_eq!(epochs, (0..8).collect::<Vec<_>>());
+}
+
+#[test]
+fn lemma_and_edit_one_find_inflections_and_transpositions() {
+    let index = LemmaSpanIndex::build(&docs(&["blueprints", "harmonica", "billing"]));
+    assert_eq!(index.search_lemma_fuzzy("blueprint", 3)[0].0, 0);
+    assert_eq!(index.search_lemma_fuzzy("harmnoica", 3)[0].0, 1);
+}
+
+#[test]
+fn span_prefers_adjacent_ordered_concepts() {
+    let index = LemmaSpanIndex::build(&docs(&[
+        "press ceramic Kyoto",
+        "Kyoto museum ceramics exhibition ceramic painted teapot press",
+        "Kyoto ceramic press",
+    ]));
+    let hits = index.search_span_proximity("Kyoto ceramic press", &[0, 1, 2], 3);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].0, 2);
+    assert!(hits[0].1 > hits[1].1);
+}
+
+#[test]
+fn conduct_separates_standing_instructions_and_preferences_from_prose() {
+    let texts = docs(&[
+        "Timeline date format and session reports",
+        "Always format dates as ISO when I ask about timelines",
+        "I prefer short sessions in bursts",
+    ]);
+    let index = LemmaSpanIndex::build(&texts);
+    let top = |q| run_directive_rule_arm(q, &texts, &index.active, &index, 3)[0].0;
+    assert_eq!(top("How should I format timeline dates?"), 1);
+    assert_eq!(top("Suggest a session schedule"), 2);
+}
+
+#[test]
+fn derivation_prefix_and_boundary_grams_rescue_distinct_hits() {
+    let index = SubwordMorphIndex::build(&docs(&[
+        "accountability",
+        "unverified",
+        "harmonica",
+        "bicycle",
+        "furniture",
+        "seating",
+    ]));
+    for (id, q) in ["accountable", "verified", "xarmonica"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(index.search(q, 6)[0].0, id, "{q}");
+    }
+}
+
+#[test]
+fn rare_head_beats_common_frame_bigrams() {
+    let texts = vec![
+            "Choose creators by audience fit and engagement, not follower count alone.".to_string(),
+            "Monitor buying should start with whether you need reference HDR accuracy or Mac workspace.".to_string(),
+            "Many creators choose their first camera based on lens ecosystem.".to_string(),
+            "How creators choose lighting depends on room size and desk depth.".to_string(),
+            "Creators should choose a microphone that rejects room reverb cleanly.".to_string(),
+            "Solo independence needs an accountability design, not just freedom.".to_string(),
+            "Design the current life against a blank-slate ideal, not past ambition.".to_string(),
+        ];
+    let lem = LemmaSpanIndex::build(&texts);
+    let sub = SubwordMorphIndex::build(&texts);
+    let dfr = DfrRareAnchorIndex::build(&texts, &lem);
+
+    // Rare-head anchor: "monitor" (df=1) beats generic frame words "choose" + "creator" (df=4)
+    let (hits, _) =
+        dfr.search_with_signals("How should I choose a creator monitor?", &lem, &sub, 5);
+    assert_eq!(
+        hits[0].0, 1,
+        "Rare head 'monitor' must rank #1 over generic 'choose creator' decoy!"
+    );
+}
+
+#[test]
+fn rm3_expands_through_a_rare_feedback_term() {
+    let index = SubwordMorphIndex::build(&docs(&[
+        "expedition catamaran",
+        "catamaran maintenance",
+        "bicycles",
+    ]));
+    let q = "expedition";
+    assert!(index.search(q, 3).iter().all(|x| x.0 != 1));
+    let hits = run_rm3_lexical_round2(q, &[(0, 1.0)], &index, 6, 12, 3);
+    assert!(hits.iter().any(|&(id, s)| id == 1 && s > 0.0));
+}
+
+#[test]
+fn exchanges_recover_replies_and_balance_sessions() {
+    let texts = docs(&[
+        "Assistant: take the ferry",
+        "User: island route?",
+        "User: next trip",
+        "User: return",
+    ]);
+    let turns = SessionExchangeIndex::build(&texts, &[10, 0, 1810, 3611], &[], None);
+    let (reply, _) = turns.run_exchange_session_arm("What did you recommend?", &[(1, 1.)], 2);
+    assert_eq!(reply[0].0, 0);
+    let (timeline, _) =
+        turns.run_exchange_session_arm("timeline of trips", &[(1, 1.), (2, 0.95), (3, 0.8)], 2);
+    assert_eq!([timeline[0].0, timeline[1].0], [1, 3]);
+    let split = SessionExchangeIndex::build(&texts, &[10, 0, 1810, 3611], &[], Some(&[1, 0, 1, 1]));
+    assert_eq!(split.partner[1], None);
+}
+
+#[test]
+fn deleting_an_interior_turn_matches_every_fresh_index_bit_for_bit() {
+    // The erased turn has the strongest seed weight and separates an exchange.
+    let score = |erase: bool| {
+        let mut texts = docs(&[
+            "User: espresso calibration",
+            "espresso calibrators espresso burr",
+            "Assistant: replace burrs",
+            "espresso machine",
+            "User: new grinder",
+            "Assistant: adjust burrs",
+            "roasting notes",
+            "dark roast",
+            "teapot",
+            "filter basket",
+        ]);
+        let mut times = vec![10, 20, 30, 100, 5000, 5010, 5020, 5030, 5040, 5050];
+        if !erase {
+            texts.remove(1);
+            times.remove(1);
+        }
+        let mut graph = MemoryGraph::build(&texts, &times);
+        let mut lemma = LemmaSpanIndex::build(&texts);
+        let mut sub = SubwordMorphIndex::build(&texts);
+        let mut dfr = DfrRareAnchorIndex::build(&texts, &lemma);
+        let mut sessions = SessionExchangeIndex::build(&texts, &times, &[], None);
+        let seeds = if erase {
+            assert!(graph.erase_doc(1));
+            lemma.erase_doc(1);
+            sub.erase_doc(1);
+            dfr.erase_doc(1);
+            sessions.erase_doc(1);
+            assert_eq!(graph.deg[1], 0.0);
+            assert!(graph.adj[1].is_empty() && graph.adj.iter().flatten().all(|e| e.0 != 1));
+            vec![(1, 9.0), (0, 1.0), (4, 0.8)]
+        } else {
+            vec![(0, 1.0), (3, 0.8)]
+        };
+        let q = "What did you recommend for espresso burr calibration?";
+        let (gar, flow) = run_gar_corpus_graph(&graph, &seeds, 20);
+        if erase {
+            assert_eq!(flow.get(&1).copied().unwrap_or_default(), 0.0);
+        }
+        [
+            graph.run_ppr(&seeds, 0.24, 16, 20, false),
+            gar,
+            lemma.search_lemma_fuzzy(q, 20),
+            sub.search(q, 20),
+            dfr.search_with_signals(q, &lemma, &sub, 20).0,
+            run_rm3_lexical_round2(q, &seeds, &sub, 6, 12, 20),
+            sessions.run_exchange_session_arm(q, &seeds, 20).0,
+        ]
+        .map(|hits| {
+            assert!(!hits.is_empty());
+            hits.into_iter()
+                .map(|(id, s)| {
+                    if erase {
+                        assert_ne!(id, 1);
+                    }
+                    (texts[id].clone(), s.to_bits())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(score(true), score(false));
+}
+
+#[test]
+fn partition_sight_and_exact_erase_match_a_clean_room_bit_for_bit() {
+    let q = "Kyoto ceramic burr grinder espresso calibration";
+    let base = RowAccessMeta {
+        id: "mill".into(),
+        place_id: 7,
+        level: 1,
+        held: false,
+        readers: vec![],
+        writer_class: 0,
+        timestamp: 0,
+        text: q.into(),
+    };
+    let mut rows = vec![base.clone()];
+    for i in 1..10 {
+        rows.push(RowAccessMeta {
+            id: format!("public-{i}"),
+            text: format!("coffee beans espresso {i}"),
+            ..base.clone()
+        });
+    }
+    let clean = PartitionedGraphVault::build(&rows, 128, 8);
+    rows.extend([
+        RowAccessMeta {
+            id: "held".into(),
+            held: true,
+            readers: vec![999],
+            ..base.clone()
+        },
+        RowAccessMeta {
+            id: "higher".into(),
+            level: 2,
+            ..base.clone()
+        },
+        RowAccessMeta {
+            id: "other".into(),
+            place_id: 6,
+            ..base.clone()
+        },
+        RowAccessMeta {
+            id: "writer".into(),
+            writer_class: 1,
+            ..base.clone()
+        },
+    ]);
+    let viewer = ViewerSight {
+        place_id: 7,
+        max_level: 1,
+        reader_id: 42,
+        allowed_writer_mask: 1,
+    };
+    let bits = |vault: &PartitionedGraphVault| {
+        vault
+            .search_for_viewer(&viewer, q, 20)
+            .into_iter()
+            .map(|(id, s)| (id, s.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    let mixed = PartitionedGraphVault::build(&rows, 128, 8);
+    assert!(!bits(&clean).is_empty());
+    assert_eq!(bits(&clean), bits(&mixed));
+    let authorized = ViewerSight {
+        reader_id: 999,
+        ..viewer.clone()
+    };
+    assert!(
+        mixed
+            .search_for_viewer(&authorized, q, 20)
+            .iter()
+            .any(|(id, _)| id == "held")
+    );
+    rows.push(RowAccessMeta {
+        id: "temporary".into(),
+        ..base
+    });
+    let mut changed = PartitionedGraphVault::build(&rows, 128, 8);
+    assert_ne!(bits(&clean), bits(&changed));
+    assert!(changed.erase_doc("temporary"));
+    assert_eq!(bits(&clean), bits(&changed));
+}
+
+#[test]
+fn deadline_can_interrupt_graph_construction_after_seed_resolution() {
+    use core_pack_api::rows::{memory::TABLE_RECORD, store::RowKey};
+    use std::cell::Cell;
+    let key = RowKey::new(TABLE_RECORD, vec![0; 16]);
+    let docs = [(key.clone(), (0, "cedar".into(), SpeakerRole::Unknown))].into();
+    let asked = ArmAsked {
+        question: "cedar".into(),
+        seeds: vec![key],
+        ..Default::default()
+    };
+    let checks = Cell::new(0);
+    let result = corpus::rank(&arms::GRAPH_PPR, &asked, docs, false, &|| {
+        checks.set(checks.get() + 1);
+        if checks.get() >= 5 {
+            Err(corpus::Expired)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(result.is_err());
+}

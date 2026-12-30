@@ -266,6 +266,11 @@ fn rest_of_the_tree() -> Linked {
             pack_personal_asr::forms,
         )
         .pack(
+            pack_recall_graph::declaration(),
+            pack_recall_graph::body(),
+            pack_recall_graph::forms,
+        )
+        .pack(
             pack_recall_physics::declaration(),
             pack_recall_physics::body(),
             pack_recall_physics::forms,
@@ -357,4 +362,15 @@ fn recall_physics_is_linked_opt_in_after_documents() {
             .iter()
             .any(|d| d.name.as_str() == physics)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn recall_graph_is_linked_opt_in_after_documents() {
+    let graph = "recall_graph";
+    assert!(!STOCK_PACKS.contains(&graph));
+    assert!(linked().compiled.iter().any(|d| d.name.as_str() == graph));
+    let rest = rest_of_the_tree();
+    assert_eq!(rest.compiled[0].name.as_str(), "documents");
+    assert!(rest.compiled[1..].iter().any(|d| d.name.as_str() == graph));
 }
