@@ -513,6 +513,9 @@ pub struct Host {
     keys_dir: PathBuf,
     /// Dynamic door-to-door peer path when the opener gave a `DoorPath` (`Host::use_door_path`).
     door_path: Option<outside::DoorPath>,
+    /// The paths that admit peers by the vault's live machine roster (`Host::follow_roster`): each is handed the Gate
+    /// at the start of every turn, judges its peers by it and cuts the ones that fell out.
+    roster_followers: Vec<Box<dyn outside::FollowsRoster>>,
     /// Absolute path of this host's own Owner Unix door while serving, returned to newly joined
     /// machines over the outside door so the two link over their doors without a restart.
     owner_door_path: Option<PathBuf>,
@@ -799,6 +802,7 @@ impl Host {
             mcp_http_bound: None,
             keys_dir: keys,
             door_path: None,
+            roster_followers: Vec::new(),
             owner_door_path: None,
             home_embedder,
         };
@@ -1077,6 +1081,28 @@ impl Host {
     /// immediately without restarting this host.
     pub fn use_door_path(&mut self, path: outside::DoorPath) {
         self.door_path = Some(path);
+    }
+
+    /// Hands a path that admits peers by the vault's live machine roster the Gate at the start of every turn from now
+    /// on (the iroh path, OF-535: its handshake judges a peer by the roster, and a machine that falls out of it is cut
+    /// in the turn after the commit that removed it).
+    pub fn follow_roster(&mut self, follower: Box<dyn outside::FollowsRoster>) {
+        self.roster_followers.push(follower);
+        self.follow_rosters();
+    }
+
+    /// Each path that follows the roster judges its peers by the Gate; a machine a link to came up is met and handed
+    /// what it is owed from the start, as a WebSocket peer link that installs is (a machine that dialed this one
+    /// after this host opened again is in no list of this host's).
+    fn follow_rosters(&mut self) {
+        let mut linked = Vec::new();
+        for follower in &self.roster_followers {
+            linked.extend(follower.follow(&self.gate));
+        }
+        for machine in linked {
+            self.meet(machine);
+            self.handed.entry(machine).or_default().reset_for_relink();
+        }
     }
 
     /// Registers (or updates) a peer machine's Unix door path, clears any stale unreachable
@@ -1657,6 +1683,7 @@ impl Host {
         let carry = || if waiting() { Carry::Few } else { Carry::All };
         // A write that fails stops the Store: every later commit of this host is refused with its word.
         let _ = self.gate.drain_waiting_if_due();
+        self.follow_rosters();
         let received = self.carry_in(carry());
         let carried_in = Instant::now();
         let _ = self.drive_machine_switch();

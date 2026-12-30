@@ -53,6 +53,29 @@ pub fn peer_proved(from: MachineId, to: MachineId, nonce: &[u8], key: &PublicKey
     MachineId::of_key(key) == to && core_secret::verify(key, PURPOSE_PEER_PROOF, &peer_proof_message(from, to, nonce), signature)
 }
 
+/// The purpose a machine's own key signs under when it binds the transport identity it is reached by (an iroh
+/// endpoint id, OF-535) to itself: a peer admits that endpoint for the machine only when this signature checks
+/// against the machine's key in the vault's roster. No other signature of the machine's key binds an endpoint.
+pub const PURPOSE_TRANSPORT_BINDING: Purpose = Purpose::new("replica.transport_binding");
+
+/// The purpose of the one secret a machine derives from its own key for its transport identity (OF-535: "transport key
+/// derived from the machine signing key, domain-separated"). The secret never leaves the host that derived it.
+pub const PURPOSE_TRANSPORT_SECRET: Purpose = Purpose::new("replica.transport_secret");
+
+/// The bytes the machine `machine` signs with its own key under [`PURPOSE_TRANSPORT_BINDING`] to say that the
+/// transport endpoint `endpoint` (32 bytes: an iroh endpoint id) is its own.
+pub fn transport_binding_message(machine: MachineId, endpoint: &[u8; 32]) -> Vec<u8> {
+    [b"oneiron.transport_binding.v1".as_slice(), &machine.0.to_stored()[..], &endpoint[..]].concat()
+}
+
+/// Whether `key` and `signature` bind `endpoint` to `machine`: `machine` is the id made from `key` and `key` signed
+/// [`transport_binding_message`] under [`PURPOSE_TRANSPORT_BINDING`]. Whether the machine stands in the vault is the
+/// Gate's question, asked apart.
+pub fn transport_binding_proved(machine: MachineId, endpoint: &[u8; 32], key: &PublicKey, signature: &Signature) -> bool {
+    MachineId::of_key(key) == machine
+        && core_secret::verify(key, PURPOSE_TRANSPORT_BINDING, &transport_binding_message(machine, endpoint), signature)
+}
+
 /// Domain-separated message that requesting machine `from` signs with its own key to authenticate
 /// an on-demand `peer_read` request to machine `to` for the fresh one-shot `nonce` drawn by `to`
 /// and the content hash `request_hash` of the encoded request.

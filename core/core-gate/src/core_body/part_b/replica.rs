@@ -113,6 +113,15 @@ impl Gate {
             .and_then(|k| self.keystore.signer_for(&k, core_replica::path::PURPOSE_PEER_PROOF))
     }
 
+    /// This machine's own key, lent to the host to bind its transport identity (an iroh endpoint, OF-535) under
+    /// `core_replica::path::PURPOSE_TRANSPORT_BINDING` alone, and to derive that identity's secret from
+    /// (`PurposeSigner::derive_secret` under `core_replica::path::PURPOSE_TRANSPORT_SECRET`). Comes from
+    /// [`Gate::own_machine_key`]; `None` when the keystore here keeps no such key.
+    pub fn transport_binding_signer(&self) -> Option<core_secret::PurposeSigner> {
+        self.own_machine_key()
+            .and_then(|k| self.keystore.signer_for(&k, core_replica::path::PURPOSE_TRANSPORT_BINDING))
+    }
+
     /// This machine's own key, lent to the host to prove its outside WebSocket door over a
     /// sealed TLS 1.3 channel binding under [`core_machine::PURPOSE_WS_DOOR_PROOF`] alone.
     /// Comes from [`Gate::own_machine_key`]; `None` when the keystore here keeps no key whose

@@ -1,0 +1,31 @@
+[package]
+name = "host-iroh-transport"
+description = "The path between a vault's machines over iroh (OF-535): QUIC with hole punching and private relays, peers found through the vault's machine roster alone, admitted at the handshake, every connection and refusal kept as a path receipt."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+[dependencies]
+core-base = { workspace = true }
+core-machine = { workspace = true }
+core-replica = { workspace = true }
+core-secret = { workspace = true }
+data-encoding = "2"
+# iroh at its 1.2 revision (OF-535's pin), ring as the one TLS provider (PQC-3 B: no TLS group of our own), without
+# the router port mapping (no inbound port is opened for a user: cross-arch-0019 #ports) and without metrics.
+iroh = { version = "=1.2.0", default-features = false, features = ["tls-ring"] }
+n0-future = "0.3"
+postcard = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+# The relayed path is proved against a relay server of this process: iroh-relay's server on loopback, with a
+# self-signed certificate (rcgen) handed to the mesh as its private relay's root. No test-utils of iroh's.
+iroh-relay = { version = "=1.2.0", default-features = false, features = ["tls-ring", "server"] }
+rcgen = { workspace = true }

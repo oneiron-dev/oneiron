@@ -11,10 +11,14 @@ What it does
   (b) HARD  `impl ... CommitProof for` appears only in the Store's crate (tests anywhere are listed
             as info);
   (c) HARD  no crate of Cargo.lock is a network client, an async runtime or a payment client (the
-            deny list below), but for a network client in the host alone: one that only members
-            under hosts/ and proofs/ (the test equipment that stands in for a far side) reach by a
-            normal or build dependency, and that no other member names in its manifest (info
-            line); no core or pack code uses `std::net`; only Store and Secret touch the
+            deny list below), but for a network client or an async runtime in the host alone: one
+            that only members under hosts/ and proofs/ (the test equipment that stands in for a far
+            side) reach by a normal or build dependency, and that no other member names in its
+            manifest (info line; README.md: "no async crate and no network crate but in the host";
+            the path between machines over iroh, OF-535, runs on tokio in hosts/iroh-transport).
+            workspace-hack, which names outside crates for the test builds' features alone and is
+            never part of a shipped build, is no member that reaches one; no core or pack code uses
+            `std::net`; only Store and Secret touch the
             disk (`std::fs`, `File::`, `OpenOptions`, ... in code, or a disk crate as a normal
             dependency);
   (d) soft  `unsafe` only inside an item under `#[allow(unsafe_code)]` with a reason (a comment on
@@ -185,9 +189,15 @@ DENIED_CRATES: dict[str, list[str]] = {
     ],
 }
 
-# (c) The folders whose members may reach a network client by a normal or build dependency: the host, which is
-# the one place a request leaves through, and the test equipment that answers it on this machine's loopback.
+# (c) The folders whose members may reach a network client or an async runtime by a normal or build dependency: the
+# host, which is the one place a request leaves through, and the test equipment that answers it on this machine's
+# loopback.
 NETWORK_ALLOWED_AREAS = ("hosts", "proofs")
+# (c) The member that names outside crates for the features of the test builds alone (tools/workspace_hack.py): no
+# shipped build and no `cargo check` sees it, so what it names is reached by no member.
+FEATURE_UNIFIER = "workspace-hack"
+# (c) The kinds of the deny list a member in the host alone may reach.
+HOST_ALONE_KINDS = ("network client", "async runtime")
 
 # (c) Crates that reach the disk when they are a normal dependency of a core or pack crate.
 DISK_CRATES = [
@@ -337,8 +347,8 @@ class Linter:
             for kind, patterns in DENIED_CRATES.items():
                 if not fnmatch_any(name, patterns):
                     continue
-                path = self.path_to(name, member_names, edges)
-                if kind == "network client":
+                path = self.path_to(name, [n for n in member_names if n != FEATURE_UNIFIER], edges)
+                if kind in HOST_ALONE_KINDS:
                     reaching, beyond = self.network_reach(name, edges)
                     if reaching and not beyond:
                         self.add("c", "info", None, 0, f"{kind} in the host alone: {name} {', '.join(sorted(versions[name]))}",
@@ -379,6 +389,8 @@ class Linter:
         graph = {**edges, **shipped}
         reaching, beyond = [], []
         for member in self.ws.members:
+            if member.name == FEATURE_UNIFIER:
+                continue
             path = self.path_to(target, [member.name], graph)
             if path:
                 reaching.append(member.name)

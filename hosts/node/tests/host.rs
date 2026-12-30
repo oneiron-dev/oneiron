@@ -22,6 +22,8 @@ mod child;
 )))]
 mod child_elsewhere;
 mod door;
+#[cfg(feature = "iroh")]
+mod iroh;
 mod outside;
 mod runner;
 

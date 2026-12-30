@@ -109,7 +109,7 @@ use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::{Forms, WalkForms};
 use crate::native_serving::{Acts, NativeServing, QuoteFn, Tap};
 use crate::outside::home_embedder;
-use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
+use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver};
 use crate::{Host, OpenMode, Opening};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -596,6 +596,7 @@ impl Program {
             Err(e) => return bad(&format!("host.door: {e}")),
         };
         let path = DoorPath::new();
+        let mut mesh = crate::outside::iroh::MeshWiring::new();
         let mut peers = Vec::new();
         let mut seats = None;
         let mut local_scope_file: Option<&str> = None;
@@ -669,6 +670,12 @@ impl Program {
                     peers.push(machine);
                 }
                 (flag, val) => {
+                    if let Some(read) = mesh.read_flag(flag, val) {
+                        if let Err(why) = read {
+                            return bad(&why);
+                        }
+                        continue;
+                    }
                     match crate::local_models::apply_cli_flag(&mut local_models, flag, val) {
                         Some(Ok(())) => {}
                         Some(Err(why)) => return bad(&why),
@@ -677,6 +684,7 @@ impl Program {
                 }
             }
         }
+        peers.extend(mesh.peer_machines());
         let mut opening = self.opening(data, keys);
         opening.embedders = embedders;
         let _local_models_ready =
@@ -781,7 +789,7 @@ impl Program {
         };
         opening.ports.peer_fetch = Some(Arc::new(path.clone()));
         let opening = Opening {
-            path: SharedPath::new(path.clone()),
+            path: mesh.path_beside(&path, Path::new(keys)),
             network,
             ..opening
         };
@@ -795,6 +803,7 @@ impl Program {
         }
         host.hear_at_door(path.given());
         host.use_door_path(path.clone());
+        mesh.attach(&mut host, path.given());
         for machine in peers {
             host.meet(machine);
         }
@@ -1757,6 +1766,7 @@ pub fn join_machine_with_opening(
 
 impl Program {
     fn machine_join(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {
+        let mut mesh = crate::outside::iroh::MeshWiring::new();
         let mut line: Option<String> = None;
         let mut line_stdin = false;
         let mut address: Option<&str> = None;
@@ -1787,6 +1797,15 @@ impl Program {
                 }
                 ("--code-fence", Some(&"none")) => {
                     code_fence = false;
+                    i += 2;
+                    continue;
+                }
+                (flag, Some(value)) if flag.starts_with("--iroh") => {
+                    match mesh.read_flag(flag, value) {
+                        Some(Ok(())) => {}
+                        Some(Err(why)) => return bad(&why),
+                        None => return bad(&format!("machine join does not take {flag}")),
+                    }
                     i += 2;
                     continue;
                 }
@@ -1832,7 +1851,7 @@ impl Program {
                 opening.start = Start::Joining;
                 opening.embedders = embedders;
                 opening.ports.peer_fetch = Some(Arc::new(path.clone()));
-                opening.path = SharedPath::new(path.clone());
+                opening.path = mesh.path_beside(&path, &keys_dir);
                 let _local_models_ready =
                     crate::local_models::install_on_opening(&mut opening, &local_models);
                 let code_speakers = opening.speakers.clone();
@@ -1850,6 +1869,10 @@ impl Program {
                 };
                 let mut host = Host::open_with_forms(opening, OpenMode::MakeOnEmpty, configure)?;
                 host.hear_at_door(path.given());
+                mesh.attach(&mut host, path.given());
+                for machine in mesh.peer_machines() {
+                    host.meet(machine);
+                }
                 host.use_door_path(path);
                 Ok(host)
             },

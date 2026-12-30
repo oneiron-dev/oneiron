@@ -8,6 +8,11 @@ pub mod cache;
 pub mod confine;
 pub(crate) mod door_path;
 pub mod home_embedder;
+#[cfg(feature = "iroh")]
+pub mod iroh;
+#[cfg(not(feature = "iroh"))]
+#[path = "outside/iroh_off.rs"]
+pub mod iroh;
 mod http;
 pub mod job_journal;
 pub mod local_scope;
@@ -90,6 +95,15 @@ impl Port for NoPath {
     fn take(&mut self, _at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
         Vec::new()
     }
+}
+
+/// A path that admits peers by the vault's live machine roster: the host hands it the Gate at the start of every turn
+/// (`Host::follow_roster`), and it judges each peer it knows by the Gate's word on that machine (standing, key) and
+/// cuts the ones that fell out. The Gate still judges every unit that arrives: a path's admission is no authority.
+pub trait FollowsRoster: Send {
+    /// Judges the path's peers by the Gate; gives back the machines a link to came up since the last follow, which
+    /// the host meets and hands what they are owed from the start.
+    fn follow(&self, gate: &core_gate::Gate) -> Vec<MachineId>;
 }
 
 /// One path held twice: the Gate sends through it at `tick`, the host takes from it what arrived and hands that to

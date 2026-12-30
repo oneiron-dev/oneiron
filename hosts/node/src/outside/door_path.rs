@@ -86,6 +86,10 @@ impl Given {
     ) {
         link::run_peer_link(peer_link, peer, key, link::LinkDir::Inbound, self);
     }
+    /// Wakes the door's loop for a turn, when it is serving (a path beside the door has something for it).
+    pub(crate) fn wake_door_loop(&self) {
+        self.links.wake_door_loop();
+    }
     /// Drops any queued inbound frames from `from` (used when disconnecting a removed peer).
     pub(crate) fn drop_from(&self, from: MachineId) {
         self.held().retain(|(sender, _)| *sender != from);
@@ -269,6 +273,14 @@ impl DoorPath {
     /// What other machines hand to this machine's door: the host's door keeps it here ([`crate::Host::hear_at_door`]).
     pub fn given(&self) -> Given {
         self.given.clone()
+    }
+    /// Whether a network peer link to `machine` is live now.
+    pub(crate) fn linked(&self, machine: MachineId) -> bool {
+        self.given.links.is_connected(machine)
+    }
+    /// Whether a door (a Unix socket, or a network target) is recorded for `machine`, reached or not.
+    pub(crate) fn has_door(&self, machine: MachineId) -> bool {
+        self.door_of(machine).is_some() || self.given.links.has_target(machine)
     }
     fn door_of(&self, machine: MachineId) -> Option<PathBuf> {
         self.doors.lock().unwrap_or_else(PoisonError::into_inner).get(&machine).cloned()

@@ -243,7 +243,14 @@ pub const PURPOSE_WANTS_MARK: Purpose = Purpose::new("replica.wants_mark");
 
 /// Every purpose Replica's live part declares (the whole crate's: [`notion::purposes`]).
 pub fn purposes() -> Vec<Purpose> {
-    vec![PURPOSE_UNIT_DIGEST, PURPOSE_HOLDING_DIGEST, PURPOSE_WANTS_MARK, path::PURPOSE_PEER_PROOF]
+    vec![
+        PURPOSE_UNIT_DIGEST,
+        PURPOSE_HOLDING_DIGEST,
+        PURPOSE_WANTS_MARK,
+        path::PURPOSE_PEER_PROOF,
+        path::PURPOSE_TRANSPORT_BINDING,
+        path::PURPOSE_TRANSPORT_SECRET,
+    ]
 }
 
 /// The live part's kinds of row (the whole crate's: [`notion::kinds`]). Most stay on one machine:

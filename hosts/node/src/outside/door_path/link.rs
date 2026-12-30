@@ -979,7 +979,7 @@ impl PeerLinks {
         }
     }
 
-    fn wake_door_loop(&self) {
+    pub(crate) fn wake_door_loop(&self) {
         let hook = self
             .hook
             .lock()

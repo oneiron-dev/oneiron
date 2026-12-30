@@ -245,6 +245,17 @@ impl PurposeSigner {
     pub fn sign(&self, message: &[u8]) -> Signature {
         sign_with(&self.seed.0, &self.public, self.purpose, message)
     }
+    /// A secret of 32 bytes derived from this key for `usage` and no other: the hash under `usage` of this signer's
+    /// one purpose and its seed. The same key, purpose and usage give the same secret on every open; another usage,
+    /// another purpose or another key gives an unrelated one, and the seed cannot be read back from it. What it is
+    /// for is the caller's (a transport identity, OF-535); it is wiped when dropped.
+    pub fn derive_secret(&self, usage: Purpose) -> zeroize::Zeroizing<[u8; 32]> {
+        let id = Id::of(usage, &[self.purpose.as_str().as_bytes(), &self.seed.0[..]]);
+        let stored = id.to_stored();
+        let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+        secret.copy_from_slice(&stored[stored.len() - 32..]);
+        secret
+    }
 }
 
 impl fmt::Debug for PurposeSigner {

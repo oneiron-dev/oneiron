@@ -8,6 +8,12 @@ publish.workspace = true
 [package.metadata.order]
 layer = "host"
 
+[features]
+default = ["iroh"]
+# The path between machines over iroh (OF-535): `run` and `machine join` reach their peers with no open inbound port.
+# Without it the host keeps only the door-to-door path and its WebSocket peer links.
+iroh = ["dep:host-iroh-transport"]
+
 # The program holds no test of its own (they are in the library and in `tests/`): it is not linked a second time as a
 # test program after every change.
 [[bin]]
@@ -37,6 +43,8 @@ core-store = { workspace = true }
 core-vault = { workspace = true }
 getrandom = { workspace = true }
 host-door-client = { workspace = true }
+# The path between machines over iroh (OF-535), behind the default feature `iroh`.
+host-iroh-transport = { path = "../iroh-transport", optional = true }
 host-job-unit = { path = "../job-unit" }
 libc = "0.2"
 oxc_allocator = "=0.152.0"
