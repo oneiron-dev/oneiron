@@ -35,6 +35,8 @@ impl ExtractBody {
         let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
         // A source named twice is read once: one serving attempt per (key, version).
         let mut named = BTreeSet::new();
+        let mut model_read_completed = false;
+        let mut stop_model_reads = false;
         for source in asked.sources {
             if !named.insert(source.clone()) {
                 continue;
@@ -77,6 +79,13 @@ impl ExtractBody {
                     continue;
                 }
             }
+            if stop_model_reads {
+                found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::NotRead,
+                });
+                continue;
+            }
             // FAIL CLOSED (G109), opened at home only (good defaults B11, 28 Dec 2026): words public to every route
             // are handed to any model; private and unstamped words only where every offer the purpose `extraction`
             // can be served by runs on this machine (`model.offers` read in this act); restricted and sealed words,
@@ -90,12 +99,32 @@ impl ExtractBody {
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
             match read_by_model(core, view, cx.place, &source, &texts, hints, admitted, home_only) {
-                Reading::Read(candidates, left) => {
+                Reading::Read {
+                    candidates,
+                    left,
+                    resumed,
+                } => {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);
+                    model_read_completed = true;
+                    if resumed {
+                        stop_model_reads = true;
+                    }
                 }
-                Reading::Held(held) => return Ok(Answer::waiting_on(held)),
-                Reading::NotRead => found.unread.push(Unread { source, why: UnreadWhy::NotRead }),
+                Reading::Held(held) => {
+                    if !model_read_completed {
+                        return Ok(Answer::waiting_on(held));
+                    }
+                    stop_model_reads = true;
+                    found.unread.push(Unread {
+                        source,
+                        why: UnreadWhy::NotRead,
+                    });
+                }
+                Reading::NotRead => found.unread.push(Unread {
+                    source,
+                    why: UnreadWhy::NotRead,
+                }),
             }
         }
         let answer = done(&found);

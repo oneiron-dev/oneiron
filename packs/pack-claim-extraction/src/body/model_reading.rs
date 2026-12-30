@@ -40,7 +40,11 @@ pub const EXTRACTOR_FILE: &str = "EXTRACTOR.md";
 
 /// What one reading gave.
 pub(super) enum Reading {
-    Read(Vec<Candidate>, Vec<LeftOut>),
+    Read {
+        candidates: Vec<Candidate>,
+        left: Vec<LeftOut>,
+        resumed: bool,
+    },
     /// The model's call is held: wait on that inner act so the Gate resumes this act when it settles.
     Held(HeldAct),
     /// No reading was served (no offer, a refusal, an instruction that is not to be had, a reply that breaks its
@@ -152,6 +156,7 @@ fn show_known(
 }
 
 /// One reading of `texts` (the pieces of one row the speakers admit).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read_by_model(
     core: &dyn CoreCalls,
     view: &dyn View,
@@ -185,7 +190,16 @@ pub(super) fn read_by_model(
     // A public source may gain private context. Prove the route for this call only, and
     // restrict the bind through every attempt, including after a hold.
     let mut at_home = home_only.then_some(true);
-    let versions = show_known(core, view, place, &mut at_home, &mut labels, &mut request);
+    let known_place = texts
+        .first()
+        .map(|t| t.place)
+        .filter(|p| texts.iter().all(|t| t.place == *p));
+    let versions = match known_place {
+        Some(known_place) => {
+            show_known(core, view, known_place, &mut at_home, &mut labels, &mut request)
+        }
+        None => BTreeMap::new(),
+    };
     let home_only = at_home == Some(true);
     let request = request.to_string();
     let Ok(instruction) = core.text_in_force(EXTRACTOR_FILE, EXTRACTOR_TEXT) else {
@@ -214,6 +228,14 @@ pub(super) fn read_by_model(
     let binds = [source.key.clone(), fill_turn].into_iter().chain(labels.rows().cloned());
     let binds: BTreeSet<RowKey> = binds.chain(instruction.read_from).collect();
     let input = ActInput { args, binds: binds.into_iter().collect(), ..ActInput::default() }.encode();
+    let resumed = match core.inner_outcome(&theirs::MODEL_GENERATE, &input) {
+        Some(InnerCall::Refused(refusal))
+            if refusal.word == core_pack_api::words::NO_INNER_OUTCOME =>
+        {
+            false
+        }
+        outcome => outcome.is_some(),
+    };
     let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnswered>(&bytes).ok(),
         InnerCall::Held(held) => return Reading::Held(held),
@@ -285,8 +307,10 @@ pub(super) fn read_by_model(
         }
         let witnesses = match &subject {
             Subject::Entity { entity } => {
-                let current = core.memory().read_row(view, entity)
-                    .filter(|row| row.place == place && first.place == place)
+                let current = core
+                    .memory()
+                    .read_row(view, entity)
+                    .filter(|row| known_place == Some(first.place) && row.place == first.place)
                     .map(|row| row.version())
                     .filter(|version| versions.get(entity) == Some(version));
                 let Some(version) = current else {
@@ -330,5 +354,9 @@ pub(super) fn read_by_model(
             witnesses,
         });
     }
-    Reading::Read(candidates, left)
+    Reading::Read {
+        candidates,
+        left,
+        resumed,
+    }
 }

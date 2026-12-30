@@ -12,7 +12,7 @@ use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use pack_claim_extraction::forms::{
-    CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt,
+    CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt, Unread, UnreadWhy,
 };
 use pack_claim_extraction::verbs;
 use pack_model_routing::forms::{CallAnswered, Finish, Locality, Part, PassedOver, ServedBy, Unable};
@@ -155,16 +155,51 @@ fn three_sources_second_held_answers_first_and_stops_third() {
         readings: RefCell::default(),
         passed_over: Vec::new(),
     };
+    let (answer, found) = read(&notes, &sources, &core);
+
+    assert!(
+        answer.waits_on.is_none(),
+        "must not wait on a held reading after an earlier unkept reading completed"
+    );
+    assert_eq!(found.candidates.len(), 1, "{found:?}");
+    assert_eq!(found.candidates[0].source, sources[0]);
+    assert_eq!(found.candidates[0].predicate, "moved");
+    assert_eq!(
+        found.unread,
+        [
+            Unread {
+                source: sources[1].clone(),
+                why: UnreadWhy::NotRead,
+            },
+            Unread {
+                source: sources[2].clone(),
+                why: UnreadWhy::NotRead,
+            },
+        ]
+    );
+    assert_eq!(core.readings.borrow().len(), 2, "source 3 must not start after source 2 is held");
+    assert!(core.readings.borrow()[0].contains(&sources[0].key));
+    assert!(core.readings.borrow()[1].contains(&sources[1].key));
+}
+
+#[test]
+fn single_source_held_waits_on_the_held_reading() {
+    let (notes, sources) = notes(&["n1"]);
+    let core = ModelStandIn {
+        reply: REPLY,
+        held_at: 1,
+        readings: RefCell::default(),
+        passed_over: Vec::new(),
+    };
     let answer = call_candidates(&notes, &sources, &core);
 
     assert_eq!(
         answer.waits_on,
         Some(HeldAct(id("the held reading"))),
-        "extract.candidates must wait on the held reading"
+        "a single-source hold must wait on the held reading"
     );
-    assert_eq!(core.readings.borrow().len(), 2, "source 3 must not start while source 2 is held");
+    assert_eq!(core.readings.borrow().len(), 1);
     assert!(core.readings.borrow()[0].contains(&sources[0].key));
-    assert!(core.readings.borrow()[1].contains(&sources[1].key));
 }
 
 /// A model's candidate with an empty predicate is left out with its reason, never dropped unsaid; the reply's other

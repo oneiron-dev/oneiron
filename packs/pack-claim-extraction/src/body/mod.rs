@@ -9,8 +9,9 @@ pub(crate) mod owed;
 pub(crate) mod reads;
 
 use crate::declaration::declaration;
-use crate::forms::{ItemOutcome, SettleAsked, Settled, Speaker};
+use crate::forms::{ItemOutcome, SettleAsked, Settled, SourceAt, Speaker};
 use crate::{hooks, kinds, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
@@ -21,7 +22,7 @@ use core_pack_api::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use model_reading::{EXTRACTOR_FILE, EXTRACTOR_TEXT};
 
@@ -117,7 +118,7 @@ impl CompiledBody for ExtractBody {
         } else if name == &verbs::SETTLE_HINTS_WORK {
             self.settle_hints(cx, view, core, work_keys(input)?)
         } else if name == &verbs::SETTLE_READ_WORK {
-            self.settle_read(cx, view, core, work_keys(input)?)
+            self.settle_read(cx, view, core, work_spans(input)?)
         } else {
             Err(no_such_entry(name))
         }
@@ -148,21 +149,17 @@ impl CompiledBody for ExtractBody {
         &self,
         hook: &Name,
         _cx: &ActContext,
-        _view: &dyn View,
+        view: &dyn View,
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
-        let verb = if hook == &hooks::HINTS_AFTER_SETTLE {
-            verbs::SETTLE_HINTS_WORK
-        } else if hook == &hooks::READ_AFTER_SETTLE {
-            verbs::SETTLE_READ_WORK
-        } else {
+        if hook != &hooks::HINTS_AFTER_SETTLE && hook != &hooks::READ_AFTER_SETTLE {
             return Err(no_such_entry(hook));
-        };
+        }
         let Some(settled) = point.result.as_deref().and_then(decode::<Settled>) else {
             return Ok(Vec::new());
         };
-        let keys = if hook == &hooks::HINTS_AFTER_SETTLE {
-            settled
+        if hook == &hooks::HINTS_AFTER_SETTLE {
+            let keys: Vec<RowKey> = settled
                 .items
                 .into_iter()
                 .filter_map(|item| match item.outcome {
@@ -170,17 +167,24 @@ impl CompiledBody for ExtractBody {
                     ItemOutcome::Replaced { by, .. } => Some(by),
                     _ => None,
                 })
-                .collect()
+                .collect();
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            Ok(vec![HookOutcome::Enqueue {
+                verb: verbs::SETTLE_HINTS_WORK,
+                input: encode(&keys),
+            }])
         } else {
-            settled_sources(&point.args, settled).unwrap_or_default()
-        };
-        if keys.is_empty() {
-            return Ok(Vec::new());
+            let spans = settled_spans(view, &point.args, settled).unwrap_or_default();
+            if spans.is_empty() {
+                return Ok(Vec::new());
+            }
+            Ok(vec![HookOutcome::Enqueue {
+                verb: verbs::SETTLE_READ_WORK,
+                input: encode(&spans),
+            }])
         }
-        Ok(vec![HookOutcome::Enqueue {
-            verb,
-            input: encode(&keys),
-        }])
     }
 }
 
@@ -203,27 +207,97 @@ fn work_keys(input: &[u8]) -> Result<Vec<RowKey>, Refusal> {
     })
 }
 
-/// Owed spans are keyed by the candidate's source (the turn, not its individual messages).
-/// A hold wins over every successful outcome for the same source, in either order.
-fn settled_sources(input: &[u8], settled: Settled) -> Option<Vec<RowKey>> {
+fn work_spans(input: &[u8]) -> Result<Vec<SourceAt>, Refusal> {
+    decode(&WorkTry::read(input)?.bytes).ok_or_else(|| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            "the settlement read work needs a list of pinned spans",
+        )
+    })
+}
+
+struct SettledSource {
+    version: Id,
+    covered: BTreeSet<(RowKey, Id)>,
+}
+
+/// Pin each fully covered non-held settled source to its standing `(owed_key, source_version)`
+/// as it stood at settle time. A hold wins over every successful outcome for the same source in
+/// any order, conflicting source versions fail closed, and every `TextRead` in `owed.scored_from`
+/// must be matched at its exact `(key, version)`.
+fn settled_spans(view: &dyn View, input: &[u8], settled: Settled) -> Option<Vec<SourceAt>> {
     let frame: ActInput = decode(input)?;
     let asked: SettleAsked = decode(&frame.args)?;
-    let mut read = BTreeSet::new();
+    let mut by_source: BTreeMap<RowKey, Option<SettledSource>> = BTreeMap::new();
     let mut held = BTreeSet::new();
     for item in settled.items {
-        let source = &asked.candidates.get(item.candidate as usize)?.source.key;
+        let candidate = asked.candidates.get(item.candidate as usize)?;
+        let source_key = &candidate.source.key;
         match item.outcome {
-            ItemOutcome::Held { .. } => held.insert(source),
+            ItemOutcome::Held { .. } => {
+                held.insert(source_key.clone());
+            }
             ItemOutcome::Refused { .. } => continue,
             ItemOutcome::NewClaim { .. }
             | ItemOutcome::Supported { .. }
             | ItemOutcome::CountedBefore { .. }
             | ItemOutcome::Replaced { .. }
             | ItemOutcome::Proposed { .. }
-            | ItemOutcome::ConflictOpen { .. } => read.insert(source),
-        };
+            | ItemOutcome::ConflictOpen { .. } => {
+                let entry = by_source.entry(source_key.clone()).or_insert_with(|| {
+                    Some(SettledSource {
+                        version: candidate.source.version,
+                        covered: BTreeSet::new(),
+                    })
+                });
+                if let Some(state) = entry {
+                    if state.version != candidate.source.version {
+                        *entry = None;
+                    } else {
+                        if candidate.text_row == candidate.source.key {
+                            state
+                                .covered
+                                .insert((candidate.text_row.clone(), candidate.source.version));
+                        }
+                        for cited in &candidate.evidence {
+                            state
+                                .covered
+                                .insert((cited.text.key.clone(), cited.text.version));
+                        }
+                        for witness in &candidate.witnesses {
+                            state.covered.insert((witness.key.clone(), witness.version));
+                        }
+                    }
+                }
+            }
+        }
     }
-    Some(read.difference(&held).map(|key| (*key).clone()).collect())
+    let mut spans = Vec::new();
+    for (source_key, state) in by_source {
+        if held.contains(&source_key) {
+            continue;
+        }
+        let Some(state) = state else {
+            continue;
+        };
+        let Some((owed_key, _, owed)) = owed::owed_of(view, &source_key).into_iter().next() else {
+            continue;
+        };
+        if owed.source.version != state.version || owed.scored_from.is_empty() {
+            continue;
+        }
+        if owed
+            .scored_from
+            .iter()
+            .all(|at| state.covered.contains(&(at.key.clone(), at.version)))
+        {
+            spans.push(SourceAt {
+                key: owed_key,
+                version: state.version,
+            });
+        }
+    }
+    Some(spans)
 }
 
 fn encode<T: Serialize>(output: &T) -> Vec<u8> {

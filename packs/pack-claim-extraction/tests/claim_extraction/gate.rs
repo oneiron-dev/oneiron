@@ -97,7 +97,7 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     assert_eq!(skipped.spans.iter().map(|s| (&s.source.key, s.state)).collect::<Vec<_>>(), vec![(&key, OwedState::Skipped)], "skipped and still listed");
     done(vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(0)), &core_pack_api::base::register::Name::new("setting.set"));
     assert_eq!(page(&mut vault, home()).spans[0].state, OwedState::Owed, "a lower floor makes it owed again");
-    let version = page(&mut vault, home()).spans[0].source.version.clone();
+    let version = page(&mut vault, home()).spans[0].source.version;
     let named = SpansNamed { spans: vec![SourceAt { key: key.clone(), version }] };
     let marked: SpansChanged = vault.owner(verbs::OWED_DONE, &named, home());
     assert_eq!(marked.changed, 1);
@@ -206,7 +206,7 @@ fn a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it() {
     let mut vault = vault();
     let key = note(&mut vault, WORDS);
     vault.ticks(4);
-    let version = page(&mut vault, home()).spans[0].source.version.clone();
+    let version = page(&mut vault, home()).spans[0].source.version;
     // A member elsewhere: the role preset at another place; the Owner's private note is not hers.
     let bea = vault.let_in("Bea", Some(elsewhere()));
     let answer = vault.call_as(&bea.key, verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 0 }, elsewhere());

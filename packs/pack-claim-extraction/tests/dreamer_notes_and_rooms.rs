@@ -65,6 +65,8 @@ struct PutEntityNote {
     text: String,
     fields: BTreeMap<String, String>,
     level: u8,
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 struct EntityNotes(Declaration);
@@ -142,8 +144,10 @@ impl CompiledBody for EntityNotes {
             }),
             at: cx.at,
         };
-        let mut origin = b"act/".to_vec();
-        origin.extend_from_slice(&cx.act.to_stored());
+        let origin = match args.origin {
+            Some(named) => [b"named/".as_slice(), named.as_bytes()].concat(),
+            None => [b"act/".as_slice(), &cx.act.to_stored()].concat(),
+        };
         let new = NewEntity {
             origin,
             place: cx.place,
@@ -313,6 +317,11 @@ fn build_vault(with_notes: bool, with_talk: bool, asks_first: bool) -> Vault {
     for decl in to_install {
         vault.install(&decl);
     }
+    configure_extractor_models(&mut vault);
+    vault
+}
+
+fn configure_extractor_models(vault: &mut Vault) {
     let model = Model {
         id: MODEL_ID.into(),
         kinds: vec![CallKind::Generate],
@@ -331,7 +340,7 @@ fn build_vault(with_notes: bool, with_talk: bool, asks_first: bool) -> Vault {
         retires_at: None,
         abilities: Vec::new(),
     };
-    put_model_row(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
+    put_model_row(vault, pack_model_routing::verbs::MODEL_PUT, &model);
     let provider = Provider {
         name: PROVIDER.into(),
         filler: Name::new(PROVIDER),
@@ -354,14 +363,10 @@ fn build_vault(with_notes: bool, with_talk: bool, asks_first: bool) -> Vault {
         kinds: vec![CallKind::Generate],
         paid: PaidBy::Free,
     };
+    put_model_row(vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
+    put_model_row(vault, pack_model_routing::verbs::OFFER_PUT, &offer);
     put_model_row(
-        &mut vault,
-        pack_model_routing::verbs::PROVIDER_PUT,
-        &provider,
-    );
-    put_model_row(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
-    put_model_row(
-        &mut vault,
+        vault,
         pack_model_routing::verbs::SEASON_PUT,
         &Season {
             name: "latest".into(),
@@ -370,7 +375,6 @@ fn build_vault(with_notes: bool, with_talk: bool, asks_first: bool) -> Vault {
         },
     );
     let _: RowsChanged = vault.owner(Name::new("model.here.report"), &(), home());
-    vault
 }
 
 fn version_of(vault: &mut Vault, key: &RowKey) -> Id {
@@ -385,12 +389,13 @@ fn version_of(vault: &mut Vault, key: &RowKey) -> Id {
     version
 }
 
-fn put_entity_note(
+fn put_entity_note_with_origin(
     vault: &mut Vault,
     label: &str,
     text: &str,
     private: bool,
     fields: &[(&str, &str)],
+    origin: Option<&str>,
 ) -> SourceAt {
     let key: RowKey = vault.owner(
         NOTES_PUT,
@@ -403,12 +408,23 @@ fn put_entity_note(
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
             level: level::PRIVATE,
+            origin: origin.map(str::to_string),
         },
         home(),
     );
     assert_eq!(key.table, TABLE_ENTITY);
     let version = version_of(vault, &key);
     SourceAt { key, version }
+}
+
+fn put_entity_note(
+    vault: &mut Vault,
+    label: &str,
+    text: &str,
+    private: bool,
+    fields: &[(&str, &str)],
+) -> SourceAt {
+    put_entity_note_with_origin(vault, label, text, private, fields, None)
 }
 
 fn requests(vault: &mut Vault) -> usize {
@@ -698,4 +714,736 @@ fn extract_candidates_waits_on_held_model_reading() {
         "awaited extract.candidates must resume and finish with extract.read: {receipts:?}"
     );
     assert_eq!(requests(&mut vault), 1, "awaited model reading ran once");
+}
+
+#[test]
+fn extract_hold_multi_source_held_batch_keeps_completed_and_skips_extra_calls() {
+    use pack_claim_extraction::forms::{Unread, UnreadWhy};
+    use pack_claim_extraction::theirs;
+    use pack_model_routing::forms::{CallAnswered, ServedBy};
+    use proofs_host::{models::encode, openings::overlaid};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    // Part A: real Gate `[s1, s2]` against an awaiting/holding model. Confirming `s1`'s hold
+    // replays `extract.candidates`, returns `s1`'s candidate intact (not `NotRead`), and marks
+    // `s2` as `UnreadWhy::NotRead` without starting a wasted/orphaned second model call.
+    let captured: Arc<Mutex<Vec<CandidatesFound>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_in = captured.clone();
+    let (filler_decl, filler_body) = extractor_provider(true);
+    let (notes_decl, notes_body) = entity_notes_pack();
+    let extract_body = overlaid(
+        &declaration(),
+        pack_claim_extraction::body(),
+        move |inner, name, cx, view, input, core| {
+            if name != &verbs::CANDIDATES {
+                return None;
+            }
+            let res = inner.call(name, cx, view, input, core);
+            if let Ok(answer) = &res
+                && answer.waits_on.is_none()
+            {
+                let found: CandidatesFound =
+                    postcard::from_bytes(&answer.output).expect("candidates found");
+                captured_in.lock().unwrap().push(found);
+            }
+            Some(res)
+        },
+    );
+    let build = Build::default()
+        .with_pack(
+            pack_model_routing::declaration(),
+            pack_model_routing::body(),
+        )
+        .with_pack(filler_decl.clone(), filler_body)
+        .with_pack(notes_decl.clone(), notes_body)
+        .with_pack(declaration(), extract_body);
+    let mut vault = Vault::open(build);
+    for decl in [
+        pack_model_routing::declaration(),
+        filler_decl,
+        notes_decl,
+        declaration(),
+    ] {
+        vault.install(&decl);
+    }
+    configure_extractor_models(&mut vault);
+
+    let member = vault.let_in("member-batch-a", Some(home()));
+    let s1 = put_entity_note(
+        &mut vault,
+        "Batch 1",
+        WORDS,
+        false,
+        &[("kind", "observation")],
+    );
+    let s2 = put_entity_note(
+        &mut vault,
+        "Batch 2",
+        WORDS,
+        false,
+        &[("kind", "observation")],
+    );
+
+    let answer = vault.call_as(
+        &member.key,
+        verbs::CANDIDATES,
+        &CandidatesAsked {
+            sources: vec![s1.clone(), s2.clone()],
+        },
+        home(),
+    );
+    let CallAnswer::Held {
+        receipt: waiting, ..
+    } = answer
+    else {
+        panic!("first held source must keep extract.candidates waiting: {answer:?}");
+    };
+    assert!(!vault.open_asks().is_empty());
+    assert_eq!(requests(&mut vault), 0);
+
+    let mut receipts = Vec::new();
+    while !vault.open_asks().is_empty() {
+        let (batch, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        receipts.extend(batch);
+    }
+    assert!(
+        receipts.iter().any(|r| {
+            r.call == waiting.call
+                && r.verb == verbs::CANDIDATES
+                && r.end == ReceiptEnd::Applied
+                && r.word == Some(words::READ)
+        }),
+        "resumed multi-source extract.candidates must apply with extract.read: {receipts:?}"
+    );
+    assert_eq!(
+        requests(&mut vault),
+        1,
+        "resumed batch must not start a wasted second model call for s2"
+    );
+    assert!(vault.open_asks().is_empty(), "no orphaned open asks");
+    let answers = captured.lock().unwrap();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].candidates.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].candidates[0].source, s1);
+    assert_eq!(answers[0].candidates[0].predicate, "fact.moved");
+    assert_eq!(
+        answers[0].unread,
+        vec![Unread {
+            source: s2,
+            why: UnreadWhy::NotRead,
+        }]
+    );
+
+    // Part B: `[n1, n2, n3]` where `n1` completes immediately and `n2` holds. `n1`'s candidate
+    // is returned intact, `n2` and `n3` are reported `NotRead`, and `n3` is never started.
+    let model_calls = Arc::new(AtomicUsize::new(0));
+    let model_calls_in = model_calls.clone();
+    let (filler_decl, filler_body) = extractor_provider(true);
+    let (notes_decl, notes_body) = entity_notes_pack();
+    let routing_decl = pack_model_routing::declaration();
+    let routing_body = overlaid(
+        &routing_decl,
+        pack_model_routing::body(),
+        move |_, verb, cx, _, _, _| {
+            if verb != &theirs::MODEL_GENERATE {
+                return None;
+            }
+            let n = model_calls_in.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                let answered = CallAnswered {
+                    parts: vec![Part::Text {
+                        text: REPLY.into(),
+                        signature: None,
+                    }],
+                    finish: Finish::Stop,
+                    usage: None,
+                    served: ServedBy {
+                        offer: "offer-dreamer".into(),
+                        model: MODEL_ID.into(),
+                        locality: Locality::OnDevice,
+                        passed_over: Vec::new(),
+                        cost: None,
+                        attempt: cx.act,
+                        model_answered: None,
+                    },
+                    partial: None,
+                };
+                return Some(Ok(Answer {
+                    output: encode(&answered),
+                    ..Answer::default()
+                }));
+            }
+            None
+        },
+    );
+    let build = Build::default()
+        .with_pack(routing_decl.clone(), routing_body)
+        .with_pack(filler_decl.clone(), filler_body)
+        .with_pack(notes_decl.clone(), notes_body)
+        .with_pack(declaration(), pack_claim_extraction::body());
+    let mut vault = Vault::open(build);
+    for decl in [routing_decl, filler_decl, notes_decl, declaration()] {
+        vault.install(&decl);
+    }
+    configure_extractor_models(&mut vault);
+
+    let member = vault.let_in("member-batch-b", Some(home()));
+    let n1 = put_entity_note(&mut vault, "N1", WORDS, false, &[("kind", "observation")]);
+    let n2 = put_entity_note(&mut vault, "N2", WORDS, false, &[("kind", "observation")]);
+    let n3 = put_entity_note(&mut vault, "N3", WORDS, false, &[("kind", "observation")]);
+
+    let answer = vault.call_as(
+        &member.key,
+        verbs::CANDIDATES,
+        &CandidatesAsked {
+            sources: vec![n1.clone(), n2.clone(), n3.clone()],
+        },
+        home(),
+    );
+    let CallAnswer::Done { output, receipt } = answer else {
+        panic!("must return completed n1 instead of waiting on held n2: {answer:?}");
+    };
+    assert_eq!(receipt.word, Some(words::READ));
+    let found: CandidatesFound = postcard::from_bytes(&output).expect("candidates found");
+    assert_eq!(found.candidates.len(), 1, "{found:?}");
+    assert_eq!(found.candidates[0].source, n1);
+    assert_eq!(found.candidates[0].predicate, "fact.moved");
+    assert_eq!(
+        found.unread,
+        vec![
+            Unread {
+                source: n2,
+                why: UnreadWhy::NotRead,
+            },
+            Unread {
+                source: n3,
+                why: UnreadWhy::NotRead,
+            },
+        ]
+    );
+    assert_eq!(
+        model_calls.load(Ordering::SeqCst),
+        2,
+        "n3 must never start after n2 is held"
+    );
+}
+
+#[test]
+fn extract_hold_owed_note_policy_transition_deletes_stale_owed_row() {
+    let mut vault = build_vault(true, false, false);
+    let origin = Some("policy-transition-note");
+    let page = |vault: &mut Vault| -> OwedPage {
+        vault.owner(
+            verbs::OWED_PAGE,
+            &OwedPageAsked {
+                state: None,
+                after: None,
+                limit: 0,
+            },
+            home(),
+        )
+    };
+    let owed_row_count = |vault: &mut Vault| -> usize {
+        let count = vault
+            .stored_rows()
+            .into_iter()
+            .filter(|(k, _)| k.table == kinds::OWED)
+            .count();
+        vault.reopen();
+        count
+    };
+
+    let initial = put_entity_note_with_origin(
+        &mut vault,
+        "Transition Note",
+        WORDS,
+        false,
+        &[("kind", "observation")],
+        origin,
+    );
+    vault.ticks(4);
+    let listed = page(&mut vault);
+    assert_eq!(listed.spans.len(), 1, "{listed:?}");
+    assert_eq!(listed.spans[0].source, initial);
+    assert_eq!(listed.spans[0].state, OwedState::Owed);
+
+    type PolicyFields<'a> = &'a [(&'a str, &'a str)];
+    let transitions: [(PolicyFields<'_>, PolicyFields<'_>); 4] = [
+        (
+            &[("kind", "observation"), ("level", "writer_only")],
+            &[("kind", "observation")],
+        ),
+        (
+            &[("kind", "observation"), ("extraction", "disabled")],
+            &[("kind", "observation")],
+        ),
+        (
+            &[("kind", "observation"), ("extraction", "private_only")],
+            &[("kind", "observation")],
+        ),
+        (
+            &[("kind", "diary")],
+            &[("kind", "diary"), ("extraction", "enabled")],
+        ),
+    ];
+
+    for (excluded_fields, reenabled_fields) in transitions {
+        let excluded = put_entity_note_with_origin(
+            &mut vault,
+            "Transition Note",
+            WORDS,
+            false,
+            excluded_fields,
+            origin,
+        );
+        assert_eq!(excluded.key, initial.key);
+        vault.ticks(4);
+
+        let after_exclude = page(&mut vault);
+        assert!(
+            after_exclude.spans.is_empty(),
+            "stale owed row must be deleted for excluded fields {excluded_fields:?}: {after_exclude:?}"
+        );
+        assert_eq!(
+            owed_row_count(&mut vault),
+            0,
+            "no stale extract.owed row may remain in storage for {excluded_fields:?}"
+        );
+
+        let found: CandidatesFound = vault.owner(
+            verbs::CANDIDATES,
+            &CandidatesAsked {
+                sources: vec![excluded.clone()],
+            },
+            home(),
+        );
+        assert!(found.candidates.is_empty(), "{found:?}");
+        assert_eq!(found.unread.len(), 1);
+        assert_eq!(found.unread[0].why, UnreadWhy::NotEligible);
+
+        let reenabled = put_entity_note_with_origin(
+            &mut vault,
+            "Transition Note",
+            WORDS,
+            false,
+            reenabled_fields,
+            origin,
+        );
+        assert_eq!(reenabled.key, initial.key);
+        assert_ne!(reenabled.version, excluded.version);
+        vault.ticks(4);
+
+        let after_reenable = page(&mut vault);
+        assert_eq!(
+            after_reenable.spans.len(),
+            1,
+            "re-enabled note must be re-scored cleanly for {reenabled_fields:?}: {after_reenable:?}"
+        );
+        assert_eq!(after_reenable.spans[0].source, reenabled);
+        assert_eq!(after_reenable.spans[0].state, OwedState::Owed);
+    }
+}
+
+#[test]
+fn extract_hold_settle_read_pins_owed_span_and_refuses_later_message_or_edit() {
+    use core_pack_api::rows::conversation::{
+        ConversationBody, ConversationId, MessageBody, MessageId, PORT_CONVERSATION_KEEPER,
+        SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN,
+        TurnId, conversation_key, message_key, session_key, turn_key,
+    };
+    use core_pack_api::rows::memory::TABLE_CLAIM;
+    use core_pack_api::rows::store::Expected;
+    use pack_claim_extraction::forms::{
+        ByteSpan, Candidate, Cited, ItemOutcome, ItemSettled, MadeFrom, SettleAsked, Settled,
+        Speaker, Subject,
+    };
+    use pack_claim_extraction::theirs;
+    use proofs_host::{Steered, Steps, calling_pack, decode, models::encode, openings::overlaid};
+
+    let mut vault = build_vault(true, false, false);
+    vault.never_ask_for_reversible_work();
+
+    // Install a conversation keeper stand-in so we can write turns and append later messages.
+    let (mut keeper, keeper_caller) = calling_pack::calling_any([]);
+    keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
+    let steps = Steps::default();
+    let keeper_body = Steered::pinned(keeper.pin(), keeper_caller, steps.clone());
+
+    // Install a mock `consolidate.settle` pack that marks every candidate `Supported` so Gate
+    // fires `extract.read_after_settle` with `extract`'s own view and queues `SETTLE_READ_WORK`.
+    let mut settler_decl = Declaration::new(Name::new("consolidate"), Version::new(0, 1, 0));
+    settler_decl.body = BodyForm::Compiled;
+    let effect = Name::new("consolidate.belief");
+    settler_decl.effects.push(EffectDecl {
+        name: effect.clone(),
+        guarded: false,
+    });
+    settler_decl.verbs.push(VerbDecl::write(
+        theirs::CONSOLIDATE_SETTLE,
+        Name::new("consolidate.form.settle_asked"),
+        Name::new("consolidate.form.settled"),
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[effect],
+    ));
+    let (_, settler_caller) = calling_pack::calling_any([]);
+    let settler_body = overlaid(&settler_decl, settler_caller, |_, _, _, _, input, _| {
+        let frame: ActInput = decode(input);
+        let asked: SettleAsked = decode(&frame.args);
+        let head = RowKey::by_id(TABLE_CLAIM, Id::of(TEST_PURPOSE, &[b"settled-head"]));
+        let items = (0..asked.candidates.len())
+            .map(|i| ItemSettled {
+                candidate: i as u32,
+                outcome: ItemOutcome::Supported { head: head.clone() },
+            })
+            .collect();
+        Some(Ok(Answer {
+            output: encode(&Settled { round: None, items }),
+            ..Answer::default()
+        }))
+    });
+
+    vault.build = vault
+        .build
+        .clone()
+        .with_pack(keeper.clone(), keeper_body)
+        .with_pack(settler_decl.clone(), settler_body);
+    vault.reopen();
+    vault.install(&keeper);
+    vault.install(&settler_decl);
+
+    let page = |vault: &mut Vault| -> OwedPage {
+        vault.owner(
+            verbs::OWED_PAGE,
+            &OwedPageAsked {
+                state: None,
+                after: None,
+                limit: 0,
+            },
+            home(),
+        )
+    };
+    let span_of = |vault: &mut Vault, key: &RowKey| {
+        page(vault)
+            .spans
+            .into_iter()
+            .find(|s| &s.source.key == key)
+            .expect("standing owed span")
+    };
+    let make_candidate = |source: SourceAt, text: SourceAt| {
+        let quote = ByteSpan { start: 0, end: 29 };
+        Candidate {
+            source,
+            place: home(),
+            text_row: text.key.clone(),
+            passage: quote,
+            quote,
+            whitespace_folded: false,
+            subject: Subject::Named {
+                kind: "person".into(),
+                name: "Ingrid".into(),
+            },
+            predicate: "fact.moved".into(),
+            value: "the heron survey".into(),
+            confidence: 900,
+            speaker: Speaker::Person,
+            imported: false,
+            made_from: MadeFrom::Model,
+            hints: Vec::new(),
+            evidence: vec![Cited {
+                text,
+                quote,
+                whitespace_folded: false,
+            }],
+            witnesses: Vec::new(),
+        }
+    };
+
+    // 0. Unchanged settled note transitions cleanly to `OwedState::Read`.
+    let unchanged = put_entity_note_with_origin(
+        &mut vault,
+        "Unchanged Note",
+        WORDS,
+        false,
+        &[("kind", "observation")],
+        Some("settle-unchanged"),
+    );
+    vault.ticks(4);
+    assert_eq!(span_of(&mut vault, &unchanged.key).state, OwedState::Owed);
+    let _: Settled = vault.owner(
+        theirs::CONSOLIDATE_SETTLE,
+        &SettleAsked {
+            candidates: vec![make_candidate(unchanged.clone(), unchanged.clone())],
+        },
+        home(),
+    );
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.verb == verbs::SETTLE_READ_WORK && r.end == ReceiptEnd::Applied),
+        "{receipts:?}"
+    );
+    assert_eq!(span_of(&mut vault, &unchanged.key).state, OwedState::Read);
+
+    // (a) Settled note edited v1 -> v2 AFTER settle (before SETTLE_READ_WORK runs) keeps its v2
+    // owed row `OwedState::Owed`, while SETTLE_READ_WORK finishes cleanly as a terminal no-op.
+    let edited_v1 = put_entity_note_with_origin(
+        &mut vault,
+        "Edited Note",
+        WORDS,
+        false,
+        &[("kind", "observation")],
+        Some("settle-edited"),
+    );
+    vault.ticks(4);
+    assert_eq!(span_of(&mut vault, &edited_v1.key).state, OwedState::Owed);
+    let _: Settled = vault.owner(
+        theirs::CONSOLIDATE_SETTLE,
+        &SettleAsked {
+            candidates: vec![make_candidate(edited_v1.clone(), edited_v1.clone())],
+        },
+        home(),
+    );
+    // Edit before ticks run SETTLE_READ_WORK.
+    let edited_v2 = put_entity_note_with_origin(
+        &mut vault,
+        "Edited Note v2",
+        "Ingrid moved the heron survey to Wednesday because the rain held.",
+        false,
+        &[("kind", "observation"), ("rev", "2")],
+        Some("settle-edited"),
+    );
+    assert_eq!(edited_v2.key, edited_v1.key);
+    assert_ne!(edited_v2.version, edited_v1.version);
+
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.verb == verbs::SETTLE_READ_WORK && r.end == ReceiptEnd::Applied),
+        "moved span work item must finish cleanly as terminal no-op: {receipts:?}"
+    );
+    let after_edit = span_of(&mut vault, &edited_v2.key);
+    assert_eq!(after_edit.source, edited_v2);
+    assert_eq!(
+        after_edit.state,
+        OwedState::Owed,
+        "v2 edited after settle must stay Owed: {after_edit:?}"
+    );
+
+    // Prepare a conversation + session for live turns with later messages.
+    let person = vault.owner_person().0;
+    let conversation = ConversationId::of(&[b"settle-turn-conv"]);
+    let session = SessionId::of(&[b"settle-turn-sess"]);
+    steps.next(calling_pack::CALL, move |call| {
+        let at = call.cx.at;
+        let thread = ConversationBody {
+            person,
+            at,
+            level: level::PUBLIC,
+            within: None,
+            kept: Vec::new(),
+        };
+        let opened = SessionBody {
+            conversation,
+            at,
+            anchor: None,
+            seated: None,
+            level: level::PUBLIC,
+            kept: Vec::new(),
+        };
+        let root = conversation_key(conversation);
+        let start = session_key(conversation, session);
+        let batch = Batch::new()
+            .expect(root.clone(), Expected::Absent)
+            .put(Draft::in_form(root, TABLE_CONVERSATION, home(), &thread).unwrap())
+            .expect(start.clone(), Expected::Absent)
+            .put(Draft::in_form(start, TABLE_SESSION, home(), &opened).unwrap());
+        Ok(Answer {
+            batch,
+            ..Answer::default()
+        })
+    });
+    let _: () = vault.done_by(None, calling_pack::CALL, &(), home());
+
+    let write_turn_m1 = |vault: &mut Vault, turn_tag: &[u8], msg_tag: &[u8], text: &str| {
+        let turn = TurnId::of(&[turn_tag]);
+        let msg = MessageId::of(&[msg_tag]);
+        let text = text.to_string();
+        steps.next(calling_pack::CALL, move |call| {
+            let turn_body = TurnBody {
+                conversation,
+                session,
+                author: person,
+                at: call.cx.at,
+                follows: None,
+                thread: None,
+                text: String::new(),
+                level: level::PUBLIC,
+                kept: Vec::new(),
+            };
+            let msg_body = MessageBody {
+                conversation,
+                turn,
+                order: 0,
+                text,
+                level: level::PUBLIC,
+                kept: Vec::new(),
+            };
+            let t_key = turn_key(conversation, turn);
+            let m_key = message_key(conversation, turn, msg);
+            let batch = Batch::new()
+                .expect(t_key.clone(), Expected::Absent)
+                .put(Draft::in_form(t_key, TABLE_TURN, home(), &turn_body).unwrap())
+                .expect(m_key.clone(), Expected::Absent)
+                .put(Draft::in_form(m_key, TABLE_MESSAGE, home(), &msg_body).unwrap());
+            Ok(Answer {
+                batch,
+                ..Answer::default()
+            })
+        });
+        let _: () = vault.done_by(None, calling_pack::CALL, &(), home());
+        (
+            turn,
+            turn_key(conversation, turn),
+            message_key(conversation, turn, msg),
+        )
+    };
+    let append_message =
+        |vault: &mut Vault, turn: TurnId, msg_tag: &[u8], order: u32, text: &str| {
+            let msg = MessageId::of(&[msg_tag]);
+            let text = text.to_string();
+            steps.next(calling_pack::CALL, move |_| {
+                let msg_body = MessageBody {
+                    conversation,
+                    turn,
+                    order,
+                    text,
+                    level: level::PUBLIC,
+                    kept: Vec::new(),
+                };
+                let m_key = message_key(conversation, turn, msg);
+                let batch = Batch::new()
+                    .expect(m_key.clone(), Expected::Absent)
+                    .put(Draft::in_form(m_key, TABLE_MESSAGE, home(), &msg_body).unwrap());
+                Ok(Answer {
+                    batch,
+                    ..Answer::default()
+                })
+            });
+            let _: () = vault.done_by(None, calling_pack::CALL, &(), home());
+        };
+
+    // (b1) Turn where a later message lands AFTER extraction and BEFORE settle: the standing
+    // owed row covers [M1, M2], so settling a candidate citing only M1 leaves it `OwedState::Owed`.
+    let (t1, t1_key, t1_m1_key) = write_turn_m1(&mut vault, b"turn-before-settle", b"m1-a", WORDS);
+    vault.ticks(4);
+    let t1_span_m1 = span_of(&mut vault, &t1_key);
+    assert_eq!(t1_span_m1.state, OwedState::Owed);
+    let t1_m1 = SourceAt {
+        version: version_of(&mut vault, &t1_m1_key),
+        key: t1_m1_key,
+    };
+    append_message(
+        &mut vault,
+        t1,
+        b"m2-a",
+        1,
+        "Sven also added a second message about the flood gauge.",
+    );
+    vault.ticks(4);
+    let t1_span_m1_m2 = span_of(&mut vault, &t1_key);
+    assert_ne!(t1_span_m1_m2.row, t1_span_m1.row);
+    assert_eq!(t1_span_m1_m2.state, OwedState::Owed);
+
+    let _: Settled = vault.owner(
+        theirs::CONSOLIDATE_SETTLE,
+        &SettleAsked {
+            candidates: vec![make_candidate(t1_span_m1.source.clone(), t1_m1)],
+        },
+        home(),
+    );
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(
+        !receipts.iter().any(|r| r.verb == verbs::SETTLE_READ_WORK),
+        "uncovered message must prevent SETTLE_READ_WORK enqueue: {receipts:?}"
+    );
+    assert_eq!(
+        span_of(&mut vault, &t1_key).state,
+        OwedState::Owed,
+        "turn with unread pre-settle message must stay Owed"
+    );
+
+    // (b2) Turn where a later message lands AFTER settle and BEFORE SETTLE_READ_WORK runs:
+    // the pinned owed key is for [M1], so the new [M1, M2] owed row stays `OwedState::Owed`.
+    let (t2, t2_key, t2_m1_key) = write_turn_m1(&mut vault, b"turn-after-settle", b"m1-b", WORDS);
+    vault.ticks(4);
+    let t2_span_m1 = span_of(&mut vault, &t2_key);
+    assert_eq!(t2_span_m1.state, OwedState::Owed);
+    let t2_m1 = SourceAt {
+        version: version_of(&mut vault, &t2_m1_key),
+        key: t2_m1_key,
+    };
+    let _: Settled = vault.owner(
+        theirs::CONSOLIDATE_SETTLE,
+        &SettleAsked {
+            candidates: vec![make_candidate(t2_span_m1.source.clone(), t2_m1)],
+        },
+        home(),
+    );
+    // Append M2 before ticks run SETTLE_READ_WORK.
+    append_message(
+        &mut vault,
+        t2,
+        b"m2-b",
+        1,
+        "Sven reported a fresh measurement after settlement.",
+    );
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.verb == verbs::SETTLE_READ_WORK && r.end == ReceiptEnd::Applied),
+        "{receipts:?}"
+    );
+    let t2_after = span_of(&mut vault, &t2_key);
+    assert_ne!(t2_after.row, t2_span_m1.row);
+    assert_eq!(
+        t2_after.state,
+        OwedState::Owed,
+        "turn with post-settle later message must stay Owed: {t2_after:?}"
+    );
+
+    // (b3) Unchanged single-message turn whose M1 was fully covered still transitions to `Read`.
+    let (_, t3_key, t3_m1_key) = write_turn_m1(&mut vault, b"turn-unchanged", b"m1-c", WORDS);
+    vault.ticks(4);
+    let t3_span = span_of(&mut vault, &t3_key);
+    assert_eq!(t3_span.state, OwedState::Owed);
+    let t3_m1 = SourceAt {
+        version: version_of(&mut vault, &t3_m1_key),
+        key: t3_m1_key,
+    };
+    let _: Settled = vault.owner(
+        theirs::CONSOLIDATE_SETTLE,
+        &SettleAsked {
+            candidates: vec![make_candidate(t3_span.source, t3_m1)],
+        },
+        home(),
+    );
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.verb == verbs::SETTLE_READ_WORK && r.end == ReceiptEnd::Applied),
+        "{receipts:?}"
+    );
+    assert_eq!(span_of(&mut vault, &t3_key).state, OwedState::Read);
 }

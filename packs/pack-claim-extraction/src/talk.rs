@@ -45,6 +45,8 @@ pub struct TextSeen {
 pub enum NoText {
     /// A kind the pack does not read.
     NotRead,
+    /// Explicitly excluded by note policy (`notes.private_note`, or a `notes.note` whose policy forbids extraction).
+    Excluded,
     /// The turn names a message that does not name that turn back, or lies outside the turn's place.
     NotOfTheTurn,
 }
@@ -77,20 +79,25 @@ fn read_entity_text(
     memory: &dyn MemoryCalls,
     key: &RowKey,
     row: &Row,
-) -> Option<(EntityBody, String)> {
-    if key.table != TABLE_ENTITY || row.kind == theirs::NOTES_PRIVATE_NOTE {
-        return None;
+) -> Result<(EntityBody, String), NoText> {
+    if key.table != TABLE_ENTITY {
+        return Err(NoText::NotRead);
     }
-    let body = row.read::<EntityBody>()?;
+    if row.kind == theirs::NOTES_PRIVATE_NOTE {
+        return Err(NoText::Excluded);
+    }
+    let body = row.read::<EntityBody>().ok_or(NoText::NotRead)?;
     if row.kind == theirs::NOTES_NOTE && !note_entity_extractable(&body) {
-        return None;
+        return Err(NoText::Excluded);
     }
-    let id = Id::from_stored(&key.key)?;
-    let text = memory.read_document(view, EntityId(id))?;
+    let id = Id::from_stored(&key.key).ok_or(NoText::NotRead)?;
+    let text = memory
+        .read_document(view, EntityId(id))
+        .ok_or(NoText::NotRead)?;
     if row.kind != theirs::NOTES_NOTE && text.trim().is_empty() {
-        return None;
+        return Err(NoText::NotRead);
     }
-    Some((body, text))
+    Ok((body, text))
 }
 
 /// A text row as it stands now through the view: its version and the fingerprint of its text (a note's entity document
@@ -99,7 +106,7 @@ fn read_entity_text(
 pub fn said_now(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<(Id, Id)> {
     let row = view.get(key)?;
     let text = if key.table == TABLE_ENTITY {
-        read_entity_text(view, memory, key, &row)?.1
+        read_entity_text(view, memory, key, &row).ok()?.1
     } else if key.table == TABLE_RECORD
         && (row.kind == theirs::NOTES_NOTE || row.kind == theirs::CONVERSATION_PART)
     {
@@ -170,7 +177,7 @@ pub fn texts_of(
 ) -> Result<Vec<TextSeen>, NoText> {
     if key.table == TABLE_ENTITY {
         let memory = core.memory();
-        let (body, text) = read_entity_text(view, memory, key, row).ok_or(NoText::NotRead)?;
+        let (body, text) = read_entity_text(view, memory, key, row)?;
         // Keep notes' own-writer rule. An importer is not proof of a document's speaker.
         let speaker = if row.kind == theirs::NOTES_NOTE {
             speaker_of(memory.writer().filter(|w| w.id == row.stamp.who).map(|w| w.class))

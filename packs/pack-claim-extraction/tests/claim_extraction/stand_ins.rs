@@ -123,22 +123,23 @@ pub fn install_settler(vault: &mut proofs_host::Vault) {
             args: input.to_vec(),
             result: Some(output.clone()),
         };
-        let source = asked.candidates[0].source.key.clone();
-        for (hook, verb, key) in [
-            (hooks::HINTS_AFTER_SETTLE, verbs::SETTLE_HINTS_WORK, claim),
-            (hooks::READ_AFTER_SETTLE, verbs::SETTLE_READ_WORK, source),
-        ] {
-            let outcomes = pack_claim_extraction::body()
-                .hook(&hook, cx, view, &point)
-                .unwrap();
-            assert_eq!(
-                outcomes,
-                vec![HookOutcome::Enqueue {
-                    verb,
-                    input: encode(&vec![key])
-                }]
-            );
-        }
+        let hints_outcomes = pack_claim_extraction::body()
+            .hook(&hooks::HINTS_AFTER_SETTLE, cx, view, &point)
+            .unwrap();
+        assert_eq!(
+            hints_outcomes,
+            vec![HookOutcome::Enqueue {
+                verb: verbs::SETTLE_HINTS_WORK,
+                input: encode(&vec![claim]),
+            }]
+        );
+        // `view` here belongs to `consolidate` and cannot see `extract.owed`, so calling
+        // `READ_AFTER_SETTLE` with it fails closed; Gate invokes the hook with `extract`'s own
+        // view right after this call returns, and the test asserts `SETTLE_READ_WORK` lands.
+        let read_outcomes = pack_claim_extraction::body()
+            .hook(&hooks::READ_AFTER_SETTLE, cx, view, &point)
+            .unwrap();
+        assert!(read_outcomes.is_empty(), "{read_outcomes:?}");
         Some(Ok(Answer {
             output,
             ..Answer::default()

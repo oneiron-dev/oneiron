@@ -6,7 +6,7 @@
 use super::reads::ScreenReading;
 use super::{ExtractBody, done, encode, imported, write_context};
 use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, RecheckAt, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
-use crate::talk::{said_now, said_of, texts_of, turn_of_message};
+use crate::talk::{NoText, said_now, said_of, texts_of, turn_of_message};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
 use crate::{keys, kinds, theirs, words};
 use core_pack_api::rows::memory::{MemoryCalls, WriteContext};
@@ -41,7 +41,7 @@ pub fn owed_prefix(source: &RowKey) -> Vec<u8> {
 }
 
 /// The owed rows of one source the view gives, newest scoring first (one stands but between an erase and a sweep).
-fn owed_of(view: &dyn View, source: &RowKey) -> Vec<(RowKey, Row, OwedRow)> {
+pub(super) fn owed_of(view: &dyn View, source: &RowKey) -> Vec<(RowKey, Row, OwedRow)> {
     let mut rows: Vec<(RowKey, Row, OwedRow)> = view
         .scan(&kinds::OWED, &owed_prefix(source))
         .into_iter()
@@ -292,8 +292,11 @@ impl ExtractBody {
     ) -> Result<Option<core_pack_api::rows::store::Batch>, Refusal> {
         let Some(row) = view.get(source) else { return Ok(None) };
         let memory = core.memory();
-        let texts = texts_of(view, core, source, &row, heard);
-        let Ok(texts) = texts else { return Ok(None) };
+        let texts = match texts_of(view, core, source, &row, heard) {
+            Ok(texts) => texts,
+            Err(NoText::Excluded) => Vec::new(),
+            Err(NoText::NotRead | NoText::NotOfTheTurn) => return Ok(None),
+        };
         // No text left (a turn whose every message was erased): no row is owed, and a standing one goes.
         if texts.is_empty() {
             let standing: Vec<RowKey> = owed_of(view, source).into_iter().map(|(key, _, _)| key).collect();
@@ -399,24 +402,23 @@ impl ExtractBody {
         Ok(done(&OwedPage { spans, next }))
     }
 
-    /// Settlement enqueues sources, not text. Pin the open spans by their actual owed keys
-    /// and let the normal read mark recheck every scored text against the live view.
+    /// Settlement enqueues pinned owed spans `(owed_key, source_version)`. Pass them directly
+    /// to `owed_mark` so a post-settle edit or later message never inherits a newer version or
+    /// key; if every pinned span moved since settlement, end cleanly as a no-op.
     pub(super) fn settle_read(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
-        sources: Vec<RowKey>,
+        spans: Vec<SourceAt>,
     ) -> Result<Answer, Refusal> {
-        let spans = sources
-            .into_iter()
-            .filter_map(|source| {
-                let (key, _, owed) = owed_of(view, &source).into_iter().next()?;
-                let version = owed.source.version;
-                (owed.read != Some(version)).then_some(SourceAt { key, version })
-            })
-            .collect();
-        self.owed_mark(cx, view, core, SpansNamed { spans }, true)
+        let unchanged = u32::try_from(spans.len()).unwrap_or(u32::MAX);
+        match self.owed_mark(cx, view, core, SpansNamed { spans }, true) {
+            Err(r) if r.word == words::SOURCE_MOVED => {
+                Ok(done(&SpansChanged { changed: 0, unchanged }))
+            }
+            other => other,
+        }
     }
 
     /// `extract.owed.done` (`read`) and `extract.owed.reopen`: the read mark of each span the caller may read, at
