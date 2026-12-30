@@ -946,3 +946,104 @@ fn candidates_reads_non_note_entity_document_text() {
         "Ingrid moved the heron survey"
     );
 }
+
+#[test]
+fn model_reading_passes_known_entities_and_novelty_and_binds_listed_subject() {
+    use core_gate::core_body::part_a::memory::{
+        PUT_ENTITY, PutEntityInput, STATE_CLAIM, StateClaimInput,
+    };
+    use core_pack_api::rows::memory::{EntityId, Source, Stake, claim_of_key};
+    use core_pack_api::rows::scope::{Axis, Place, Window, level};
+    use forms_model_call::{CallAnswered, CallAsked, OfferAble, OffersShown, Role, ServedBy};
+    use pack_claim_extraction::{forms::Subject, theirs};
+    use proofs_host::{decode, models::encode, openings::overlaid};
+
+    let mut vault = super::gate::vault();
+    vault.never_ask_for_reversible_work();
+    // Empty origins let Memory use the writing acts, independently of the display words.
+    let mut state = |label: &str, value: &str, place| {
+        let contact = PutEntityInput {
+            kind: Name::new("memory.contact"), origin: vec![], label: label.into(),
+            fields: BTreeMap::new(), level: level::PRIVATE, written_from: vec![],
+        };
+        let entity: RowKey = vault.owner_at(PUT_ENTITY, &contact, place);
+        let belief = StateClaimInput {
+            kind: Name::new("memory.claim"),
+            subject: EntityId(Id::from_stored(&entity.key).unwrap()),
+            predicate: Name::new("fact.says"), value: value.into(), holds: Window::ALWAYS,
+            source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE,
+            written_from: vec![], origin: vec![],
+        };
+        let claim: RowKey = vault.owner_at(STATE_CLAIM, &belief, place);
+        (entity, claim)
+    };
+    let (entity, claim) = state("Ingrid", "counts herons", home());
+    let desk = Place { facet: Axis::One(proofs_host::models::id("desk")), ..home() };
+    state("Elsewhere", "desk only", desk);
+    let (topic, fact) = claim_of_key(&claim).unwrap();
+    let source = public_note(&mut vault, WORDS);
+    let (_, row) = vault.rows_and_reopen().into_iter().find(|(k, _)| k == &entity).unwrap();
+    let witness = SourceAt { key: entity.clone(), version: row.version() };
+    let source_id = Id::from_stored(&source.key.key).unwrap();
+
+    let listed = entity.clone();
+    let routing = pack_model_routing::declaration();
+    let model = overlaid(&routing, pack_model_routing::body(), move |_, verb, cx, _, input, _| {
+        if verb == &theirs::MODEL_OFFERS {
+            let local = OfferAble {
+                offer: PROVIDER.into(), model: MODEL_ID.into(), provider: PROVIDER.into(),
+                locality: Locality::OnDevice, paid: PaidBy::Free,
+            };
+            let shown = OffersShown {
+                role: "extraction".into(), able: vec![local], unable: vec![],
+            };
+            return Some(Ok(Answer { output: encode(&shown), ..Answer::default() }));
+        }
+        if verb != &theirs::MODEL_GENERATE {
+            return None;
+        }
+        let frame: core_pack_api::ActInput = decode(input);
+        let call: CallAsked = decode(&frame.args);
+        assert!(call.bind.is_on_device(), "private context restricts even a public note");
+        let user = call.messages.iter().find(|m| m.role == Role::User).unwrap();
+        let [Part::Text { text, .. }] = user.parts.as_slice() else { panic!("expected prompt") };
+        let prompt: serde_json::Value = serde_json::from_str(text).unwrap();
+        let known = prompt["known_entities"].as_array().unwrap();
+        assert_eq!(known.len(), 1, "a narrower place isn't the call's place");
+        assert_eq!(known[0], serde_json::json!({"ref": "P1", "label": "Ingrid"}));
+        let prior = &prompt["novelty_window"][0];
+        assert_eq!(prior["ref"], "C1");
+        assert_eq!(prior["subject"], "P1");
+        assert_eq!(prior["predicate"], "fact.says");
+        assert_eq!(prior["value"], "counts herons");
+        assert!(!text.contains("desk only"));
+        for id in [topic.0, fact.0, source_id, home().world] {
+            assert!(!text.contains(&id.to_hex()) && !text.contains(&id.short()));
+        }
+        assert!(frame.binds.contains(&listed));
+        assert!(frame.binds.contains(&claim));
+        let reply = serde_json::json!({"candidates": [{
+            "subject": "P1", "predicate": "moved", "value": "the heron survey", "confidence": 0.7,
+            "evidence_refs": [{"source": "S1", "quote": "Ingrid moved the heron survey"}]
+        }]});
+        let answer = CallAnswered {
+            parts: vec![Part::Text { text: reply.to_string(), signature: None }],
+            finish: Finish::Stop, usage: None, partial: None,
+            served: ServedBy {
+                offer: PROVIDER.into(), model: MODEL_ID.into(), locality: Locality::OnDevice,
+                passed_over: vec![], cost: None, attempt: cx.act, model_answered: None,
+            },
+        };
+        Some(Ok(Answer { output: encode(&answer), ..Answer::default() }))
+    });
+    vault.build = vault.build.clone().with_pack(routing.clone(), model);
+    vault.reopen();
+    vault.install(&routing);
+    let asked = CandidatesAsked { sources: vec![source.clone()] };
+    let found: CandidatesFound = vault.owner(verbs::CANDIDATES, &asked, home());
+    assert!(found.left_out.is_empty(), "{found:?}");
+    let [candidate] = found.candidates.as_slice() else { panic!("{found:?}") };
+    assert_eq!(candidate.subject, Subject::Entity { entity });
+    assert_eq!(candidate.witnesses, vec![witness]);
+    assert_eq!(candidate.evidence[0].text, source);
+}

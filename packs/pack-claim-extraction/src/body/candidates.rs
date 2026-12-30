@@ -89,7 +89,7 @@ impl ExtractBody {
                 continue;
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
-            match read_by_model(core, cx.place, &source, &texts, hints, admitted, home_only) {
+            match read_by_model(core, view, cx.place, &source, &texts, hints, admitted, home_only) {
                 Reading::Read(candidates, left) => {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);

@@ -2,10 +2,9 @@
 //! `executor/extraction/wire.rs` binding, through the ported `call_labels`, `reply_wire`, `quote_binding` and
 //! `declared_people`). The model is shown call-local labels only, never an id of the vault; the reply's quotes and
 //! people are bound by code to the texts the call showed. The call is `model.generate.unkept`: the answer carries the
-//! passage's words and is kept nowhere. A held call is not waited on (`nobody_waits`): its row is not read in this
-//! call; that the core refuses such a call instead of holding it is need G41. The call names in `binds` every row
-//! whose words go into its request (the source, each text row, and the vault's fork of the instruction where it keeps
-//! one), so that a yes is judged on them, and the hub's
+//! passage's words and is kept nowhere. A held call is awaited through the Gate. The call names in `binds` every row
+//! whose words go into its request (the source, each text row, listed entities and claims, and the vault's fork of
+//! the instruction where it keeps one), so that a yes is judged on them, and the hub's
 //! fill turn at the call's place (its page, section 0a, "A CALLER HELD FIRST"), so that one yes carries the walk.
 //! The parts of an imported turn go out each with its kind and its place in the turn (`imported`); a quote is bound to
 //! the one part it names, never to the turn.
@@ -19,12 +18,18 @@ use crate::forms::{ByteSpan, Candidate, Cited, LeftOut, LeftOutWhy, MadeFrom, So
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
 use crate::quote_binding::QuoteBinding;
 use crate::reply_wire::{CandidateSubject, Evidence, ReplyFinish, check_extraction_reply, decode_ref, prospective_queries, resolve_subject};
+use crate::screen_score::NOVELTY_WINDOW_TURNS;
 use crate::talk::TextSeen;
 use crate::theirs;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::memory::{
+    ApprovalState, BeliefState, ClaimBody, EntityBody, Filter, TABLE_CLAIM, TABLE_ENTITY,
+};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActInput, CoreCalls, HeldAct, InnerCall};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The extractor's instruction as the pack ships it: the system part of every reading, whose words are those in force
@@ -69,8 +74,94 @@ pub(super) fn served_at_home(core: &dyn CoreCalls) -> bool {
     }
 }
 
+/// Bound both Memory reads, and leave out overlong fields rather than cut a name or fact in two.
+const CONTEXT_ROWS: usize = 32;
+const CONTEXT_FIELD_BYTES: usize = 512;
+
+fn prompt_field(text: &str) -> bool {
+    // Even a display label or a claim value can itself contain a stored id (33 bytes in hex).
+    text.len() <= CONTEXT_FIELD_BYTES
+        && !text.trim().is_empty()
+        && !text.split(|c: char| !c.is_ascii_hexdigit()).any(|s| s.len() >= 66)
+}
+
+/// Show only words allowed on the same route as the sources. Keep the entity versions on
+/// this side of the call: a reply may name only the very row that supplied its label.
+fn show_known(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    place: Place,
+    at_home: &mut Option<bool>,
+    labels: &mut CallLabelMap<RowKey>,
+    request: &mut Value,
+) -> BTreeMap<RowKey, Id> {
+    let filter = Filter { inside: Some(place), ..Filter::default() };
+    let mut allowed = |band| {
+        band == level::PUBLIC || (forms_model_call::may_hand_to_model(band, true)
+            && *at_home.get_or_insert_with(|| served_at_home(core)))
+    };
+    let mut versions = BTreeMap::new();
+    let mut known_entities = Vec::new();
+    for seen in core.memory().read_rows(view, &TABLE_ENTITY, &filter, CONTEXT_ROWS) {
+        if seen.row.place != place || seen.row.kind == theirs::NOTES_PRIVATE_NOTE
+            || Id::from_stored(&seen.key.key).is_none()
+        {
+            continue;
+        }
+        let Some(entity) = seen.row.read::<EntityBody>() else { continue };
+        if !prompt_field(&entity.label) || !allowed(entity.level) {
+            continue;
+        }
+        let label = labels.assign(LabelKind::Entity, seen.key.clone());
+        known_entities.push(json!({ "ref": label.to_string(), "label": entity.label }));
+        versions.insert(seen.key, seen.row.version());
+    }
+    if versions.is_empty() {
+        return versions;
+    }
+
+    // Unlike the screen's shingle sets, the model needs the actual facts in its novelty window.
+    let mut novelty_window = Vec::new();
+    for seen in core.memory().read_rows(view, &TABLE_CLAIM, &filter, CONTEXT_ROWS) {
+        let Some(claim) = seen.row.read::<ClaimBody>() else { continue };
+        let key = RowKey::by_id(TABLE_ENTITY, claim.subject.0);
+        let Some(subject) = labels.label(LabelKind::Entity, &key) else { continue };
+        if seen.row.place != place
+            || claim.approval != ApprovalState::Approved
+            || claim.belief != BeliefState::Believed
+            || !prompt_field(claim.predicate.as_str())
+            || !prompt_field(&claim.value)
+            || !allowed(claim.level)
+        {
+            continue;
+        }
+        let label = labels.assign(LabelKind::Claim, seen.key);
+        novelty_window.push(json!({
+            "ref": label.to_string(), "subject": subject.to_string(),
+            "predicate": claim.predicate.as_str(), "value": claim.value,
+        }));
+        if novelty_window.len() == NOVELTY_WINDOW_TURNS {
+            break;
+        }
+    }
+    request["known_entities"] = Value::Array(known_entities);
+    request["novelty_window"] = Value::Array(novelty_window);
+    request["subjects"] = "For a known subject use its known_entities ref instead of declaring it. \
+        Do not repeat facts in novelty_window. Only sources are evidence.".into();
+    versions
+}
+
 /// One reading of `texts` (the pieces of one row the speakers admit).
-pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker], home_only: bool) -> Reading {
+pub(super) fn read_by_model(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    place: Place,
+    source: &SourceAt,
+    texts: &[TextSeen],
+    hints: i64,
+    admitted: &[Speaker],
+    home_only: bool,
+) -> Reading {
     let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();
     let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
     let listed: Vec<serde_json::Value> = texts
@@ -91,6 +182,11 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     if texts.iter().any(|t| t.imported.is_some()) {
         request["about"] = imported::ABOUT.into();
     }
+    // A public source may gain private context. Prove the route for this call only, and
+    // restrict the bind through every attempt, including after a hold.
+    let mut at_home = home_only.then_some(true);
+    let versions = show_known(core, view, place, &mut at_home, &mut labels, &mut request);
+    let home_only = at_home == Some(true);
     let request = request.to_string();
     let Ok(instruction) = core.text_in_force(EXTRACTOR_FILE, EXTRACTOR_TEXT) else {
         return Reading::NotRead;
@@ -115,8 +211,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
     // NAMES[model-routing] section 0a: the fill turn of the place the hub's walk runs at.
     let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&place).expect("a place encodes"));
-    let own_texts = texts.iter().map(|t| t.text_row.clone());
-    let binds = [source.key.clone(), fill_turn].into_iter().chain(own_texts);
+    let binds = [source.key.clone(), fill_turn].into_iter().chain(labels.rows().cloned());
     let binds: BTreeSet<RowKey> = binds.chain(instruction.read_from).collect();
     let input = ActInput { args, binds: binds.into_iter().collect(), ..ActInput::default() }.encode();
     let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
@@ -139,8 +234,16 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let (mut candidates, mut left) = (Vec::new(), Vec::new());
     let leave = |why| LeftOut { source: source.clone(), why };
     for item in &reply.candidates {
-        let person = match resolve_subject(item, &labels, &people) {
-            Ok(CandidateSubject::Declared(person)) if person_is_evidenced(person, &served, &roles) => person,
+        let (subject, sources) = match resolve_subject(item, &labels, &people) {
+            Ok(CandidateSubject::Declared(person))
+                if person_is_evidenced(person, &served, &roles) =>
+            {
+                let subject = Subject::Named { kind: "person".into(), name: person.name.clone() };
+                (subject, person.sources.as_slice())
+            }
+            Ok(CandidateSubject::Listed(entity)) => {
+                (Subject::Entity { entity: entity.clone() }, &[][..])
+            }
             _ => {
                 left.push(leave(LeftOutWhy::NoSubject));
                 continue;
@@ -167,7 +270,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
                 _ => None,
             })
             .collect();
-        let witnesses: Option<Vec<&TextSeen>> = person.sources.iter().map(piece).collect();
+        let witnesses: Option<Vec<&TextSeen>> = sources.iter().map(piece).collect();
         let (Some(cited), Some(witnesses)) = (cited, witnesses) else {
             left.push(leave(LeftOutWhy::Unplaced));
             continue;
@@ -180,6 +283,23 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
             left.push(leave(LeftOutWhy::MixedPlaces));
             continue;
         }
+        let witnesses = match &subject {
+            Subject::Entity { entity } => {
+                let current = core.memory().read_row(view, entity)
+                    .filter(|row| row.place == place && first.place == place)
+                    .map(|row| row.version())
+                    .filter(|version| versions.get(entity) == Some(version));
+                let Some(version) = current else {
+                    left.push(leave(LeftOutWhy::NoSubject));
+                    continue;
+                };
+                vec![SourceAt { key: entity.clone(), version }]
+            }
+            Subject::Named { .. } => witnesses
+                .into_iter()
+                .map(|w| SourceAt { key: w.text_row.clone(), version: w.version })
+                .collect(),
+        };
         // A predicate is a string that is not empty, and a value is there: else the candidate is left out, said.
         let predicate = item.get("predicate").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty());
         let value = match item.get("value") {
@@ -198,7 +318,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
             passage: ByteSpan { start: 0, end: first.text.len() as u32 },
             quote: quoted.quote,
             whitespace_folded: quoted.whitespace_folded,
-            subject: Subject::Named { kind: "person".into(), name: person.name.clone() },
+            subject,
             predicate: predicate.to_string(),
             value,
             confidence: per_mille(item.get("confidence").and_then(|c| c.as_f64()).unwrap_or(0.0) as f32),
@@ -207,7 +327,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
             made_from: MadeFrom::Model,
             hints: prospective_queries(item).unwrap_or_default(),
             evidence: cited.into_iter().map(|(_, c)| c).collect(),
-            witnesses: witnesses.into_iter().map(|w| SourceAt { key: w.text_row.clone(), version: w.version }).collect(),
+            witnesses,
         });
     }
     Reading::Read(candidates, left)
