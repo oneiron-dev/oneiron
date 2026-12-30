@@ -2650,7 +2650,7 @@ fn fold_scope(
         implicit_member,
     };
     SCOPE_RULE.fold_act(&mut f.scope, &parts, &mover)?;
-    if let Some(once_id) = consumed_once {
+    for once_id in consumed_once {
         f.once_yes.spend(once_id, act.id().0);
     }
     Ok(())
@@ -2666,11 +2666,11 @@ fn scope_standing(
     act: &SignedAct,
     parts: &ActParts,
     proves: &core_people::SignerProves,
-) -> (core_scope::VaultStanding, Option<Id>) {
+) -> (core_scope::VaultStanding, Vec<Id>) {
     use core_scope::VaultStanding;
     let person = proves.person;
     if owner_grade_at(f, act, proves) {
-        return (VaultStanding::Owner, None);
+        return (VaultStanding::Owner, Vec::new());
     }
     if let Some(consumed) = scope_owner_opened(f, view, cx, act, parts, person) {
         return (VaultStanding::Owner, consumed);
@@ -2688,7 +2688,7 @@ fn scope_standing(
             }
         )
     {
-        return (VaultStanding::Other, None);
+        return (VaultStanding::Other, Vec::new());
     }
     let at = act_at(f, act.id(), act);
     let admin = f
@@ -2701,7 +2701,7 @@ fn scope_standing(
     } else {
         VaultStanding::Other
     };
-    (standing, None)
+    (standing, Vec::new())
 }
 
 /// True when `g` is a standing non-proposal vault-wide `ADMIN` Grant at `act`'s parents and stamp,
@@ -2760,19 +2760,44 @@ fn scope_owner_opened(
     act: &SignedAct,
     parts: &ActParts,
     person: PersonId,
-) -> Option<Option<Id>> {
+) -> Option<Vec<Id>> {
     if owner_at(f, act, person) {
         return None;
     }
     let (target, place) = f.scope.owner_open_target(parts)?;
+    let secondary_place = match &target {
+        core_scope::roster_rows::OwnerOpenTarget::StartThread {
+            place: thread_place,
+            ..
+        } => Some(*thread_place),
+        core_scope::roster_rows::OwnerOpenTarget::LinkRoomProject { project, .. } => {
+            Some(core_project::read_in_force(view, core_project::ProjectId(*project))?.place)
+        }
+        _ => None,
+    };
     let verb = target.verb();
-    let reach = Reach::At(place);
-    if signer_act_power_opened_at(f, view, cx, act, &verb, &reach).is_granted() {
-        return Some(None);
-    }
     let digest = crate::opening::OnceTarget::from_scope(&target).digest();
-    once_yes::matching_opening_once_yes(&f.once_yes, f, view, cx, act, &verb, &reach, digest)
-        .map(Some)
+    let check_place = |reach: &Reach| -> Option<Option<Id>> {
+        if signer_act_power_opened_at(f, view, cx, act, &verb, reach).is_granted() {
+            return Some(None);
+        }
+        once_yes::matching_opening_once_yes(&f.once_yes, f, view, cx, act, &verb, reach, digest)
+            .map(Some)
+    };
+    let primary_ok = check_place(&Reach::At(place))?;
+    let mut consumed = Vec::new();
+    if let Some(once_id) = primary_ok {
+        consumed.push(once_id);
+    }
+    if let Some(extra) = secondary_place {
+        let secondary_ok = check_place(&Reach::At(extra))?;
+        if let Some(once_id) = secondary_ok
+            && !consumed.contains(&once_id)
+        {
+            consumed.push(once_id);
+        }
+    }
+    Some(consumed)
 }
 
 fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
@@ -9091,5 +9116,285 @@ pub(crate) mod tests {
 
         let replayed = refold(&m.read(), 0).expect("refold succeeds");
         assert_eq!(*replayed.next.setting, *m.folded.setting);
+    }
+
+    #[test]
+    fn scope_owner_opened_requires_both_primary_and_secondary_places() {
+        use core_checkin::{AskId, OnceYes};
+        use core_grant::fold::Give;
+        use core_pack_api::{ActPowerDecl, EffectDecl, PlaceFrom, Undo, VerbDecl};
+        use core_project::{ProjectId, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_rows::scope::Axis;
+        use core_rows::store::Draft;
+        use core_scope::acts::{ACT_ROOM_LINKED, head_payload};
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_scope::roster_rows::OwnerOpenTarget;
+        use core_scope::thread::PrivateThread;
+        use core_scope::{Actor, ActorKind, VaultStanding};
+
+        #[derive(Serialize)]
+        struct LinkPair {
+            room: Id,
+            project: Id,
+        }
+
+        let mut core_decl = core_pack::declaration_part();
+        core_decl.effects.push(EffectDecl {
+            name: Name::new("scope.roster"),
+            guarded: false,
+        });
+        for verb in ["scope.start_thread", "scope.link_room_project"] {
+            let vname = Name::new(verb);
+            core_decl.verbs.push(VerbDecl {
+                place: PlaceFrom::Input,
+                power: powers::WORK,
+                ..VerbDecl::write(
+                    vname.clone(),
+                    Name::new("scope.in"),
+                    Name::new("scope.out"),
+                    core_checkin::classes::REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &[Name::new("scope.roster")],
+                )
+            });
+            core_decl.act_powers.push(ActPowerDecl::open(vname));
+        }
+        let t = Arc::new(put_together(&core_decl, &[]).expect("tables"));
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        for act in &a.acts {
+            assert_eq!(m.take(act), FoldOutcome::Counted);
+        }
+
+        // Admit non-owner helper `bob` with a device key.
+        let bob = PersonId::of(&[b"dual-place-bob"]);
+        let (bob_key, bob_pub) = a.s.key();
+        let admit = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            KIND_PERSON_ADMITTED,
+            bytes(&Admitted {
+                person: bob,
+                kind: PersonKind::Human,
+                invitation: None,
+                rooting: false,
+                first: false,
+            }),
+        );
+        assert_eq!(m.take(&admit), FoldOutcome::Counted);
+        let possession =
+            a.s.ks
+                .sign(
+                    &bob_key,
+                    PURPOSE_KEY_POSSESSION,
+                    &possession_message(Some(a.vault), bob, bob_pub, KeyClass::Device),
+                )
+                .expect("sign possession");
+        let enrol = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            KIND_KEY_ENROLLED,
+            bytes(&KeyEnrolment {
+                person: bob,
+                key: bob_pub,
+                class: KeyClass::Device,
+                possession: Some(possession),
+            }),
+        );
+        assert_eq!(m.take(&enrol), FoldOutcome::Counted);
+
+        let world_id = id("world");
+        let room_place = Place {
+            relationship: Axis::One(id("dual-room-place")),
+            ..Place::whole_world(world_id)
+        };
+        let thread_place = Place {
+            relationship: Axis::One(id("dual-thread-place")),
+            ..Place::whole_world(world_id)
+        };
+        let project_id = ProjectId::of(&[b"dual-project"]);
+        let project_place = Place {
+            project: Axis::One(project_id.0),
+            ..Place::whole_world(world_id)
+        };
+
+        // Owner creates a room at `room_place` (bob is NOT in the room).
+        let owner_actor = Actor {
+            who: first_person().0,
+            kind: ActorKind::Human,
+        };
+        let bob_actor = Actor {
+            who: bob.0,
+            kind: ActorKind::Human,
+        };
+        let made_room = RoomRoster::make_seeded(
+            room_place,
+            RoomRoles::shipped(),
+            &owner_actor,
+            Moment(20),
+            Some(id("dual-room-seed")),
+        )
+        .unwrap();
+        let (rk, rp) = made_room.as_act();
+        let room_act = a.s.next(&m, &a.owner, a.vault, rk, rp);
+        assert_eq!(m.take(&room_act), FoldOutcome::Counted);
+
+        let give_bob = |a: &mut StartA, m: &mut TestMachine, power: Name, reach: Reach| {
+            let g = a.s.next(
+                m,
+                &a.owner,
+                a.vault,
+                grant_kinds::GIVE,
+                grant_payload(&Give::new(
+                    Holder::person(bob),
+                    None,
+                    BTreeSet::from([power]),
+                    reach,
+                    GrantKind::Ordinary,
+                )),
+            );
+            assert_eq!(m.take(&g), FoldOutcome::Counted);
+        };
+
+        // 1. StartThread: authority ONLY at `room_place` is refused (missing `thread_place`).
+        give_bob(
+            &mut a,
+            &mut m,
+            powers::SCOPE_START_THREAD,
+            Reach::At(room_place),
+        );
+        let start1 = PrivateThread::start_seeded(
+            &made_room.roster,
+            thread_place,
+            &bob_actor,
+            VaultStanding::Owner,
+            Moment(30),
+            Some(id("dual-t1")),
+        )
+        .unwrap();
+        let (tk1, tp1) = start1.as_act();
+        let t_act1 = a.s.next(&m, &bob_key, a.vault, tk1, tp1);
+        assert_eq!(m.take(&t_act1), FoldOutcome::Refused);
+        assert!(!m.folded.scope.threads.contains_key(&start1.roster.thread()));
+
+        // StartThread: standing at `room_place` + matching `once_yes` at `thread_place` succeeds and spends it.
+        let start2 = PrivateThread::start_seeded(
+            &made_room.roster,
+            thread_place,
+            &bob_actor,
+            VaultStanding::Owner,
+            Moment(31),
+            Some(id("dual-t2")),
+        )
+        .unwrap();
+        let target2 = OwnerOpenTarget::StartThread {
+            room: made_room.roster.room(),
+            place: thread_place,
+        };
+        let once2 = OnceYes {
+            ask: AskId(id("dual-ask-t2")),
+            held_act: id("dual-held-t2"),
+            effect: id("dual-eff-t2"),
+            requester: bob,
+            verb: Name::new("scope.start_thread"),
+            power: powers::SCOPE_START_THREAD,
+            opening_key: None,
+            reach: Reach::At(thread_place),
+            target_digest: crate::opening::OnceTarget::from_scope(&target2).digest(),
+            program: false,
+        };
+        let once2_act = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            core_checkin::ACT_ONCE_YES,
+            bytes(&once2),
+        );
+        assert_eq!(m.take(&once2_act), FoldOutcome::Counted);
+        let (tk2, tp2) = start2.as_act();
+        let t_act2 = a.s.next(&m, &bob_key, a.vault, tk2, tp2);
+        assert_eq!(m.take(&t_act2), FoldOutcome::Counted);
+        assert!(m.folded.scope.threads.contains_key(&start2.roster.thread()));
+        assert!(
+            m.folded
+                .once_yes
+                .get(&once2_act.id().0)
+                .is_some_and(|e| e.spent_by == Some(t_act2.id().0)),
+            "secondary-place once_yes must be spent"
+        );
+
+        // 2. LinkRoomProject: missing in-force project is refused.
+        let link = LinkPair {
+            room: made_room.roster.room(),
+            project: project_id.0,
+        };
+        give_bob(
+            &mut a,
+            &mut m,
+            powers::SCOPE_LINK_ROOM_PROJECT,
+            Reach::At(room_place),
+        );
+        let link_missing =
+            a.s.next(&m, &bob_key, a.vault, ACT_ROOM_LINKED, head_payload(&link));
+        assert_eq!(m.take(&link_missing), FoldOutcome::Refused);
+
+        // Write in-force project at `project_place`.
+        let rev = SignedRevision::unsigned(
+            Revision {
+                project: project_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(first_person()),
+                    board: vec![first_person()],
+                    members: vec![first_person()],
+                    parents: vec![],
+                }),
+                goal: None,
+                home_room: id("dual-project-home"),
+                place: project_place,
+                slice: Slice::whole(),
+                at: Moment(25),
+            },
+            first_person(),
+        );
+        let put_rev = Batch::new().put(Draft::of(
+            core_project::read::revision_key(project_id, rev.id()),
+            core_project::KIND_REVISION,
+            project_place,
+            &rev,
+        ));
+        m.write
+            .apply(Change::from_batch(put_rev, &stamp()))
+            .unwrap();
+        let handed = core_project::Handed::new(&m.folded.people, [first_person()], false);
+        let refresh = core_project::moves::refresh(&m.view(), project_id, &handed).unwrap();
+        m.write
+            .apply(Change::from_batch(refresh, &stamp()))
+            .unwrap();
+        assert!(core_project::read_in_force(&m.view(), project_id).is_some());
+
+        // Standing ONLY at `room_place` is refused (missing `project_place`).
+        let link_only_room =
+            a.s.next(&m, &bob_key, a.vault, ACT_ROOM_LINKED, head_payload(&link));
+        assert_eq!(m.take(&link_only_room), FoldOutcome::Refused);
+
+        // Granting `scope.power.link_room_project` at `project_place` too satisfies BOTH places.
+        give_bob(
+            &mut a,
+            &mut m,
+            powers::SCOPE_LINK_ROOM_PROJECT,
+            Reach::At(project_place),
+        );
+        let link_both =
+            a.s.next(&m, &bob_key, a.vault, ACT_ROOM_LINKED, head_payload(&link));
+        assert_eq!(m.take(&link_both), FoldOutcome::Counted);
+        assert_eq!(
+            core_scope::room::linked_project(&m.view(), made_room.roster.room()),
+            Some(project_id.0)
+        );
     }
 }

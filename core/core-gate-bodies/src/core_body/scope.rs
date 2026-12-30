@@ -1149,7 +1149,10 @@ fn link_room_project(
         return Err(checked.deny_if_eligible(facts, not_the_owner()));
     }
     read_room(view, cx, pair.room)?;
-    if core_project::read_in_force(view, core_project::ProjectId(pair.project)).is_none() {
+    if core_project::read_in_force(view, core_project::ProjectId(pair.project))
+        .filter(|state| inside_act_place(cx, &state.place).is_ok())
+        .is_none()
+    {
         return Err(Refusal::new(
             core_project::words::UNKNOWN_PROJECT,
             "no state in force of this project on this machine",
@@ -1447,6 +1450,29 @@ fn leave_thread(
     })
 }
 
+fn contact_scope_outside_act_place(
+    cx: &ActContext,
+    existing: Option<&Row>,
+    requested: &[Sight],
+) -> bool {
+    if requested
+        .iter()
+        .any(|s| inside_act_place(cx, &s.place).is_err())
+    {
+        return true;
+    }
+    let Some(row) = existing else {
+        return false;
+    };
+    match ContactScope::from_bytes(&row.body) {
+        Ok(scope) => scope
+            .sights()
+            .iter()
+            .any(|s| inside_act_place(cx, &s.place).is_err()),
+        Err(_) => true,
+    }
+}
+
 /// The owner gives a contact its scope; the giver is an Owner as every signed move of Scope's judges one
 /// (`owner_standing`: Grant's answer AND a signing key of owner grade), so a device key widens no contact's reach.
 fn give_contact_scope(
@@ -1457,6 +1483,20 @@ fn give_contact_scope(
 ) -> Result<CoreAnswer, Refusal> {
     let a: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
     let (person, _) = person_of(cx, facts)?;
+    let key = RowKey::by_id(TABLE_CONTACT, a.contact);
+    let found = view.get(&key);
+    if contact_scope_outside_act_place(cx, found.as_ref(), &a.sights)
+        && !(facts.folded.rooted
+            || matches!(
+                facts.grant_basis(),
+                core_decls::grant::GrantBasis::Owner { .. }
+            ))
+    {
+        return Err(Refusal::new(
+            core_scope::words::NOT_THE_OWNER,
+            "giving contact sights outside the judged act place requires vault-wide authority",
+        ));
+    }
     let checked = owner_standing(cx, facts);
     let is_owner = checked.standing() == VaultStanding::Owner;
     let given = ContactScope::give(
@@ -1469,8 +1509,6 @@ fn give_contact_scope(
         cx.at,
     )
     .map_err(|r| checked.deny_if_eligible(facts, r))?;
-    let key = RowKey::by_id(TABLE_CONTACT, a.contact);
-    let found = view.get(&key);
     let batch = put_row(
         found.as_ref(),
         key,
@@ -1911,10 +1949,13 @@ fn sink_present_readers(
             == Some(core_people::Standing::Out)
     };
 
-    if let Some(room_id) = room_at(view, sink)
-        && let Some(row) = view.get(&room_key(room_id))
-        && let Ok(room) = RoomRoster::from_bytes(&row.body)
-    {
+    for (_, row) in view.scan(&TABLE_ROOM, b"") {
+        let Ok(room) = RoomRoster::from_bytes(&row.body) else {
+            continue;
+        };
+        if !sink.is_inside(room.place()) {
+            continue;
+        }
         let implicit =
             core_gate_read::folded::house_room_agents(room.place(), &facts.folded.people);
         for member in &room.roster_with_implicit(&implicit).members {
@@ -1926,12 +1967,13 @@ fn sink_present_readers(
         }
     }
 
-    // A release names a place, not a thread. Keep every present reader in the
-    // audience, but give them only the windows common to all threads there.
-    let threads: Vec<_> = core_gate_read::judge::thread_rows_at_place(view, sink)
+    // A release names a place, not a thread. Keep every present reader in every
+    // covering thread, giving them only the windows common to all covering threads.
+    let threads: Vec<_> = view
+        .scan(&TABLE_THREAD, b"")
         .into_iter()
         .filter_map(|(key, row)| PrivateThread::of_thread(&Id::from_stored(&key)?, &row.body).ok())
-        .filter(|thread| thread.place() == sink)
+        .filter(|thread| sink.is_inside(thread.place()))
         .collect();
     let mut present = std::collections::BTreeSet::new();
     for thread in &threads {
@@ -1946,6 +1988,28 @@ fn sink_present_readers(
             .entry(who)
             .or_default()
             .extend(core_scope::thread::sights_of_every_thread(&threads, &who));
+    }
+
+    for project in core_project::read::links(view).keys() {
+        let (Some(f), Some(roster)) = (
+            core_project::read_in_force(view, *project),
+            core_project::roster(view, *project),
+        ) else {
+            continue;
+        };
+        if !sink.is_inside(&f.place) {
+            continue;
+        }
+        for member in &roster.members {
+            if !member.window.contains(at) || is_out(member.who) {
+                continue;
+            }
+            by_reader.entry(member.who).or_default().push(Sight {
+                place: f.place,
+                window: member.window,
+                floor: core_rows::scope::level::RESTRICTED,
+            });
+        }
     }
 
     let mut worlds = vec![sink.world];
@@ -2021,34 +2085,67 @@ fn release(
             written,
         )
     };
+    let source_denied = || {
+        Refusal::new(
+            core_scope::words::RELEASE_UNAUTHORIZED,
+            "declared source is not authorized for release",
+        )
+    };
     let mut verified_sources = Vec::with_capacity(req.sources.len());
     for src in &req.sources {
         let Some(row) = view.get(&src.source_key) else {
-            return Err(Refusal::new(
-                core_scope::words::RELEASE_UNAUTHORIZED,
-                format!(
-                    "declared source row {} is absent or unreadable in store",
-                    src.source_id
-                ),
-            ));
+            return Err(source_denied());
         };
-        let row_level = stored_row_level(view, &src.source_key, &row);
+        if core_memory::word_band::mark_state(view, &src.source_key)
+            != core_memory::word_band::MarkState::None
+            || view
+                .get(&core_memory::marks::archive_key_of(&src.source_key))
+                .is_some()
+        {
+            return Err(source_denied());
+        }
+        let mut effective_level = stored_row_level(view, &src.source_key, &row);
+        let lineage = core_memory::lineage_held(view, &src.source_key);
+        match &lineage {
+            core_memory::Held::Unreadable => return Err(source_denied()),
+            core_memory::Held::Ground => {}
+            core_memory::Held::Lineage(lin) => {
+                if lin.sealed.is_some() {
+                    effective_level = core_rows::scope::level::SEALED;
+                }
+                for (anc_key, mark) in &lin.sources {
+                    if core_memory::word_band::mark_state(view, anc_key)
+                        != core_memory::word_band::MarkState::None
+                    {
+                        return Err(source_denied());
+                    }
+                    let core_memory::SourceMark::Seen {
+                        place: anc_place,
+                        written: anc_written,
+                        level: anc_level,
+                    } = mark
+                    else {
+                        return Err(source_denied());
+                    };
+                    if !core_memory::word_band::is_valid_band(*anc_level)
+                        || !cx.scope.admits(anc_place, *anc_written, *anc_level)
+                    {
+                        return Err(source_denied());
+                    }
+                    effective_level = effective_level.max(*anc_level);
+                }
+            }
+        }
         let row_written = row.stamp.when;
         let store_placement = Placement {
             place: row.place,
-            band: row_level,
+            band: effective_level,
         };
-        if !cx.scope.admits(&row.place, row_written, row_level) {
-            return Err(Refusal::new(
-                core_scope::words::RELEASE_UNAUTHORIZED,
-                format!(
-                    "caller scope does not admit stored source {}",
-                    src.source_id
-                ),
-            ));
+        if !cx.scope.admits(&row.place, row_written, effective_level) {
+            return Err(source_denied());
         }
-        if !is_owner
-            && !core_scope::row_readers::field_admits(
+        if !is_owner {
+            if !core_scope::row_readers::field_admits(
                 &cx.scope,
                 Some(person.0),
                 row.readers.as_ref(),
@@ -2057,24 +2154,22 @@ fn release(
                     written: row_written,
                 },
                 &on_roster,
-            )
-        {
-            return Err(Refusal::new(
-                core_scope::words::RELEASE_UNAUTHORIZED,
-                format!(
-                    "caller is not admitted by held readers on source {}",
-                    src.source_id
-                ),
-            ));
+            ) {
+                return Err(source_denied());
+            }
+            if let Some(holders) = core_memory::holders_of(view, &src.source_key)
+                && !holders.names_person(person.0)
+            {
+                return Err(source_denied());
+            }
+            if core_memory::kept_readers::names_kept(&src.source_key, &lineage)
+                && !core_memory::kept_readers::roster_admits_row(view, &cx.scope, &src.source_key)
+            {
+                return Err(source_denied());
+            }
         }
         if src.placement != store_placement || src.written != row_written {
-            return Err(Refusal::new(
-                core_scope::words::RELEASE_UNAUTHORIZED,
-                format!(
-                    "declared source {} placement or written moment disagrees with stored row",
-                    src.source_id
-                ),
-            ));
+            return Err(source_denied());
         }
         verified_sources.push(SourceDependency {
             source_key: src.source_key.clone(),
@@ -2221,9 +2316,21 @@ pub fn select_scope_power(
         return Ok(PowerRequirement::act_power_bound(bound));
     }
     if *verb == GIVE_CONTACT_SCOPE {
-        let _: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
+        let a: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
         let _ = person_of(cx, facts)?;
-        return Ok(PowerRequirement::act_power());
+        let key = RowKey::by_id(TABLE_CONTACT, a.contact);
+        let found = view.get(&key);
+        let mut bound = Vec::new();
+        if let Some(ref row) = found {
+            bound.push((key, row.version()));
+        }
+        if contact_scope_outside_act_place(cx, found.as_ref(), &a.sights) {
+            return Ok(PowerRequirement::act_power_at(
+                core_decls::grant::Reach::Vault,
+                bound,
+            ));
+        }
+        return Ok(PowerRequirement::act_power_bound(bound));
     }
     if *verb == ADD_TO_ROOM {
         let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
@@ -2309,7 +2416,10 @@ pub fn select_scope_power(
         if room_roster.state_of_with_implicit(&starter.who, implicit) == RoomState::In {
             return Ok(PowerRequirement::ordinary_bound(bound));
         }
-        return Ok(PowerRequirement::act_power_bound(bound));
+        return Ok(PowerRequirement::act_power_at(
+            core_decls::grant::Reach::At(*room_roster.place()),
+            bound,
+        ));
     }
     if *verb == ADD_TO_THREAD {
         let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
@@ -4002,6 +4112,740 @@ mod tests {
             .expect_err("guest lacking source read/release authority must fail");
         assert_eq!(
             err_unauth_caller.word,
+            core_scope::words::RELEASE_UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn contact_scope_outside_place_requires_vault_authority_and_release_checks_lineage_and_archive()
+    {
+        use core_decls::grant::{GrantBasis, GrantId, Holder, Reach};
+        use core_memory::holders::holders_key;
+        use core_memory::lineage::{Lineage, SealCause, SourceMark, lineage_key};
+        use core_memory::marks::{ArchiveMark, Mark, archive_key_of, mark_key_of};
+        use core_memory::shapes::{
+            KIND_ARCHIVE_MARK, KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK, TABLE_RECORD,
+        };
+        use core_pack_api::PowerRequirement;
+        use core_people::{PersonId, PersonKind};
+        use core_project::{ProjectId, Revision, RevisionKind, Seats, SignedRevision, Slice};
+        use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody};
+        use core_rows::memory::{Holders, KIND_HOLDERS, RecordBody, Source, Writer, WriterClass};
+        use core_rows::scope::{Axis, Place, ScopeValue, level};
+        use core_scope::placement::{DerivativeSpec, Placement, SourceDependency};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let helper = b.person("helper", PersonKind::Human);
+        let outsider = b.person("outsider", PersonKind::Human);
+        let proj_member = b.person("proj-member", PersonKind::Human);
+        let out_member = b.person("out-member", PersonKind::Human);
+        b.owner(owner);
+        b.folded.people.put_out(&PersonId(out_member.id));
+
+        let place_a = Place {
+            relationship: Axis::One(id("hardening-place-a")),
+            ..world()
+        };
+        let place_b = Place {
+            relationship: Axis::One(id("hardening-place-b")),
+            ..world()
+        };
+        let sink_sub = Place {
+            relationship: Axis::One(id("hardening-place-a")),
+            facet: Axis::One(id("hardening-sink-sub")),
+            ..world()
+        };
+
+        // 1. `link_room_project`: project outside `cx.place` is refused with UNKNOWN_PROJECT.
+        let room_a: Id = output(&b.call(&MAKE_ROOM, owner, place_a, &Nothing).unwrap());
+        let proj_outside = ProjectId::of(&[b"hardening-proj-outside"]);
+        let proj_outside_place = Place {
+            project: Axis::One(proj_outside.0),
+            ..world()
+        };
+        let rev_out = SignedRevision::unsigned(
+            Revision {
+                project: proj_outside,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(PersonId(owner.id)),
+                    board: vec![PersonId(owner.id)],
+                    members: vec![PersonId(owner.id), PersonId(proj_member.id)],
+                    parents: vec![],
+                }),
+                goal: None,
+                home_room: id("hardening-proj-out-home"),
+                place: proj_outside_place,
+                slice: Slice::whole(),
+                at: Moment(1),
+            },
+            PersonId(owner.id),
+        );
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                core_project::read::revision_key(proj_outside, rev_out.id()),
+                core_project::KIND_REVISION,
+                proj_outside_place,
+                &rev_out,
+            )),
+        )
+        .unwrap();
+        let handed = core_project::Handed::new(&b.folded.people, [PersonId(owner.id)], false);
+        let refresh = core_project::moves::refresh(&b.view(), proj_outside, &handed).unwrap();
+        b.apply(owner.id, refresh).unwrap();
+
+        let explicit_basis = GrantBasis::Explicit {
+            grant: GrantId(id("explicit-grant")),
+            giver: None,
+        };
+        let owner_basis = GrantBasis::Owner {
+            grant: GrantId(id("owner-grant")),
+        };
+        b.folded.rooted = true;
+        let mut ks = core_secret::Keystore::in_memory();
+        let hh = ks.generate();
+        let helper_pub = ks.public(&hh).unwrap();
+        b.folded.people.bind_key(PersonId(helper.id), helper_pub);
+        b.signer = Some(helper_pub);
+        let call_link = |b: &mut Bench, at_place: Place, pair: &LinkRoomProject| {
+            let v = CoreVerb {
+                decl: link_room_project_decl(),
+                run: link_room_project,
+            };
+            let args_bytes = postcard::to_allocvec(pair).unwrap();
+            let (frame, cx) = b.framed(&v, helper, at_place, args_bytes);
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let facts = CoreFacts {
+                grant_basis: explicit_basis.clone(),
+                live_held_of: &live_held_of,
+                ..b.facts()
+            };
+            link_room_project(&cx, &snap, &frame, &facts)
+        };
+
+        let link_pair = LinkRoomProject {
+            room: room_a,
+            project: proj_outside.0,
+        };
+        let err_proj_outside = call_link(&mut b, place_a, &link_pair)
+            .expect_err("project outside act place must be refused");
+        assert_eq!(err_proj_outside.word, core_project::words::UNKNOWN_PROJECT);
+
+        // Linking at `world()` (which covers both `place_a` and `proj_outside_place`) succeeds.
+        call_link(&mut b, world(), &link_pair).expect("project inside act place succeeds");
+        b.folded.rooted = false;
+        b.signer = None;
+
+        // 2. `start_thread` power selector binds authority to the room's place for non-members.
+        let select_power = |b: &Bench,
+                            verb: &Name,
+                            decl: &VerbDecl,
+                            actor: Holder,
+                            at_place: Place,
+                            args_bytes: Vec<u8>| {
+            let v = CoreVerb {
+                decl: decl.clone(),
+                run: start_thread,
+            };
+            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let facts = CoreFacts {
+                live_held_of: &live_held_of,
+                ..b.facts()
+            };
+            select_scope_power(verb, &cx, &snap, &frame, &facts).unwrap()
+        };
+        let room_a_row = b.view().get(&room_key(room_a)).unwrap();
+        let req_member = select_power(
+            &b,
+            &START_THREAD,
+            &start_thread_decl(),
+            owner,
+            place_b,
+            postcard::to_allocvec(&room_a).unwrap(),
+        );
+        assert_eq!(
+            req_member,
+            PowerRequirement::ordinary_bound(vec![(room_key(room_a), room_a_row.version())])
+        );
+        let req_non_member = select_power(
+            &b,
+            &START_THREAD,
+            &start_thread_decl(),
+            outsider,
+            place_b,
+            postcard::to_allocvec(&room_a).unwrap(),
+        );
+        assert_eq!(
+            req_non_member,
+            PowerRequirement::act_power_at(
+                Reach::At(place_a),
+                vec![(room_key(room_a), room_a_row.version())],
+            )
+        );
+
+        // 3. `give_contact_scope`: selector AND body enforce vault-wide authority for sights outside `cx.place`
+        //    (both requested sights and existing stored sights).
+        let call_give_contact = |b: &mut Bench,
+                                 actor: Holder,
+                                 at_place: Place,
+                                 sights: &ContactSights,
+                                 grant_basis: &GrantBasis|
+         -> Result<CoreAnswer, Refusal> {
+            let v = CoreVerb {
+                decl: give_contact_scope_decl(),
+                run: give_contact_scope,
+            };
+            let args_bytes = postcard::to_allocvec(sights).unwrap();
+            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let facts = CoreFacts {
+                grant_basis: grant_basis.clone(),
+                live_held_of: &live_held_of,
+                ..b.facts()
+            };
+            let out = give_contact_scope(&cx, &snap, &frame, &facts)?;
+            b.apply(actor.id, out.batch.clone())?;
+            Ok(out)
+        };
+        let contact_id = id("hardening-contact");
+        let contact_key = RowKey::by_id(TABLE_CONTACT, contact_id);
+
+        let inside_sights = ContactSights {
+            contact: contact_id,
+            sights: vec![Sight {
+                place: sink_sub,
+                window: Window::ALWAYS,
+                floor: level::PRIVATE,
+            }],
+        };
+        assert_eq!(
+            select_power(
+                &b,
+                &GIVE_CONTACT_SCOPE,
+                &give_contact_scope_decl(),
+                helper,
+                place_a,
+                postcard::to_allocvec(&inside_sights).unwrap(),
+            ),
+            PowerRequirement::act_power_bound(vec![])
+        );
+
+        let outside_sights = ContactSights {
+            contact: contact_id,
+            sights: vec![Sight {
+                place: place_b,
+                window: Window::ALWAYS,
+                floor: level::PRIVATE,
+            }],
+        };
+        assert_eq!(
+            select_power(
+                &b,
+                &GIVE_CONTACT_SCOPE,
+                &give_contact_scope_decl(),
+                helper,
+                place_a,
+                postcard::to_allocvec(&outside_sights).unwrap(),
+            ),
+            PowerRequirement::act_power_at(Reach::Vault, vec![])
+        );
+        let err_contact_req =
+            call_give_contact(&mut b, helper, place_a, &outside_sights, &explicit_basis)
+                .expect_err("non-owner explicit basis cannot give out-of-place contact sights");
+        assert_eq!(err_contact_req.word, core_scope::words::NOT_THE_OWNER);
+        assert!(err_contact_req.why.contains(
+            "giving contact sights outside the judged act place requires vault-wide authority"
+        ));
+
+        // Owner writes the out-of-place contact sights.
+        call_give_contact(&mut b, owner, place_a, &outside_sights, &owner_basis)
+            .expect("owner basis may write out-of-place contact sights");
+        let stored_contact = b.view().get(&contact_key).unwrap();
+
+        // Attempting to overwrite that existing out-of-place contact from `place_a` with empty/inside sights
+        // STILL requires `Reach::Vault` (binding existing version) and refuses non-owner explicit basis!
+        let clear_sights = ContactSights {
+            contact: contact_id,
+            sights: vec![],
+        };
+        assert_eq!(
+            select_power(
+                &b,
+                &GIVE_CONTACT_SCOPE,
+                &give_contact_scope_decl(),
+                helper,
+                place_a,
+                postcard::to_allocvec(&clear_sights).unwrap(),
+            ),
+            PowerRequirement::act_power_at(
+                Reach::Vault,
+                vec![(contact_key.clone(), stored_contact.version())],
+            )
+        );
+        let err_contact_existing =
+            call_give_contact(&mut b, helper, place_a, &clear_sights, &explicit_basis).expect_err(
+                "existing out-of-place contact sights also require vault-wide authority",
+            );
+        assert_eq!(err_contact_existing.word, core_scope::words::NOT_THE_OWNER);
+
+        // 4. `release`: uniform error wording, mark/archive rejection, lineage checks, holders/kept_readers,
+        //    and covering rooms/threads/projects in `sink_present_readers`.
+        let write_rec =
+            |b: &mut Bench, tag: &str, place: Place, band: u8, writer: Id| -> SourceDependency {
+                let rec_id = id(tag);
+                let key = RowKey::by_id(TABLE_RECORD, rec_id);
+                let body = postcard::to_allocvec(&RecordBody {
+                    text: format!("rec-{tag}"),
+                    fields: BTreeMap::new(),
+                    writer: Writer {
+                        id: writer,
+                        class: WriterClass::Human,
+                    },
+                    source: Source::UserStated,
+                    level: band,
+                    occurred: None,
+                })
+                .unwrap();
+                b.apply(
+                    writer,
+                    Batch::new().put(Draft::new(key.clone(), KIND_RECORD, place, body)),
+                )
+                .unwrap();
+                let stored = b.view().get(&key).unwrap();
+                SourceDependency {
+                    source_key: key,
+                    source_id: rec_id,
+                    content_hash: stored.version(),
+                    placement: Placement { place, band },
+                    written: stored.stamp.when,
+                }
+            };
+        let call_release = |b: &mut Bench,
+                            actor: Holder,
+                            at_place: Place,
+                            req: &ReleaseInput,
+                            grant_basis: &GrantBasis|
+         -> Result<CoreAnswer, Refusal> {
+            let v = CoreVerb {
+                decl: release_decl(),
+                run: release,
+            };
+            let args_bytes = postcard::to_allocvec(req).unwrap();
+            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let facts = CoreFacts {
+                grant_basis: grant_basis.clone(),
+                live_held_of: &live_held_of,
+                ..b.facts()
+            };
+            let out = release(&cx, &snap, &frame, &facts)?;
+            b.apply(actor.id, out.batch.clone())?;
+            Ok(out)
+        };
+        let assert_uniform_denied = |res: Result<CoreAnswer, Refusal>, label: &str| {
+            let err = res.expect_err(label);
+            assert_eq!(err.word, core_scope::words::RELEASE_UNAUTHORIZED, "{label}");
+            assert_eq!(
+                err.why, "declared source is not authorized for release",
+                "uniform denial wording for {label}"
+            );
+        };
+
+        let owner_scope = ScopeValue {
+            reader: owner.id,
+            at: b.now(),
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::SEALED,
+            }],
+        };
+        let helper_scope = ScopeValue {
+            reader: helper.id,
+            at: b.now(),
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+        let rel_req = |src: SourceDependency, sink: Place| ReleaseInput {
+            derivative: DerivativeSpec::bind(
+                id("hardening-deriv"),
+                id("hardening-deriv-hash"),
+                vec![src.clone()],
+                sink,
+            ),
+            sources: vec![src],
+            sink,
+            preview: true,
+        };
+
+        // 4a. Archived source is refused with uniform wording.
+        let src_archived = write_rec(&mut b, "archived-src", place_a, level::PRIVATE, owner.id);
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                archive_key_of(&src_archived.source_key),
+                KIND_ARCHIVE_MARK,
+                place_a,
+                &ArchiveMark { at: b.now() },
+            )),
+        )
+        .unwrap();
+        b.scope = Some(owner_scope.clone());
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_archived, place_a),
+                &owner_basis,
+            ),
+            "archived source",
+        );
+
+        // 4b. Redacted (marked) source is refused with uniform wording.
+        let src_marked = write_rec(&mut b, "marked-src", place_a, level::PRIVATE, owner.id);
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                mark_key_of(&src_marked.source_key),
+                KIND_REDACTION_MARK,
+                world(),
+                &Mark::Redacted { at: b.now() },
+            )),
+        )
+        .unwrap();
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_marked, place_a),
+                &owner_basis,
+            ),
+            "marked source",
+        );
+
+        // 4c. Unreadable lineage is refused with uniform wording.
+        let src_bad_lin = write_rec(&mut b, "bad-lin-src", place_a, level::PRIVATE, owner.id);
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::new(
+                lineage_key(&src_bad_lin.source_key),
+                KIND_LINEAGE,
+                place_a,
+                vec![0xff, 0xff, 0xff],
+            )),
+        )
+        .unwrap();
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_bad_lin, place_a),
+                &owner_basis,
+            ),
+            "unreadable lineage",
+        );
+
+        // 4d. Lineage with `SourceMark::Unknown` is refused.
+        let src_unknown_anc = write_rec(&mut b, "unk-anc-src", place_a, level::PRIVATE, owner.id);
+        let anc_key = RowKey::by_id(TABLE_RECORD, id("unknown-ancestor"));
+        let unk_lin = Lineage {
+            written_from: BTreeSet::from([anc_key.clone()]),
+            sources: BTreeMap::from([(anc_key, SourceMark::Unknown)]),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                lineage_key(&src_unknown_anc.source_key),
+                KIND_LINEAGE,
+                place_a,
+                &unk_lin,
+            )),
+        )
+        .unwrap();
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_unknown_anc, place_a),
+                &owner_basis,
+            ),
+            "unknown lineage ancestor",
+        );
+
+        // 4e. Lineage with higher-band ancestor raises `effective_level` and marked ancestor is refused.
+        let anc_high = write_rec(&mut b, "high-anc", place_a, level::RESTRICTED, owner.id);
+        let src_derived = write_rec(&mut b, "derived-src", place_a, level::PRIVATE, owner.id);
+        let derived_lin = Lineage {
+            written_from: BTreeSet::from([anc_high.source_key.clone()]),
+            sources: BTreeMap::from([(
+                anc_high.source_key.clone(),
+                SourceMark::Seen {
+                    place: anc_high.placement.place,
+                    written: anc_high.written,
+                    level: level::RESTRICTED,
+                },
+            )]),
+            sealed: None,
+            kept_levels: BTreeMap::new(),
+        };
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                lineage_key(&src_derived.source_key),
+                KIND_LINEAGE,
+                place_a,
+                &derived_lin,
+            )),
+        )
+        .unwrap();
+        // Declaring row's own lower PRIVATE band fails because lineage raises effective_level to RESTRICTED.
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_derived.clone(), place_a),
+                &owner_basis,
+            ),
+            "under-declared band against higher-band ancestor",
+        );
+        // Declaring effective_level = RESTRICTED succeeds.
+        let src_derived_raised = SourceDependency {
+            placement: Placement {
+                place: place_a,
+                band: level::RESTRICTED,
+            },
+            ..src_derived.clone()
+        };
+        call_release(
+            &mut b,
+            owner,
+            world(),
+            &rel_req(src_derived_raised.clone(), place_a),
+            &owner_basis,
+        )
+        .expect("matching raised effective_level succeeds");
+        // Marking the ancestor redacted causes release of the derived row to be refused!
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                mark_key_of(&anc_high.source_key),
+                KIND_REDACTION_MARK,
+                world(),
+                &Mark::Redacted { at: b.now() },
+            )),
+        )
+        .unwrap();
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                owner,
+                world(),
+                &rel_req(src_derived_raised, place_a),
+                &owner_basis,
+            ),
+            "marked lineage ancestor",
+        );
+
+        // 4f. Sealed lineage raises effective_level to SEALED -> non-owner refused.
+        let src_sealed_lin = write_rec(&mut b, "sealed-lin-src", place_a, level::PRIVATE, owner.id);
+        let sealed_lin = Lineage {
+            written_from: BTreeSet::new(),
+            sources: BTreeMap::new(),
+            sealed: Some(SealCause::SourceDropped),
+            kept_levels: BTreeMap::new(),
+        };
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                lineage_key(&src_sealed_lin.source_key),
+                KIND_LINEAGE,
+                place_a,
+                &sealed_lin,
+            )),
+        )
+        .unwrap();
+        b.scope = Some(helper_scope.clone());
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                helper,
+                world(),
+                &rel_req(src_sealed_lin, place_a),
+                &explicit_basis,
+            ),
+            "sealed lineage non-owner",
+        );
+
+        // 4g. Non-owner holders_of check and kept_readers roster check.
+        let src_held = write_rec(&mut b, "held-src", place_a, level::PRIVATE, owner.id);
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(
+                holders_key(&src_held.source_key),
+                KIND_HOLDERS,
+                place_a,
+                &Holders::of_writer(owner.id),
+            )),
+        )
+        .unwrap();
+        b.scope = Some(helper_scope.clone());
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                helper,
+                world(),
+                &rel_req(src_held, place_a),
+                &explicit_basis,
+            ),
+            "non-owner missing from holders_of",
+        );
+
+        let turn_key = RowKey::by_id(TABLE_TURN, id("kept-turn"));
+        let turn_body = TurnBody {
+            conversation: ConversationId(id("kept-conv")),
+            session: SessionId(id("kept-sess")),
+            author: owner.id,
+            at: b.now(),
+            follows: None,
+            thread: None,
+            text: "secret turn".into(),
+            level: level::PRIVATE,
+            kept: vec![],
+        };
+        b.apply(
+            owner.id,
+            Batch::new().put(Draft::of(turn_key.clone(), TABLE_TURN, place_a, &turn_body)),
+        )
+        .unwrap();
+        let stored_turn = b.view().get(&turn_key).unwrap();
+        let src_turn = SourceDependency {
+            source_key: turn_key,
+            source_id: id("kept-turn"),
+            content_hash: stored_turn.version(),
+            placement: Placement {
+                place: place_a,
+                band: level::PRIVATE,
+            },
+            written: stored_turn.stamp.when,
+        };
+        b.scope = Some(helper_scope.clone());
+        assert_uniform_denied(
+            call_release(
+                &mut b,
+                helper,
+                world(),
+                &rel_req(src_turn, place_a),
+                &explicit_basis,
+            ),
+            "non-owner refused by kept_readers roster_admits_row",
+        );
+
+        // 4h. Sink audience scans covering rooms, covering threads, AND covering in-force projects.
+        // Add `outsider` to `room_a` (at `place_a`) and release into strict subplace `sink_sub` (inside `place_a`):
+        // `room_a` covers `sink_sub` (`sink_sub.is_inside(&place_a)`), so Role member release of a source
+        // `outsider` cannot read (at `place_b`) MUST be clamped and refused!
+        let src_place_b = write_rec(&mut b, "place-b-src", place_b, level::PRIVATE, owner.id);
+        b.call(
+            &ADD_TO_ROOM,
+            owner,
+            place_a,
+            &RoomAdd {
+                room: room_a,
+                who: outsider.id,
+                history: History::Full,
+                role: None,
+            },
+        )
+        .unwrap();
+        let role_basis = GrantBasis::Role {
+            role: core_decls::grant::roles::MEMBER,
+            membership_grant: GrantId(id("role-grant")),
+            giver: None,
+            from_default: false,
+        };
+        b.scope = Some(helper_scope.clone());
+        let err_room_cover = call_release(
+            &mut b,
+            helper,
+            world(),
+            &rel_req(src_place_b.clone(), sink_sub),
+            &role_basis,
+        )
+        .expect_err("covering room at wider place_a must clamp release into sink_sub");
+        assert_eq!(err_room_cover.word, core_scope::words::RELEASE_UNAUTHORIZED);
+
+        // Covering in-force project (`proj_outside` at `proj_outside_place` with `proj_member` active and `out_member` Out):
+        // releasing a `place_b` source into a strict subplace of `proj_outside_place` is clamped by `proj_member`!
+        let proj_sub_sink = Place {
+            project: Axis::One(proj_outside.0),
+            facet: Axis::One(id("proj-sub-sink")),
+            ..world()
+        };
+        let err_proj_cover = call_release(
+            &mut b,
+            helper,
+            world(),
+            &rel_req(src_place_b.clone(), proj_sub_sink),
+            &role_basis,
+        )
+        .expect_err("covering in-force project member must clamp release into project subplace");
+        assert_eq!(err_proj_cover.word, core_scope::words::RELEASE_UNAUTHORIZED);
+
+        // Covering private thread at wider place clamps release into strict subplace sink.
+        let thread_wide = Place {
+            relationship: Axis::One(id("hardening-thread-wide")),
+            ..world()
+        };
+        let thread_sub_sink = Place {
+            relationship: Axis::One(id("hardening-thread-wide")),
+            facet: Axis::One(id("hardening-thread-sub-sink")),
+            ..world()
+        };
+        let thread_id: Id = output(&b.call(&START_THREAD, owner, thread_wide, &room_a).unwrap());
+        b.call(
+            &ADD_TO_THREAD,
+            owner,
+            thread_wide,
+            &ThreadAdd {
+                thread: thread_id,
+                who: outsider.id,
+                history: History::Full,
+            },
+        )
+        .unwrap();
+        let err_thread_cover = call_release(
+            &mut b,
+            helper,
+            world(),
+            &rel_req(src_place_b, thread_sub_sink),
+            &role_basis,
+        )
+        .expect_err("covering private thread at wider place must clamp release into subplace sink");
+        assert_eq!(
+            err_thread_cover.word,
             core_scope::words::RELEASE_UNAUTHORIZED
         );
     }

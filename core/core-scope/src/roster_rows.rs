@@ -124,13 +124,13 @@ impl Rosters {
         }
         if act.kind == ACT_THREAD_STARTED {
             let made: PrivateThread = core_rows::form::decode(&act.payload).ok()?;
-            let place = *made.place();
+            let room_place = *self.rooms.get(&made.room())?.place();
             return Some((
                 OwnerOpenTarget::StartThread {
                     room: made.room(),
-                    place,
+                    place: *made.place(),
                 },
-                place,
+                room_place,
             ));
         }
         if act.kind == ACT_ROOM_LINE {
@@ -542,10 +542,20 @@ mod tests {
         );
         assert_eq!(state.owner_open_act(&unknown_link), None);
 
-        // Thread start maps to scope.start_thread at the thread's own place.
+        // Thread start maps to scope.start_thread at the enclosing room's place.
         assert_eq!(
             state.owner_open_act(&acts[3]),
-            Some((OwnerOpenAct::StartThread, *thread.place()))
+            Some((OwnerOpenAct::StartThread, *room.place()))
+        );
+        assert_eq!(
+            state.owner_open_target(&acts[3]),
+            Some((
+                OwnerOpenTarget::StartThread {
+                    room: room.room(),
+                    place: *thread.place(),
+                },
+                *room.place(),
+            ))
         );
         assert_eq!(OwnerOpenAct::StartThread.verb(), Name::new("scope.start_thread"));
 
@@ -577,5 +587,193 @@ mod tests {
             &[&acts[4]],
         );
         assert_eq!(state.owner_open_act(&bad_thread_role), None);
+    }
+
+    #[test]
+    fn overlapping_threads_meet_across_subplace_and_start_thread_binds_room_place() {
+        use crate::reader::{Proved, reader_scope};
+        use crate::roles::RoomRoles;
+        use crate::thread::sights_of_every_thread;
+        use crate::{ScopeValueRules, level};
+
+        let world = Place::whole_world(id("world"));
+        let room_place = Place {
+            relationship: Axis::One(id("enclosing-room")),
+            ..world
+        };
+        let parent_place = Place {
+            relationship: Axis::One(id("shared-thread-rel")),
+            ..world
+        };
+        let sub_place = Place {
+            relationship: Axis::One(id("shared-thread-rel")),
+            facet: Axis::One(id("sub-facet")),
+            ..world
+        };
+        let other_sub = Place {
+            relationship: Axis::One(id("shared-thread-rel")),
+            facet: Axis::One(id("other-facet")),
+            ..world
+        };
+        let disjoint_place = Place {
+            relationship: Axis::One(id("disjoint-thread-rel")),
+            ..world
+        };
+
+        let first = human(id("first"));
+        let made =
+            RoomRoster::make_at(room_place, RoomRoles::shipped(), &first, Moment(1)).unwrap();
+        let r2 = made
+            .roster
+            .add(&first, id("second"), History::Full, None, Moment(2))
+            .unwrap();
+        let r3 = r2
+            .roster
+            .add(&first, id("third"), History::Full, None, Moment(3))
+            .unwrap();
+        let r4 = r3
+            .roster
+            .add(&first, id("fourth"), History::Full, None, Moment(3))
+            .unwrap();
+        let room = r4.roster;
+
+        let wide =
+            PrivateThread::start_in(&room, parent_place, &first, VaultStanding::Other, Moment(4))
+                .unwrap();
+        let wide = wide
+            .roster
+            .add_by(
+                &first,
+                VaultStanding::Other,
+                id("second"),
+                History::Full,
+                Moment(5),
+            )
+            .unwrap()
+            .roster;
+        let wide = wide
+            .add_by(
+                &first,
+                VaultStanding::Other,
+                id("fourth"),
+                History::Full,
+                Moment(5),
+            )
+            .unwrap()
+            .roster;
+
+        let narrow_start =
+            PrivateThread::start_in(&room, sub_place, &first, VaultStanding::Other, Moment(5))
+                .unwrap();
+        let narrow = narrow_start
+            .roster
+            .add_by(
+                &first,
+                VaultStanding::Other,
+                id("third"),
+                History::Full,
+                Moment(6),
+            )
+            .unwrap()
+            .roster;
+        let narrow = narrow
+            .add_by(
+                &first,
+                VaultStanding::Other,
+                id("fourth"),
+                History::FromNow,
+                Moment(7),
+            )
+            .unwrap()
+            .roster;
+
+        let alone =
+            PrivateThread::start_in(&room, disjoint_place, &first, VaultStanding::Other, Moment(4))
+                .unwrap()
+                .roster;
+        let alone = alone
+            .add_by(
+                &first,
+                VaultStanding::Other,
+                id("second"),
+                History::Full,
+                Moment(5),
+            )
+            .unwrap()
+            .roster;
+
+        // `PrivateThread::thread_sights_of` stays bound to each thread's own id.
+        let wide_second = wide.thread_sights_of(&id("second"));
+        assert_eq!(wide_second.len(), 1);
+        assert_eq!(wide_second[0].thread(), wide.thread());
+        assert!(wide_second[0].in_thread(&wide.thread()).is_some());
+        assert!(wide_second[0].in_thread(&narrow.thread()).is_none());
+
+        // Overlapping parent/subplace threads meet; disjoint threads stay unaffected.
+        let threads = [wide, narrow, alone];
+        let sees = |who: &str, place: &Place, at: Moment| {
+            reader_scope(
+                id(who),
+                Moment(10),
+                Proved::Sights(&sights_of_every_thread(&threads, &id(who))),
+            )
+            .admits(place, at, level::RESTRICTED)
+        };
+        assert!(
+            !sees("second", &sub_place, Moment(8)),
+            "absent from overlapping subplace thread"
+        );
+        assert!(
+            !sees("second", &parent_place, Moment(8)),
+            "overlapping subplace thread meets wide thread to empty"
+        );
+        assert!(
+            sees("second", &disjoint_place, Moment(8)),
+            "disjoint thread remains readable"
+        );
+        assert!(
+            !sees("third", &sub_place, Moment(8)),
+            "absent from overlapping parent thread"
+        );
+        assert!(
+            sees("fourth", &sub_place, Moment(7)),
+            "member of both reads met subplace from join moment"
+        );
+        assert!(
+            !sees("fourth", &sub_place, Moment(6)),
+            "met window enforces narrower thread join moment"
+        );
+        assert!(
+            !sees("fourth", &other_sub, Moment(8)),
+            "met place narrows to subplace"
+        );
+
+        // `owner_open_target` for `ACT_THREAD_STARTED` binds to the room's place.
+        let a_room = act(1, "first", made.as_act(), &[]);
+        let mut state = Rosters::default();
+        RosterActs
+            .fold_act(&mut state, &a_room, &person(id("first")))
+            .unwrap();
+        let a_start = act(2, "first", narrow_start.as_act(), &[&a_room]);
+        assert_eq!(
+            state.owner_open_target(&a_start),
+            Some((
+                OwnerOpenTarget::StartThread {
+                    room: room.room(),
+                    place: sub_place,
+                },
+                room_place,
+            ))
+        );
+        assert_eq!(
+            state.owner_open_act(&a_start),
+            Some((OwnerOpenAct::StartThread, room_place))
+        );
+
+        let orphan =
+            PrivateThread::start(id("orphan"), id("unknown-room"), sub_place, &first, Moment(5))
+                .unwrap();
+        let a_orphan = act(3, "first", orphan.as_act(), &[&a_room]);
+        assert_eq!(state.owner_open_target(&a_orphan), None);
     }
 }

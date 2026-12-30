@@ -113,7 +113,10 @@ pub fn sights_of_every_thread(threads: &[PrivateThread], who: &Id) -> Vec<Sight>
     let mut out = Vec::new();
     for thread in threads {
         let mut sights = sights_in_thread(&of_every_thread, &thread.thread);
-        for other in threads.iter().filter(|o| o.thread != thread.thread && o.place == thread.place) {
+        for other in threads
+            .iter()
+            .filter(|o| o.thread != thread.thread && o.place.stricter(&thread.place).is_some())
+        {
             let theirs = sights_in_thread(&of_every_thread, &other.thread);
             sights = sights.iter().flat_map(|a| theirs.iter().filter_map(move |b| a.meet(b))).collect();
         }
