@@ -382,7 +382,139 @@ fn in_use(file: &File) -> Option<Name> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Only the descriptor opened for this probe is exempt. A second open in this
+/// process matters just as much as a matching vnode in another process.
+#[cfg(any(target_os = "macos", test))]
+fn vnode_in_use_by_other(
+    target_dev: u64,
+    target_ino: u64,
+    probe: (i32, i32),
+    observed_vnodes: impl IntoIterator<Item = (i32, i32, u64, u64)>,
+) -> Option<Name> {
+    observed_vnodes
+        .into_iter()
+        .any(|(pid, fd, dev, ino)| (pid, fd) != probe && (dev, ino) == (target_dev, target_ino))
+        .then_some(why::LEASED)
+}
+
+#[cfg(target_os = "macos")]
+fn in_use(file: &File) -> Option<Name> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let (Ok(target), Some(pids)) = (file.metadata(), libproc::pids()) else {
+        return Some(why::WORK_UNKNOWN);
+    };
+    let probe = (std::process::id() as i32, file.as_raw_fd());
+    // A positive match is decisive even if a different process denied inspection.
+    let mut incomplete = !pids.contains(&probe.0);
+    for pid in pids.into_iter().filter(|&pid| pid != 0) {
+        let Some(fds) = libproc::fds(pid) else {
+            incomplete = true;
+            continue;
+        };
+        let vnodes = fds.iter().filter_map(|fd| {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 {
+                return None;
+            }
+            let Some((dev, ino)) = libproc::vnode(pid, fd.proc_fd) else {
+                incomplete = true;
+                return None;
+            };
+            Some((pid, fd.proc_fd, dev, ino))
+        });
+        if let Some(why) = vnode_in_use_by_other(target.dev(), target.ino(), probe, vnodes) {
+            return Some(why);
+        }
+    }
+    incomplete.then_some(why::WORK_UNKNOWN)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod libproc {
+    // Darwin sys/proc_info.h: libc exposes the vnode_info_path payload but
+    // not its proc_fileinfo prefix or the selectors for these two calls.
+    const PROC_ALL_PIDS: u32 = 1;
+    const PROC_PIDFDVNODEPATHINFO: i32 = 2;
+
+    #[repr(C)]
+    struct ProcFileInfo {
+        open_flags: u32,
+        status: u32,
+        offset: i64,
+        kind: i32,
+        guard_flags: u32,
+    }
+
+    #[repr(C)]
+    struct VnodeFdInfoWithPath {
+        file: ProcFileInfo,
+        vnode: libc::vnode_info_path,
+    }
+
+    // Both list calls return byte counts. Leave room for growth since the size
+    // query and never accept a full (possibly truncated) or partial record list.
+    fn list<T: Copy>(empty: T, read: impl Fn(*mut libc::c_void, i32) -> i32) -> Option<Vec<T>> {
+        let estimate = read(std::ptr::null_mut(), 0);
+        if estimate <= 0 {
+            return None;
+        }
+        let width = size_of::<T>() as i32;
+        let size = estimate.checked_mul(2)?;
+        if size % width != 0 {
+            return None;
+        }
+        let mut records = vec![empty; (size / width) as usize];
+        let used = read(records.as_mut_ptr().cast(), size);
+        if used <= 0 || used >= size || used % width != 0 {
+            return None;
+        }
+        records.truncate((used / width) as usize);
+        Some(records)
+    }
+
+    pub(super) fn pids() -> Option<Vec<i32>> {
+        // SAFETY: list supplies either a size query or space for size bytes of pids.
+        list(0, |buf, size| unsafe {
+            libc::proc_listpids(PROC_ALL_PIDS, 0, buf, size)
+        })
+    }
+
+    pub(super) fn fds(pid: i32) -> Option<Vec<libc::proc_fdinfo>> {
+        let empty = libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        // SAFETY: as above, with storage for proc_fdinfo records.
+        list(empty, |buf, size| unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, buf, size)
+        })
+    }
+
+    pub(super) fn vnode(pid: i32, fd: i32) -> Option<(u64, u64)> {
+        let size = size_of::<VnodeFdInfoWithPath>() as i32;
+        // SAFETY: the record contains only integers and arrays. Give libproc its
+        // entire size and use it only when the whole record was returned.
+        let mut info: VnodeFdInfoWithPath = unsafe { std::mem::zeroed() };
+        let read = unsafe {
+            libc::proc_pidfdinfo(
+                pid,
+                fd,
+                PROC_PIDFDVNODEPATHINFO,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if read != size {
+            return None;
+        }
+        let stat = info.vnode.vip_vi.vi_stat;
+        Some((stat.vst_dev as libc::dev_t as u64, stat.vst_ino))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn in_use(_: &File) -> Option<Name> {
     Some(why::WORK_UNKNOWN)
 }
@@ -988,4 +1120,23 @@ fn finish(places: &Places, manifest: &Manifest, permit: &Permit) -> Kept<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retire_vnode_in_use_helper_flags_other_pid_and_allows_unreferenced_file() {
+        let probe = (12, 3);
+        let own = (12, 3, 7, 41);
+        let held = |seen: &[(i32, i32, u64, u64)]| {
+            vnode_in_use_by_other(7, 41, probe, seen.iter().copied())
+        };
+        assert_eq!(held(&[]), None);
+        assert_eq!(held(&[own]), None);
+        assert_eq!(held(&[(18, 3, 8, 41), (18, 3, 7, 42)]), None);
+        assert_eq!(held(&[own, (18, 3, 7, 41)]), Some(why::LEASED));
+        assert_eq!(held(&[own, (12, 4, 7, 41)]), Some(why::LEASED));
+    }
 }

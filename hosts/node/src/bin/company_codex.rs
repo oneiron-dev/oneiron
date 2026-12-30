@@ -1799,6 +1799,7 @@ fn process_lineage() -> Vec<String> {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn proc_parent_and_start(pid: u32) -> Option<(u32, String)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let after = stat.rfind(')').map(|i| &stat[i + 1..])?;
@@ -1808,6 +1809,36 @@ fn proc_parent_and_start(pid: u32) -> Option<(u32, String)> {
     Some((parent, started))
 }
 
+#[cfg(target_os = "macos")]
+fn proc_parent_and_start(pid: u32) -> Option<(u32, String)> {
+    let pid = i32::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the buffer is one proc_bsdinfo, read only on a full return.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    // SAFETY: proc_pidinfo filled the whole record.
+    let info = unsafe { info.assume_init() };
+    let started = format!("{}.{}", info.pbi_start_tvsec, info.pbi_start_tvusec);
+    Some((info.pbi_ppid, started))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn proc_parent_and_start(_: u32) -> Option<(u32, String)> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn is_short_runner(process: &str) -> bool {
     let Some((pid, _)) = process.split_once('/') else {
         return false;
@@ -1820,18 +1851,80 @@ fn is_short_runner(process: &str) -> bool {
         .filter(|a| !a.is_empty())
         .map(|a| String::from_utf8_lossy(a).into_owned())
         .collect();
-    let Some(first) = args.first() else {
+    let Some((first, rest)) = args.split_first() else {
         return false;
     };
-    let name = first
+    short_runner_argv0(first, rest)
+}
+
+#[cfg(target_os = "macos")]
+fn is_short_runner(process: &str) -> bool {
+    let Some((pid, _)) = process.split_once('/') else {
+        return false;
+    };
+    let Ok(pid) = pid.parse::<i32>() else {
+        return false;
+    };
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath has the full writable path buffer.
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    if len <= 0 || len as usize > path.len() {
+        return false;
+    }
+    let exe = String::from_utf8_lossy(&path[..len as usize]);
+    macos_arguments(pid).is_some_and(|args| short_runner_argv0(&exe, &args))
+}
+
+/// Arguments after argv[0]. KERN_PROCARGS2 starts with argc and the padded executable
+/// path. Stop at argc: the environment follows the arguments in the same buffer.
+#[cfg(target_os = "macos")]
+fn macos_arguments(pid: i32) -> Option<Vec<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: sysconf takes only the selector.
+    let mut size = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).ok()?;
+    let mut buf = vec![0u8; size];
+    // SAFETY: mib and the output buffer are live for their stated lengths.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let (argc, rest) = buf.get(..size)?.split_first_chunk::<4>()?;
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
+    let padding = &rest[rest.iter().position(|&b| b == 0)?..];
+    let argv = &padding[padding.iter().position(|&b| b != 0)?..];
+    let args = argv
+        .split(|&b| b == 0)
+        .take(argc)
+        .skip(1)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    Some(args)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn is_short_runner(_: &str) -> bool {
+    false
+}
+
+fn short_runner_argv0(argv0: &str, args: &[String]) -> bool {
+    let name = argv0
         .rsplit('/')
         .next()
-        .unwrap_or(first)
+        .unwrap_or(argv0)
         .trim_start_matches('-');
     match name {
         "sh" | "bash" | "dash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" => args
             .iter()
-            .skip(1)
             .take_while(|a| a.starts_with('-'))
             .any(|a| !a.starts_with("--") && a.contains('c')),
         "timeout" | "env" | "nice" | "nohup" | "stdbuf" | "setsid" => true,
@@ -2236,6 +2329,20 @@ fn flat(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn company_codex_short_runner_classifier_handles_shell_and_non_shell_argv0() {
+        let command = ["-lc".to_string(), "run".to_string()];
+        for shell in ["-bash", "/bin/zsh", "sh"] {
+            assert!(short_runner_argv0(shell, &command));
+            assert!(!short_runner_argv0(shell, &[]));
+            assert!(!short_runner_argv0(shell, &["script".into(), "-c".into()]));
+        }
+        for runner in ["codex", "oneiron"] {
+            assert!(!short_runner_argv0(runner, &command));
+        }
+        assert!(short_runner_argv0("/usr/bin/env", &[]));
+    }
 
     #[test]
     fn cli_parses_emit_and_hook_variants() {

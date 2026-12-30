@@ -97,7 +97,8 @@ fn locations() -> Result<(PathBuf, PathBuf)> {
         home.canonicalize()?.as_os_str() == home.as_os_str(),
         "aliased HOME"
     );
-    let uid = fs::metadata("/proc/self")?.uid();
+    // SAFETY: geteuid has no arguments or preconditions.
+    let uid = unsafe { libc::geteuid() };
     let root = home.symlink_metadata()?;
     ensure!(
         root.is_dir() && root.uid() == uid && root.mode() & 0o7777 == 0o700,

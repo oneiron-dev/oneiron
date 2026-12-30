@@ -21,10 +21,11 @@ use pack_local_inference::weights_state::{fetch_begins, file_held, loadable, wan
 use pack_model_library::copy::{BuildName, Copies, Evidence, Failure, Reason};
 use ring::digest::{Context, Digest, SHA256, digest};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, Metadata};
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -384,7 +385,7 @@ impl CopyAsked {
         // Opened by its own descriptor: the inode that was looked at, whatever its name leads to
         // now.
         let unreadable = |_| End::Fault(Reason::Unreadable);
-        let mut file = File::open(by_descriptor(&entry)).map_err(unreadable)?;
+        let mut file = readable(&entry, stood).map_err(unreadable)?;
         let mut sum = Context::new(&SHA256);
         let mut piece = vec![0; PIECE];
         let mut left = stood.bytes;
@@ -508,49 +509,166 @@ fn hex(sum: &Digest) -> String {
 fn reason_of(error: io::Error) -> Reason {
     match error.kind() {
         ErrorKind::NotFound => Reason::NotThere,
+        #[cfg(target_os = "macos")]
+        ErrorKind::InvalidInput => Reason::NotPlain,
+        #[cfg(target_os = "macos")]
+        _ if error.raw_os_error() == Some(libc::ELOOP) => Reason::NotPlain,
         _ => Reason::Unreadable,
     }
 }
 
+#[cfg(target_os = "linux")]
+fn readable(entry: &File, _: &Stamp) -> io::Result<File> {
+    File::open(by_descriptor(entry))
+}
+
+#[cfg(target_os = "macos")]
+fn readable(entry: &File, stood: &Stamp) -> io::Result<File> {
+    use std::io::Seek;
+
+    let mut file = entry.try_clone()?;
+    let data = file.metadata()?;
+    if !data.is_file() || (data.dev(), data.ino()) != (stood.device, stood.inode) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    file.rewind()?;
+    Ok(file)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn readable(_: &File, _: &Stamp) -> io::Result<File> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+fn pinned(name: &OsStr, folder: &str, named: &BTreeSet<&str>) -> bool {
+    match name.to_str() {
+        Some(name) if folder.is_empty() => named.contains(name),
+        Some(name) => named.contains(format!("{folder}/{name}").as_str()),
+        None => false,
+    }
+}
+
 /// Whether every name in this folder of the copy is one the pin needs there.
+#[cfg(target_os = "linux")]
 fn holds_only(dir: &File, folder: &str, named: &BTreeSet<&str>) -> Result<(), Reason> {
-    for entry in fs::read_dir(by_descriptor(dir)).map_err(reason_of)? {
-        let name = entry.map_err(reason_of)?.file_name();
-        let path = match name.to_str() {
-            Some(name) if folder.is_empty() => name.to_string(),
-            Some(name) => format!("{folder}/{name}"),
-            None => return Err(Reason::NotPinned),
-        };
-        if !named.contains(&*path) {
+    for entry in std::fs::read_dir(by_descriptor(dir)).map_err(reason_of)? {
+        if !pinned(&entry.map_err(reason_of)?.file_name(), folder, named) {
             return Err(Reason::NotPinned);
         }
     }
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn holds_only(dir: &File, folder: &str, named: &BTreeSet<&str>) -> Result<(), Reason> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    // SAFETY: give fdopendir its own descriptor. It takes ownership only on success.
+    let fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if fd < 0 {
+        return Err(Reason::Unreadable);
+    }
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        unsafe { libc::close(fd) };
+        return Err(Reason::Unreadable);
+    }
+    // SAFETY: the stream stays live until closedir. Use each name only before the
+    // next readdir, and clear errno to distinguish an error from the end.
+    unsafe { libc::rewinddir(stream) };
+    let result = loop {
+        let entry = unsafe {
+            *libc::__error() = 0;
+            libc::readdir(stream)
+        };
+        if entry.is_null() {
+            break if unsafe { *libc::__error() } == 0 {
+                Ok(())
+            } else {
+                Err(Reason::Unreadable)
+            };
+        }
+        let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast()) }.to_bytes();
+        if !matches!(name, b"." | b"..") && !pinned(OsStr::from_bytes(name), folder, named) {
+            break Err(Reason::NotPinned);
+        }
+    };
+    if unsafe { libc::closedir(stream) } != 0 {
+        return Err(Reason::Unreadable);
+    }
+    result
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn holds_only(_: &File, _: &str, _: &BTreeSet<&str>) -> Result<(), Reason> {
+    Err(Reason::Unreadable)
+}
+
 /// An open file or folder by its descriptor: the thing itself, whatever its name leads to now.
+#[cfg(target_os = "linux")]
 fn by_descriptor(open: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", open.as_raw_fd()))
 }
 
 /// What stands at `name` in this folder, a link not followed, and nothing of it read or started.
+#[cfg(target_os = "linux")]
 fn child(dir: &File, name: impl AsRef<Path>) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     const O_PATH: i32 = 0o10_000_000;
     const O_NOFOLLOW: i32 = if cfg!(target_arch = "aarch64") {
         0o100_000
     } else {
         0o400_000
     };
-    const KNOWN: bool = cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ));
+    const KNOWN: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
     if !KNOWN {
         return Err(ErrorKind::Unsupported.into());
     }
     let mut options = File::options();
     options.read(true).custom_flags(O_PATH | O_NOFOLLOW);
     options.open(by_descriptor(dir).join(name))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn child(dir: &File, name: impl AsRef<Path>) -> io::Result<File> {
+    use rustix::fs::{AtFlags, fstat, statat};
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = name.as_ref().as_os_str().as_bytes();
+    if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let c_name = CString::new(name).map_err(|_| ErrorKind::InvalidInput)?;
+    // Avoid opening a device even for inspection. Only the check on the opened
+    // descriptor below can be trusted if the name changed under us.
+    let plain = |mode| matches!(mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFDIR);
+    let before = statat(dir, c_name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+    if !plain(before.st_mode) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    // SAFETY: dir and the single NUL-terminated component stay live through openat.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c_name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new descriptor, now owned by file.
+    let file = unsafe { File::from_raw_fd(fd) };
+    if !plain(fstat(&file)?.st_mode) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn child(_: &File, _: impl AsRef<Path>) -> io::Result<File> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 /// A folder by its absolute path, no part of it a link.

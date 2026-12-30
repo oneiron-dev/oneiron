@@ -21,26 +21,29 @@
 //! with a note of its own about it, its text one [`Completion`].
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> ExitCode {
     receiver::main()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> ExitCode {
-    eprintln!("the handoff exchange runs on Linux");
+    eprintln!("the handoff exchange runs on Linux and macOS");
     ExitCode::FAILURE
 }
 
 #[cfg(target_os = "linux")]
+use host_node::clock::handoff;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod receiver {
+    use super::handoff::{
+        Acceptance, Binding, Fault, ItemKey, Outcome, Reply, Request, Status, source_revision,
+    };
     use core_base::fingerprint::{Id, Purpose};
     use core_base::hex;
     use core_base::register::Name;
     use core_rows::scope::{Moment, Place, Relation};
-    use host_node::clock::handoff::{
-        Acceptance, Binding, Fault, ItemKey, Outcome, Reply, Request, Status, source_revision,
-    };
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
@@ -285,8 +288,9 @@ mod receiver {
         Moment(since.map_or(u64::MAX, |d| d.as_millis() as u64))
     }
 
-    fn euid() -> io::Result<u32> {
-        Ok(fs::metadata("/proc/self")?.uid())
+    fn current_uid() -> u32 {
+        // SAFETY: geteuid has no arguments or preconditions.
+        unsafe { libc::geteuid() }
     }
 
     fn digest(text: &str) -> Id {
@@ -754,7 +758,7 @@ mod receiver {
                 folder: var("ONEIRON_AS")?,
             };
             let path = PathBuf::from(var("ONEIRON_KIT_PROFILE")?);
-            let uid = euid().ok()?;
+            let uid = current_uid();
             let own = |path: &Path| {
                 let meta = path.symlink_metadata().ok()?;
                 (meta.uid() == uid && meta.mode() & 0o077 == 0).then_some(meta)
@@ -1220,7 +1224,7 @@ mod receiver {
                 return Ok(());
             }
             let current = Receiver::launch().filter(|r| r.profile.state == self.profile.state);
-            let judged = match (peer_uid(stream)? == euid()?, exact(&line), current) {
+            let judged = match (peer_uid(stream)? == current_uid(), exact(&line), current) {
                 (false, ..) => Err(not_now(Fault::Denied, "another-user")),
                 (_, None, _) => Err(not_now(Fault::Mismatch, "request-unreadable")),
                 (.., None) => Err(not_now(Fault::Unavailable, "profile-unsound")),
@@ -1242,6 +1246,17 @@ mod receiver {
         (raw == json!(request)).then_some(request)
     }
 
+    #[cfg(target_os = "macos")]
+    fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: the socket is live and both outputs are writable.
+        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(uid)
+    }
+
+    #[cfg(target_os = "linux")]
     fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
         unsafe extern "C" {
             fn getsockopt(fd: i32, level: i32, opt: i32, value: *mut u32, len: *mut u32) -> i32;
@@ -1287,6 +1302,15 @@ mod receiver {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn kit_services_peer_uid_matches_current_euid_on_unix_socketpair() {
+            let (stream, _peer) = UnixStream::pair().unwrap();
+            // SAFETY: geteuid has no arguments or preconditions.
+            let expected = unsafe { libc::geteuid() };
+            assert_eq!(peer_uid(&stream).unwrap(), expected);
+            assert_eq!(current_uid(), expected);
+        }
 
         fn id(byte: u8) -> Id {
             let mut raw = [byte; 33];
@@ -1397,5 +1421,93 @@ mod receiver {
                 assert_eq!(shelf.receipts().is_ok(), counts);
             }
         }
+    }
+}
+
+// The foreground clock is Linux-only. On macOS use just its wire types and source
+// fingerprint (src/clock/handoff.rs), without pulling in the controller.
+#[cfg(target_os = "macos")]
+mod handoff {
+    use core_base::Id;
+    use core_rows::scope::{Moment, Place};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ItemKey {
+        pub vault: Id,
+        pub place: Place,
+        pub room: Id,
+        pub kind: String,
+        pub item: Id,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Binding {
+        pub key: ItemKey,
+        pub asker: Id,
+        pub source: [u8; 32],
+        pub messages: Vec<Id>,
+        pub lead: Id,
+        pub carrier: Id,
+        pub handler: Id,
+        pub rule: Id,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Acceptance {
+        pub binding: Binding,
+        pub receipt: Id,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Status {
+        Done,
+        Failed,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Outcome {
+        pub accepted: Acceptance,
+        pub answer: Id,
+        pub status: Status,
+        pub text: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Request {
+        Lookup(ItemKey),
+        Accept { binding: Binding, text: String },
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Reply {
+        Missing,
+        Accepted(Acceptance),
+        Finished(Outcome),
+        Refused(Fault),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Fault {
+        Mismatch,
+        Denied,
+        Paused,
+        NoReceiver,
+        Unavailable,
+        Unknown,
+    }
+
+    /// Fingerprint the full A1 source, independently of the Owner rule.
+    pub fn source_revision(
+        item: Id,
+        kind: &str,
+        at: Moment,
+        asker: Id,
+        text: &str,
+        messages: &[Id],
+    ) -> [u8; 32] {
+        let bytes = postcard::to_allocvec(&(item, kind, at, asker, text, messages))
+            .expect("source fields are plain postcard data");
+        core_base::fingerprint::file_hash(&bytes)
     }
 }
