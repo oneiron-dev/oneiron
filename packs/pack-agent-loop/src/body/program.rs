@@ -9,10 +9,11 @@ use crate::replay::speech_id;
 use crate::{keys, outside, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::{
     ActContext, ActInput, ArmersProgramLanguage, CoreCalls, HeldAct, InnerCall, PlaceFrom, Version,
 };
-use forms_talk::{End, PartArgs, PostArgs, Posted, TurnPlacing};
+use forms_talk::{End, PartArgs, PostArgs, Posted, ReadRoomArgs, RoomPage, TurnPlacing};
 use serde::{Deserialize, Serialize};
 
 const REVIEW_NEEDED: Name = Name::new("codemode.review_needed");
@@ -169,6 +170,23 @@ pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
     }
 }
 
+fn configured_language(cx: &ActContext) -> ArmersProgramLanguage {
+    let language = match cx.settings.get(&keys::LANGUAGE) {
+        Some(Value::Text(language)) => language.as_str(),
+        _ => crate::declaration::LANGUAGE_DEFAULT,
+    };
+    match language.trim().to_ascii_lowercase().as_str() {
+        "javascript" | "js" => ArmersProgramLanguage::JavaScript,
+        "python" | "py" => ArmersProgramLanguage::Python,
+        _ => ArmersProgramLanguage::TypeScript,
+    }
+}
+
+pub(super) struct RoomTarget<'a> {
+    pub turn: &'a ValidatedTurn,
+    pub last_posted: Option<Id>,
+}
+
 impl Pending<'_> {
     pub(super) fn advance(
         self,
@@ -176,7 +194,7 @@ impl Pending<'_> {
         core: &dyn CoreCalls,
         run: &SeatRun,
         step: u64,
-        room: Option<&ValidatedTurn>,
+        room: Option<RoomTarget<'_>>,
         closed: &mut StepClosed,
     ) -> Result<(), HeldAct> {
         if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
@@ -205,20 +223,20 @@ impl Pending<'_> {
                     imports,
                     source: CodeSource::Outside { origin },
                     framed: &[],
-                    language: ArmersProgramLanguage::JavaScript,
+                    language: configured_language(cx),
                 };
                 (outside::CODEMODE_EXECUTE, encode(&args))
             }
             // RunNamed has just one field, the journal's run id.
             Self::Resume(id) => (outside::CODEMODE_RESUME, encode(&id)),
             Self::Post(text) => {
-                let Some(turn) = room else {
+                let Some(target) = room else {
                     closed.end = StepEnd::Failed {
                         word: words::CAUSE_NOT_SHOWN,
                     };
                     return Ok(());
                 };
-                return post(core, turn, speech_id(&run.id, step), text, closed);
+                return post(core, target, speech_id(&run.id, step), text, closed);
             }
         };
         let frame = ActInput {
@@ -296,18 +314,47 @@ fn settle(cx: &ActContext, answer: RunAnswer, room: bool, closed: &mut StepClose
     end
 }
 
+fn live_head(core: &dyn CoreCalls, room: Id) -> Result<Option<Id>, HeldAct> {
+    // Talk refuses a page of zero rows. Its head is independent of the page cursor.
+    let args = ReadRoomArgs {
+        room,
+        after: None,
+        rows: Some(1),
+        order: None,
+        limit: None,
+    };
+    let frame = ActInput {
+        args: encode(&args),
+        ..ActInput::default()
+    }
+    .encode();
+    match core.call_verb(&outside::TALK_READ_ROOM, &frame) {
+        InnerCall::Held(held) => Err(held),
+        InnerCall::Done(bytes) => Ok(postcard::from_bytes::<RoomPage>(&bytes)
+            .ok()
+            .and_then(|page| page.head)),
+        InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => Ok(None),
+    }
+}
+
 fn post(
     core: &dyn CoreCalls,
-    turn: &ValidatedTurn,
+    target: RoomTarget<'_>,
     key: Id,
     text: &str,
     closed: &mut StepClosed,
 ) -> Result<(), HeldAct> {
+    let RoomTarget { turn, last_posted } = target;
+    let head = if turn.thread.is_none() {
+        live_head(core, turn.room)?.or(last_posted)
+    } else {
+        last_posted
+    };
     let post = PostArgs {
         placing: TurnPlacing {
             room: turn.room,
             thread: turn.thread,
-            head: Some(turn.turn),
+            head: Some(head.unwrap_or(turn.turn)),
             answers: None,
             addressed: Vec::new(),
             once_for: None,

@@ -361,7 +361,10 @@ impl Try<'_> {
 
     /// The try parks on `loop.retry_waits`; the next try opens the next step.
     fn parked(&self, batch: Batch, word: Name) -> Answer {
-        let parks = self.parks();
+        self.parked_at(batch, word, self.parks())
+    }
+
+    fn parked_at(&self, batch: Batch, word: Name, parks: u32) -> Answer {
         let after_ms = retry_wait_ms(&retry_waits(self.cx), parks as usize);
         Answer { batch, ..ended(SeatEnd::Parked { after_ms, left: encode(&(parks + 1)) }).ending_in(word) }
     }
@@ -538,6 +541,7 @@ impl Try<'_> {
         step: u64,
         prior: &StepClosed,
         action: program::Pending<'_>,
+        last_posted: Option<Id>,
     ) -> Result<Answer, Refusal> {
         let key = step_key(&self.run.id, step, Half::Closed);
         let row = self.view.get(&key).ok_or_else(|| {
@@ -546,7 +550,12 @@ impl Try<'_> {
         let Some(cause) = shown_cause(self.cx, self.view, self.core, &self.source) else {
             return Ok(ended(SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN }));
         };
-        let room = cause.talk.as_ref().map(|branch| &branch.wake.wake);
+        let room = cause.talk.as_ref().map(|branch| program::RoomTarget {
+            turn: &branch.wake.wake,
+            last_posted,
+        });
+        // Execute carries import names in `left`; only a resume has a park count there.
+        let executing = matches!(action, program::Pending::Execute(_));
         let mut closed = prior.clone();
         if let Err(held) = action.advance(self.cx, self.core, &self.run, step, room, &mut closed) {
             return Ok(Answer::waiting_on(held));
@@ -564,6 +573,9 @@ impl Try<'_> {
             )?
         };
         if matches!(&end, StepEnd::Waits { on } if *on != outside::TALK_TURN_POST) {
+            if executing {
+                return Ok(self.parked_at(batch, words::PARKED, 0));
+            }
             return Ok(self.parked(batch, words::PARKED));
         }
         Ok(self.after_reply(batch, &end, Vec::new(), false))
@@ -601,7 +613,8 @@ pub(super) fn run(
         && let Some(closed) = &last.closed
         && let Some(action) = program::pending(closed)
     {
-        return this.carry(last.step, closed, action);
+        let last_posted = kept.iter().rev().find_map(|s| s.closed.as_ref()?.turn);
+        return this.carry(last.step, closed, action, last_posted);
     }
     match kept.split_last() {
         Some((last, before)) if last.closed.is_none() => match &last.opened {
