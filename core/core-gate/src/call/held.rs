@@ -1090,7 +1090,8 @@ pub(crate) fn owed_by_a_redaction(
 }
 
 /// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
-/// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
+/// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when its judged
+/// place sits at or inside the held act's judged place (`judged.power.place.is_inside(&self.place)`), it is of
 /// the same class (or of the laxest class, reversible work, and of the held act's own pack: need CHID-N6), reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
 /// its unit) together with the held act's own hold and every act gone under this yes before it (everything that
 /// leaves under one yes is at most what the yes named), is a verb of the held act's own pack or the fill of an
@@ -1108,6 +1109,7 @@ pub(crate) fn owed_by_a_redaction(
 pub(crate) struct Cover {
     pack: Name,
     class: Name,
+    place: Place,
     reaches: Vec<Name>,
     money: Option<(Name, u64)>,
     /// The rows the held act is bound to, each at the revision it froze.
@@ -1171,6 +1173,7 @@ impl Cover {
         Some(Cover {
             pack: judged.owner.clone(),
             class: class.clone(),
+            place: judged.power.place,
             reaches: held.reaches.clone(),
             money: held_money(judged),
             bound,
@@ -1223,6 +1226,7 @@ impl Cover {
         !judged.power.is_proposal_grant()
             && !judged.power.is_setting_proposal()
             && !facts.run_proposal
+            && judged.power.place.is_inside(&self.place)
             && class
             && named
             && money
