@@ -274,6 +274,13 @@ fn words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows() {
     }
 }
 
+#[test]
+fn grant_slate_form_walker_covers_every_declared_verb() {
+    let mut probe = core_pack_api::FormNames::default();
+    crate::forms(&mut probe);
+    probe.against(&crate::declaration()).unwrap();
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

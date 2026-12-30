@@ -160,6 +160,13 @@ fn a_clip_is_admitted_only_with_sound_a_length_an_audio_type_and_a_tag() {
     assert!([Split::Train, Split::Dev, Split::HeldOut].contains(&rows::split_of(&id(2))));
 }
 
+#[test]
+fn personal_asr_form_walker_covers_every_declared_verb() {
+    let mut probe = core_pack_api::FormNames::default();
+    crate::forms(&mut probe);
+    probe.against(&crate::declaration()).unwrap();
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

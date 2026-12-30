@@ -3,6 +3,8 @@
 //! fills `asr.runtime` reads and answers its two forms (NOTES.md, "The names others lean on").
 
 use crate::rows::{AdapterState, LabelBy, Numbers, RunEnd, Split};
+use crate::slot_forms::{SlotAnswer, SlotDescribed, SlotRequest, names as slot_form};
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
@@ -216,4 +218,33 @@ pub struct Decoded {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescribed {
     pub bases: Vec<String>,
+}
+
+/// Each form named by the verbs and the runtime port, once per name.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<ClipKeepArgs>(names::CLIP_KEEP_ARGS);
+    w.form::<ClipKept>(names::CLIP_KEPT);
+    w.form::<ClipRef>(names::CLIP_REF);
+    w.form::<ClipDropped>(names::CLIP_DROPPED);
+    w.form::<ClipCorrectArgs>(names::CLIP_CORRECT_ARGS);
+    w.form::<ClipCorrected>(names::CLIP_CORRECTED);
+    w.form::<()>(names::NOTHING);
+    w.form::<ClipsListed>(names::CLIPS_LISTED);
+    w.form::<Vocabulary>(names::VOCABULARY);
+    w.form::<TuneAsked>(names::TUNE_ASKED);
+    w.form::<AdaptersListed>(names::ADAPTERS_LISTED);
+    w.form::<AdapterRef>(names::ADAPTER_REF);
+    w.form::<InForce>(names::IN_FORCE);
+    w.form::<RunRef>(names::RUN_REF);
+    w.form::<RunSeen>(names::RUN_SEEN);
+    w.form::<JobDone>(names::JOB_DONE);
+
+    w.form::<SlotRequest>(slot_form::SLOT_REQUEST);
+    w.form::<SlotAnswer>(slot_form::SLOT_ANSWER);
+    w.form::<()>(slot_form::NOTHING);
+    w.form::<SlotDescribed>(slot_form::SLOT_DESCRIBED);
+
+    w.form::<DecodeAsked>(names::DECODE_ASKED);
+    w.form::<Decoded>(names::DECODED);
+    w.form::<RuntimeDescribed>(names::RUNTIME_DESCRIBED);
 }

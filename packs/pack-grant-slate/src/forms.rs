@@ -2,6 +2,7 @@
 //! `slate.diff` and `slate.read`, which other packs build against (`NOTES.md`, "Names others lean on"), are in the
 //! crate `forms-grant-slate`; a field added later is added with `#[serde(default)]` at the end.
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 pub use forms_grant_slate::{
     ActorKind, CharterBlock, CharterRow, CharterSeen, Description, DiffAnswer, DiffArgs, DraftArgs,
@@ -98,4 +99,19 @@ pub struct CharterAnswer {
     pub text_hash: Id,
     pub rows_hash: Id,
     pub rows: u32,
+}
+
+/// Each form named by a slate verb, once even when several verbs share the answer.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<DraftArgs>(names::DRAFT_ARGS);
+    w.form::<DiffArgs>(names::DIFF_ARGS);
+    w.form::<EditArgs>(names::EDIT_ARGS);
+    w.form::<AcceptArgs>(names::ACCEPT_ARGS);
+    w.form::<SlateRef>(names::SLATE_REF);
+    w.form::<CharterArgs>(names::CHARTER_ARGS);
+    w.form::<ReadArgs>(names::READ_ARGS);
+    w.form::<SlateAnswer>(names::SLATE_ANSWER);
+    w.form::<DiffAnswer>(names::DIFF_ANSWER);
+    w.form::<CharterAnswer>(names::CHARTER_ANSWER);
+    w.form::<ReadAnswer>(names::READ_ANSWER);
 }

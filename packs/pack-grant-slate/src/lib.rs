@@ -23,6 +23,7 @@ mod tests;
 pub use body::SlateBody;
 pub use declaration::{VERSION, declaration};
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.
@@ -133,4 +134,9 @@ pub mod receipts {
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> SlateBody {
     SlateBody::new()
+}
+
+/// Walks the forms of the pack's verbs for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
 }

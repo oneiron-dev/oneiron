@@ -21,6 +21,7 @@ mod tests;
 pub use body::AsrBody;
 pub use declaration::declaration;
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.
@@ -198,4 +199,9 @@ pub mod words {
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> AsrBody {
     AsrBody::new()
+}
+
+/// Walks the forms of the pack's verbs and runtime port for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
 }
