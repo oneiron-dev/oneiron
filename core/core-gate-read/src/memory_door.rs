@@ -852,6 +852,9 @@ impl MemoryCalls for ActMemory<'_> {
         else {
             return false;
         };
+        if stood_at.is_some_and(|p| !p.is_inside(&mark.place)) {
+            return false;
+        }
         let heard = self.0.tables().hears.get(pack);
         heard.is_some_and(|kinds| kinds.contains(&kind))
             && !key.table.is_under(&core_rows::memory::MEMORY)
@@ -1566,7 +1569,7 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn newest(
         &self,
-        view: &dyn View,
+        _view: &dyn View,
         at: &core_rows::memory::Newest,
         after: Option<&[u8]>,
         limit: usize,
@@ -1574,10 +1577,8 @@ impl MemoryCalls for ActMemory<'_> {
         let steps = self.0.steps();
         let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Time));
         core_memory::index::order_kept().then(|| {
-            self.0.over_base(|base| {
-                narrowed::newest(base, at, after, limit, &|_| true, &|key| {
-                    narrowed::read_row(view, key)
-                })
+            narrowed::newest(self.0, at, after, limit, &|_| true, &|key| {
+                narrowed::read_row(self.0, key)
             })
         })
     }
@@ -1585,7 +1586,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// place is only a reason to pass over it, never one to give a row, which each read judges as `newest` does.
     fn newest_entries(
         &self,
-        view: &dyn View,
+        _view: &dyn View,
         at: &core_rows::memory::Newest,
         after: Option<&[u8]>,
         limit: usize,
@@ -1594,24 +1595,25 @@ impl MemoryCalls for ActMemory<'_> {
         let steps = self.0.steps();
         let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Time));
         core_memory::index::order_kept().then(|| {
-            self.0.over_base(|base| {
-                let (entries, next) = core_memory::index::newest_entries(
-                    base,
-                    &at.place,
-                    &at.facet,
-                    at.edited,
-                    None,
-                    after,
-                    limit,
-                    &|of| place_admits(&of.place),
-                    &|key| narrowed::read_row(view, key),
-                );
-                let entries = entries
-                    .into_iter()
-                    .map(|(position, key, row)| core_rows::memory::NewestEntry { position, seen: Seen { key, row } })
-                    .collect();
-                (entries, next)
-            })
+            let (entries, next) = core_memory::index::newest_entries(
+                self.0,
+                &at.place,
+                &at.facet,
+                at.edited,
+                None,
+                after,
+                limit,
+                &|of| self.0.gives_heard(&of.row, None) && place_admits(&of.place),
+                &|key| narrowed::read_row(self.0, key),
+            );
+            let entries = entries
+                .into_iter()
+                .map(|(position, key, row)| core_rows::memory::NewestEntry {
+                    position,
+                    seen: Seen { key, row },
+                })
+                .collect();
+            (entries, next)
         })
     }
 }
@@ -1768,5 +1770,398 @@ mod tests {
         let other_row = Draft::of(RowKey::new(n("mail.message"), b"m1".to_vec()), n("mail.message"), place, &"a message".to_string());
         let refused = door.put_table_row(&view, &other, &cx, other_row, &[]).expect_err("a row of another pack's kind is refused");
         assert_eq!(refused.word, words::WRONG_SHAPE);
+    }
+
+    #[test]
+    fn act_memory_newest_filters_hidden_rows_and_erase_recorded_rejects_stood_at_spoof() {
+        use crate::view::run_sight::RunSight;
+        use core_memory::Mark;
+        use core_memory::index::{encode_row_key, order_prefix};
+        use core_memory::life::PresenceState;
+        use core_memory::shapes::KIND_ERASE_MARK;
+        use core_pack_api::BodyForm;
+        use core_rows::memory::{EntityBody, Newest, TABLE_ENTITY};
+        use core_rows::scope::{Axis, Sight, Window, level};
+        use core_rows::store::{Change, LOOKED_AT_PAST_DEADLINE, Stamp};
+        use core_scope::reader::{Proved, reader_scope};
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+
+        let page_kind = n("notes.page");
+        let file_version_kind = n("files.version");
+
+        let mut notes = Declaration::new(n("notes"), Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        notes.kinds = vec![KindDecl::new(
+            page_kind.clone(),
+            TABLE_ENTITY,
+            Shape::Entity { document: None },
+        )];
+        notes.hears = vec![file_version_kind.clone()];
+
+        let mut files = Declaration::new(n("files"), Version::new(1, 0, 0));
+        files.body = BodyForm::Compiled;
+        files.kinds = vec![KindDecl::new(
+            file_version_kind.clone(),
+            file_version_kind.clone(),
+            Shape::Table,
+        )];
+
+        let tables = Arc::new(
+            core_pack::put_together(&core, &[notes, files]).expect("declarations assemble"),
+        );
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds registered");
+
+        let world_a = Place::whole_world(id("world-a"));
+        let world_b = Place::whole_world(id("world-b"));
+        let hidden_only_world = Place::whole_world(id("world-hidden-only"));
+        let visible_place = Place {
+            project: Axis::One(id("proj-visible")),
+            ..world_a
+        };
+        let hidden_place = Place {
+            project: Axis::One(id("proj-hidden")),
+            ..world_a
+        };
+        let other_room_a = Place {
+            project: Axis::One(id("proj-other-a")),
+            ..world_a
+        };
+
+        let page_decl = tables
+            .kinds
+            .get(&page_kind)
+            .expect("notes.page declared")
+            .clone();
+        let owner_id = id("owner");
+        let machine_id = id("this machine");
+        let mut put_page = |tag: &str, place: Place, when: u64| -> RowKey {
+            let entity = core_memory::entity_id(&page_kind, format!("origin-{tag}").as_bytes());
+            let body = EntityBody::new(page_kind.clone(), format!("page-{tag}"));
+            let cx = WriteContext {
+                writer: Writer {
+                    id: owner_id,
+                    class: WriterClass::Human,
+                },
+                at: Moment(when),
+            };
+            let stamp = Stamp {
+                who: owner_id,
+                when: Moment(when),
+                basis: id(&format!("basis-{tag}")),
+                machine: machine_id,
+            };
+            let base = store.snapshot();
+            let batch = core_memory::put_entity(&base, &page_decl, &cx, entity, place, &body, &[])
+                .expect("put_entity");
+            write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply entity");
+            core_memory::entity_key(entity)
+        };
+
+        let vis_old_key = put_page("vis-old", visible_place, 10);
+        let mut hidden_rows: Vec<(RowKey, u64)> = Vec::new();
+        hidden_rows.push((put_page("hidden-mid", hidden_place, 20), 20));
+        let vis_new_key = put_page("vis-new", visible_place, 30);
+
+        let hidden_count = LOOKED_AT_PAST_DEADLINE + 5;
+        for i in 0..hidden_count {
+            let when = 100 + i as u64;
+            let key = put_page(&format!("hidden-top-{i}"), hidden_place, when);
+            hidden_rows.push((key, when));
+        }
+        for i in 0..hidden_count {
+            let when = 200 + i as u64;
+            let key = put_page(&format!("hidden-only-{i}"), hidden_only_world, when);
+            hidden_rows.push((key, when));
+        }
+
+        // Write Mark::Erased rows at whole_world per TRIAL[memory-6].
+        let erased_in_b = RowKey::new(file_version_kind.clone(), b"ver-in-b".to_vec());
+        let erased_in_a = RowKey::new(file_version_kind.clone(), b"ver-in-a".to_vec());
+        let mark_b = Mark::Erased {
+            at: Moment(50),
+            case: erased_in_b.clone(),
+            stage: PresenceState::ErasedCompleteOnMachine,
+            detail: None,
+            kind: Some(file_version_kind.clone()),
+        };
+        let mark_a = Mark::Erased {
+            at: Moment(51),
+            case: erased_in_a.clone(),
+            stage: PresenceState::ErasedCompleteOnMachine,
+            detail: None,
+            kind: Some(file_version_kind),
+        };
+        let marks_batch = Batch::new()
+            .put(Draft::of(
+                core_memory::mark_key_of(&erased_in_b),
+                KIND_ERASE_MARK,
+                world_b,
+                &mark_b,
+            ))
+            .put(Draft::of(
+                core_memory::mark_key_of(&erased_in_a),
+                KIND_ERASE_MARK,
+                world_a,
+                &mark_a,
+            ));
+        let mark_stamp = Stamp {
+            who: owner_id,
+            when: Moment(52),
+            basis: id("basis-marks"),
+            machine: machine_id,
+        };
+        write
+            .apply(Change::from_batch(marks_batch, &mark_stamp))
+            .expect("apply erase marks");
+        drop(write);
+
+        let read = ReadState {
+            snapshot: store.snapshot(),
+            folded: Arc::new(Folded::empty()),
+            tables: tables.clone(),
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState {
+                storage: id("copy"),
+                joined: true,
+            },
+            machine: machine_id,
+            times: Times {
+                recording: Moment(500),
+                authority: Moment(500),
+            },
+        };
+
+        let assert_cursor_is_visible_row =
+            |cursor: &[u8], at: &Newest, expected_when: u64, expected_key: &RowKey| {
+                let prefix = order_prefix(&at.place, at.edited, &at.facet);
+                assert!(cursor.starts_with(&prefix), "cursor carries order prefix");
+                let tail = &cursor[prefix.len()..];
+                assert!(tail.len() > 8, "cursor carries moment and encoded row key");
+                let moment_bytes = &tail[..8];
+                let key_bytes = &tail[8..];
+                assert_eq!(moment_bytes, &(u64::MAX - expected_when).to_be_bytes());
+                assert_eq!(key_bytes, encode_row_key(expected_key).as_slice());
+                for (hidden_key, hidden_when) in &hidden_rows {
+                    assert_ne!(
+                        key_bytes,
+                        encode_row_key(hidden_key).as_slice(),
+                        "pagination cursor must never leak a hidden row key"
+                    );
+                    assert_ne!(
+                        moment_bytes,
+                        &(u64::MAX - *hidden_when).to_be_bytes(),
+                        "pagination cursor must never leak a hidden row timestamp"
+                    );
+                }
+            };
+
+        let narrowed_reader = Reader::Value(reader_scope(
+            id("narrowed-reader"),
+            Moment(500),
+            Proved::Sights(&[Sight {
+                place: visible_place,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        ));
+        let view = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            narrowed_reader.clone(),
+            Vec::new(),
+        );
+        let door = view.memory();
+        let at_a = Newest {
+            place: world_a,
+            facet: String::new(),
+            edited: false,
+        };
+
+        // 1a. Passing a wider/fake View (&read.snapshot) must be ignored by newest.
+        let (page1, next1) = door
+            .newest(&read.snapshot, &at_a, None, 1)
+            .expect("order kept");
+        assert_eq!(page1.len(), 1);
+        assert_eq!(page1[0].key, vis_new_key);
+        let cursor1 = next1.as_deref().expect("page 1 cursor");
+        assert_cursor_is_visible_row(cursor1, &at_a, 30, &vis_new_key);
+
+        let (page2, next2) = door
+            .newest(&read.snapshot, &at_a, Some(cursor1), 1)
+            .expect("order kept");
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].key, vis_old_key);
+        let cursor2 = next2.as_deref().expect("page 2 cursor");
+        assert_cursor_is_visible_row(cursor2, &at_a, 10, &vis_old_key);
+
+        let (page3, next3) = door
+            .newest(&read.snapshot, &at_a, Some(cursor2), 1)
+            .expect("order kept");
+        assert!(page3.is_empty());
+        assert!(next3.is_none());
+
+        // 1b. newest_entries ignores fake View and never passes hidden places to place_admits.
+        let seen_places = RefCell::new(Vec::new());
+        let (entries, entries_next) = door
+            .newest_entries(&read.snapshot, &at_a, None, 10, &|place| {
+                seen_places.borrow_mut().push(*place);
+                true
+            })
+            .expect("order kept");
+        let entry_keys: Vec<RowKey> = entries.into_iter().map(|e| e.seen.key).collect();
+        assert_eq!(entry_keys, vec![vis_new_key.clone(), vis_old_key.clone()]);
+        assert!(entries_next.is_none());
+        assert_eq!(&*seen_places.borrow(), &[visible_place, visible_place]);
+
+        // 1c. Past deadline with > LOOKED_AT_PAST_DEADLINE hidden rows: neither newest nor
+        // newest_entries leaks hidden keys/timestamps in `next` or passes hidden places to
+        // `place_admits`.
+        let view_cut = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            narrowed_reader,
+            Vec::new(),
+        );
+        view_cut.end_reads_at(Arc::new(|| 1), 0);
+        let door_cut = view_cut.memory();
+
+        let at_hidden_only = Newest {
+            place: hidden_only_world,
+            facet: String::new(),
+            edited: false,
+        };
+        let (cut_hidden_rows, cut_hidden_next) = door_cut
+            .newest(&view_cut, &at_hidden_only, None, 1)
+            .expect("order kept");
+        assert!(cut_hidden_rows.is_empty());
+        assert!(
+            cut_hidden_next.is_none(),
+            "newest must never return a hidden row key in pagination cursor"
+        );
+
+        let cut_hidden_places = RefCell::new(Vec::new());
+        let (cut_hidden_entries, cut_hidden_entries_next) = door_cut
+            .newest_entries(&view_cut, &at_hidden_only, None, 1, &|place| {
+                cut_hidden_places.borrow_mut().push(*place);
+                true
+            })
+            .expect("order kept");
+        assert!(cut_hidden_entries.is_empty());
+        assert!(
+            cut_hidden_entries_next.is_none(),
+            "newest_entries must never return a hidden row key in pagination cursor"
+        );
+        assert!(
+            cut_hidden_places.borrow().is_empty(),
+            "place_admits must never see hidden rows"
+        );
+
+        let (cut_a_rows, cut_a_next) = door_cut
+            .newest(&view_cut, &at_a, None, 1)
+            .expect("order kept");
+        assert_eq!(cut_a_rows.len(), 1);
+        assert_eq!(cut_a_rows[0].key, vis_new_key);
+        assert_cursor_is_visible_row(
+            cut_a_next.as_deref().expect("visible cursor"),
+            &at_a,
+            30,
+            &vis_new_key,
+        );
+
+        let cut_a_places = RefCell::new(Vec::new());
+        let (cut_a_entries, cut_a_entries_next) = door_cut
+            .newest_entries(&view_cut, &at_a, None, 1, &|place| {
+                cut_a_places.borrow_mut().push(*place);
+                true
+            })
+            .expect("order kept");
+        assert_eq!(cut_a_entries.len(), 1);
+        assert_eq!(cut_a_entries[0].seen.key, vis_new_key);
+        assert_cursor_is_visible_row(
+            cut_a_entries_next.as_deref().expect("visible cursor"),
+            &at_a,
+            30,
+            &vis_new_key,
+        );
+        assert_eq!(&*cut_a_places.borrow(), &[visible_place]);
+
+        // 2. ActMemory::erase_recorded rejects cross-world stood_at spoofing while keeping
+        // legitimate narrower in-world stood_at working under RunSight.
+        let run_sight = RunSight {
+            places: Some(BTreeSet::from([visible_place])),
+            frozen_readers: Vec::new(),
+            incarnation: id("run-incarnation"),
+            case_sources: None,
+        };
+        let sighted_view = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            Reader::Everything {
+                reader: owner_id,
+                at: Moment(500),
+            },
+            Vec::new(),
+        )
+        .with_run_sight(run_sight);
+        let sighted_door = sighted_view.memory();
+
+        // RunSight also filters newest / newest_entries even for Reader::Everything + fake view.
+        let sighted_places = RefCell::new(Vec::new());
+        let (sighted_entries, sighted_next) = sighted_door
+            .newest_entries(&read.snapshot, &at_a, None, 10, &|place| {
+                sighted_places.borrow_mut().push(*place);
+                true
+            })
+            .expect("order kept");
+        let sighted_keys: Vec<RowKey> = sighted_entries.into_iter().map(|e| e.seen.key).collect();
+        assert_eq!(sighted_keys, vec![vis_new_key, vis_old_key]);
+        assert!(sighted_next.is_none());
+        assert_eq!(&*sighted_places.borrow(), &[visible_place, visible_place]);
+
+        // Cross-world stood_at spoof (visible_place in world_a for erase mark in world_b).
+        assert!(
+            !sighted_door.erase_recorded(&sighted_view, &erased_in_b, Some(visible_place)),
+            "cross-world stood_at spoof must return false even when RunSight admits stood_at"
+        );
+        assert!(
+            !sighted_door.erase_recorded(&read.snapshot, &erased_in_b, Some(visible_place)),
+            "fake View cannot bypass cross-world stood_at rejection"
+        );
+        assert!(
+            !sighted_door.erase_recorded(&sighted_view, &erased_in_b, None),
+            "RunSight rejects whole-world mark in world_b"
+        );
+
+        // Legitimate narrower stood_at inside mark.place (world_a) admitted by RunSight.
+        assert!(
+            sighted_door.erase_recorded(&sighted_view, &erased_in_a, Some(visible_place)),
+            "narrower stood_at inside mark.place admitted by RunSight must return true"
+        );
+        // Narrower stood_at inside mark.place NOT admitted by RunSight is still refused.
+        assert!(
+            !sighted_door.erase_recorded(&sighted_view, &erased_in_a, Some(other_room_a)),
+            "in-world stood_at outside RunSight must return false"
+        );
+
+        // Without RunSight: None preserves cross-world contract, while cross-world spoof fails.
+        let unsighted_view = NarrowedView::new(
+            &read,
+            BodyOf::Pack(n("notes")),
+            Reader::Everything {
+                reader: owner_id,
+                at: Moment(500),
+            },
+            Vec::new(),
+        );
+        let unsighted_door = unsighted_view.memory();
+        assert!(unsighted_door.erase_recorded(&unsighted_view, &erased_in_b, None));
+        assert!(!unsighted_door.erase_recorded(&unsighted_view, &erased_in_b, Some(visible_place)));
     }
 }
