@@ -784,9 +784,24 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
     )
 }
 
+/// `import.run` from raw wire input (accepting the Gate-delivered span custody envelope).
+pub(crate) fn run_from_input(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
+    let (args, evidence) = super::session::decode_run_input(act, input)?;
+    run_with_evidence(act, args, evidence.as_ref())
+}
+
 /// `import.run`.
+#[cfg(test)]
 pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
-    Ok(match run_at(act, args)? {
+    run_with_evidence(act, args, None)
+}
+
+fn run_with_evidence(
+    act: &Act,
+    args: Run,
+    evidence: Option<&super::session::RunUploadEvidence>,
+) -> Result<Answer, Refusal> {
+    Ok(match run_at(act, args, evidence)? {
         Ok((ran, batch)) => {
             let word = if ran.counts.landed + ran.counts.superseded + ran.counts.retracted > 0 {
                 receipts::LANDED
@@ -806,7 +821,11 @@ pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
 
 /// One run of one source at the act's place: what it answers and the batch that lands it, or the held act of a
 /// filler it waits on.
-fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal> {
+fn run_at(
+    act: &Act,
+    args: Run,
+    evidence: Option<&super::session::RunUploadEvidence>,
+) -> Result<Result<(Ran, Batch), HeldAct>, Refusal> {
     let cx = act.cx;
     let (place, source) = attached(act, args.source)?;
     // A source is run by the person who attached it or by an Owner, whoever else holds the verb: a run of a
@@ -841,8 +860,14 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         )
     {
         let (_, raw_bytes) = act.upload_bytes(handed)?;
-        match super::session::ingest_from_run(act, *format, &raw_bytes, args.file_stem.as_deref())?
-        {
+        let span_evidence = evidence.filter(|ev| ev.upload == handed);
+        match super::session::ingest_from_run(
+            act,
+            *format,
+            &raw_bytes,
+            args.file_stem.as_deref(),
+            span_evidence,
+        )? {
             super::session::RunKeeperOutcome::Landed(ingested, session_batch) => {
                 batch = batch.and(session_batch);
                 keeper_landed_added = Some(ingested.added);
@@ -1277,6 +1302,7 @@ pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
                 file_stem: None,
                 lose_unlanded: false,
             },
+            None,
         ) {
             Ok(Ok((_, landed))) => {
                 batch = batch.and(landed);

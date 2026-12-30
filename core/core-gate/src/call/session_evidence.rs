@@ -42,12 +42,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const PACK_IMPORT: &str = "import";
 const VERB_IMPORT_SESSION: &str = "import.session";
+const VERB_IMPORT_UPLOAD_PUT: &str = "import.upload.put";
+const VERB_IMPORT_RUN: &str = "import.run";
 const PACK_TALK: &str = "talk";
 const VERB_TALK_SESSION_INGEST: &str = "talk.session.ingest";
 const VERB_TALK_READ_SESSION: &str = "talk.read.session";
 
 /// Magic prefix for the Gate-delivered `import.session` envelope handed to `pack-source-import`.
 const ENVELOPE_MAGIC: &[u8; 8] = b"ONEIRON\x01";
+/// Magic prefix for the Gate-delivered `import.run` upload-span envelope handed to `pack-source-import`.
+const RUN_ENVELOPE_MAGIC: &[u8; 8] = b"ONEIRON\x02";
 
 const PURPOSE_SESSION_KEPT: Purpose = Purpose::new("gate.session_kept");
 const PURPOSE_TALK_IMPORT: Purpose = Purpose::new("talk.import");
@@ -137,6 +141,53 @@ struct GateSessionEnvelope {
     args: SessionAsked,
     parse_bytes: Vec<u8>,
     spans: Vec<GateIngressSpan>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct UploadPutWire {
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct UploadedWire {
+    upload: Id,
+    len: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RunWire {
+    source: Id,
+    upload: Option<Id>,
+    file_stem: Option<String>,
+    lose_unlanded: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GateRunEnvelope {
+    args: RunWire,
+    upload: Id,
+    masked_hash: BlobHash,
+    raw_len: u64,
+    spans: Vec<GateIngressSpan>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StagedUploadSpan {
+    start: u64,
+    raw_bytes: Vec<u8>,
+    decoded_bytes: Vec<u8>,
+    #[serde(default)]
+    outer_decoded_bytes: Option<Vec<u8>>,
+}
+
+impl Drop for StagedUploadSpan {
+    fn drop(&mut self) {
+        self.raw_bytes.fill(0);
+        self.decoded_bytes.fill(0);
+        if let Some(outer) = &mut self.outer_decoded_bytes {
+            outer.fill(0);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -242,6 +293,17 @@ struct UploadChunkRow {
     sealed: Envelope,
     offset: u64,
     len: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct UploadSpansRow {
+    place: Place,
+    ingester: Id,
+    masked_hash: BlobHash,
+    raw_len: u64,
+    nonce: [u8; 16],
+    wrap: WrapKeyHandle,
+    sealed: Envelope,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,6 +475,31 @@ fn upload_chunk_key(prefix: &[u8], index: u64) -> RowKey {
     RowKey::new(TABLE_SESSION_UPLOAD, key)
 }
 
+fn upload_spans_key(upload: Id) -> RowKey {
+    let mut key = Vec::with_capacity(4 + 33);
+    key.extend_from_slice(b"up\0\0");
+    key.extend_from_slice(&upload.to_stored());
+    RowKey::new(TABLE_SESSION_UPLOAD, key)
+}
+
+fn upload_spans_aad(
+    place: Place,
+    ingester: Id,
+    masked_hash: BlobHash,
+    raw_len: u64,
+    nonce: &[u8; 16],
+) -> Vec<u8> {
+    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
+    let mut out = Vec::with_capacity(4 + place_bytes.len() + 33 + 32 + 8 + 16);
+    out.extend_from_slice(b"up\0\0");
+    out.extend_from_slice(&place_bytes);
+    out.extend_from_slice(&ingester.to_stored());
+    out.extend_from_slice(&masked_hash.0);
+    out.extend_from_slice(&raw_len.to_be_bytes());
+    out.extend_from_slice(nonce);
+    out
+}
+
 fn invalid_input(why: impl Into<String>) -> Refusal {
     Refusal::new(Name::new("import.input_unreadable"), why.into())
 }
@@ -421,6 +508,14 @@ fn encode_gate_envelope(env: &GateSessionEnvelope) -> Vec<u8> {
     let body = postcard::to_allocvec(env).expect("gate session envelope encodes");
     let mut out = Vec::with_capacity(ENVELOPE_MAGIC.len() + body.len());
     out.extend_from_slice(ENVELOPE_MAGIC);
+    out.extend_from_slice(&body);
+    out
+}
+
+fn encode_gate_run_envelope(env: &GateRunEnvelope) -> Vec<u8> {
+    let body = postcard::to_allocvec(env).expect("gate run envelope encodes");
+    let mut out = Vec::with_capacity(RUN_ENVELOPE_MAGIC.len() + body.len());
+    out.extend_from_slice(RUN_ENVELOPE_MAGIC);
     out.extend_from_slice(&body);
     out
 }
@@ -443,20 +538,34 @@ pub(super) fn forbid_hold_with_secret(gate: &Gate, judged: &Judged) -> Result<()
     if gate.pending_session_evidence.is_some() {
         return Err(Refusal::new(
             super::words::VALUE_NEVER_HELD,
-            "a nested act under a secret-bearing or piecewise import.session is never held",
+            "a nested act under a secret-bearing or piecewise session import is never held",
         ));
     }
-    if judged.owner.as_str() != PACK_IMPORT || judged.verb.name.as_str() != VERB_IMPORT_SESSION {
+    if judged.owner.as_str() != PACK_IMPORT {
         return Ok(());
     }
-    let Ok(args) = postcard::from_bytes::<SessionAsked>(&judged.input.args) else {
+    if judged.verb.name.as_str() == VERB_IMPORT_SESSION {
+        let Ok(args) = postcard::from_bytes::<SessionAsked>(&judged.input.args) else {
+            return Ok(());
+        };
+        if args.snapshot.is_some() || !locate_spans(&args.bytes).is_empty() {
+            return Err(Refusal::new(
+                super::words::VALUE_NEVER_HELD,
+                "import.session carries secret evidence or piecewise bytes and is never retained in a held row",
+            ));
+        }
         return Ok(());
-    };
-    if args.snapshot.is_some() || !locate_spans(&args.bytes).is_empty() {
-        return Err(Refusal::new(
-            super::words::VALUE_NEVER_HELD,
-            "import.session carries secret evidence or piecewise bytes and is never retained in a held row",
-        ));
+    }
+    if judged.verb.name.as_str() == VERB_IMPORT_UPLOAD_PUT {
+        let Ok(args) = postcard::from_bytes::<UploadPutWire>(&judged.input.args) else {
+            return Ok(());
+        };
+        if !locate_spans(&args.bytes).is_empty() {
+            return Err(Refusal::new(
+                super::words::VALUE_NEVER_HELD,
+                "import.upload.put carries secret evidence and is never retained in a held row",
+            ));
+        }
     }
     Ok(())
 }
@@ -493,6 +602,14 @@ pub(crate) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
         let Want::Delete(key) = want else {
             continue;
         };
+        if key.key.len() == 33
+            && let Some(upload_id) = Id::from_stored(&key.key)
+        {
+            let ukey = upload_spans_key(upload_id);
+            if view.get(&ukey).is_some() {
+                out = out.delete(ukey);
+            }
+        }
         if key.table != TABLE_SESSION || key.key.len() < 33 {
             continue;
         }
@@ -528,8 +645,22 @@ pub(super) fn run_body_guarded(
     judged: &Judged,
     times: Times,
 ) -> Result<Ran, Refusal> {
-    if judged.owner.as_str() == PACK_IMPORT && judged.verb.name.as_str() == VERB_IMPORT_SESSION {
-        return run_import_session(gate, read, f, judged, times);
+    if judged.owner.as_str() == PACK_IMPORT {
+        if judged.verb.name.as_str() == VERB_IMPORT_SESSION {
+            return run_import_session(gate, read, f, judged, times);
+        }
+        if judged.verb.name.as_str() == VERB_IMPORT_UPLOAD_PUT {
+            return run_import_upload_put(gate, read, f, judged, times);
+        }
+        if judged.verb.name.as_str() == VERB_IMPORT_RUN {
+            return run_import_run(gate, read, f, judged, times);
+        }
+        let ran = shallow_read::run_body_or_fetch(gate, read, f, judged, times)?;
+        if let Ran::Answered(mut out) = ran {
+            cleanup_deleted_upload_spans(gate, read, f, &mut out);
+            return Ok(Ran::Answered(out));
+        }
+        return Ok(ran);
     }
     if judged.owner.as_str() == PACK_TALK && judged.verb.name.as_str() == VERB_TALK_SESSION_INGEST {
         return run_talk_session_ingest(gate, read, f, judged, times);
@@ -1458,6 +1589,335 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
     }
 }
 
+// ---- `import.upload.put` and `import.run` selective span custody ------------------------------
+
+fn run_import_upload_put(
+    gate: &mut Gate,
+    _read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+) -> Result<Ran, Refusal> {
+    let Ok(mut orig_frame) = postcard::from_bytes::<ActInput>(&f.input) else {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    };
+    let Ok(mut args) = postcard::from_bytes::<UploadPutWire>(&orig_frame.args) else {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    };
+    let located = locate_spans(&args.bytes);
+    if located.is_empty() {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    }
+
+    let full_raw = Wiped(std::mem::take(&mut args.bytes));
+    orig_frame.args.fill(0);
+
+    let place = judged.input.place;
+    let ingester = judged.actor.holder().id;
+    let masked_raw = mask_raw(&full_raw.0, &located);
+    let masked_hash = BlobHash::of(&masked_raw);
+    let raw_len = full_raw.0.len() as u64;
+
+    let staged_spans: Vec<StagedUploadSpan> = located
+        .into_iter()
+        .map(|loc| StagedUploadSpan {
+            start: loc.start as u64,
+            raw_bytes: loc.raw_bytes,
+            decoded_bytes: loc.decoded_bytes,
+            outer_decoded_bytes: loc.outer_decoded_bytes,
+        })
+        .collect();
+    let plain_spans = Wiped(
+        postcard::to_allocvec(&staged_spans)
+            .map_err(|_| invalid_input("failed to encode staged upload spans"))?,
+    );
+    let nonce: [u8; 16] = core_secret::Keystore::random(16)
+        .try_into()
+        .expect("16 random bytes");
+    let aad = upload_spans_aad(place, ingester, masked_hash, raw_len, &nonce);
+    let (wrap, sealed) = seal_upload_piece(&mut gate.keystore, &aad, &plain_spans.0)?;
+
+    // Wipe plaintext spans and raw upload bytes before entering the pack body.
+    drop(plain_spans);
+    drop(staged_spans);
+    drop(full_raw);
+
+    args.bytes = masked_raw;
+    orig_frame.args = postcard::to_allocvec(&args).expect("upload_put args encode");
+    let delivery_input = orig_frame.encode();
+
+    match run_body_with_input(gate, f, judged, times, &delivery_input) {
+        Ok(Ran::Answered(mut out)) => {
+            let Ok(uploaded) = postcard::from_bytes::<UploadedWire>(&out.output) else {
+                let _ = retire_keys(&mut gate.keystore, &[wrap]);
+                return Err(invalid_input("upload put answered an unreadable form"));
+            };
+            if uploaded.len != raw_len {
+                let _ = retire_keys(&mut gate.keystore, &[wrap]);
+                return Err(invalid_input(
+                    "upload put length did not match raw upload length",
+                ));
+            }
+            let ukey = upload_spans_key(uploaded.upload);
+            let row = UploadSpansRow {
+                place,
+                ingester,
+                masked_hash,
+                raw_len,
+                nonce,
+                wrap,
+                sealed,
+            };
+            let draft = match Draft::in_form(ukey.clone(), KIND_SESSION_UPLOAD, place, &row) {
+                Ok(draft) => draft,
+                Err(_) => {
+                    let _ = retire_keys(&mut gate.keystore, &[wrap]);
+                    return Err(invalid_input("failed to encode staged upload spans row"));
+                }
+            };
+            out.bound = out.bound.expect(ukey, Expected::Absent).put(draft);
+            gate.session_commit_wraps.insert(
+                f.call,
+                CommitWraps {
+                    retire_on_commit: Vec::new(),
+                    retire_on_rollback: vec![wrap],
+                    cleanup_on_refusal: Batch::new(),
+                    retire_after_refusal_cleanup: Vec::new(),
+                },
+            );
+            Ok(Ran::Answered(out))
+        }
+        Ok(Ran::WaitsOn(..)) => {
+            let _ = retire_keys(&mut gate.keystore, &[wrap]);
+            Err(Refusal::new(
+                super::words::VALUE_NEVER_HELD,
+                "import.upload.put carries secret evidence and cannot wait on a held inner act",
+            ))
+        }
+        Err(err) => {
+            let _ = retire_keys(&mut gate.keystore, &[wrap]);
+            Err(err)
+        }
+    }
+}
+
+fn run_import_run(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+) -> Result<Ran, Refusal> {
+    let Ok(orig_frame) = postcard::from_bytes::<ActInput>(&f.input) else {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    };
+    let Ok(args) = postcard::from_bytes::<RunWire>(&orig_frame.args) else {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    };
+    let Some(upload_id) = args.upload else {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    };
+    let ukey = upload_spans_key(upload_id);
+    let Some(urow) = read.snapshot.get(&ukey) else {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    };
+    let staged: UploadSpansRow = urow
+        .read_in_form()
+        .map_err(|_| invalid_input("staged upload spans row is unreadable"))?;
+    if !staged.place.is_inside(&judged.input.place) {
+        return run_body_with_input(gate, f, judged, times, &f.input);
+    }
+
+    let aad = upload_spans_aad(
+        staged.place,
+        staged.ingester,
+        staged.masked_hash,
+        staged.raw_len,
+        &staged.nonce,
+    );
+    let plain_spans = open_upload_piece(&gate.keystore, &staged.wrap, &aad, &staged.sealed)?;
+    let located: Vec<StagedUploadSpan> = postcard::from_bytes(&plain_spans)
+        .map_err(|_| invalid_input("staged upload spans failed to decode"))?;
+    drop(plain_spans);
+
+    let place = staged.place;
+    let ingester = staged.ingester;
+    let marker_prefix = format!("~os~{}~", hex::encode(&core_secret::Keystore::random(16)));
+
+    let mut span_drafts = Vec::new();
+    let mut spans_meta = BTreeMap::new();
+    let mut newly_sealed_wraps = Vec::new();
+    let mut seen_refs: BTreeMap<Id, ()> = BTreeMap::new();
+    let mut ingress_spans = Vec::with_capacity(located.len());
+
+    for (idx, loc) in located.iter().enumerate() {
+        let ref_id = match span_id(
+            &mut gate.keystore,
+            place,
+            &loc.raw_bytes,
+            &loc.decoded_bytes,
+            loc.outer_decoded_bytes.as_deref(),
+        ) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
+                return Err(err);
+            }
+        };
+        let skey = span_key(place, ref_id);
+        if read.snapshot.get(&skey).is_none() && seen_refs.insert(ref_id, ()).is_none() {
+            match seal_span(
+                &mut gate.keystore,
+                ref_id,
+                place,
+                ingester,
+                &loc.raw_bytes,
+                &loc.decoded_bytes,
+                loc.outer_decoded_bytes.as_deref(),
+            ) {
+                Ok(record) => {
+                    let wrap = record.wrap;
+                    let draft =
+                        match Draft::in_form(skey.clone(), KIND_SESSION_SPAN, place, &record) {
+                            Ok(draft) => draft,
+                            Err(_) => {
+                                let _ = retire_keys(&mut gate.keystore, &[wrap]);
+                                let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
+                                return Err(invalid_input("failed to encode sealed span"));
+                            }
+                        };
+                    span_drafts.push((skey, draft));
+                    newly_sealed_wraps.push(wrap);
+                }
+                Err(err) => {
+                    let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
+                    return Err(err);
+                }
+            }
+        }
+        spans_meta.insert(
+            ref_id,
+            SpanLengths {
+                outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
+            },
+        );
+        ingress_spans.push(GateIngressSpan {
+            reference: ref_id,
+            offset: loc.start,
+            raw_length: loc.raw_bytes.len() as u64,
+            decoded_length: loc.decoded_bytes.len() as u64,
+            outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
+            marker: format!("{marker_prefix}{idx}~"),
+        });
+    }
+
+    // Wipe plaintext span records before entering the pack body.
+    drop(located);
+
+    let env = GateRunEnvelope {
+        args,
+        upload: upload_id,
+        masked_hash: staged.masked_hash,
+        raw_len: staged.raw_len,
+        spans: ingress_spans,
+    };
+    let mut frame = orig_frame;
+    frame.args = encode_gate_run_envelope(&env);
+    let delivery_input = frame.encode();
+
+    let prev_pending = gate.pending_session_evidence.take();
+    gate.pending_session_evidence = Some(PendingSessionSpans {
+        place,
+        span_drafts,
+        spans_meta,
+        newly_sealed_wraps,
+        committed_by_ingest: false,
+        ingested_session: None,
+    });
+
+    let ran = run_body_with_input(gate, f, judged, times, &delivery_input);
+    let finished_pending = gate.pending_session_evidence.take();
+    gate.pending_session_evidence = prev_pending;
+
+    match ran {
+        Ok(Ran::Answered(mut out)) => {
+            if let Some(pending) = finished_pending
+                && !pending.committed_by_ingest
+            {
+                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+            }
+            let upload_stored = upload_id.to_stored();
+            let deleted = out
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Delete(k) if k.key.as_slice() == upload_stored));
+            if deleted {
+                out.bound = std::mem::replace(&mut out.bound, Batch::new()).delete(ukey);
+                gate.session_commit_wraps.insert(
+                    f.call,
+                    CommitWraps {
+                        retire_on_commit: vec![staged.wrap],
+                        retire_on_rollback: Vec::new(),
+                        cleanup_on_refusal: Batch::new(),
+                        retire_after_refusal_cleanup: Vec::new(),
+                    },
+                );
+            }
+            Ok(Ran::Answered(out))
+        }
+        Ok(Ran::WaitsOn(..)) => {
+            if let Some(pending) = finished_pending
+                && !pending.committed_by_ingest
+            {
+                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+            }
+            Err(Refusal::new(
+                super::words::VALUE_NEVER_HELD,
+                "import.run carries secret evidence and cannot wait on a held inner act",
+            ))
+        }
+        Err(err) => {
+            if let Some(pending) = finished_pending
+                && !pending.committed_by_ingest
+            {
+                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+            }
+            Err(err)
+        }
+    }
+}
+
+fn cleanup_deleted_upload_spans(gate: &mut Gate, read: &ReadState, f: &Flight, out: &mut BodyOut) {
+    let mut retire_on_commit = Vec::new();
+    for want in &out.batch.wants {
+        let Want::Delete(k) = want else {
+            continue;
+        };
+        if k.key.len() != 33 {
+            continue;
+        }
+        let Some(upload_id) = Id::from_stored(&k.key) else {
+            continue;
+        };
+        let ukey = upload_spans_key(upload_id);
+        let Some(row) = read.snapshot.get(&ukey) else {
+            continue;
+        };
+        if let Ok(staged) = row.read_in_form::<UploadSpansRow>() {
+            out.bound = std::mem::replace(&mut out.bound, Batch::new()).delete(ukey);
+            retire_on_commit.push(staged.wrap);
+        }
+    }
+    if !retire_on_commit.is_empty() {
+        gate.session_commit_wraps
+            .entry(f.call)
+            .or_default()
+            .retire_on_commit
+            .extend(retire_on_commit);
+    }
+}
+
 // ---- Nested `talk.session.ingest` span & binding commit ---------------------------------------
 
 fn run_talk_session_ingest(
@@ -2315,5 +2775,16 @@ mod tests {
         assert_ne!(k_a1, k_b1);
         assert_ne!(k_a1, k_a2);
         assert_ne!(k_b1, k_a2);
+    }
+
+    #[test]
+    fn upload_spans_key_is_disjoint_from_piecewise_upload_chunk_keys() {
+        let p = Purpose::new("test.upload_spans_key");
+        let id = Id::of(p, &[b"u1"]);
+        let spans_k = upload_spans_key(id);
+        let chunk_k = upload_chunk_key(&id.to_stored(), 0);
+        assert_eq!(spans_k.table, TABLE_SESSION_UPLOAD);
+        assert_ne!(spans_k, chunk_k);
+        assert!(!spans_k.key.starts_with(&id.to_stored()));
     }
 }

@@ -799,7 +799,7 @@ impl CompiledBody for ImportBody {
         } else if name == &verbs::SOURCE_DETACH {
             act.source_detach(self.args_of(name, cx, input)?)
         } else if name == &verbs::RUN {
-            run::run(&act, self.args_of(name, cx, input)?)
+            run::run_from_input(&act, input)
         } else if name == &crate::JOB_RESCAN {
             run::rescan(&act)
         } else if name == &verbs::PLAN {

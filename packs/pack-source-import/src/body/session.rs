@@ -5,10 +5,10 @@
 
 use super::adapters::PATH_BYTES_CEILING;
 use super::{Act, encode, refuse};
-use crate::forms::{Format, SessionAsked, SessionImported};
+use crate::forms::{Format, Run, SessionAsked, SessionImported};
 use crate::session::{
     self, CollectedSpan, IngressSpanInfo, detect_format_harness, extract_session_metadata,
-    history_file_of, message_evidence_hash, message_key_hashes, parse_session_messages,
+    history_file_of, message_evidence_hash, message_key_hashes,
     parse_session_messages_with_reparsed, replace_markers_and_collect_fields_with_reparsed,
     resolve_identity, write_canonical_json,
 };
@@ -19,7 +19,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::{ConversationId, SessionId, TurnId, session_key, turn_key};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::rows::store::{Batch, RowKey};
+use core_pack_api::rows::store::{Batch, BlobHash, RowKey};
 use core_pack_api::{ActInput, Answer, ContentHash, HeldAct, InnerCall, read_input};
 use forms_task_types::kinds as task_types;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ use std::collections::BTreeSet;
 
 /// Magic prefix of the Gate-delivered `import.session` envelope (matches `core-gate`).
 const ENVELOPE_MAGIC: &[u8; 8] = b"ONEIRON\x01";
+/// Magic prefix of the Gate-delivered `import.run` upload-span envelope (matches `core-gate`).
+const RUN_ENVELOPE_MAGIC: &[u8; 8] = b"ONEIRON\x02";
 
 const TALK_SESSION_INGEST: Name = Name::new("talk.session.ingest");
 const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
@@ -138,6 +140,23 @@ struct GateSessionEnvelope {
     args: SessionAsked,
     parse_bytes: Vec<u8>,
     spans: Vec<GateIngressSpan>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GateRunEnvelope {
+    args: Run,
+    upload: Id,
+    masked_hash: BlobHash,
+    raw_len: u64,
+    spans: Vec<GateIngressSpan>,
+}
+
+/// Gate-delivered span custody descriptors for an uploaded session log consumed by `import.run`.
+pub(crate) struct RunUploadEvidence {
+    pub upload: Id,
+    pub masked_hash: BlobHash,
+    pub raw_len: u64,
+    pub spans: Vec<IngressSpanInfo>,
 }
 
 // ---- Content-free persistent session ledger row -----------------------------------------------
@@ -633,6 +652,91 @@ pub(crate) enum RunKeeperOutcome {
     Held(HeldAct),
 }
 
+/// Decodes `import.run` input, unwrapping the Gate-delivered selective span custody envelope when
+/// the referenced upload carried sealed Secret spans.
+pub(crate) fn decode_run_input(
+    act: &Act<'_>,
+    input: &[u8],
+) -> Result<(Run, Option<RunUploadEvidence>), Refusal> {
+    let decl = act
+        .decl
+        .verbs
+        .iter()
+        .find(|v| v.name == crate::verbs::RUN)
+        .ok_or_else(|| super::no_such_entry(&crate::verbs::RUN))?;
+    let frame = read_input(decl, &act.cx.place, input)?;
+    if let Some(rest) = frame.args.strip_prefix(RUN_ENVELOPE_MAGIC) {
+        let env: GateRunEnvelope = postcard::from_bytes(rest).or_else(|_| {
+            refuse(
+                words::INPUT_UNREADABLE,
+                "the Gate run envelope does not decode",
+            )
+        })?;
+        let spans = env
+            .spans
+            .into_iter()
+            .map(|s| IngressSpanInfo {
+                reference: s.reference,
+                offset: s.offset,
+                raw_length: s.raw_length,
+                decoded_length: s.decoded_length,
+                outer_decoded_length: s.outer_decoded_length,
+                marker: s.marker,
+            })
+            .collect();
+        return Ok((
+            env.args,
+            Some(RunUploadEvidence {
+                upload: env.upload,
+                masked_hash: env.masked_hash,
+                raw_len: env.raw_len,
+                spans,
+            }),
+        ));
+    }
+    let args: Run = postcard::from_bytes(&frame.args).or_else(|_| {
+        refuse(
+            words::INPUT_UNREADABLE,
+            "the arguments of import.run do not read as its input form",
+        )
+    })?;
+    Ok((args, None))
+}
+
+fn build_parse_bytes_from_masked(
+    masked: &[u8],
+    spans: &[IngressSpanInfo],
+) -> Result<Vec<u8>, Refusal> {
+    let mut out = Vec::with_capacity(masked.len() + spans.len() * 48);
+    let mut cursor = 0usize;
+    for span in spans {
+        let start = usize::try_from(span.offset)
+            .or_else(|_| refuse(words::INPUT_UNREADABLE, "span offset exceeds platform size"))?;
+        let len = usize::try_from(span.raw_length)
+            .or_else(|_| refuse(words::INPUT_UNREADABLE, "span length exceeds platform size"))?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "span range overflows"))?;
+        if start < cursor || end > masked.len() {
+            return refuse(
+                words::INPUT_UNREADABLE,
+                "span range is out of order or out of bounds for upload bytes",
+            );
+        }
+        if !masked[start..end].iter().all(|&b| b == b'*') {
+            return refuse(
+                words::INPUT_UNREADABLE,
+                "upload bytes do not match the masked span range",
+            );
+        }
+        out.extend_from_slice(&masked[cursor..start]);
+        out.extend_from_slice(span.marker.as_bytes());
+        cursor = end;
+    }
+    out.extend_from_slice(&masked[cursor..]);
+    Ok(out)
+}
+
 /// Routes a shipped agent format (`ClaudeCodeLog`, `CodexRollout`, `HookTranscript`,
 /// `AntigravityLog`) uploaded via `import.run` through the same rich adapters and Talk's keeper
 /// when Talk is installed. Returns `KeeperAbsent` when running as an isolated pack without Talk.
@@ -641,26 +745,59 @@ pub(crate) fn ingest_from_run(
     format: Format,
     bytes: &[u8],
     file_stem: Option<&str>,
+    evidence: Option<&RunUploadEvidence>,
 ) -> Result<RunKeeperOutcome, Refusal> {
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let parse_bytes = if let Some(ev) = evidence
+        && !ev.spans.is_empty()
+    {
+        if ev.masked_hash != BlobHash::of(bytes) || ev.raw_len != bytes.len() as u64 {
+            return refuse(
+                words::INPUT_UNREADABLE,
+                "Gate upload span evidence does not match the upload bytes",
+            );
+        }
+        Some(build_parse_bytes_from_masked(bytes, &ev.spans)?)
+    } else {
+        None
+    };
+    let ingress_spans: &[IngressSpanInfo] = evidence.map_or(&[], |ev| ev.spans.as_slice());
+    let parse_slice: &[u8] = parse_bytes.as_deref().unwrap_or(bytes);
+    let Ok(parse_text) = std::str::from_utf8(parse_slice) else {
         return Ok(RunKeeperOutcome::KeeperAbsent);
     };
-    let Some(harness) = detect_format_harness(format, text) else {
+    let Some(harness) = detect_format_harness(format, parse_text) else {
         return Ok(RunKeeperOutcome::KeeperAbsent);
     };
     let stem = file_stem.expect("stem validated by gather");
     let file = history_file_of(stem, None);
-    let Ok(messages) = parse_session_messages(harness, &file, text, act.cx.at.0) else {
+    let Ok((mut messages, reparsed_prefixes)) =
+        parse_session_messages_with_reparsed(harness, &file, parse_text, act.cx.at.0)
+    else {
         return Ok(RunKeeperOutcome::KeeperAbsent);
     };
-    let resolved = resolve_identity(harness, &file, text, &messages);
-    let metadata = extract_session_metadata(harness, text, &messages);
+    let resolved = resolve_identity(harness, &file, parse_text, &messages);
+    let mut metadata = extract_session_metadata(harness, parse_text, &messages);
+    let collected: Vec<CollectedSpan> = replace_markers_and_collect_fields_with_reparsed(
+        &mut messages,
+        &mut metadata,
+        ingress_spans,
+        &reparsed_prefixes,
+    );
+    let talk_spans: Vec<TalkSealedSpan> = collected
+        .into_iter()
+        .map(|s| TalkSealedSpan {
+            reference: s.reference,
+            offset: s.offset,
+            length: s.length,
+            fields: s.fields,
+        })
+        .collect();
     let ledger_key = session_ledger_key(act.place, &resolved.source, &resolved.native_session);
     let existing: Option<SessionLedgerRow> = act.own(&ledger_key);
     let raw_hash = ContentHash::of(bytes);
-    let spans_hash = hash_spans(&[]);
+    let spans_hash = hash_spans(&talk_spans);
     let metadata_hash = hash_json(&metadata);
-    let ledger_msgs = ledger_messages_of(&messages, &[]);
+    let ledger_msgs = ledger_messages_of(&messages, &talk_spans);
 
     if let Some(prev) = &existing {
         let sk = session_key(ConversationId(prev.conversation), SessionId(prev.session));
@@ -705,7 +842,7 @@ pub(crate) fn ingest_from_run(
         messages,
         raw: bytes.to_vec(),
         metadata,
-        spans: Vec::new(),
+        spans: talk_spans,
     };
 
     match call_talk_ingest(act, &ingest)? {

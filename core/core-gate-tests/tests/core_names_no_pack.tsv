@@ -55,7 +55,9 @@ core/core-gate/src/call/run_cut/spawn.rs	dispatch.spawn	a spawn is bound at the 
 core/core-gate/src/call/run_cut/spawn.rs	dispatch.step	a spawn is bound at the commit to the exact definition it was made from: the Gate reads the forms of both packs
 core/core-gate/src/call/session_evidence.rs	import	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	import.input_unreadable	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	import.run	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	import.session	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
+core/core-gate/src/call/session_evidence.rs	import.upload.put	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	talk	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	talk.import	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
 core/core-gate/src/call/session_evidence.rs	talk.read.session	the original bytes of an imported session are sealed by the Gate between two verbs, one of each pack
