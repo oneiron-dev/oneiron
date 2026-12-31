@@ -68,6 +68,11 @@ pub mod verbs {
     pub const PREWARM: Name = Name::new("recall.prewarm");
     /// One step of an agent's own loop: `forms::StepArgs` in, `forms::Reply` out.
     pub const STEP: Name = Name::new("recall.step");
+    // Read-only operations on caller-supplied rows.
+    pub const OP_RERANK: Name = Name::new("recall.op.rerank");
+    pub const OP_DIFFUSE: Name = Name::new("recall.op.diffuse");
+    pub const OP_DIVERSIFY: Name = Name::new("recall.op.diversify");
+    pub const OP_EXPAND: Name = Name::new("recall.op.expand");
     /// The entry of the pack's one kind of work, of the same name: it writes the run row of an ask
     /// (`forms::RunWork` in, `forms::RunRow` out). Only the core calls it, with the bytes the hook gave.
     pub const RUN_RECORD: Name = Name::new("recall.run.record");

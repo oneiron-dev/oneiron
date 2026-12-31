@@ -67,6 +67,10 @@ pub fn declaration() -> Declaration {
         (verbs::ASK, VerbMark::RequiresReadSight),
         (verbs::PREWARM, VerbMark::RequiresReadSight),
         (verbs::STEP, VerbMark::RequiresReadSight),
+        (verbs::OP_RERANK, VerbMark::RequiresReadSight),
+        (verbs::OP_DIFFUSE, VerbMark::RequiresReadSight),
+        (verbs::OP_DIVERSIFY, VerbMark::RequiresReadSight),
+        (verbs::OP_EXPAND, VerbMark::RequiresReadSight),
     ];
     // A plan names another pack's read, and holds programs: both are asked as the asker, never under this pack's Grant.
     // In a run the experiment loop makes, the asker is everybody on its way, this pack too (`grant_asked`, below).
@@ -173,6 +177,12 @@ pub(crate) fn question_kind(kind: Name) -> KindDecl {
 fn reads() -> Vec<Name> {
     [verbs::ASK, verbs::PREWARM, verbs::STEP, verbs::PLAN_GET, verbs::EXPLAIN]
         .into_iter()
+        .chain([
+            verbs::OP_RERANK,
+            verbs::OP_DIFFUSE,
+            verbs::OP_DIVERSIFY,
+            verbs::OP_EXPAND,
+        ])
         .chain(arms::ALL)
         .collect()
 }
@@ -267,6 +277,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
     searches
         .into_iter()
         .chain([prewarm])
+        .chain([
+            read(verbs::OP_RERANK, form::OP_RERANK_ARGS, form::OP_ITEMS_REPLY),
+            read(verbs::OP_DIFFUSE, form::OP_DIFFUSE_ARGS, form::OP_ITEMS_REPLY),
+            read(verbs::OP_DIVERSIFY, form::OP_DIVERSIFY_ARGS, form::OP_ITEMS_REPLY),
+            read(verbs::OP_EXPAND, form::OP_EXPAND_ARGS, form::OP_EXPAND_REPLY),
+        ])
         .chain(arms)
         .chain([record, explain, save, plans, question, calibrate])
         .chain(telemetry)

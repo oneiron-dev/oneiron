@@ -727,6 +727,24 @@ The names of its kinds stand in `forms_recall_ranking::kinds`. It offers no port
 `forms-experiment-loop`). The pack READS two kinds by name: `talk.message` (its field `turn`) and `talk.turn`
 (NAMES[talk], as `tagging`'s published names read them).
 
+## Caller-supplied retrieval sets (`recall.op.*`)
+
+The four reads in `src/body/operators.rs` have the search frame, require read sight and are in the Member, Steward
+and Delegate presets. No plan runs and no hook captures them. `MemoryCalls::read_row` on the act's view and the claim
+status gate come before scoring. Text uses the search's record, claim and entity/document readers, plus title and body
+fields and a turn's own words and visible messages (up to 128, in message order). Edge keys are links, not text inputs.
+The operators accept the first 512 inputs in a frame of up to 256 KiB of arguments; a ranked result has at most 256 rows.
+
+- Rerank uses lowercased alphanumeric terms on the first 64 KiB: 70% unique term coverage, 20% for an exact phrase,
+  10% prior. No terms means prior alone. MMR compares sets from the first 512 words of that text, updating each
+  remaining row's maximum Jaccard overlap only against the new selection.
+- Diffusion adds each damped wave to the seeds' heat and normalizes the total to parts per million. The key prefix
+  of `memory.edge` selects outgoing links (128 per source, 4,096 per call). Each distinct destination must itself
+  read before the split. Neither hidden seeds nor unshown destinations get a share. No neighbor affects the drop count.
+- Expansion uses the same bounded outgoing links. It charges each whole text (at most 1 MiB) and each neighbor label
+  (first 160 characters) separately against one budget. No part of a row that would exceed the budget is served.
+
 ## Five-Loss Guard List (break-to-prove)
 
 - **secret leaves**: A document expansion with a handle narrowed to one place does not serve a document outside that place, even to a reader who can read both. Guard: `tests/recall_ranking/main.rs::passages::recall_step_expand_returns_document_ladder_sections_and_text`. Break: in `src/body/step.rs`, `open_reference`, `document || !h.required_places.is_empty()` becomes `!h.required_places.is_empty()`.
+- **secret leaves**: A neighbor summary is the visible destination’s own label; no link opens an unreadable target. Guard: `tests/recall_ranking/main.rs::operators::op_expand_returns_full_text_respects_token_budget_and_skips_unreadable`. Break: in `src/body/operators.rs`, `neighbors`, `self.row(&key)?` becomes `self.row(source)?`.

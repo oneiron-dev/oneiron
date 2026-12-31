@@ -215,3 +215,25 @@ const spanOf = (text, part) => {
   `run`, and the machine that ranked keeps one run row for it (which act, and when; no word of the question or of a
   row). A run may have no row: the core can land an ask without its later work. A `deadline_ms` cuts the plan by the time the ask has spent: the reply is then
   `partial` and says so.
+
+## Compose reads over keys you already have
+
+These four reads need no plan, handle, embedder or saved run. Each checks your read access again. A key you cannot
+read is treated exactly like a missing key. Send up to 512 entries per call (the first 512 are considered; the whole
+input must fit in 256 KiB). For the first three reads a candidate is `{key, score_ppm}`: a prior in parts per million,
+zero by default. The first occurrence of a key wins. `limit` defaults to 20, at most 256; zero returns no items.
+The reply has `items` (`key`, `score_ppm`, `why`) and `dropped_unreadable`, counting only missing or unreadable inputs.
+Pass the keys and scores to the next read, or just the keys to expand.
+
+- `recall.op.diffuse`: send `seeds`. Adds heat along outgoing entity links for `steps` (default 2, clamped to 1–6),
+  keeping the seeds and the intermediate results. `damping_milli` (default 850, at most 1000) is the fraction in
+  thousandths that travels each step. Only readable links to readable entities share that heat.
+- `recall.op.rerank`: send `query` and `candidates`. Matches on more query terms and the exact phrase come first;
+  the prior contributes a tenth of the score. Both this and diffusion break equal scores by key.
+- `recall.op.diversify`: send `candidates`. Each selection balances the prior against the largest word-set overlap
+  with a previous selection. `lambda_milli` weights relevance (default 700, 1000 for relevance alone). Ties keep
+  input order. The returned scores are the priors, not the selection order.
+- `recall.op.expand`: send `keys` in the order to read them. Each item has `key`, `text` and `neighbors`. With
+  `include_neighbors: true`, these are one-hop `[key, short label]` pairs. `max_tokens` (default and ceiling 65,536)
+  pays for both text and labels in o200k_base tokens. `total_tokens` reports what was served. Expansion stops before
+  the first text or label that does not fit and sets `truncated`, also set at a key, text or turn size ceiling.

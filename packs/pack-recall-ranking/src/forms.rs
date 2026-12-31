@@ -34,6 +34,12 @@ pub mod names {
     pub const PREWARM_REPLY: Name = Name::new("recall.form.prewarm_reply");
     pub const STEP_ARGS: Name = Name::new("recall.form.step_args");
     pub const REPLY: Name = Name::new("recall.form.reply");
+    pub const OP_RERANK_ARGS: Name = Name::new("recall.form.op_rerank_args");
+    pub const OP_DIFFUSE_ARGS: Name = Name::new("recall.form.op_diffuse_args");
+    pub const OP_DIVERSIFY_ARGS: Name = Name::new("recall.form.op_diversify_args");
+    pub const OP_EXPAND_ARGS: Name = Name::new("recall.form.op_expand_args");
+    pub const OP_ITEMS_REPLY: Name = Name::new("recall.form.op_items_reply");
+    pub const OP_EXPAND_REPLY: Name = Name::new("recall.form.op_expand_reply");
     pub const RUN_WORK: Name = Name::new("recall.form.run_work");
     pub const RUN_ROW: Name = Name::new("recall.form.run_row");
     pub const OUTCOME_PUT_ARGS: Name = Name::new("recall.form.outcome_put_args");
@@ -97,6 +103,73 @@ pub struct PrewarmReply {
     pub cache_hit: bool,
     pub normalized_len: u32,
     pub candidate_rows: u32,
+}
+
+/// A prior in parts per million. An unscored set can supply just the keys in JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpCandidate {
+    pub key: RowKey,
+    #[serde(default)]
+    pub score_ppm: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpItem {
+    pub key: RowKey,
+    pub score_ppm: u32,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpItemsReply {
+    pub items: Vec<OpItem>,
+    /// Caller-supplied keys only. Missing and withheld rows count alike, never graph targets.
+    pub dropped_unreadable: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpRerankArgs {
+    pub query: String,
+    pub candidates: Vec<OpCandidate>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpDiffuseArgs {
+    pub seeds: Vec<OpCandidate>,
+    pub steps: Option<u32>,
+    pub damping_milli: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpDiversifyArgs {
+    pub candidates: Vec<OpCandidate>,
+    pub lambda_milli: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpExpandArgs {
+    pub keys: Vec<RowKey>,
+    pub max_tokens: Option<u32>,
+    pub include_neighbors: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpandedItem {
+    pub key: RowKey,
+    pub text: String,
+    /// One hop only: the visible entity's key and a short label, in key order.
+    pub neighbors: Vec<(RowKey, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpExpandReply {
+    pub items: Vec<ExpandedItem>,
+    /// Counts the text and the neighbor summaries, not the keys.
+    pub total_tokens: u32,
+    pub truncated: bool,
 }
 
 /// The bytes of one piece of the work `recall.run.record`, made by the hook after `recall.ask`: the id of the ask's
@@ -356,6 +429,12 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Reply>(names::REPLY);
     w.form::<ArmAsked>(names::ARM_ASKED);
     w.form::<ArmFinds>(names::ARM_ROWS);
+    w.form::<OpRerankArgs>(names::OP_RERANK_ARGS);
+    w.form::<OpDiffuseArgs>(names::OP_DIFFUSE_ARGS);
+    w.form::<OpDiversifyArgs>(names::OP_DIVERSIFY_ARGS);
+    w.form::<OpExpandArgs>(names::OP_EXPAND_ARGS);
+    w.form::<OpItemsReply>(names::OP_ITEMS_REPLY);
+    w.form::<OpExpandReply>(names::OP_EXPAND_REPLY);
     w.form::<RunWork>(names::RUN_WORK);
     w.form::<RunRow>(names::RUN_ROW);
     w.form::<OutcomePutArgs>(names::OUTCOME_PUT_ARGS);

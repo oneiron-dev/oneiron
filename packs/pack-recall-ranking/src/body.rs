@@ -5,6 +5,7 @@
 mod arms;
 mod ask;
 mod calibrate;
+mod operators;
 mod plan_of;
 mod plan_versions;
 mod program_step;
@@ -97,6 +98,19 @@ impl CompiledBody for RecallBody {
         }
         if *name == verbs::PLAN_COMPARE {
             return two_plans::compare(view, core, &decode(&frame.args)?);
+        }
+        let ops = operators::Reads { view, core };
+        if *name == verbs::OP_RERANK {
+            return operators::answer(&frame.args, |args| ops.rerank(args));
+        }
+        if *name == verbs::OP_DIFFUSE {
+            return operators::answer(&frame.args, |args| ops.diffuse(args));
+        }
+        if *name == verbs::OP_DIVERSIFY {
+            return operators::answer(&frame.args, |args| ops.diversify(args));
+        }
+        if *name == verbs::OP_EXPAND {
+            return operators::answer(&frame.args, |args| ops.expand(args));
         }
         if crate::arms::ALL.contains(name) {
             let found = arms::arm(cx, view, core, name, decode(&frame.args)?)?;

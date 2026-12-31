@@ -11,6 +11,7 @@ mod a_plan_is_saved_and_chosen;
 mod calibration;
 mod gate;
 mod inside;
+mod operators;
 mod owed;
 mod passages;
 mod prewarm;
