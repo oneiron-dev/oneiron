@@ -323,3 +323,173 @@ fn may_open_held_enforces_non_content_presence_seal_lineage_and_open_idempotency
     assert!(!crate::may_open_held(&view, &alice_scope, &redacted_key));
     assert!(!crate::may_open_held(&view, &owner_scope, &redacted_key));
 }
+
+mod erase_indexes {
+    use super::*;
+    use crate::holders::HOLDERS_BY_PERSON;
+    use crate::lineage::{EDGE_BY_TO, parts_of};
+    use crate::shapes::{KIND_EDGE, TABLE_EDGE};
+    use crate::{EdgeBody, EntityId, Writer, WriterClass, edge_key, entity_key};
+    use core_base::register::Name;
+    use core_rows::memory::TABLE_HOLDERS;
+    use core_rows::store::{Draft, Row, RowIndex, View};
+    use core_store::Snapshot;
+    use std::cell::Cell;
+
+    struct CountingView {
+        inner: Snapshot,
+        table: Name,
+        full_scans: Cell<usize>,
+    }
+
+    impl View for CountingView {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.inner.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            if *table == self.table && prefix.is_empty() {
+                self.full_scans.set(self.full_scans.get() + 1);
+            }
+            self.inner.scan(table, prefix)
+        }
+
+        fn indexed(&self, index: &RowIndex, key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+            self.inner.indexed(index, key)
+        }
+
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+    }
+
+    fn stored(batch: Batch, table: Name, index: Option<RowIndex>) -> CountingView {
+        let (store, mut handle) = Store::open_in_memory();
+        if let Some(index) = index {
+            handle.keep_index(index);
+        }
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(1),
+            basis: id("act"),
+            machine: id("m"),
+        };
+        handle
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("rows land");
+        CountingView {
+            inner: store.snapshot(),
+            table,
+            full_scans: Cell::new(0),
+        }
+    }
+
+    fn unrelated() -> impl Iterator<Item = Id> {
+        (0..64).map(|n| id(&n.to_string()))
+    }
+
+    fn edges(target: EntityId) -> (Batch, Vec<RowKey>) {
+        let place = Place::whole_world(id("w"));
+        let other = EntityId(id("other"));
+        let edge = |from, to, relation| {
+            let relation = Name::new(relation);
+            let key = edge_key(from, to, &relation);
+            let body = EdgeBody {
+                from,
+                to,
+                relation,
+                weight: 1.0,
+                level: 0,
+                writer: Writer {
+                    id: id("owner"),
+                    class: WriterClass::Human,
+                },
+            };
+            crate::stored::draft(key, KIND_EDGE, place, &body)
+        };
+        let outward = edge(target, other, "outward");
+        let self_edge = edge(target, target, "self");
+        let mut expected = vec![outward.key.clone(), self_edge.key.clone()];
+        expected.sort();
+
+        // The unreadable edge sorts between the two readable edges from the same source.
+        let active = edge(other, target, "a");
+        let sealed = |to| {
+            let key = edge_key(other, to, &Name::new("b"));
+            Draft::new(key, KIND_EDGE, place, vec![0xff])
+        };
+        let hidden = sealed(target);
+        let archived = edge(other, target, "c");
+        expected.extend([active.key.clone(), hidden.key.clone(), archived.key.clone()]);
+        let mut batch = Batch::new()
+            .put(outward)
+            .put(self_edge)
+            .put(active)
+            .put(hidden)
+            .put(sealed(other))
+            .put(crate::marks::archive_draft(&archived.key, place, Moment(2)))
+            .put(archived);
+        for from in unrelated() {
+            batch = batch.put(edge(EntityId(from), other, "unrelated"));
+        }
+        (batch, expected)
+    }
+
+    #[test]
+    fn erase_index_parts_of_uses_edge_by_to_and_catches_archived_and_sealed_inward_edges() {
+        let target = EntityId(id("target"));
+        let (batch, expected) = edges(target);
+        let plain = stored(batch.clone(), TABLE_EDGE, None);
+        let indexed = stored(batch, TABLE_EDGE, Some(EDGE_BY_TO));
+        assert_eq!(parts_of(&indexed, &entity_key(target)), expected);
+        for endpoint in [target.0, id("other")].into_iter().chain(unrelated()) {
+            let key = entity_key(EntityId(endpoint));
+            assert_eq!(parts_of(&indexed, &key), parts_of(&plain, &key));
+        }
+        assert_eq!(indexed.full_scans.get(), 0);
+    }
+
+    #[test]
+    fn erase_index_parts_of_falls_back_cleanly_without_index() {
+        let target = EntityId(id("target"));
+        let (batch, expected) = edges(target);
+        let plain = stored(batch, TABLE_EDGE, None);
+        assert!(plain.indexed(&EDGE_BY_TO, &target.0.to_stored()).is_none());
+        assert_eq!(parts_of(&plain, &entity_key(target)), expected);
+        assert_eq!(plain.full_scans.get(), 1);
+    }
+
+    #[test]
+    fn erase_index_holders_without_uses_holders_by_person_and_matches_full_scan() {
+        let person = id("person");
+        let other = id("other");
+        let place = Place::whole_world(id("w"));
+        let list = |row, mut named: Vec<Holder>| {
+            named.sort();
+            let key = holders_key(&entity_key(EntityId(row)));
+            crate::stored::draft(key, KIND_HOLDERS, place, &Holders { named })
+                .with_readers(Some(Readers::named([row])))
+        };
+        let mut batch = Batch::new()
+            .put(list(id("alone"), vec![Holder::Person(person)]))
+            .put(list(
+                id("shared"),
+                vec![Holder::Person(other), Holder::Person(person)],
+            ))
+            .put(list(
+                id("mixed"),
+                vec![Holder::Person(person), Holder::Power(Name::new("test.read"))],
+            ));
+        for who in unrelated() {
+            batch = batch.put(list(who, vec![Holder::Person(who)]));
+        }
+        let plain = stored(batch.clone(), TABLE_HOLDERS, None);
+        let indexed = stored(batch, TABLE_HOLDERS, Some(HOLDERS_BY_PERSON));
+        assert_eq!(holders_without(&indexed, person).wants.len(), 3);
+        for who in [person, other].into_iter().chain(unrelated()) {
+            assert_eq!(holders_without(&indexed, who), holders_without(&plain, who));
+        }
+        assert!(plain.full_scans.get() > 0);
+        assert_eq!(indexed.full_scans.get(), 0);
+    }
+}

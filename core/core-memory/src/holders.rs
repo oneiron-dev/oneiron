@@ -14,6 +14,7 @@ use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, Expected, KindDecl, ReaderRule, Row, RowKey, View, Want};
 use core_scope::ScopeValue;
 use core_scope::reader::Asked;
+use std::collections::BTreeSet;
 
 /// The key of a row's holders row: the row's own key under [`TABLE_HOLDERS`], as its lineage row is keyed.
 pub fn holders_key(row: &RowKey) -> RowKey {
@@ -90,13 +91,37 @@ pub(crate) fn held_admits_as(scope: &ScopeValue, caller: &ScopeValue, row: &Row,
     on_the_way.iter().all(|holders| core_scope::reader::held_row_readable_as(scope, caller, holders, &asked))
 }
 
+/// The Store files each holders list under every person it names for person erasure.
+pub const HOLDERS_BY_PERSON: core_rows::store::RowIndex = core_rows::store::RowIndex {
+    name: Name::new("memory.holders_by_person"),
+    table: TABLE_HOLDERS,
+    keys: holders_person_keys,
+};
+
+fn holders_person_keys(row: &Row) -> BTreeSet<Vec<u8>> {
+    let Some(holders) = row.body::<Holders>() else {
+        return BTreeSet::new();
+    };
+    holders
+        .named
+        .into_iter()
+        .filter_map(|holder| match holder {
+            Holder::Person(id) => Some(id.to_stored().to_vec()),
+            Holder::Power(_) => None,
+        })
+        .collect()
+}
+
 /// The erase of a person: every holders list that names them, written again without them, in the erase's commit.
 /// A row whose last person holder went is read by nobody, or by the Owner alone where its kind said so. Each list
-/// written again keeps the readers of the list it replaces (the served floor). It scans the holders table once.
+/// written again keeps the readers of the list it replaces (the served floor).
 pub fn holders_without(view: &dyn View, person: Id) -> Batch {
     let gone = Holder::Person(person);
     let mut batch = Batch::new();
-    for (key, row) in view.scan(&TABLE_HOLDERS, b"") {
+    let rows = view
+        .indexed(&HOLDERS_BY_PERSON, &person.to_stored())
+        .unwrap_or_else(|| view.scan(&TABLE_HOLDERS, b""));
+    for (key, row) in rows {
         let Some(mut holders) = row.body::<Holders>().filter(|holders| holders.named.contains(&gone)) else { continue };
         holders.named.retain(|holder| *holder != gone);
         let key = RowKey::new(TABLE_HOLDERS, key);

@@ -12,7 +12,7 @@
 use crate::life::ApprovalState;
 use crate::marks::{Mark, mark_of};
 use crate::shapes::{
-    ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE,
+    ClaimBody, EdgeBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE,
     is_content_table, is_taken_by_key, key_bytes, key_from_bytes, level_of,
 };
 use crate::stored::Body;
@@ -884,6 +884,25 @@ pub fn written_from(view: &dyn View, source: &RowKey) -> Vec<RowKey> {
         .collect()
 }
 
+/// Erase follows every stored edge, even before search indexing or after archival.
+pub const EDGE_BY_TO: core_rows::store::RowIndex = core_rows::store::RowIndex {
+    name: Name::new("memory.edge_by_to"),
+    table: TABLE_EDGE,
+    keys: edge_to_keys,
+};
+
+// The index sees only the row, not its key. File sealed or unreadable edges together
+// under a key shorter than any stored ID so parts_of can check their plaintext keys.
+const EDGE_TO_UNREADABLE: &[u8] = &[0u8];
+
+fn edge_to_keys(row: &Row) -> BTreeSet<Vec<u8>> {
+    let key = match row.body::<EdgeBody>() {
+        Some(edge) => edge.to.0.to_stored().to_vec(),
+        None => EDGE_TO_UNREADABLE.to_vec(),
+    };
+    BTreeSet::from([key])
+}
+
 /// The rows that are parts of a row and go with it: for an entity, the edits of its document, the
 /// claims about it and the edges from and to it. A record, a claim and an edge have none.
 pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
@@ -902,9 +921,22 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
                 .map(|(k, _)| RowKey::new(table.clone(), k)),
         );
     }
-    for (k, _) in view.scan(&TABLE_EDGE, b"") {
-        if k.len() >= 66 && k[33..66] == stored && k[..33] != stored {
-            out.push(RowKey::new(TABLE_EDGE, k));
+    // The prefix scan already took outward edges, including self-edges.
+    let inward = |k: &[u8]| k.len() >= 66 && k[33..66] == stored && k[..33] != stored;
+    if let Some(indexed_to) = view.indexed(&EDGE_BY_TO, &stored)
+        && let Some(unreadable) = view.indexed(&EDGE_BY_TO, EDGE_TO_UNREADABLE)
+    {
+        let keys: BTreeSet<Vec<u8>> = indexed_to
+            .into_iter()
+            .chain(unreadable)
+            .filter_map(|(k, _)| inward(&k).then_some(k))
+            .collect();
+        out.extend(keys.into_iter().map(|k| RowKey::new(TABLE_EDGE, k)));
+    } else {
+        for (k, _) in view.scan(&TABLE_EDGE, b"") {
+            if inward(&k) {
+                out.push(RowKey::new(TABLE_EDGE, k));
+            }
         }
     }
     out
