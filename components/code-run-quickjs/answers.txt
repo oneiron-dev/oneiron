@@ -82,7 +82,7 @@ finish(JSON.stringify([await __callVerb("test.text"), await __callVerb("test.byt
 const a = []; for (;;) a.push(new Array(100000).fill(1.5));
 //// endless_loop fe18551ebd4d33c76479b0334e67e5c6580cbdfa6cfcf84f010184487c5659a2
 for (;;) {}
-//// stack_overflow 37184809eb3edb56547b455c0ed1365a140f34c2b9582033fe203d0ade8f519c
+//// stack_overflow 189d7b2f13e7276fb644b1216be7a4cd5e9a569b70fee4ba13345be13470f65e
 const f = n => f(n + 1) + 1; try { f(0); } catch (e) { finish(e.name + ":" + e.message); }
 //// compute fe18551ebd4d33c76479b0334e67e5c6580cbdfa6cfcf84f010184487c5659a2
 let h = 2166136261; for (let i = 0; i < 300000; i++) { h ^= i & 255; h = Math.imul(h, 16777619); }
@@ -112,7 +112,7 @@ finish(r.join("\n"));
 //// order_of_keys_and_gc 0f61d6603c5a6f46c5eaa95c71dbcc51b43bc5cab7d04a3669571e33c632d28f
 let keep = []; for (let i = 0; i < 30000; i++) { const o = {i, s: "s" + i}; o.self = o; if (i % 1000 === 0) keep.push(o); }
 finish(JSON.stringify(keep.map(o => o.s)) + Object.keys({b: 1, 2: 1, a: 1, 1: 1}));
-//// sdk_helpers d115626ed65caab36dbfb6164807e333cf02bcf174d87328fbc474c3783eeaa4
+//// sdk_helpers 57b94780603b85aec04ccb4dc144464344d550a9db41eb66abfa32ef409e8533
 const r = []; for (const f of [() => oneiron.random.bytes(3).length, () => writeOutput("/mnt/outputs/a", [1]), () => typeof readAll, () => typeof diff, () => typeof store, () => slice("r1", {}), () => self.report_blocked("a", "b"), () => tools.x.y({}), () => self.speak({text: "x"})])
   try { r.push(String(await f())); } catch (e) { r.push("!" + e); }
 finish(r.join("\n"));

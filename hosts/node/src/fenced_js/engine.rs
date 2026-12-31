@@ -6,6 +6,12 @@ pub const SHA256: &str = "196d4bd23cd1c6e3bb0fb626cd290437e00298274f4ab5c7c9780d
 
 pub fn config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
-    config.consume_fuel(true).wasm_component_model(true);
+    // Leave room for the JS depth guard to throw, and space on the
+    // async stack for host imports even at the Wasm stack limit.
+    config
+        .consume_fuel(true)
+        .wasm_component_model(true)
+        .max_wasm_stack(2 << 20)
+        .async_stack_size(4 << 20);
     config
 }

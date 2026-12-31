@@ -15,10 +15,22 @@ pub type Project = dyn Fn(&Name, &[u8]) -> Option<Value> + Send + Sync;
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum View {
-    /// Every call of two arguments.
+    /// A call that reaches the loader without a model request.
     #[default]
     Whole,
     Model,
+}
+
+/// Code Mode emits its view on the generated callers, before opening the
+/// program's scope. A view requested inside the program is local to that call.
+pub(super) fn model_ids(source: &str) -> bool {
+    let Some((prelude, _)) = source.split_once("__codeModePreamble =") else {
+        return false;
+    };
+    prelude.lines().any(|line| {
+        line.split_once("__callVerb(")
+            .is_some_and(|(_, call)| call.contains(r#", "model")"#) || call.contains(", 'model')"))
+    })
 }
 
 /// What runnerCall carries in: `[verb, input]`, or `[verb, input, "model"]`.

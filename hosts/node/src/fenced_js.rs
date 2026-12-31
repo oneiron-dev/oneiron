@@ -4,6 +4,7 @@
 //! run's deadline; dropping it drops the suspended stack and Store together.
 
 mod engine;
+mod handles;
 mod model_view;
 
 pub use model_view::Project;
@@ -201,6 +202,11 @@ type Ended = wasmtime::Result<Result<Vec<u8>, String>>;
 // the diagnostic stored with a failed run. Reserve room for the location.
 const DIAGNOSTIC_BYTES: usize = 64 * 1024;
 
+fn diagnostic(cause: &str) -> TrapText {
+    let text = &cause[..cause.floor_char_boundary(DIAGNOSTIC_BYTES)];
+    TrapText::new(&text.replace(char::is_control, " "))
+}
+
 fn uncaught(said: &str, syntax: Option<(usize, usize)>) -> TrapText {
     let (position, text) = said
         .strip_prefix(SAID)
@@ -212,6 +218,11 @@ fn uncaught(said: &str, syntax: Option<(usize, usize)>) -> TrapText {
         .and_then(|(l, c)| Some((l.parse::<usize>().ok()?, c.parse::<usize>().ok()?)))
         .filter(|&(l, c)| l > 0 && c > 0)
         .or_else(|| syntax.filter(|_| text.starts_with("SyntaxError:")));
+    let text = if text.trim().is_empty() {
+        "uncaught JavaScript exception without a message"
+    } else {
+        text
+    };
     let mut message = text[..text.floor_char_boundary(DIAGNOSTIC_BYTES - 64)].to_owned();
     if message.len() < text.len() {
         message.push('…');
@@ -231,7 +242,7 @@ fn uncaught(said: &str, syntax: Option<(usize, usize)>) -> TrapText {
 // block the program cannot reach; only that one escaping is told to the host
 // (runnerHeld), which ends the guest on the hold only if it gave one.
 // "model" as the third argument asks to be shown the answer in the model view;
-// a call without it is carried as it always was.
+// the lexical SDK resolves an omitted view before calling this loader.
 // Any other error that escapes is told to the host as its text (said): its name
 // and message, and a Denied's word where the message does not have it. An error
 // has no length the component is sure to hand over, so the text goes the way of
@@ -253,7 +264,7 @@ const __sites = new WeakMap();
 const __callVerb = async function(verb, args, view) {
     "use strict";
     const site = new Error();
-    try { return await __send(verb, args, view); }
+    try { return await __send(verb, args, view ?? __defaultView); }
     catch (e) {
         if (e instanceof Denied) {
             e.verb = verb;
@@ -263,30 +274,49 @@ const __callVerb = async function(verb, args, view) {
     }
 };
 globalThis.__callVerb = __callVerb;
-const oneiron = new Proxy(Object.freeze({
-    clock: globalThis.oneiron.clock, random: globalThis.oneiron.random, call: __callVerb
-}), {
-    get(obj, ns) {
-        if (typeof ns !== "string" || ns in obj || ns === "then") return obj[ns];
-        return new Proxy(Object.create(null), {
-            get: (_, name) => typeof name === "string" && name !== "then"
-                ? args => __callVerb(`${ns}.${name}`, args) : undefined
-        });
+const __probes = new Set(["then", "toJSON", "toString", "valueOf", "constructor", "prototype"]);
+const __path = (path, target = (args, view) => __callVerb(path, args, view)) => new Proxy(target, {
+    get(obj, key) {
+        if (typeof key !== "string" || __probes.has(key)) return undefined;
+        if (!path && Object.hasOwn(obj, key)) return obj[key];
+        return __path(path ? `${path}.${key}` : key);
     }
 });
+const oneiron = __path("", Object.freeze({
+    clock: globalThis.oneiron.clock, random: globalThis.oneiron.random, call: __callVerb
+}));
+const __page = verb => (args, view) => __callVerb(`artifacts.${verb}`, args, view);
 const pages = Object.freeze({
-    create: args => __callVerb("artifacts.upload", args),
-    revise: args => __callVerb("artifacts.revise", args),
-    preview: args => __callVerb("artifacts.page.read", args),
-    publish: args => __callVerb("artifacts.publish", args),
-    comments: args => __callVerb("artifacts.threads", args),
+    create: __page("upload"),
+    revise: __page("revise"),
+    preview: __page("page.read"),
+    publish: __page("publish"),
+    comments: __page("threads"),
     data: Object.freeze({
-        set: args => __callVerb("artifacts.data.set", args),
-        get: args => __callVerb("artifacts.data.get", args),
-        list: args => __callVerb("artifacts.data.list", args)
+        set: __page("data.set"),
+        get: __page("data.get"),
+        list: __page("data.list")
     }),
-    broadcast: args => __callVerb("artifacts.broadcast", args),
-    presence: args => __callVerb("artifacts.presence", args)
+    broadcast: __page("broadcast"),
+    presence: __page("presence")
+});
+// The component's bridge is asynchronous. Stream inputs with store instead
+// of stringifying typed arrays. Large results stay cards for the next call.
+const __codec = async (codec, value) => {
+    if (Array.isArray(value)) value = new Uint8Array(value);
+    const card = value?.handle || value?.ref ? value : await store(value);
+    const result = await runnerCall({codec, ref: card.ref ?? card.handle});
+    return Array.isArray(result) ? new Uint8Array(result) : result;
+};
+Object.assign(globalThis, {
+    fromBase64: text => __codec("fromBase64", text),
+    toBase64: bytes => __codec("toBase64", bytes),
+    TextEncoder: class TextEncoder {
+        encode(text = "") { return __codec("encode", text); }
+    },
+    TextDecoder: class TextDecoder {
+        decode(bytes = new Uint8Array()) { return __codec("decode", bytes); }
+    }
 });
 "#;
 
@@ -336,42 +366,128 @@ struct Request {
     syntax: Option<(usize, usize)>,
 }
 
+// This component was built with -DEMSCRIPTEN (build.py). Raising the Wasm
+// stack alone lets recursive JS exhaust the component's linear C stack:
+// Wasmtime then reports an out-of-bounds access, outside any JS catch. Bound
+// direct recursion in the guest instead. A counter around the call (not the
+// returned promise) counts only active synchronous frames, including throws.
+const STACK_GUARD: &str = r#"const __checkedCall = (() => {
+    let depth = 0;
+    return fn => (...args) => {
+        if (depth >= 256) throw new InternalError("stack overflow");
+        depth++;
+        try {
+            return fn(...args);
+        } finally {
+            depth--;
+        }
+    };
+})();"#;
+
+fn recursive_calls(js: &str) -> Vec<oxc_span::Span> {
+    use oxc_allocator::Allocator;
+    use oxc_parser::{ParseOptions, Parser};
+    use oxc_semantic::SemanticBuilder;
+    use oxc_span::{GetSpan, SourceType};
+
+    if !js.contains("function") && !js.contains("=>") {
+        return Vec::new();
+    }
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, js, SourceType::mjs())
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    if parsed.fatal_error || parsed.diagnostics.errors().next().is_some() {
+        return Vec::new();
+    }
+    let tree = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    // Only rewrite a callee that resolves to its own enclosing declaration.
+    // In particular, don't match names in comments, strings or other scopes.
+    tree.nodes()
+        .iter()
+        .filter_map(|node| {
+            let call = node.kind().as_call_expression()?;
+            let id = call.callee.get_identifier_reference()?;
+            let reference = tree.scoping().get_reference(id.reference_id.get()?);
+            let decl = tree.symbol_declaration(reference.symbol_id()?).kind();
+            decl.span().contains_inclusive(call.span).then_some(id.span)
+        })
+        .collect()
+}
+
+fn guard_recursion(js: String) -> String {
+    let mut callees = recursive_calls(&js);
+    if callees.is_empty() {
+        return js;
+    }
+    // Keep line numbers for the loader's diagnostics and source maps.
+    callees.sort_unstable_by_key(|span| span.start);
+    let mut guarded = STACK_GUARD.replace('\n', " ");
+    let mut start = 0;
+    for span in callees {
+        guarded.push_str(&js[start..span.start as usize]);
+        guarded.push_str("__checkedCall(");
+        guarded.push_str(span.source_text(&js));
+        guarded.push(')');
+        start = span.end as usize;
+    }
+    guarded.push_str(&js[start..]);
+    guarded
+}
+
+fn sdk(source: &str) -> String {
+    // The fixed loader only transmits "model". Resolve omissions before it
+    // drops an explicit "whole" override, not in the host's reply path.
+    let view = if model_view::model_ids(source) {
+        "model"
+    } else {
+        "whole"
+    };
+    format!("const __defaultView = \"{view}\";{SDK}")
+}
+
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
     anyhow::ensure!(code.len() <= MESSAGE, "oversize guest source");
     let source = std::str::from_utf8(code)?;
     let mut syntax = None;
     let (code, args) = match core_gate::call::sandboxed_input(input) {
         Some((verb, args)) => {
-            let js = compile_ts_to_js(source, "verb.ts")?;
+            let js = guard_recursion(compile_ts_to_js(source, "verb.ts")?);
             let name = serde_json::to_string(verb.as_str())?;
+            let sdk = sdk(source);
             // Keep the verb's `var` bindings out of the SDK's scope. Open the
             // function on the base line so its first source line is still 1.
             let code = format!(
-                "{SDK}const verb = {name};\n\
+                "{sdk}const verb = {name};\n\
                  {BEGIN} return await (async () => {{\n{js}\n}})();{CATCH}"
             );
             (code, args)
         }
         None => {
-            // A host proving the raw component has no act. Keep that program
-            // verbatim unless it uses the SDK; every Gate start has run values.
+            // A host proving the raw component has no act. Skip the SDK
+            // unless requested; every Gate start has run values.
             let act = run_values().is_some();
-            let mut js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|e| {
+            let js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|e| {
                 if act {
                     syntax = Some((e.line, e.column));
                 }
                 source.to_owned()
             });
+            let mut js = guard_recursion(js);
             if act || js.contains("pages") || js.contains("oneiron.") {
-                js = format!("{SDK}{BEGIN}\n{js}{CATCH}");
+                js = format!("{}{BEGIN}\n{js}{CATCH}", sdk(source));
             }
             (js, input)
         }
     };
-    anyhow::ensure!(
-        code.len() <= MESSAGE && args.len() <= MESSAGE,
-        "oversize JS step"
-    );
+    anyhow::ensure!(code.len() <= MESSAGE, "oversize prepared guest source");
+    anyhow::ensure!(args.len() <= MESSAGE, "oversize guest input");
     Ok(Request {
         body: serde_json::to_string(&(code, std::str::from_utf8(args)?))?,
         syntax,
@@ -395,7 +511,19 @@ impl InProgramFence for Projecting {
         _fuel: &mut u64,
         steps: Option<StepHandle>,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
-        let request = request(code, input).map_err(|_| GUEST_TRAPPED)?;
+        let request = match request(code, input) {
+            Ok(request) => request,
+            Err(e) => {
+                // Only a guest can return a diagnostic alongside the trap word.
+                return Ok(Box::new(Program {
+                    port: Arc::default(),
+                    run: None,
+                    said: Some(diagnostic(&format!("cannot load JavaScript: {e}"))),
+                    syntax: None,
+                    steps,
+                }));
+            }
+        };
         // Only a JS start loads and proves it, never a Python step or host startup.
         static READY: OnceLock<Option<QuickJs>> = OnceLock::new();
         let fence = READY
@@ -455,6 +583,8 @@ impl InProgramGuest for Program {
             ..Port::default()
         };
         let Some(run) = self.run.as_mut() else {
+            self.said
+                .get_or_insert_with(|| TrapText::new("JavaScript guest already ended"));
             return GuestStep::Trapped {
                 word: GUEST_TRAPPED,
             };
@@ -467,7 +597,7 @@ impl InProgramGuest for Program {
                 break polled;
             }
         };
-        if result.is_ready() {
+        if result.is_ready() || !self.port.lock().unwrap().waits {
             self.run = None;
         }
         let mut port = self.port.lock().unwrap();
@@ -487,8 +617,17 @@ impl InProgramGuest for Program {
             {
                 GuestStep::OutOfFuel
             }
-            // Waiting on its import; any other end is a trap of the fence's, or the run's time is over.
-            Poll::Pending | Poll::Ready(Err(_)) => port.import.take().unwrap_or(trapped),
+            Poll::Ready(Err(e)) => {
+                self.said = Some(diagnostic(&format!(
+                    "JavaScript runtime: {}",
+                    e.root_cause()
+                )));
+                trapped
+            }
+            Poll::Pending => port.import.take().unwrap_or_else(|| {
+                self.said = Some(TrapText::new("JavaScript run deadline expired"));
+                trapped
+            }),
         }
     }
 
@@ -497,12 +636,30 @@ impl InProgramGuest for Program {
     }
 }
 
-fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>, View), String> {
+fn arguments(step: &Step, call: &str) -> Result<(Name, Vec<u8>, View), String> {
     let Call(name, input, view) = serde_json::from_str(call).map_err(|_| DOOR_FRAME.to_owned())?;
     let verb = Name::parse(&name).map_err(|_| DOOR_FRAME.to_owned())?;
-    let args = match forms.args(&verb, input.get(), None) {
+    let forms = &step.forms;
+    let expanded;
+    let text = match step.handles.argument(input.get())? {
+        None => input.get(),
+        Some(value) if forms.rpc_binding(&verb).is_some() => {
+            // The form's Value entry point avoids a second trip through JSON
+            // for a potentially multi-MiB array. Keep all form checks.
+            let args = forms
+                .rpc_request_bytes(&verb, value)
+                .unwrap()
+                .map_err(|not| not.to_string())?;
+            return Ok((verb, args, view));
+        }
+        Some(value) => {
+            expanded = value.to_string();
+            &expanded
+        }
+    };
+    let args = match forms.args(&verb, text, None) {
         Some(result) => result.map_err(|not| not.to_string())?,
-        None => match input.get() {
+        None => match text {
             "null" => Vec::new(),
             text if text.starts_with('"') => serde_json::from_str::<String>(text)
                 .map_err(|_| DOOR_FRAME.to_owned())?
@@ -513,20 +670,42 @@ fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>, View), String>
     Ok((verb, args, view))
 }
 
-fn reply(step: &Step, verb: &Name, view: View, answer: ImportAnswer) -> String {
-    match answer {
-        ImportAnswer::Answered { output } => {
-            let typed = match view {
-                View::Model => (step.project)(verb, &output),
-                View::Whole => step.forms.output(verb, &output),
-            };
-            let value = typed.unwrap_or_else(|| {
-                serde_json::from_slice(&output).unwrap_or_else(|_| {
-                    Value::String(String::from_utf8_lossy(&output).into_owned())
-                })
-            });
-            json!([null, value]).to_string()
+fn answer_value(
+    step: &mut Step,
+    verb: &Name,
+    view: View,
+    output: Vec<u8>,
+) -> Result<Value, String> {
+    let typed = match view {
+        View::Model => (step.project)(verb, &output),
+        View::Whole => step.forms.output(verb, &output),
+    };
+    let mut value = match typed {
+        // A form declared as raw bytes is displayed by Forms as hex.
+        Some(Value::String(hex))
+            if output.len() > handles::INLINE
+                && hex.len() == 2 * output.len()
+                && hex == core_base::hex::encode(&output) =>
+        {
+            return step.handles.save(output);
         }
+        Some(value) => value,
+        None => match serde_json::from_slice(&output) {
+            Ok(value) => value,
+            Err(_) if output.len() > handles::INLINE => return step.handles.save(output),
+            Err(_) => Value::String(String::from_utf8_lossy(&output).into_owned()),
+        },
+    };
+    step.handles.shorten(&mut value)?;
+    Ok(value)
+}
+
+fn reply(step: &mut Step, verb: &Name, view: View, answer: ImportAnswer) -> String {
+    match answer {
+        ImportAnswer::Answered { output } => match answer_value(step, verb, view, output) {
+            Ok(value) => json!([null, value]).to_string(),
+            Err(why) => json!([DOOR_FRAME, why]).to_string(),
+        },
         ImportAnswer::DoneNotAtHand { word } if word == IMPORT_HELD => {
             json!([word.as_str(), word.as_str(), true]).to_string()
         }
@@ -541,10 +720,12 @@ async fn verb_call(
     name: String,
     input: String,
 ) -> wasmtime::Result<(Result<String, String>,)> {
-    if name != "runnerCall" {
+    // Loader calls are tuples; a local codec request is an object and
+    // never suspends the program or reaches the Gate as a verb.
+    if name != "runnerCall" || input.starts_with('{') {
         return Ok((store.data_mut().verb_call(name, input),));
     }
-    let (verb, args, view) = match arguments(&store.data().forms, &input) {
+    let (verb, args, view) = match arguments(store.data(), &input) {
         Ok(call) => call,
         Err(message) => return Ok((Ok(json!([DOOR_FRAME, message]).to_string()),)),
     };
@@ -600,6 +781,7 @@ struct Step {
     now_ms: u64,
     seed: u64,
     output: Vec<u8>,
+    handles: handles::Handles,
     finished: bool,
     /// The host has handed this guest a hold: only then may it end on one.
     held: bool,
@@ -635,6 +817,7 @@ impl Step {
             now_ms,
             seed,
             output: Vec::new(),
+            handles: handles::Handles::default(),
             finished: false,
             held: false,
             said: false,
@@ -671,6 +854,7 @@ impl GuestImports for Step {
     fn output_text(&mut self, target: String, start: bool, frame: String) -> Result<u64, String> {
         let bytes = frame.len() as u64;
         match target.as_str() {
+            "store" => return self.handles.frame(start, frame.as_bytes()),
             "finish" if start => {
                 self.finished = true;
                 self.output.clear();
@@ -703,8 +887,8 @@ impl GuestImports for Step {
         denied()
     }
 
-    fn store_bytes(&mut self, _: bool, _: Vec<u8>) -> Result<u64, String> {
-        denied()
+    fn store_bytes(&mut self, start: bool, bytes: Vec<u8>) -> Result<u64, String> {
+        self.handles.frame(start, &bytes)
     }
 
     fn proposal_open(&mut self, _: String) -> Result<u64, String> {
@@ -727,8 +911,11 @@ impl GuestImports for Step {
         denied()
     }
 
-    fn verb_call(&mut self, name: String, _: String) -> Result<String, String> {
+    fn verb_call(&mut self, name: String, input: String) -> Result<String, String> {
         match name.as_str() {
+            "store" | "slice" | "chunks" | "search" | "runnerCall" => {
+                self.handles.call(&name, &input)
+            }
             "runnerStart" => self.request.take().ok_or_else(|| "denied".into()),
             // The Held thrown for a hold escaped the program. A guest the host
             // gave no hold cannot end on one: it traps as any guest error does.
