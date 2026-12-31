@@ -136,3 +136,42 @@ fn linked_room_answers() {
     shows(&headers(&home, &late, room), hidden.clone());
     shows(&turn(&home, &late, room, &fourth), hidden);
 }
+
+/// A caller at the door, in JSON as an MCP client writes it: under its own root it names the thread and what it
+/// answers and leaves `head` out, though the room's head has moved on since.
+#[test]
+fn a_seat_follows_up_under_its_own_root_with_no_head() {
+    let home = Home::with(&["notes", "talk"]);
+    home.never_ask();
+    let seat = home.seat("lead");
+    home.member(&seat);
+    let room = &home.room(&[&seat]);
+    let post = |words: &str| home.by(&seat, "talk.turn.post", home.post(room, words, json!([])));
+    let root = post("The plan for the gate.");
+    let head = post("Something else.")["turn"].clone();
+    let reply = |placing: Value| {
+        let link = json!({
+            "room": room, "thread": root["turn"], "answers": root["messages"][0], "addressed": []
+        });
+        json!({"placing": with(&link, placing), "parts": [{"text": "More on the gate."}], "end": "Complete"})
+    };
+    let mut tip = root["turn"].clone();
+    for placing in [json!({}), json!({"head": null})] {
+        let posted = home.by(&seat, "talk.turn.post", reply(placing));
+        let row = &turn(&home, &seat, room, &posted["turn"])["row"];
+        shows(row, json!({"follows": tip, "thread": root["turn"]}));
+        assert_eq!(posted["head"], head, "no reply moves the room's head");
+        tip = posted["turn"].clone();
+    }
+    let off = home.call_as(
+        &seat,
+        &home.place,
+        "talk.turn.post",
+        reply(json!({"head": head})),
+    );
+    let said = off.to_string();
+    assert!(
+        said.contains("talk.shape_refused") && said.contains("omit placing.head"),
+        "{said}"
+    );
+}

@@ -1,5 +1,19 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
+## Thread placement and catch-up
+- With `placing.thread` and no `placing.head`, a new reply follows the newest visible reply
+  by (time, id), or the trunk root if there is none. `read_for_post` fetches the tip even if the
+  newest room turn is elsewhere. Quotes and stream hand-overs use that branch too. `continues`
+  and `regenerates` keep their own rules. A reply never moves the room head.
+- A wrong thread or parent names the field to change. A missing trunk head still names the
+  current head only when shown.
+- `talk.read.thread` takes `ReadThreadArgs` as before. `ReadThreadInput` adds `include_answers`:
+  also show turns answering a visible message of the root or a visible reply, not answers to
+  those extra turns. The root is not a result. Counts, freshness and cursors use this one list
+  ordered by (time, id). The index joins `/t/` to `/n/` by message, confirming the turns in the
+  reader's view. Without the ask marker at this exact place, read the visible room instead
+  (TALK-N10). No kept row or declaration changes.
+
 ## A header carries its turn's thread and whom it addresses (Sat 26 Dec 2026, row a-turns-header-carries-its-thread-and-whom-it-addresses)
 - `TurnHeader`, what a read of a room with `limit` hands, carries `thread`, `answers` and `addressed_to` as the turn's
   row does: an app that reads an open room as headers folds a thread into one row, and counts as new for a person only

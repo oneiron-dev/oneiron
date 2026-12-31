@@ -7,7 +7,7 @@ use super::{Call, done, refuse};
 use crate::forms::{AnsweredLink, LastActivities, ReadLastActivityArgs, RoomLastActivity};
 use crate::forms::{
     AskAgainArgs, End, HeadMoveArgs, HeadMoved, Message, MessageSeen, OpenAsk, OpenAsks, Posted,
-    QuoteStrip, ReactionArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs,
+    QuoteStrip, ReactionArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadInput,
     ReadTurnArgs, ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage,
     SessionCloseArgs, SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn,
     TurnHeader, TurnMark, TurnModel, TurnModels, TurnSeen,
@@ -109,7 +109,7 @@ pub(crate) enum Ask {
 /// The six reads.
 pub(crate) enum ReadAsk {
     Room(ReadRoomInput),
-    Thread(ReadThreadArgs),
+    Thread(ReadThreadInput),
     Replies(ReadRepliesArgs),
     Turn(ReadTurnArgs),
     Span(ReadSpanArgs),
@@ -1981,10 +1981,26 @@ fn answer_read(
         }
         ReadAsk::Thread(args) => {
             let anchor_shown = thread_anchor_shown(args.room, args.thread);
+            // Only messages shown on the root or a reply are targets. A private
+            // thread can be shown without the root's messages at this place.
+            let mut targets = BTreeSet::<Id>::new();
+            if anchor_shown && args.include_answers {
+                for t in &by_time {
+                    if t.id == args.thread || t.row.thread == Some(args.thread) {
+                        targets.extend(t.messages.iter().copied());
+                    }
+                }
+            }
             let list: Vec<&StandingTurn> = by_time
                 .iter()
                 .copied()
-                .filter(|t| anchor_shown && t.row.thread == Some(args.thread))
+                .filter(|t| {
+                    anchor_shown
+                        && (t.row.thread == Some(args.thread)
+                            || (args.include_answers
+                                && t.id != args.thread
+                                && t.row.answers.is_some_and(|id| targets.contains(&id))))
+                })
                 .collect();
             let (mut turns, next_after) = page(&list, args.after)?;
             super::reactions::mark(call, &mut turns);

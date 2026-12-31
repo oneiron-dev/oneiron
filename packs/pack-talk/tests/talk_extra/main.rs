@@ -14,6 +14,7 @@ mod reactions;
 mod relay_binding_ceiling;
 mod room_read_exchanges;
 mod talk_last_activity;
+mod thread_reply_with_no_head;
 mod tool_event_wake;
 mod turn_models_making_receipt;
 mod wake_clock_by_exact_place;

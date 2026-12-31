@@ -177,6 +177,16 @@ impl Standing {
             .filter(|m| self.quotable.contains_key(m))
     }
 
+    /// The newest reply this act is shown, or the root if none. The index finds the same
+    /// turn in `body::room_index::thread_tip`.
+    pub fn thread_tip(&self, anchor: Id) -> Id {
+        self.turns
+            .iter()
+            .filter(|t| t.live && t.row.thread == Some(anchor) && !self.unseen.contains(&t.id))
+            .max_by_key(|t| (t.row.at, t.id))
+            .map_or(anchor, |t| t.id)
+    }
+
     /// This machine's head as this act reads it: `None` when its turn is not shown to this act.
     pub fn head_shown(&self) -> Option<Id> {
         self.head
@@ -775,6 +785,14 @@ fn check_quotes(ask: &PostAsk, placing: &TurnPlacing, standing: &Standing, shape
     Ok(())
 }
 
+/// The root of the thread a post appends to: it names a `thread` and no `head`, so it follows that thread's tip. A post
+/// that goes on with a turn follows nothing, and one that makes a turn again names what it follows.
+pub(crate) fn thread_appended_to(placing: &TurnPlacing) -> Option<Id> {
+    placing.thread.filter(|_| {
+        placing.head.is_none() && placing.continues.is_none() && placing.regenerates.is_none()
+    })
+}
+
 /// The plan of one post: every check in order, then every row it writes. `standing` is read as it stood at the
 /// act's moment; the batch that carries the plan expects every row of `expects_rows` as it was read (the head it
 /// moves, the stream it ends or flushes, the tail of a turn it goes on with) and no row under `expects_no_answer`.
@@ -788,6 +806,14 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     // stands unseen and one that was erased, so the commit never tells which. Only an act shown NO turn of the trunk
     // (a room after a member joined from now on) goes on from this machine's head: else no post could ever land.
     let mut placing = ask.placing.clone();
+    // Resolve before checking the parent and the branch read by quotes. A wrong-kind or
+    // unseen thread still reaches the usual link and shape checks below.
+    if let Some(anchor) = thread_appended_to(&placing)
+        && let ShownLink::Turn(root) = standing.shown_link(anchor)
+        && root.row.thread.is_none()
+    {
+        placing.head = Some(standing.thread_tip(anchor));
+    }
     let named_head = placing.head.map(|id| standing.shown_link(id));
     let named_not_shown = placing.head.is_some() && !matches!(named_head, Some(ShownLink::Turn(_)));
     // A stream with no head goes on from this machine's head, shown or not (else, in a room
@@ -919,7 +945,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
             "thread names no turn this act is shown in this room",
         )?;
         if root.row.thread.is_some() {
-            return Err(PlanRefused::Shape(ShapeRefused::ThreadContinuationOffThread));
+            return Err(PlanRefused::Shape(ShapeRefused::ThreadOffTrunk));
         }
         let follows = placing.head.ok_or(PlanRefused::Shape(ShapeRefused::ParentRequired))?;
         if follows != anchor {
@@ -927,9 +953,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
                 return Err(PlanRefused::Link(HEAD_NOT_SHOWN.into()));
             };
             if parent.row.thread != Some(anchor) {
-                return Err(PlanRefused::Shape(
-                    ShapeRefused::ThreadContinuationOffThread,
-                ));
+                return Err(PlanRefused::Shape(ShapeRefused::ReplyOffThread));
             }
         }
     }
@@ -1064,11 +1088,10 @@ pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id,
             "the reply is complete; only a retry acts on it".into(),
         ));
     }
-    let thread_tip = |anchor: Id| standing.turns.iter().filter(|turn| turn.live && turn.row.thread == Some(anchor)).max_by_key(|turn| (turn.row.at, turn.id)).map_or(anchor, |turn| turn.id);
     let placing = TurnPlacing {
         room,
         thread: old.row.thread,
-        head: old.row.thread.map(thread_tip).or(standing.head_shown()),
+        head: old.row.thread.map(|anchor| standing.thread_tip(anchor)).or(standing.head_shown()),
         answers: old.messages.last().copied(),
         addressed: vec![Addressed::Person(old.row.author)],
         once_for: None,
@@ -1279,10 +1302,8 @@ mod link_refusal_tests {
             thread: Some(head),
             ..placing(None)
         };
-        assert_eq!(
-            refused(&standing, thread),
-            PlanRefused::Shape(ShapeRefused::ParentRequired)
-        );
+        let plan = plan_post(&standing, &ask(1, 9, 10, thread, "more"), LIMITS).unwrap();
+        assert_eq!(plan.new_turn.unwrap().follows, Some(head));
         let wrong = placing(Some(id(77)));
         let why = refused(&standing, wrong.clone());
         assert_eq!(why.word().as_str(), "talk.link_refused");

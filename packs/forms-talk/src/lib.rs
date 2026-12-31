@@ -113,11 +113,18 @@ pub struct ViewAnchor {
 pub struct TurnPlacing {
     /// The room (Scope's): the conversation is keyed by it and is born with its first turn.
     pub room: Id,
-    /// The trunk turn whose thread it is written in; `None`: on the trunk.
+    /// The thread it is written in, named by its root: a turn of the trunk, never a reply inside a thread. `None`:
+    /// on the trunk.
     pub thread: Option<Id>,
-    /// The head the writer read: the turn this one follows. `None`: the conversation is empty. In a thread: the
-    /// thread's last turn, or the trunk turn itself for the first reply. When this machine's head is still that
-    /// turn the head moves to the new turn; else the turn lands as a second child and no head moves.
+    /// The turn this one follows.
+    ///
+    /// On the trunk (`thread` is `None`): the room's head the writer read. `None`: the conversation is empty. When
+    /// this machine's head is still that turn the head moves to the new turn; else the turn lands as a second child
+    /// and no head moves.
+    ///
+    /// In a thread: leave it `None` and the reply goes on from the thread's tip (its newest reply the writer is
+    /// shown, or the root while it has none). A head that is named must be the thread's root or a reply in that
+    /// thread, never the room's head. A thread reply moves no head. A post with `regenerates` names it always.
     pub head: Option<Id>,
     /// The message it answers.
     pub answers: Option<Id>,
@@ -132,7 +139,8 @@ pub struct TurnPlacing {
     pub started_session: Option<Id>,
 }
 
-/// `talk.turn.post`.
+/// `talk.turn.post`. A reply in a thread needs no head: `placing.thread` names the thread's root and `placing.head` is
+/// left out, so the turn joins the thread's end ([`TurnPlacing::head`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostArgs {
     pub placing: TurnPlacing,

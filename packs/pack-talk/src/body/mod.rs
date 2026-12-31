@@ -16,7 +16,7 @@ mod turn_files;
 mod watch;
 
 use crate::forms::{
-    AskAgainArgs, HeadMoveArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs,
+    AskAgainArgs, HeadMoveArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadInput,
     ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
 };
 use crate::turn_plan::Ceilings;
@@ -373,7 +373,7 @@ impl CompiledBody for TalkBody {
             };
             kept::keep(&call, Ask::Read(ReadAsk::Room(args), rows))
         } else if is(&verbs::READ_THREAD) {
-            let args: ReadThreadArgs = self.args(name, cx, input)?;
+            let args: ReadThreadInput = self.args(name, cx, input)?;
             let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)?;
             kept::keep(&call, Ask::Read(ReadAsk::Thread(args), rows))
         } else if is(&verbs::READ_THREADS) {

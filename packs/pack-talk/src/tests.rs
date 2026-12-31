@@ -609,6 +609,215 @@ fn a_reply_in_a_thread_never_moves_the_head_and_follows_its_thread() {
     assert_eq!(plan_post(&standing, &ask(1, 6, 40, placing(Some(first.turn)), "x"), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a trunk turn does not follow a thread's turn");
 }
 
+// A reply that names its thread and no head goes on from the thread's tip, on its writer's own root as on any other.
+#[test]
+fn a_thread_reply_with_no_head_follows_the_root_and_then_the_newest_reply() {
+    let mut standing = room();
+    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "my own root"));
+    let trunk = posted(
+        &mut standing,
+        &ask(2, 1, 2, placing(Some(root.turn)), "the trunk goes on"),
+    );
+    let reply = |act: u64, head| {
+        ask(
+            1,
+            10 + act,
+            2 + act,
+            TurnPlacing {
+                thread: Some(root.turn),
+                answers: Some(root.messages[0].id),
+                ..placing(head)
+            },
+            "more on it",
+        )
+    };
+    let followed = |plan: &PostPlan| plan.new_turn.as_ref().and_then(|turn| turn.follows);
+    let first = posted(&mut standing, &reply(1, None));
+    assert_eq!(
+        (followed(&first), first.thread_gained),
+        (Some(root.turn), Some(root.turn)),
+        "the thread is empty: its root"
+    );
+    assert_eq!(first.messages[0].row.answers, Some(root.messages[0].id));
+    let second = posted(&mut standing, &reply(2, None));
+    assert_eq!(
+        followed(&second),
+        Some(first.turn),
+        "the newest reply, though both answer the root's message"
+    );
+    let third = posted(&mut standing, &reply(3, None));
+    assert_eq!(followed(&third), Some(second.turn));
+    assert_eq!(
+        standing.head,
+        Some(trunk.turn),
+        "no reply moved the room's head"
+    );
+    assert_eq!(
+        followed(
+            &plan_post(&standing, &reply(4, Some(root.turn)), LIMITS).expect("the root is named")
+        ),
+        Some(root.turn),
+        "a named head is taken as named"
+    );
+    assert_eq!(
+        followed(
+            &plan_post(&standing, &reply(4, Some(third.turn)), LIMITS).expect("the tip is named")
+        ),
+        Some(third.turn)
+    );
+    // A reply this act is not shown is never followed, and another thread's newer reply is not of this one.
+    posted(
+        &mut standing,
+        &ask(
+            2,
+            5,
+            20,
+            TurnPlacing {
+                thread: Some(trunk.turn),
+                ..placing(None)
+            },
+            "in another thread",
+        ),
+    );
+    standing.unseen.insert(third.turn);
+    assert_eq!(
+        followed(&plan_post(&standing, &reply(6, None), LIMITS).expect("the shown tip")),
+        Some(second.turn)
+    );
+}
+
+// A quote reads on the branch the reply lands on, so the tip is found before the quotes are judged; a stream's first
+// hand-over in a thread finds it too.
+#[test]
+fn the_tip_is_found_for_a_quote_of_the_thread_and_for_a_streams_text() {
+    let mut standing = room();
+    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "the root"));
+    let in_thread = TurnPlacing {
+        thread: Some(root.turn),
+        ..placing(None)
+    };
+    let first = posted(&mut standing, &ask(2, 1, 2, in_thread.clone(), "a reply"));
+    let quote = QuoteArgs {
+        message: first.messages[0].id,
+        start: 0,
+        end: 7,
+    };
+    let quoting = PostAsk {
+        parts: vec![PartArgs {
+            text: "as you say".into(),
+            quote: Some(quote),
+        }],
+        ..ask(1, 2, 3, in_thread.clone(), "")
+    };
+    let plan =
+        plan_post(&standing, &quoting, LIMITS).expect("the quoted reply is on the thread's branch");
+    assert_eq!(
+        plan.new_turn.and_then(|turn| turn.follows),
+        Some(first.turn)
+    );
+    let turn = crate::stream_text::turn_of_stream(id(500));
+    let from_stream = Some(StreamRead {
+        writer: id(1),
+        stream: id(500),
+        version: id(7),
+        turn,
+        by: HandOver::Finish,
+    });
+    match plan_hand_over(
+        &standing,
+        &PostAsk {
+            from_stream,
+            ..ask(1, 3, 4, in_thread, "the saved text")
+        },
+        LIMITS,
+    ) {
+        Ok(HandedOver::Posted(plan)) => assert_eq!(
+            plan.new_turn.and_then(|turn| turn.follows),
+            Some(first.turn)
+        ),
+        other => panic!("the stream's text lands in its thread: {other:?}"),
+    }
+}
+
+// Each wrong placing is refused in words that name the field to change.
+#[test]
+fn a_placing_off_its_thread_is_refused_by_the_name_of_its_field() {
+    let mut standing = room();
+    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "the root"));
+    let in_thread = |thread, head| TurnPlacing {
+        thread: Some(thread),
+        ..placing(head)
+    };
+    let reply = posted(
+        &mut standing,
+        &ask(1, 1, 2, in_thread(root.turn, None), "a reply"),
+    );
+    let head = posted(
+        &mut standing,
+        &ask(2, 2, 3, placing(Some(root.turn)), "the room's head"),
+    );
+    let refused = |placing: TurnPlacing| {
+        let refused =
+            plan_post(&standing, &ask(1, 3, 4, placing, "x"), LIMITS).expect_err("a wrong placing");
+        assert_eq!(refused.word(), words::SHAPE_REFUSED);
+        assert!(
+            !refused.reason().contains("reply_in_thread"),
+            "no such verb: {}",
+            refused.reason()
+        );
+        refused.reason()
+    };
+    assert_eq!(
+        refused(in_thread(root.turn, Some(head.turn))),
+        "a thread reply's placing.head must be the thread root or a reply in that thread (not the room head); omit placing.head to append to the thread tip"
+    );
+    for named in [None, Some(reply.turn)] {
+        assert_eq!(
+            refused(in_thread(reply.turn, named)),
+            "placing.thread must name a trunk turn, not a reply inside a thread"
+        );
+    }
+    assert_eq!(
+        refused(placing(Some(reply.turn))),
+        "a trunk turn cannot follow a turn inside a thread; set placing.thread to that thread's root"
+    );
+    let missing = plan_post(&standing, &ask(1, 3, 4, placing(None), "x"), LIMITS).unwrap_err();
+    assert_eq!(missing, PlanRefused::MissingHead { head: head.turn });
+    assert!(missing.reason().contains(&head.turn.to_hex()));
+    // A root this act is not shown reads as one that never was; so does a post that makes a turn again with no head.
+    let link = |standing: &Standing, placing: TurnPlacing| {
+        plan_post(standing, &ask(1, 3, 4, placing, "x"), LIMITS).map_err(|refused| refused.word())
+    };
+    assert_eq!(
+        link(
+            &standing,
+            TurnPlacing {
+                regenerates: Some(reply.turn),
+                ..in_thread(root.turn, None)
+            }
+        ),
+        Err(words::LINK_REFUSED)
+    );
+    let never = plan_post(
+        &standing,
+        &ask(1, 3, 4, in_thread(id(77), None), "x"),
+        LIMITS,
+    );
+    assert_eq!(
+        link(&standing, in_thread(id(77), None)),
+        Err(words::LINK_REFUSED)
+    );
+    standing.unseen.insert(root.turn);
+    assert_eq!(
+        plan_post(
+            &standing,
+            &ask(1, 3, 4, in_thread(root.turn, None), "x"),
+            LIMITS
+        ),
+        never
+    );
+}
+
 // `talk.head.move`: the head moves only from the head the writer read, to a turn of the trunk; its undo is the
 // same move with the two swapped.
 #[test]

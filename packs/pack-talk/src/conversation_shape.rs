@@ -66,7 +66,12 @@ pub enum ShapeRefused {
     HeadEntersThread,
     SubSessionOnTrunk,
     StaleHead,
-    ThreadContinuationOffThread,
+    /// `placing.thread` names a turn that is itself a reply inside a thread.
+    ThreadOffTrunk,
+    /// A thread reply's `placing.head` is neither the thread's root nor a reply of that thread.
+    ReplyOffThread,
+    /// A trunk turn's `placing.head` is a turn inside a thread.
+    TrunkFollowsThread,
     SubSessionRootOffAnchor,
     ParentRequired,
     TooManyRecords,
@@ -91,9 +96,15 @@ impl ShapeRefused {
             Self::HeadEntersThread => "HEAD never enters a thread",
             Self::SubSessionOnTrunk => "sub-session records cannot enter the trunk",
             Self::StaleHead => "the head moved since the writer read it",
-            Self::ThreadContinuationOffThread => "thread continuations must use reply_in_thread",
+            Self::ThreadOffTrunk => "placing.thread must name a trunk turn, not a reply inside a thread",
+            Self::ReplyOffThread => {
+                "a thread reply's placing.head must be the thread root or a reply in that thread (not the room head); omit placing.head to append to the thread tip"
+            }
+            Self::TrunkFollowsThread => {
+                "a trunk turn cannot follow a turn inside a thread; set placing.thread to that thread's root"
+            }
             Self::SubSessionRootOffAnchor => "sub-session root must continue its spawning turn",
-            Self::ParentRequired => "nonempty conversation requires a Parent",
+            Self::ParentRequired => "nonempty conversation requires placing.head (the room head for a trunk post)",
             Self::TooManyRecords => "the conversation holds more records than one shape is built from (the ceiling in code SHAPE_RECORDS_MAX, 1000000)",
             Self::BranchOtherSession => "branch anchor belongs to another session",
             Self::SpanHasForks => "branch span requires no forks",
@@ -342,7 +353,7 @@ impl ConversationShape {
         if let Some(parent) = ask.parent {
             for ancestor in self.chain_to_root(parent)? {
                 if !ask.thread && self.record(ancestor)?.thread {
-                    return Err(ShapeRefused::ThreadContinuationOffThread);
+                    return Err(ShapeRefused::TrunkFollowsThread);
                 }
             }
             let target = if Some(parent) == spawning_turn { None } else { self.record(parent)?.placement };
@@ -468,7 +479,7 @@ mod tests {
         let reply = AppendAsk { advance: false, ..thread };
         assert_eq!(shape.plan_append(&reply).unwrap().head, Some(id(1)));
         let trunk = AppendAsk { advance: false, ..ask(3, Some(2), Some(1)) };
-        assert_eq!(shape.plan_append(&trunk), Err(ShapeRefused::ThreadContinuationOffThread));
+        assert_eq!(shape.plan_append(&trunk), Err(ShapeRefused::TrunkFollowsThread));
     }
 
     #[test]

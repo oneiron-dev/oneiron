@@ -1279,6 +1279,55 @@ impl<'a, 'c> Points<'a, 'c> {
         out
     }
 
+    /// Candidate replies in time order. The key must name the same turn as the value;
+    /// only a point read can tell whether that turn is shown in this thread.
+    fn thread_candidates(&self, anchor: Id) -> impl Iterator<Item = (Moment, Id)> {
+        let prefix = self.link_prefix_cached(THREAD, anchor);
+        self.call
+            .view
+            .scan(&kinds::ROOM_INDEX, &prefix)
+            .into_iter()
+            .filter_map(move |(key, row)| {
+                let id = postcard::from_bytes::<Id>(&row.body).ok()?;
+                let (at, key_id) = of_time_suffix(key.get(prefix.len()..)?)?;
+                (key_id == id).then_some((at, id))
+            })
+    }
+
+    /// Include direct answers only. Both a turn and its messages can have ANSWERED
+    /// rows; the shown turn's own link and moment decide membership and order.
+    fn thread_catchup(&self, anchor: Id) -> BTreeSet<(Moment, Id)> {
+        let mut turns = BTreeSet::new();
+        for (_, id) in self.thread_candidates(anchor) {
+            if let Some(turn) = self.turn(id)
+                && self.turn_in_thread(id, anchor)
+            {
+                turns.insert((turn.at, id));
+            }
+        }
+        // Turn rows have no list of message ids. Read just the message prefixes of
+        // the root and replies, never those of the answers we add below.
+        let mut messages = BTreeSet::new();
+        for id in std::iter::once(anchor).chain(turns.iter().map(|&(_, id)| id)) {
+            for (mid, row) in turn_message_rows(self.call, self.conv, id) {
+                if message_of(&row).is_some_and(|(message, ..)| message.turn == id) {
+                    messages.insert(mid);
+                }
+            }
+        }
+        for message in messages {
+            for (_, id) in answers_to(self.call, self.conv, message) {
+                if id != anchor
+                    && let Some(turn) = self.turn(id)
+                    && turn.answers == Some(message)
+                {
+                    turns.insert((turn.at, id));
+                }
+            }
+        }
+        turns
+    }
+
     /// A reply's quote strip as the whole room's read makes it (`kept::strip`): the quoted message's words when this
     /// act is shown its row, caching each quoted message's text across strips on the same page.
     fn strip_cached(
@@ -1594,6 +1643,11 @@ pub(super) fn read(
                     ),
                 )));
             }
+            // TALK-N10: another place's index cannot vouch for answers here.
+            if args.include_answers && call.view.get(&asks_marker_key(room))?.place != call.cx.place
+            {
+                return None;
+            }
             let page_rows = rows.max(1);
             let mut page_ids: Vec<Id> = Vec::with_capacity(page_rows.min(256));
             let mut count = 0u64;
@@ -1601,23 +1655,7 @@ pub(super) fn read(
             let mut after_found = args.after.is_none();
             let mut more = false;
             if anchor_shown {
-                let prefix = points.link_prefix_cached(THREAD, args.thread);
-                let mut prev_id: Option<Id> = None;
-                for (key, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
-                    let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
-                        continue;
-                    };
-                    let Some((at, key_id)) = key.get(prefix.len()..).and_then(of_time_suffix)
-                    else {
-                        continue;
-                    };
-                    if key_id != id || prev_id == Some(id) {
-                        continue;
-                    }
-                    if !points.turn_in_thread(id, args.thread) {
-                        continue;
-                    }
-                    prev_id = Some(id);
+                let mut take = |at, id| {
                     count += 1;
                     last_at = Some(last_at.map_or(at, |cur| cur.max(at)));
                     if !after_found {
@@ -1628,6 +1666,19 @@ pub(super) fn read(
                         page_ids.push(id);
                     } else {
                         more = true;
+                    }
+                };
+                if args.include_answers {
+                    for (at, id) in points.thread_catchup(args.thread) {
+                        take(at, id);
+                    }
+                } else {
+                    let mut prev_id = None;
+                    for (at, id) in points.thread_candidates(args.thread) {
+                        if prev_id != Some(id) && points.turn_in_thread(id, args.thread) {
+                            prev_id = Some(id);
+                            take(at, id);
+                        }
                     }
                 }
             }
@@ -1817,15 +1868,6 @@ pub(super) fn read(
     Some(Ok(answer))
 }
 
-/// What a post reads of the room by the index (row m3-talk-turn-plan-flat-in-old-vault), when this act is shown both
-/// markers and the post is not a stream's, an ask again's or a once-for answer's (row m3-talk-other-verbs-flat-in-old-vault
-/// widened it from a plain post to one with a thread, a quote, an answer or a retry), and its head, this machine's
-/// head, is none or a turn this act is shown: by point reads, this machine's head as the whole read finds it, the
-/// newest turn shown (the open session), each turn the input names (its head, the turn it goes on with, its thread,
-/// the turn it makes again, the turn of the message it answers and of each message it quotes), each with its
-/// messages and tail, and the close of each one's session. So the post costs what it names, not the room's length.
-/// The plan answers over these as over the whole room: every other turn it would read is asked of by none of its
-/// checks for such a post, and the chain above them is cut (`Standing::chain_cut`). `None`: the room is read whole.
 /// Selective per-turn loading requirements for `read_named_with_needs`.
 #[derive(Default)]
 struct ReadNeeds {
@@ -1834,6 +1876,10 @@ struct ReadNeeds {
     count_scalars: bool,
 }
 
+/// A post needs this machine's head, the newest shown turn (the open session), and
+/// the turns it names, including the tip when a reply names no head. Messages and
+/// tails are loaded selectively, and the chain is cut above the needed turns
+/// (`Standing::chain_cut`). `None`: read the room whole.
 pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) -> Option<Read> {
     let placing = &ask.placing;
     if ask.asks_again.is_some() {
@@ -1863,8 +1909,13 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
         .once_for
         .map(|once| once_answers(call, placing.room, once.turn))
         .unwrap_or_default();
+    // A thread reply that names no head follows its thread's tip, so the plan needs that turn among those it is given.
+    let head = match crate::turn_plan::thread_appended_to(placing) {
+        Some(anchor) => thread_tip(call, placing.room, anchor)?.or(Some(anchor)),
+        None => placing.head,
+    };
     let named: Vec<Option<Id>> = [
-        placing.head,
+        head,
         placing.continues,
         placing.thread,
         placing.regenerates,
@@ -1886,7 +1937,7 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
         placing.room,
         &named,
         &messages,
-        placing.head.filter(|_| quotes),
+        head.filter(|_| quotes),
         needs,
     )?;
     // A continuation may name just its turn, not the thread it belongs to.
@@ -1913,8 +1964,6 @@ fn once_answers(call: &Call<'_>, room: Id, asked: Id) -> Vec<Option<Id>> {
         .collect()
 }
 
-/// The newest turn this act is shown of the thread `anchor` (by moment, then id), by the family by thread: the turn a
-/// request of `talk.turn.ask_again` on a thread turn follows. `None`: no complete families this act is shown.
 /// Indexed standing read for `talk.turn.ask_again`: loads messages only for the target ask turn.
 pub(super) fn read_named_for_ask_again(
     call: &Call<'_>,
@@ -1935,6 +1984,8 @@ pub(super) fn read_named_for_ask_again(
     )
 }
 
+/// The newest shown reply, for `ask_again` and posts that omit `placing.head`.
+/// `None`: no complete families here; `Some(None)`: follow the root.
 pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option<Id>> {
     if !crate::room_index_written()
         || call.view.get(&links_marker_key(room)).is_none()

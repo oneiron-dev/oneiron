@@ -1231,6 +1231,48 @@ pub struct ReadThreadArgs {
     pub rows: Option<u32>,
 }
 
+/// `talk.read.thread`'s arguments as the door and the body read them: [`ReadThreadArgs`],
+/// then optional unified catch-up inclusion of out-of-thread/trunk answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct ReadThreadInput {
+    pub room: Id,
+    pub thread: Id,
+    pub after: Option<Id>,
+    pub rows: Option<u32>,
+    /// Include out-of-thread/trunk answers that answer messages of this thread (root and
+    /// visible replies) alongside in-thread replies, merged in monotonic `(at, turn_id)` order.
+    #[serde(default, deserialize_with = "read_asked")]
+    pub include_answers: bool,
+}
+
+impl From<ReadThreadArgs> for ReadThreadInput {
+    fn from(args: ReadThreadArgs) -> Self {
+        Self {
+            room: args.room,
+            thread: args.thread,
+            after: args.after,
+            rows: args.rows,
+            include_answers: false,
+        }
+    }
+}
+
+impl Serialize for ReadThreadInput {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let tail = self.include_answers || to.is_human_readable();
+        let mut args = to.serialize_struct("ReadThreadInput", 4 + usize::from(tail))?;
+        args.serialize_field("room", &self.room)?;
+        args.serialize_field("thread", &self.thread)?;
+        args.serialize_field("after", &self.after)?;
+        args.serialize_field("rows", &self.rows)?;
+        if tail {
+            args.serialize_field("include_answers", &self.include_answers)?;
+        }
+        args.end()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadPage {
     pub turns: Vec<TurnSeen>,
@@ -2272,7 +2314,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Linked>(names::LINKED);
     w.form::<ReadRoomInput>(names::READ_ROOM_ARGS);
     w.form::<RoomPageWithFiles>(names::ROOM_PAGE);
-    w.form::<ReadThreadArgs>(names::READ_THREAD_ARGS);
+    w.form::<ReadThreadInput>(names::READ_THREAD_ARGS);
     w.form::<ThreadPage>(names::THREAD_PAGE);
     w.form::<ReadThreadsArgs>(names::READ_THREADS_ARGS);
     w.form::<ThreadsRead>(names::THREADS_READ);
