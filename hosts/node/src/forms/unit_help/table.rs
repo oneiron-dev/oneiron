@@ -242,6 +242,11 @@ pub static UNITS: &[FormUnits] = &[
             ("history.signed.at", UNIX_MS),
         ],
     ),
+    ("checkin.decide_args", &[("sure_at_permille", THOUSANDTHS)]),
+    (
+        "checkin.decide_seen",
+        &[("answer.Label.chance_permille", THOUSANDTHS)],
+    ),
     ("checkin.erase_entries", &[("at", UNIX_MS)]),
     ("checkin.give_more_time_args", &[("until", UNIX_MS)]),
     (
@@ -1989,6 +1994,7 @@ pub static UNITS: &[FormUnits] = &[
             ),
         ],
     ),
+    ("recall.form.prewarm_args", &[("reader_tokens", TOKENS)]),
     (
         "recall.form.reply",
         &[
