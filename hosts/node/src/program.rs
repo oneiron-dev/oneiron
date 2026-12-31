@@ -224,6 +224,30 @@ pub fn install_after_making(step: AfterMaking) {
     assert!(installed, "one step after the making per host");
 }
 
+/// Host hook that configures auxiliary local-model ports once [`crate::local_models::LocalModelsConfig`]
+/// (including CLI flags and `--local-scope` GPU leases) has been resolved.
+pub type LocalModelsPorts = fn(&mut core_gate::Ports, &crate::local_models::LocalModelsConfig);
+
+static LOCAL_MODELS_PORTS: OnceLock<LocalModelsPorts> = OnceLock::new();
+
+/// Installs the host program's local-models port configurator idempotently.
+pub fn install_local_models_ports(configure: LocalModelsPorts) {
+    let _ = LOCAL_MODELS_PORTS.set(configure);
+}
+
+/// Installs `local_models` on `opening` and invokes any registered [`LocalModelsPorts`] hook so
+/// ports such as `train.evaluator` receive the resolved config and GPU lease provider.
+pub fn apply_local_models_on_opening(
+    opening: &mut Opening,
+    local_models: &crate::local_models::LocalModelsConfig,
+) -> bool {
+    let ready = crate::local_models::install_on_opening(opening, local_models);
+    if let Some(configure) = LOCAL_MODELS_PORTS.get() {
+        configure(&mut opening.ports, local_models);
+    }
+    ready
+}
+
 /// A host program: its name, its linked packs, and its port configurator.
 struct Program {
     name: &'static str,
@@ -728,7 +752,7 @@ impl Program {
                 }
             }
         }
-        crate::local_models::install_on_opening(&mut opening, &local_models);
+        apply_local_models_on_opening(&mut opening, &local_models);
         if let Some(native) = &native {
             // The Gate keeps no output of an off-the-record ask: the serving host keeps the routing pack's own
             // answer until its taker says that it holds it.
@@ -1971,7 +1995,7 @@ impl Program {
                 opening.ports.peer_fetch = Some(Arc::new(path.clone()));
                 opening.path = mesh.path_beside(&path, &keys_dir);
                 let _local_models_ready =
-                    crate::local_models::install_on_opening(&mut opening, &local_models);
+                    apply_local_models_on_opening(&mut opening, &local_models);
                 let code_speakers = opening.speakers.clone();
                 let configure = move |ports: &mut core_gate::Ports, forms| {
                     if code_fence {

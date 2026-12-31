@@ -54,6 +54,7 @@ pub fn run_with(
     host_node::door::install_stock_packs(stock_packs);
     // Recall's table of tokens is made beside the door once it serves, and not by the first ask after a start.
     host_node::door::install_warm_up(pack_recall_ranking::passage::make_the_token_table);
+    host_node::program::install_local_models_ports(training_serve::configure_ports_with_config);
     read_pool::install();
     #[cfg(target_os = "linux")]
     host_node::native_serving::install(native::ports::quote);

@@ -47,7 +47,7 @@ use pack_local_inference::{declaration, jobs, kinds, ports, verbs, words};
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 const DETAIL_MAX_BYTES: usize = 200;
@@ -68,7 +68,6 @@ pub struct LocalModelRuntime {
     catalog: LocalModelCatalog,
     handles: Vec<DeviceHandle>,
     configured_idle_timeout: Option<Duration>,
-    applied_idle_timeout: Mutex<Option<Duration>>,
 }
 
 impl LocalModelRuntime {
@@ -84,7 +83,6 @@ impl LocalModelRuntime {
             catalog: LocalModelCatalog::new(models),
             handles: Vec::new(),
             configured_idle_timeout,
-            applied_idle_timeout: Mutex::new(configured_idle_timeout),
         }
     }
 
@@ -102,7 +100,6 @@ impl LocalModelRuntime {
             catalog: LocalModelCatalog::new(models),
             handles: Vec::new(),
             configured_idle_timeout,
-            applied_idle_timeout: Mutex::new(configured_idle_timeout),
         }
     }
 
@@ -157,17 +154,10 @@ impl LocalModelRuntime {
         }
     }
 
-    /// Applies an idle unload timeout Setting to the pool when it changes.
+    /// Applies an idle unload timeout Setting to the pool.
     pub fn apply_idle_timeout(&self, setting: Option<Duration>) {
         let effective = setting.or(self.configured_idle_timeout);
-        let mut applied = self
-            .applied_idle_timeout
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *applied != effective {
-            self.pool.set_idle_unload_timeout(effective);
-            *applied = effective;
-        }
+        self.pool.set_idle_unload_timeout(effective);
     }
 
     /// Serves one text-generation request for a named local model on this machine.
@@ -177,7 +167,7 @@ impl LocalModelRuntime {
         ask: TextGenerateAsk,
         idle_setting: Option<Duration>,
     ) -> Result<TextGenerateOutcome, ServeError> {
-        self.apply_idle_timeout(idle_setting);
+        let effective_idle = idle_setting.or(self.configured_idle_timeout);
         let (resolved, evicted) = match self.catalog.resolve_with_previous(model) {
             Ok((resolved, previous)) => (Ok(resolved), previous),
             Err(ModelLookupError::Missing { evicted }) => (Err(ServeError::MissingModel), evicted),
@@ -201,7 +191,7 @@ impl LocalModelRuntime {
         });
 
         self.pool
-            .generate(resolved.hash, loader, ask)
+            .generate_with_idle_timeout(resolved.hash, loader, ask, effective_idle)
             .map_err(map_generate_error)
     }
 
@@ -368,9 +358,15 @@ impl LocalInferenceBody {
             return Ok(slot_answer(not_ready_answer()));
         };
         if let Some(encoding) = rt.encoding_of(&asked.model) {
-            rt.apply_idle_timeout(idle_setting);
+            let effective_idle = idle_setting.or(rt.configured_idle_timeout);
             let left = |until: Moment| Duration::from_millis(until.0.saturating_sub(cx.at.0));
-            return talk(rt, &asked, encoding, asked.deadline.map(left));
+            return talk(
+                rt,
+                &asked,
+                encoding,
+                asked.deadline.map(left),
+                effective_idle,
+            );
         }
         let ask = match slot_request_to_text_generate(&asked) {
             Ok(ask) => ask,
@@ -636,12 +632,16 @@ fn talk(
     asked: &SlotRequest,
     encoding: InputEncoding,
     time_left: Option<Duration>,
+    idle_timeout: Option<Duration>,
 ) -> Result<Answer, Refusal> {
     let call = match DeviceCall::of(asked, encoding) {
         Ok(call) => call,
         Err(answer) => return Ok(slot_answer(answer)),
     };
-    match rt.pool.talk(call, time_left) {
+    match rt
+        .pool
+        .talk_with_idle_timeout(call, time_left, idle_timeout)
+    {
         Ok(Ended::Answered(answered)) => {
             let name = answered.receipt.model_name(&asked.model);
             let answer = slot_answer(answered.into_slot_answer());
@@ -729,4 +729,487 @@ fn truncate_detail(detail: &str) -> String {
 
 fn pin_refusal_text(refusal: &PinRefusal) -> String {
     format!("local.pin_refused: {refusal:?}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::child::native::{NativeLaunchSpec, NativePins};
+    use crate::child::{CHILD_ENDED, PinnedBuild};
+    use crate::local_models::{RuntimePins, WorkerChannel};
+    use core_base::fingerprint::Purpose;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::ScopeValue;
+    use pack_local_inference::exl3_frame::SCHEMA_VERSION;
+    use pack_local_inference::forms::slot::{Message, ModelLimits, Part, Role, Route};
+    use pack_local_inference::keys;
+    use pack_local_inference::leans_on::CODEC_LOCAL;
+    use serde_json::json;
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, mpsc};
+    use std::thread;
+    use std::time::Instant;
+
+    struct BlockingDeviceChannel {
+        epoch: &'static str,
+        model: &'static str,
+        outbound: VecDeque<Vec<u8>>,
+        pending_generate_id: Option<u64>,
+        generate_frames: Arc<AtomicUsize>,
+        in_flight_tx: mpsc::Sender<u64>,
+        release_rx: mpsc::Receiver<()>,
+    }
+
+    impl BlockingDeviceChannel {
+        fn frame_bytes(
+            &self,
+            op: &str,
+            request_id: u64,
+            seq: Option<u64>,
+            body: serde_json::Value,
+        ) -> Vec<u8> {
+            let mut obj = json!({
+                "v": SCHEMA_VERSION,
+                "op": op,
+                "request_id": request_id,
+                "epoch": self.epoch,
+                "body": body,
+            });
+            if let Some(seq) = seq {
+                obj["seq"] = json!(seq);
+            }
+            serde_json::to_vec(&obj).expect("encode mock device frame")
+        }
+    }
+
+    impl WorkerChannel for BlockingDeviceChannel {
+        fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
+            let frame: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            let op = frame["op"].as_str().unwrap();
+            let request_id = frame["request_id"].as_u64().unwrap();
+            match op {
+                "hello" => {
+                    self.outbound.push_back(self.frame_bytes(
+                        "hello",
+                        request_id,
+                        None,
+                        json!({ "mode": "device" }),
+                    ));
+                }
+                "cancel" => {
+                    self.pending_generate_id = None;
+                    self.outbound.push_back(self.frame_bytes(
+                        "cancel_ack",
+                        request_id,
+                        Some(0),
+                        json!({}),
+                    ));
+                    self.outbound.push_back(self.frame_bytes(
+                        "released",
+                        request_id,
+                        Some(1),
+                        json!({ "outcome": "cancelled" }),
+                    ));
+                }
+                other => panic!("unexpected control frame op {other}"),
+            }
+            Ok(())
+        }
+
+        fn send_frame_with_region(
+            &mut self,
+            payload: &[u8],
+            _region_bytes: &[u8],
+        ) -> Result<(), Refusal> {
+            let frame: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            assert_eq!(frame["op"].as_str(), Some("generate"));
+            let request_id = frame["request_id"].as_u64().unwrap();
+            self.generate_frames.fetch_add(1, Ordering::SeqCst);
+            self.pending_generate_id = Some(request_id);
+            let _ = self.in_flight_tx.send(request_id);
+            Ok(())
+        }
+
+        fn frame_waits(&mut self, timeout: Duration) -> Result<bool, Refusal> {
+            if !self.outbound.is_empty() {
+                return Ok(true);
+            }
+            if let Some(request_id) = self.pending_generate_id {
+                match self.release_rx.recv_timeout(timeout) {
+                    Ok(()) => {
+                        self.pending_generate_id = None;
+                        self.outbound.push_back(self.frame_bytes(
+                            "accepted",
+                            request_id,
+                            Some(0),
+                            json!({}),
+                        ));
+                        self.outbound.push_back(self.frame_bytes(
+                            "admitted",
+                            request_id,
+                            Some(1),
+                            json!({}),
+                        ));
+                        self.outbound.push_back(self.frame_bytes(
+                            "first_token",
+                            request_id,
+                            Some(2),
+                            json!({}),
+                        ));
+                        self.outbound.push_back(self.frame_bytes(
+                            "final",
+                            request_id,
+                            Some(3),
+                            json!({
+                                "outcome": "done",
+                                "model": self.model,
+                                "message": { "role": "assistant", "content": "ok" },
+                                "finish_reason": "stop",
+                                "usage": {
+                                    "prompt_tokens": 1,
+                                    "completion_tokens": 1,
+                                    "inference_calls": [{ "worker": { "kind": "mock" } }]
+                                }
+                            }),
+                        ));
+                        return Ok(true);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                    | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
+                }
+            }
+            Ok(false)
+        }
+
+        fn recv_frame(&mut self, _timeout: Duration) -> Result<Vec<u8>, Refusal> {
+            self.outbound
+                .pop_front()
+                .ok_or_else(|| Refusal::new(CHILD_ENDED, "no mock device frame ready"))
+        }
+
+        fn is_alive(&self) -> bool {
+            true
+        }
+
+        fn process_id(&self) -> u32 {
+            77
+        }
+
+        fn guest_id(&self) -> Option<u32> {
+            None
+        }
+
+        fn reap(self: Box<Self>) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+
+    struct BlockingDeviceLauncher {
+        model: &'static str,
+        generate_frames: Arc<AtomicUsize>,
+        in_flight_tx: mpsc::Sender<u64>,
+        release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl WorkerLauncher for BlockingDeviceLauncher {
+        fn serve(
+            &self,
+            _spec: &NativeLaunchSpec,
+            _pins: &NativePins,
+            _model_bytes: &[u8],
+        ) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            unreachable!("device test uses serve_device")
+        }
+
+        fn serve_device(
+            &self,
+            _spec: &NativeLaunchSpec,
+        ) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            let release_rx = self
+                .release_rx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("device worker spawned once");
+            Ok(Box::new(BlockingDeviceChannel {
+                epoch: "dev-epoch-1",
+                model: self.model,
+                outbound: VecDeque::new(),
+                pending_generate_id: None,
+                generate_frames: Arc::clone(&self.generate_frames),
+                in_flight_tx: self.in_flight_tx.clone(),
+                release_rx,
+            }))
+        }
+
+        fn revoke(&self, _grant: &Id) -> usize {
+            0
+        }
+    }
+
+    fn device_request(model: &str, deadline: Option<Moment>) -> SlotRequest {
+        SlotRequest {
+            kind: CallKind::Generate,
+            model: model.into(),
+            route: Route {
+                provider: "this-machine".into(),
+                codec: CODEC_LOCAL.into(),
+                host: None,
+                base_path: String::new(),
+                login: None,
+            },
+            messages: vec![Message {
+                role: Role::User,
+                parts: vec![Part::Text {
+                    text: "ping".into(),
+                    signature: None,
+                }],
+            }],
+            tools: Vec::new(),
+            params: BTreeMap::from([("max_tokens".into(), "4".into())]),
+            provider_options: BTreeMap::new(),
+            schema: None,
+            deadline,
+            limits: ModelLimits::default(),
+            voice: None,
+            raw_controls: Vec::new(),
+        }
+    }
+
+    fn serve_context(at: Moment, idle_secs: Option<i64>) -> ActContext {
+        let mut settings = BTreeMap::new();
+        if let Some(secs) = idle_secs {
+            settings.insert(keys::IDLE_STOP, Value::Bool(true));
+            settings.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(secs));
+        }
+        let machine = Id::of(Purpose::new("test.wave5a.machine"), &[b"m"]);
+        ActContext {
+            act: Id::of(Purpose::new("test.wave5a.act"), &[b"a"]),
+            actor: core_pack_api::decls::grant::Holder::machine(machine),
+            for_whom: core_pack_api::decls::grant::Holder::machine(machine),
+            place: Place::whole_world(Id::of(Purpose::new("test.wave5a.world"), &[b"w"])),
+            at,
+            settings,
+            scope: ScopeValue::nothing(machine, at),
+        }
+    }
+
+    fn wait_for_queued(rt: &LocalModelRuntime, target: u64) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while rt.pool.talks_queued() < target {
+            assert!(
+                Instant::now() < limit,
+                "queued device talk stalled before reaching pool channel (expected {target}, got {})",
+                rt.pool.talks_queued()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn wave5a_fix_hold_device_talk_deadline_and_cancel_honored_during_idle_setting_change() {
+        const MODEL: &str = "dev-model";
+
+        let (in_flight_tx, in_flight_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let generate_frames = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(BlockingDeviceLauncher {
+            model: MODEL,
+            generate_frames: Arc::clone(&generate_frames),
+            in_flight_tx,
+            release_rx: Mutex::new(Some(release_rx)),
+        });
+        let release = VerifiedRuntime {
+            build: PinnedBuild {
+                hash: ContentHash::of(b"mock-device-runtime"),
+                program: PathBuf::from("/fake/device-runtime"),
+                args: Vec::new(),
+            },
+            pins: RuntimePins {
+                runtime: "neon-decode/0.1.0/mock".into(),
+                features: "device".into(),
+                backend: "cpu".into(),
+                library_version: "f32/1".into(),
+                kernel_sha256: "b".repeat(64),
+            },
+        };
+        let rt = Arc::new(
+            LocalModelRuntime::with_launcher(
+                launcher,
+                release,
+                Id::of(Purpose::new("test.wave5a.grant"), &[b"g"]),
+                Vec::new(),
+                PoolSettings::default(),
+            )
+            .with_device(
+                vec![DeviceHandle {
+                    handle: MODEL.into(),
+                    encoding: InputEncoding::TextJson,
+                }],
+                Box::new(|_| Ok(())),
+            ),
+        );
+        let body = LocalInferenceBody::new(Some(Arc::clone(&rt)));
+        assert_eq!(rt.pool.idle_unload_timeout(), None);
+
+        // Case A: Queued device call with CHANGED idle_setting (None -> 60s) and a short deadline
+        // captures its deadline before any pool wait, returns Unserved::TimeSpent without ever
+        // sending a second generate frame to the worker, and still applies the new idle timeout.
+        let (first_answer, second_answer) = thread::scope(|scope| {
+            let body_ref = &body;
+            let first = scope.spawn(move || {
+                let cx = serve_context(Moment(1_000), None);
+                let args = encode(&device_request(MODEL, None));
+                body_ref
+                    .handle_serve(&cx, &args)
+                    .expect("first handle_serve")
+            });
+            in_flight_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("first device talk entered worker");
+            assert_eq!(generate_frames.load(Ordering::SeqCst), 1);
+
+            let second = scope.spawn(move || {
+                let cx = serve_context(Moment(1_000), Some(60));
+                let args = encode(&device_request(MODEL, Some(Moment(1_025))));
+                body_ref
+                    .handle_serve(&cx, &args)
+                    .expect("second handle_serve")
+            });
+            // Must enqueue onto the pool channel immediately while Call 1 is still in-flight.
+            wait_for_queued(&rt, 2);
+            // Wait past Call 2's 25ms deadline while Call 1 still occupies the pool thread.
+            thread::sleep(Duration::from_millis(45));
+            release_tx.send(()).expect("release first call");
+
+            (
+                first.join().expect("first thread"),
+                second.join().expect("second thread"),
+            )
+        });
+
+        let first_slot: SlotAnswer = postcard::from_bytes(&first_answer.output).unwrap();
+        assert!(
+            matches!(
+                first_slot,
+                SlotAnswer::Served { ref terminal, .. } if terminal.finish == Finish::Stop
+            ),
+            "first call must succeed, got {first_slot:?}"
+        );
+        let second_slot: SlotAnswer = postcard::from_bytes(&second_answer.output).unwrap();
+        assert_eq!(
+            second_slot,
+            unserved_answer(Unserved::TimeSpent),
+            "expired queued call must return TimeSpent"
+        );
+        assert_eq!(
+            generate_frames.load(Ordering::SeqCst),
+            1,
+            "expired queued call must never send a generate frame to the worker"
+        );
+        assert_eq!(
+            rt.pool.idle_unload_timeout(),
+            Some(Duration::from_secs(60)),
+            "changed idle_setting from queued call must be applied"
+        );
+
+        // Case B: Queued device call with CHANGED idle_setting (60s -> 120s) while another call is
+        // in-flight snapshots let_go before waiting, so cancel_talks() cancels it cleanly without
+        // ever sending a generate frame to the worker, and applies the new idle timeout.
+        let (third_answer, fourth_answer) = thread::scope(|scope| {
+            let body_ref = &body;
+            let third = scope.spawn(move || {
+                let cx = serve_context(Moment(2_000), Some(60));
+                let args = encode(&device_request(MODEL, None));
+                body_ref
+                    .handle_serve(&cx, &args)
+                    .expect("third handle_serve")
+            });
+            in_flight_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("third device talk entered worker");
+            assert_eq!(generate_frames.load(Ordering::SeqCst), 2);
+
+            let fourth = scope.spawn(move || {
+                let cx = serve_context(Moment(2_000), Some(120));
+                let args = encode(&device_request(MODEL, None));
+                body_ref
+                    .handle_serve(&cx, &args)
+                    .expect("fourth handle_serve")
+            });
+            // Wait until Call 4 has snapshotted let_go and queued onto the pool channel.
+            wait_for_queued(&rt, 4);
+            // Cancel while Call 3 is still occupying the worker.
+            rt.cancel_talks();
+
+            (
+                third.join().expect("third thread"),
+                fourth.join().expect("fourth thread"),
+            )
+        });
+
+        let third_slot: SlotAnswer = postcard::from_bytes(&third_answer.output).unwrap();
+        assert!(
+            matches!(
+                third_slot,
+                SlotAnswer::Served {
+                    ref parts,
+                    ref terminal,
+                } if terminal.finish == Finish::Cancelled && parts.is_empty()
+            ),
+            "in-flight call must cancel cleanly, got {third_slot:?}"
+        );
+        let fourth_slot: SlotAnswer = postcard::from_bytes(&fourth_answer.output).unwrap();
+        assert!(
+            matches!(
+                fourth_slot,
+                SlotAnswer::Served {
+                    ref parts,
+                    ref terminal,
+                } if terminal.finish == Finish::Cancelled && parts.is_empty()
+            ),
+            "queued call during idle setting change must cancel cleanly, got {fourth_slot:?}"
+        );
+        assert_eq!(
+            generate_frames.load(Ordering::SeqCst),
+            2,
+            "cancelled queued call must never send a generate frame to the worker"
+        );
+        assert_eq!(
+            rt.pool.idle_unload_timeout(),
+            Some(Duration::from_secs(120)),
+            "changed idle_setting from cancelled queued call must still be applied"
+        );
+        assert_eq!(rt.stats().device.starts, 1);
+
+        // Also confirm talk_with_idle_timeout applies the timeout + sweep_idle on the pool thread
+        // before handle_talk (evicting the idle worker without launching a new one on expiry).
+        let OrganProcess::Ready {
+            epoch: before_sweep,
+        } = rt.process()
+        else {
+            panic!("runtime should be ready before idle sweep");
+        };
+        let sweep_call = DeviceCall::of(&device_request(MODEL, None), InputEncoding::TextJson)
+            .expect("valid device call");
+        let ended = rt
+            .pool
+            .talk_with_idle_timeout(sweep_call, Some(Duration::ZERO), Some(Duration::ZERO))
+            .expect("expired talk returns NotServed");
+        assert_eq!(
+            ended,
+            Ended::NotServed(unserved_answer(Unserved::TimeSpent))
+        );
+        assert_eq!(rt.pool.idle_unload_timeout(), Some(Duration::ZERO));
+        assert_eq!(generate_frames.load(Ordering::SeqCst), 2);
+        assert_eq!(rt.stats().device.starts, 1);
+        let OrganProcess::Ready { epoch: after_sweep } = rt.process() else {
+            panic!("runtime should remain ready after idle sweep");
+        };
+        assert!(
+            after_sweep > before_sweep,
+            "sweep_idle must evict the idle device worker when idle timeout is tightened"
+        );
+    }
 }

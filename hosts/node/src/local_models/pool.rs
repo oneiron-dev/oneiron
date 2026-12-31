@@ -23,6 +23,7 @@ use pack_local_inference::exl3_frame::{
 use pack_local_inference::launch_identity::neon;
 use pack_local_inference::organ_entry::{TextFinish, TextGenerateAsk, TextGenerateOutcome};
 use pack_local_inference::runtime_probe::{Readiness, judge_text, qualification_frame};
+use pack_local_inference::slot_failure::{Unserved, unserved_answer};
 use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -230,6 +231,7 @@ enum PoolCommand {
         model_hash: BlobHash,
         loader: ModelBytesLoader,
         ask: TextGenerateAsk,
+        idle_timeout: Option<Option<Duration>>,
         reply: mpsc::Sender<Result<TextGenerateOutcome, GenerateError>>,
     },
     SetDevice {
@@ -237,6 +239,7 @@ enum PoolCommand {
     },
     Talk {
         asked: Asked,
+        idle_timeout: Option<Option<Duration>>,
         reply: mpsc::Sender<Result<Ended, GenerateError>>,
     },
     SetIdleTimeout {
@@ -249,6 +252,10 @@ enum PoolCommand {
     },
     Stats {
         reply: mpsc::Sender<PoolStats>,
+    },
+    #[cfg(test)]
+    IdleTimeout {
+        reply: mpsc::Sender<Option<Duration>>,
     },
     Shutdown,
 }
@@ -285,6 +292,8 @@ pub struct LocalModelPool {
     revoked: AtomicBool,
     /// How often the callers let their talks go: a talk asked before the last time is over.
     let_go: Arc<AtomicU64>,
+    #[cfg(test)]
+    talks_queued: AtomicU64,
 }
 
 impl LocalModelPool {
@@ -326,6 +335,8 @@ impl LocalModelPool {
             epoch,
             revoked: AtomicBool::new(false),
             let_go: Arc::default(),
+            #[cfg(test)]
+            talks_queued: AtomicU64::new(0),
         }
     }
 
@@ -337,6 +348,28 @@ impl LocalModelPool {
         loader: ModelBytesLoader,
         ask: TextGenerateAsk,
     ) -> Result<TextGenerateOutcome, GenerateError> {
+        self.send_generate(model_hash, loader, ask, None)
+    }
+
+    /// Like [`Self::generate`], updating the pool's idle unload timeout on the supervisor thread
+    /// right before serving the request without blocking callers beforehand.
+    pub fn generate_with_idle_timeout(
+        &self,
+        model_hash: BlobHash,
+        loader: ModelBytesLoader,
+        ask: TextGenerateAsk,
+        idle_timeout: Option<Duration>,
+    ) -> Result<TextGenerateOutcome, GenerateError> {
+        self.send_generate(model_hash, loader, ask, Some(idle_timeout))
+    }
+
+    fn send_generate(
+        &self,
+        model_hash: BlobHash,
+        loader: ModelBytesLoader,
+        ask: TextGenerateAsk,
+        idle_timeout: Option<Option<Duration>>,
+    ) -> Result<TextGenerateOutcome, GenerateError> {
         let Some(tx) = &self.tx else {
             return Err(GenerateError::NotReady("worker pool is shut down".into()));
         };
@@ -345,6 +378,7 @@ impl LocalModelPool {
             model_hash,
             loader,
             ask,
+            idle_timeout,
             reply: reply_tx,
         })
         .map_err(|_| GenerateError::NotReady("worker pool thread stopped".into()))?;
@@ -367,6 +401,26 @@ impl LocalModelPool {
         call: DeviceCall,
         time_left: Option<Duration>,
     ) -> Result<Ended, GenerateError> {
+        self.send_talk(call, time_left, None)
+    }
+
+    /// Like [`Self::talk`], updating the pool's idle unload timeout on the supervisor thread before handling the call
+    /// so deadline and cancel state are captured immediately without blocking on the pool thread.
+    pub fn talk_with_idle_timeout(
+        &self,
+        call: DeviceCall,
+        time_left: Option<Duration>,
+        idle_timeout: Option<Duration>,
+    ) -> Result<Ended, GenerateError> {
+        self.send_talk(call, time_left, Some(idle_timeout))
+    }
+
+    fn send_talk(
+        &self,
+        call: DeviceCall,
+        time_left: Option<Duration>,
+        idle_timeout: Option<Option<Duration>>,
+    ) -> Result<Ended, GenerateError> {
         let (let_go, before) = (Arc::clone(&self.let_go), self.let_go.load(Ordering::SeqCst));
         let asked = Asked {
             call,
@@ -376,9 +430,28 @@ impl LocalModelPool {
         let stopped = || GenerateError::NotReady("worker pool is shut down".into());
         let (reply, ended) = mpsc::channel();
         let tx = self.tx.as_ref().ok_or_else(stopped)?;
-        tx.send(PoolCommand::Talk { asked, reply })
-            .map_err(|_| stopped())?;
+        tx.send(PoolCommand::Talk {
+            asked,
+            idle_timeout,
+            reply,
+        })
+        .map_err(|_| stopped())?;
+        #[cfg(test)]
+        self.talks_queued.fetch_add(1, Ordering::SeqCst);
         ended.recv().map_err(|_| stopped())?
+    }
+
+    #[cfg(test)]
+    pub(super) fn talks_queued(&self) -> u64 {
+        self.talks_queued.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle_unload_timeout(&self) -> Option<Duration> {
+        let tx = self.tx.as_ref()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(PoolCommand::IdleTimeout { reply: reply_tx }).ok()?;
+        reply_rx.recv().ok().flatten()
     }
 
     /// The callers let every talk go that was asked so far: the worker is sent the cancel of the one it is at, and no
@@ -624,6 +697,12 @@ impl PoolState {
     }
 
     fn handle_talk(&mut self, asked: &Asked) -> Result<Ended, GenerateError> {
+        if (asked.let_go)() {
+            return Ok(Ended::Cancelled);
+        }
+        if asked.until.is_some_and(|until| Instant::now() >= until) {
+            return Ok(Ended::NotServed(unserved_answer(Unserved::TimeSpent)));
+        }
         let spec = self.launch_spec();
         match &mut self.device {
             Some(device) => device.talk(self.launcher.as_ref(), &spec, asked, || {
@@ -680,8 +759,13 @@ fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
                 model_hash,
                 loader,
                 ask,
+                idle_timeout,
                 reply,
             }) => {
+                if let Some(timeout) = idle_timeout {
+                    state.settings.idle_unload_timeout = timeout;
+                    state.sweep_idle();
+                }
                 let result = state.handle_generate(model_hash, loader, ask);
                 let _ = reply.send(result);
             }
@@ -691,7 +775,15 @@ fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
                     state.epoch.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Ok(PoolCommand::Talk { asked, reply }) => {
+            Ok(PoolCommand::Talk {
+                asked,
+                idle_timeout,
+                reply,
+            }) => {
+                if let Some(timeout) = idle_timeout {
+                    state.settings.idle_unload_timeout = timeout;
+                    state.sweep_idle();
+                }
                 let _ = reply.send(state.handle_talk(&asked));
             }
             Ok(PoolCommand::SetIdleTimeout { timeout, reply }) => {
@@ -704,6 +796,10 @@ fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
             }
             Ok(PoolCommand::Stats { reply }) => {
                 let _ = reply.send(state.stats());
+            }
+            #[cfg(test)]
+            Ok(PoolCommand::IdleTimeout { reply }) => {
+                let _ = reply.send(state.settings.idle_unload_timeout);
             }
             Ok(PoolCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 state.shutdown_all();
