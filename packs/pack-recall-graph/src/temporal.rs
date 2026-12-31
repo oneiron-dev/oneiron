@@ -172,12 +172,12 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
         }
     }
 
-    // Apply role-length & milestone-date alignment (short user milestones for ordering, rich expositions for summaries)
-    let mut all_scored: Vec<(usize, f64)> = (0..n)
-        .filter(|&i| mem_graph.active[i] && !is_excluded[i])
-        .map(|i| {
+    // Only positive, active, non-excluded evidence entered the map. Metadata
+    // can adjust that evidence, but cannot supply a candidate of its own.
+    let all_scored = score_map
+        .into_iter()
+        .map(|(i, mut s)| {
             let sf = doc_structural_features(&texts[i], position[i], order.len());
-            let mut s = score_map.get(&i).copied().unwrap_or(0.0);
             if asks_order {
                 // User milestones are concise self-reports with dates/numbers/events across sessions
                 s *= if sf[0] > 0.5 { 1.85 } else { 0.30 };
@@ -191,24 +191,26 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
             }
             (i, s)
         })
-        .filter(|&(_, s)| s.is_finite() && s > 1e-6)
-        .collect();
+        .filter(|&(_, s)| s.is_finite() && s > 1e-6);
 
     // Partition timeline into B = 8 chronological strata and select round-robin highest-scoring distinct milestones
     let n_buckets = 8usize.min(order.len());
     let mut buckets: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_buckets];
-    for (id, sc) in all_scored.drain(..) {
-        let b = ((position[id] * n_buckets) / order.len()).min(n_buckets - 1);
-        buckets[b].push((id, sc));
+    let bucket = |id: usize| position[id] * n_buckets / order.len();
+    for (id, sc) in all_scored {
+        buckets[bucket(id)].push((id, sc));
     }
     for b in &mut buckets {
         b.sort_unstable_by(|a, c| c.1.total_cmp(&a.1).then_with(|| a.0.cmp(&c.0)));
     }
 
     // Round-robin pick across chronological strata (minimum spacing of 4 turns for the first two passes)
-    let mut chosen: Vec<(usize, f64)> = Vec::with_capacity(rows.min(n));
+    let mut chosen = Vec::with_capacity(rows.min(n));
     let mut picked_mask = vec![false; n];
-    let mut picked_positions: Vec<usize> = Vec::new();
+    let mut picked_positions = Vec::new();
+    let spaced =
+        |id: usize, picked: &[usize]| picked.iter().all(|&p| p.abs_diff(position[id]) >= 4);
+    let mut covered = vec![false; n_buckets];
     let mut cursors = vec![0usize; n_buckets];
     let mut pass = 0usize;
     while chosen.len() < rows {
@@ -216,11 +218,7 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
         if pass < 2 {
             for b in &buckets {
                 for &(id, sc) in b {
-                    if !picked_mask[id]
-                        && picked_positions
-                            .iter()
-                            .all(|&p_pos| p_pos.abs_diff(position[id]) >= 4)
-                    {
+                    if !picked_mask[id] && spaced(id, &picked_positions) {
                         pass_cands.push((id, sc));
                         break;
                     }
@@ -245,37 +243,32 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
             continue;
         }
         pass_cands.sort_unstable_by(|a, c| c.1.total_cmp(&a.1).then_with(|| a.0.cmp(&c.0)));
+        if pass == 2 {
+            // Backfill strata skipped for spacing before repeating a covered stratum.
+            pass_cands.sort_by_key(|&(id, _)| covered[bucket(id)]);
+        }
         for (id, sc) in pass_cands {
             if chosen.len() >= rows {
                 break;
             }
-            picked_mask[id] = true;
             if pass < 2 {
+                if !spaced(id, &picked_positions) {
+                    continue;
+                }
                 picked_positions.push(position[id]);
+                covered[bucket(id)] = true;
             }
-            chosen.push((id, sc));
+            picked_mask[id] = true;
+            chosen.push((id, sc as f32));
         }
         pass += 1;
     }
 
-    // Preserve stratified selection order with monotonic margin-carrying scores
-    let k = chosen.len();
-    let mut out_scores = vec![0.0_f64; k];
-    for pos in 0..k {
-        out_scores[pos] = 10.0 * (-0.045 * (pos as f64)).exp() + 0.30 * chosen[pos].1;
-    }
-    for pos in (0..k.saturating_sub(1)).rev() {
-        let min_prev = out_scores[pos + 1] + 1e-4;
-        if out_scores[pos] <= min_prev {
-            out_scores[pos] = min_prev;
-        }
-        if (out_scores[pos] as f32) <= (out_scores[pos + 1] as f32) {
-            out_scores[pos] = f64::from((out_scores[pos + 1] as f32).next_up());
-        }
+    // Preserve strata order without replacing evidence gaps by rank gaps.
+    let mut next = 0.0_f32;
+    for (_, score) in chosen.iter_mut().rev() {
+        *score = score.max(next.next_up());
+        next = *score;
     }
     chosen
-        .into_iter()
-        .zip(out_scores)
-        .map(|((id, _), sc)| (id, sc as f32))
-        .collect()
 }

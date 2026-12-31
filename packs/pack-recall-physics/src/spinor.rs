@@ -229,6 +229,10 @@ impl PhysicsEmbedder {
     /// Returns `(whitened_unit_vec, bg_suppress_ratio)`.
     fn apply_soft_zca(&self, raw: &[f64]) -> (Vec<f64>, f64) {
         let d = self.dim;
+        let raw_norm = raw.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if !raw_norm.is_finite() || raw_norm <= 1e-12 {
+            return (vec![0.0_f64; d], 0.0);
+        }
         let alpha_mu = if self.n_active >= 20 { 0.35 } else { 0.0 };
         let mut v = vec![0.0_f64; d];
         for i in 0..d {
@@ -344,14 +348,10 @@ impl PhysicsEmbedder {
     ) -> Vec<(usize, f32)> {
         let pool_k = (rows * 3).min(180).max(rows);
         let (pool, _) = self.search_phys_embed(question, idf_map, pool_k);
-        if pool.len() < 2 {
-            return pool;
-        }
         let m = pool.len();
         let mut used = vec![false; m];
         let mut max_sim_to_chosen = vec![0.0_f64; m];
-        let mut chosen_ids: Vec<usize> = Vec::with_capacity(rows.min(m));
-        let mut chosen_raw: Vec<f64> = Vec::with_capacity(rows.min(m));
+        let mut chosen_raw = Vec::with_capacity(rows.min(m));
 
         for step in 0..rows.min(m) {
             let mut best_i = usize::MAX;
@@ -372,13 +372,12 @@ impl PhysicsEmbedder {
                     best_i = i;
                 }
             }
-            if best_i == usize::MAX {
+            if best_i == usize::MAX || !best_val.is_finite() || best_val <= 0.0 {
                 break;
             }
             used[best_i] = true;
             let doc_id = pool[best_i].0;
-            chosen_ids.push(doc_id);
-            chosen_raw.push(best_val);
+            chosen_raw.push((doc_id, best_val as f32));
             let vc = &self.whitened_vecs[doc_id];
             for j in 0..m {
                 if !used[j] {
@@ -389,7 +388,7 @@ impl PhysicsEmbedder {
                 }
             }
         }
-        ordered_scores(chosen_ids, chosen_raw.into_iter().map(|s| 0.35 * s))
+        ordered_scores(chosen_raw)
     }
 }
 /// Deflated power iteration for top-`r` eigenpairs `(lambda, u)` of symmetric `d x d` covariance `C`.

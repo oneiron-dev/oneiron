@@ -182,55 +182,29 @@ pub fn tokenize_content_positions(text: &str) -> Vec<(String, String)> {
 
 /// Damerau-Levenshtein distance <= 1 check (substitution, insertion, deletion, adjacent swap) in `O(len)`.
 pub fn within_edit_distance_1(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
-    }
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let la = ab.len();
-    let lb = bb.len();
-    if la.abs_diff(lb) > 1 {
+    // One scalar can add at most four UTF-8 bytes.
+    if a.len().abs_diff(b.len()) > 4 {
         return false;
     }
-    if la == lb {
-        let mut diffs = [0usize; 3];
-        let mut nd = 0usize;
-        for i in 0..la {
-            if ab[i] != bb[i] {
-                if nd >= 2 {
-                    return false;
-                }
-                diffs[nd] = i;
-                nd += 1;
+    let (mut left, mut right) = (a.chars(), b.chars());
+    loop {
+        let (a_tail, b_tail) = (left.as_str(), right.as_str());
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) if x == y => continue,
+            (Some(x), Some(y)) => {
+                // At the first mismatch, the suffix after one edit must match exactly.
+                return left.as_str() == right.as_str()
+                    || left.as_str() == b_tail
+                    || a_tail == right.as_str()
+                    || (left.next() == Some(y)
+                        && right.next() == Some(x)
+                        && left.as_str() == right.as_str());
             }
-        }
-        if nd == 1 {
-            return true; // 1 substitution
-        }
-        // Adjacent transposition
-        return nd == 2
-            && diffs[1] == diffs[0] + 1
-            && ab[diffs[0]] == bb[diffs[1]]
-            && ab[diffs[1]] == bb[diffs[0]];
-    }
-    // Insertion / deletion (|la - lb| == 1)
-    let (short, long) = if la < lb { (ab, bb) } else { (bb, ab) };
-    let mut i = 0usize;
-    let mut j = 0usize;
-    let mut skipped = false;
-    while i < short.len() && j < long.len() {
-        if short[i] == long[j] {
-            i += 1;
-            j += 1;
-        } else if !skipped {
-            skipped = true;
-            j += 1;
-        } else {
-            return false;
+            _ => return left.as_str().is_empty() && right.as_str().is_empty(),
         }
     }
-    true
 }
+
 /// Strips common productive English derivational prefixes when the remaining root has len >= 4
 /// (`redesign -> design`, `revisit -> visit`, `uncover -> cover`, `nonprofit -> profit`,
 /// `automated -> automat`, `overestimate -> estimate`).

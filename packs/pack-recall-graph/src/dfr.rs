@@ -165,8 +165,7 @@ impl DfrRareAnchorIndex {
             // Edit-1 fallback if zero exact/stem matches (typo rescue on rare anchor!)
             if doc_match.is_empty() && lem.len() >= 5 {
                 for (cand_l, plist) in &lemma_idx.lemma_postings {
-                    if cand_l.len().abs_diff(lem.len()) <= 1 && within_edit_distance_1(lem, cand_l)
-                    {
+                    if within_edit_distance_1(lem, cand_l) {
                         for &(doc_id, tf) in plist {
                             if self.active[doc_id] && lemma_idx.active[doc_id] {
                                 doc_match.entry(doc_id).or_insert((0.75, tf));

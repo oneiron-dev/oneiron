@@ -19,6 +19,12 @@ fn idfs(df: &BTreeMap<String, usize>, n: usize) -> BTreeMap<String, f64> {
         .collect()
 }
 
+fn trigrams(word: &str) -> impl Iterator<Item = &str> {
+    word.char_indices()
+        .zip(word.char_indices().skip(2))
+        .map(move |((start, _), (end, ch))| &word[start..end + ch.len_utf8()])
+}
+
 /// Lemma and morph-root postings plus ordered positions for tight windows.
 pub struct LemmaSpanIndex {
     pub n_docs: usize,
@@ -105,14 +111,11 @@ impl LemmaSpanIndex {
         vocab.sort();
         let mut tri_to_vocab: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (vi, w) in vocab.iter().enumerate() {
-            if w.is_ascii() && w.len() >= 4 {
-                let b = w.as_bytes();
-                let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
-                for win in b.windows(3) {
-                    if seen.insert(win) {
-                        if let Ok(s) = std::str::from_utf8(win) {
-                            tri_to_vocab.entry(s.to_string()).or_default().push(vi);
-                        }
+            if w.len() >= 4 {
+                let mut seen = BTreeSet::new();
+                for tri in trigrams(w) {
+                    if seen.insert(tri) {
+                        tri_to_vocab.entry(tri.to_string()).or_default().push(vi);
                     }
                 }
             }
@@ -248,22 +251,15 @@ impl LemmaSpanIndex {
             } else {
                 // First try morphological root fallback, then Damerau-Levenshtein-1 typo repair
                 let mut found_fuzzy = false;
-                if lem.is_ascii() && lem.len() >= 4 {
-                    let tb = lem.as_bytes();
-                    let mut cand_counts: BTreeMap<usize, u32> = BTreeMap::new();
-                    for win in tb.windows(3) {
-                        if let Ok(tri) = std::str::from_utf8(win) {
-                            if let Some(vids) = self.tri_to_vocab.get(tri) {
-                                for &vi in vids {
-                                    if self.vocab[vi].len().abs_diff(lem.len()) <= 1 {
-                                        *cand_counts.entry(vi).or_insert(0) += 1;
-                                    }
-                                }
-                            }
+                if lem.len() >= 4 {
+                    let mut candidates = BTreeSet::new();
+                    for tri in trigrams(lem) {
+                        if let Some(vids) = self.tri_to_vocab.get(tri) {
+                            candidates.extend(vids.iter().copied());
                         }
                     }
-                    let mut fuzzy: Vec<(&str, f64)> = cand_counts
-                        .into_keys()
+                    let mut fuzzy: Vec<(&str, f64)> = candidates
+                        .into_iter()
                         .filter_map(|vi| {
                             let w = self.vocab[vi].as_str();
                             if self.lemma_df.get(w).copied().unwrap_or(0) > 0
@@ -424,28 +420,29 @@ impl LemmaSpanIndex {
                 let start_pos = hits[i].0;
                 let mut local_best = vec![0.0_f64; q_targets.len()];
                 let mut last_pos = start_pos;
+                let mut distinct_positions = 1;
                 let mut ord_pairs = 0.0_f64;
                 let mut prev_qi = hits[i].1;
-                for j in i..hits.len() {
-                    if hits[j].0 - start_pos > 18 {
+                for &(pos, qi, strength) in &hits[i..] {
+                    if pos - start_pos > 18 {
                         break;
                     }
-                    let qi = hits[j].1;
-                    if hits[j].2 > local_best[qi] {
-                        local_best[qi] = hits[j].2;
-                    }
-                    if j > i && qi == prev_qi + 1 && hits[j].0 <= last_pos + 3 {
-                        ord_pairs += 1.0;
+                    local_best[qi] = local_best[qi].max(strength);
+                    if pos > last_pos {
+                        distinct_positions += 1;
+                        if qi == prev_qi + 1 && pos <= last_pos + 3 {
+                            ord_pairs += 1.0;
+                        }
                     }
                     prev_qi = qi;
-                    last_pos = hits[j].0;
+                    last_pos = pos;
                 }
                 let local_sum: f64 = local_best.iter().sum();
                 let n_distinct = local_best.iter().filter(|&&v| v > 0.0).count();
                 let span = (last_pos - start_pos + 1) as f64;
-                // Tightness bonus: all terms packed into span ~ n_distinct
-                let tightness = if n_distinct >= 2 {
-                    ((n_distinct as f64) / span).sqrt()
+                // A token may cover several related targets but only one slot in the span.
+                let tightness = if n_distinct >= 2 && distinct_positions >= 2 {
+                    (distinct_positions as f64 / span).min(1.0).sqrt()
                 } else {
                     0.35
                 };

@@ -26,13 +26,11 @@ impl TriBandEngine {
         scores: &[f64],
         sharp: f64,
         k: usize,
-        valid: &[bool],
+        candidates: impl Iterator<Item = usize>,
         check: Check<'_>,
     ) -> Work<Vec<usize>> {
         check()?;
-        let mut pool = top(scores, scores.len());
-        pool.retain(|&i| valid[i]);
-        pool.truncate(96.max(4 * k));
+        let pool = top_from(scores, 96.max(4 * k), candidates);
         let Some(&first) = pool.first() else {
             return Ok(Vec::new());
         };

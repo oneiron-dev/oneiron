@@ -219,7 +219,8 @@ impl TriBandEngine {
         let n = self.turns.len();
         if *name == arms::PHYSICS_FAST {
             let scores = self.fast_reuse(check)?;
-            return Ok(physics_result_to_arm_rows(top(&scores, k), &scores));
+            let chosen = top_from(&scores, k, positive_ids(&scores));
+            return Ok(physics_result_to_arm_rows(chosen, &scores));
         }
         let valid = if *name == arms::PHYSICS_SLEEP && (4..=2048).contains(&n) {
             self.sleep_query(k, check)?
@@ -234,7 +235,10 @@ impl TriBandEngine {
         if *name == arms::PHYSICS_SEEDED {
             self.seeded_ref(&mut scores, seeds);
         }
-        let chosen = self.explicit_pack(&scores, sharp, k, &valid, check)?;
+        // Propagation or a neighboring seed can reach a turn with no field of its own.
+        let candidates = positive_ids(&scores)
+            .filter(|&i| valid[i] && self.turns[i].phi.iter().flatten().any(|&x| x != 0.0));
+        let chosen = self.explicit_pack(&scores, sharp, k, candidates, check)?;
         Ok(physics_result_to_arm_rows(chosen, &scores))
     }
 }
@@ -260,8 +264,16 @@ pub(super) fn search(
     engine.retrieve_reuse(name, seeds, k, check)
 }
 
+fn positive_ids(scores: &[f64]) -> impl Iterator<Item = usize> + '_ {
+    (0..scores.len()).filter(|&i| scores[i].is_finite() && scores[i] > 0.0)
+}
+
 fn top(scores: &[f64], k: usize) -> Vec<usize> {
-    let mut ids: Vec<_> = (0..scores.len()).collect();
+    top_from(scores, k, 0..scores.len())
+}
+
+fn top_from(scores: &[f64], k: usize, candidates: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut ids: Vec<_> = candidates.collect();
     ids.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
     ids.truncate(k);
     ids
@@ -278,28 +290,8 @@ fn scale(scores: &mut [f64]) {
     }
 }
 
-pub fn spread(values: &[f64]) -> Option<(f64, f64)> {
-    if values.len() <= 1 {
-        return None;
-    }
-    let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let variance = values
-        .iter()
-        .map(|value| (value - mean) * (value - mean))
-        .sum::<f64>()
-        / values.len() as f64;
-    let stddev = variance.sqrt();
-    (stddev > f64::EPSILON).then_some((mean, stddev))
-}
 fn physics_result_to_arm_rows(chosen: Vec<usize>, scores: &[f64]) -> Hits {
-    let values: Vec<_> = chosen.iter().map(|&i| scores[i]).collect();
-    let (mean, sd) = spread(&values).unwrap_or((values.first().copied().unwrap_or_default(), 1.0));
-    ordered_scores(
-        chosen,
-        values
-            .iter()
-            .map(|s| 0.12 * ((s - mean) / sd.max(1e-9)).clamp(-2.5, 4.)),
-    )
+    ordered_scores(chosen.into_iter().map(|i| (i, scores[i] as f32)).collect())
 }
 
 #[test]

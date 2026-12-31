@@ -118,6 +118,74 @@ fn feedback_rescues_a_zero_overlap_row_through_a_rare_bridge() {
 }
 
 #[test]
+fn recall_honest_fixes_zero_evidence_returns_empty_across_triband_and_slater() {
+    for arm in [
+        PHYSICS_FAST,
+        PHYSICS_TRIBAND,
+        PHYSICS_SLEEP,
+        PHYSICS_SEEDED,
+        PHYS_EMBED_SLATER,
+    ] {
+        for (q, doc) in [("the", "cedar"), ("cedar", "the")] {
+            let hits = rank(arm.clone(), q, &[doc; 4], &[]);
+            assert!(hits.rows.is_empty(), "{arm}: {q} against {doc}");
+        }
+        let mixed = rank(arm.clone(), "cedar", &["the", "cedar"], &[]);
+        assert_eq!(mixed.rows.len(), 1, "{arm}");
+        assert_eq!(mixed.rows[0].key, key(1), "{arm}");
+    }
+}
+
+#[test]
+fn recall_honest_fixes_stopword_only_vector_not_centered_to_cosine_one() {
+    let mut docs = ["cedar atlas"; 20];
+    docs[19] = "the";
+    for arm in [PHYS_EMBED, PHYS_EMBED_SLATER] {
+        let hits = rank(arm.clone(), "the", &docs, &[]);
+        assert!(hits.rows.is_empty(), "{arm}");
+    }
+}
+
+#[test]
+fn recall_honest_fixes_triband_and_slater_preserve_evidence_gaps() {
+    let mut asked = ArmAsked {
+        question: "cedar".into(),
+        ..Default::default()
+    };
+    let twins = ["cedar".into(), "cedar".into()];
+    let partial = ["cedar".into(), "cedar atlas".into()];
+    for arm in [PHYSICS_FAST, PHYSICS_TRIBAND] {
+        // Separate sessions give duplicate fields identical temporal evidence.
+        let scores = |texts: &[String]| {
+            let hits =
+                triband::search(&arm, &asked, texts, &[0., 7200.], &[], 20, &|| Ok(())).unwrap();
+            assert_eq!(hits.len(), 2);
+            let ((a, high), (b, low)) = (hits[0], hits[1]);
+            assert_eq!((a, b), (0, 1));
+            assert!(0.0 < low && low < high && high < 2.0, "{arm}: {hits:?}");
+            (high, low)
+        };
+        let (high, low) = scores(&twins);
+        assert_eq!(high, low.next_up());
+        let (high, low) = scores(&partial);
+        assert!(high - low > 0.05, "{arm}");
+    }
+
+    // Duplicate unit vectors pay the full Pauli penalty after the first hit.
+    let slater = |asked: &ArmAsked| {
+        spinor::search(&PHYS_EMBED_SLATER, asked, &twins, None, &[], 20, &|| Ok(()))
+            .unwrap()
+            .0
+    };
+    let hits = slater(&asked);
+    assert_eq!(hits.len(), 2);
+    assert!((hits[0].1 - 1.0).abs() < 1e-6);
+    assert!((hits[1].1 - 0.45).abs() < 1e-6);
+    asked.with.insert("pauli_lam".into(), "2".into());
+    assert_eq!(slater(&asked).len(), 1);
+}
+
+#[test]
 fn slater_selections_keep_strict_margins_even_for_duplicates() {
     let docs = [
         "cedar atlas",

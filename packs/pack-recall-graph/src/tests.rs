@@ -130,6 +130,71 @@ fn strata_cover_the_timeline_despite_a_dense_early_peak() {
 }
 
 #[test]
+fn recall_honest_fixes_strata_zero_evidence_and_same_pass_spacing() {
+    let texts = docs(&["cedar 2025"; 6]);
+    let graph = MemoryGraph::build(&texts, &[0, 1, 2, 3, 4, 5]);
+    for q in ["the", "timeline"] {
+        let hits = run_temporal_strata_ppr(q, &texts, &[], &[], &graph, 20);
+        assert!(hits.is_empty());
+    }
+
+    let base: Hits = (0..6).map(|i| (i, (6 - i) as f32)).collect();
+    let hits = run_temporal_strata_ppr("cedar", &texts, &base, &[], &graph, 20);
+    assert_eq!(hits.len(), 6);
+    // Each turn is its own bucket. Turn 1 is stronger than 4 but must wait for backfill.
+    assert_eq!((hits[0].0, hits[1].0, hits[2].0), (0, 4, 1));
+    assert!(hits.windows(2).all(|w| w[0].1 > w[1].1));
+    assert!((hits[0].1 - (0.58 + 0.08)).abs() < 1e-6);
+    assert_eq!(hits[1].1, hits[2].1.next_up());
+    assert!((hits[5].1 - (0.58 / 6.0 + 0.08)).abs() < 1e-6);
+}
+
+#[test]
+fn recall_honest_fixes_unicode_edit_distance_1() {
+    use terms::within_edit_distance_1;
+
+    for (a, b) in [
+        ("cafe", "café"),
+        ("naïve", "naive"),
+        ("clam", "calm"),
+        ("ab界é", "abé界"),
+        ("東京", "東京都"),
+        ("ab", "a🦀b"),
+    ] {
+        assert!(within_edit_distance_1(a, b), "{a} -> {b}");
+        assert!(within_edit_distance_1(b, a), "{b} -> {a}");
+    }
+    assert!(!within_edit_distance_1("résumé", "resume"));
+    assert!(!within_edit_distance_1("ab", "a東京b"));
+
+    // A substitution at the start adds two bytes and shares no ASCII boundary grams.
+    let texts = docs(&["界arket"]);
+    let lem = LemmaSpanIndex::build(&texts);
+    let sub = SubwordMorphIndex::build(&texts);
+    let dfr = DfrRareAnchorIndex::build(&texts, &lem);
+    assert_eq!(lem.search_lemma_fuzzy("market", 20)[0].0, 0);
+    assert_eq!(sub.search("market", 20)[0].0, 0);
+    assert_eq!(dfr.search_with_signals("market", &lem, &sub, 20).0[0].0, 0);
+}
+
+#[test]
+fn recall_honest_fixes_span_no_same_position_double_count() {
+    let index = LemmaSpanIndex::build(&docs(&["paint", "paint painter"]));
+    let hits = index.search_span_proximity("paint painter", &[0, 1], 20);
+    assert_eq!(hits.len(), 2);
+    assert_eq!((hits[0].0, hits[1].0), (1, 0));
+    assert!(hits[0].1 > hits[1].1);
+
+    // One position earns the single-token score scaled by exact + root coverage,
+    // without a second-position density or ordered-pair bonus.
+    let single = index.search_span_proximity("paint", &[0], 20)[0].1;
+    let paint = index.lemma_idf["paint"];
+    let painter = index.lemma_idf["painter"];
+    let coverage = (paint + 0.62 * painter) / (paint + painter);
+    assert!((f64::from(hits[1].1) - coverage * f64::from(single)).abs() < 1e-6);
+}
+
+#[test]
 fn lemma_and_edit_one_find_inflections_and_transpositions() {
     let index = LemmaSpanIndex::build(&docs(&["blueprints", "harmonica", "billing"]));
     assert_eq!(index.search_lemma_fuzzy("blueprint", 3)[0].0, 0);

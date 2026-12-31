@@ -228,10 +228,8 @@ impl SubwordMorphIndex {
             } else if st.len() >= 5 {
                 // Edit-1 fallback over active stems for typo resilience
                 for (cand_st, plist) in &self.stem_postings {
-                    if self.stem_df.get(cand_st).copied().unwrap_or(0) > 0
-                        && cand_st.len().abs_diff(st.len()) <= 1
-                        && cand_st.as_bytes().first() == st.as_bytes().first()
-                        && within_edit_distance_1(st, cand_st)
+                    if within_edit_distance_1(st, cand_st)
+                        && self.stem_df.get(cand_st).copied().unwrap_or(0) > 0
                     {
                         let cid = self.stem_idf(cand_st);
                         let cw = 0.72 * cid.powf(1.45) * q_wt;

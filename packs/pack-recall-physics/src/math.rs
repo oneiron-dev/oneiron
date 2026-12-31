@@ -35,18 +35,14 @@ pub fn normalize(v: &mut [f64]) -> bool {
     true
 }
 
-/// Carry the margin without ever letting it reverse the selection, even in the long tail.
-pub fn ordered_scores(ids: Vec<usize>, margins: impl Iterator<Item = f64>) -> Vec<(usize, f32)> {
-    let mut scores: Vec<_> = margins
-        .enumerate()
-        .map(|(pos, m)| 10.0 * (-0.042 * pos as f64).exp() + m)
-        .collect();
-    let mut next = 0.0;
-    for s in scores.iter_mut().rev() {
-        *s = s.max(next + 1e-4);
-        next = *s;
+/// Keep the selected order at arm precision. Only lift a tie or inversion,
+/// by one representable step above the following score.
+pub fn ordered_scores(mut hits: Vec<(usize, f32)>) -> Vec<(usize, f32)> {
+    hits.retain(|&(_, score)| score.is_finite() && score > 0.0);
+    let mut next = 0.0_f32;
+    for (_, score) in hits.iter_mut().rev() {
+        *score = score.max(next.next_up());
+        next = *score;
     }
-    ids.into_iter()
-        .zip(scores.into_iter().map(|s| s as f32))
-        .collect()
+    hits
 }
