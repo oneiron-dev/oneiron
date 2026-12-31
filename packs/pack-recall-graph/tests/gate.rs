@@ -372,3 +372,89 @@ fn kinds_places_clocks_seeds_and_both_limits_narrow_the_answer() {
     ask.question = "  ".into();
     assert_eq!(get(&ask), ArmRows::default());
 }
+
+#[test]
+fn fix_hold_dfr_stopword_lemma_alignment() {
+    let mut v = vault();
+    let reader = v.let_in("reader", Some(home()));
+    let accountable = put(&mut v, 1, "accountable", home(), level::PUBLIC);
+    let _think = put(&mut v, 2, "think", home(), level::PUBLIC);
+
+    for q in [
+        "What do others think about accountability?",
+        "Who wanted to think about accountability?",
+        "Is yours to think about accountability?",
+        "Telling me to think about accountability?",
+    ] {
+        let asked = ArmAsked {
+            question: q.into(),
+            rows: Some(10),
+            ..Default::default()
+        };
+        let hits = bits(&mut v, reader, DFR_RARE_ANCHOR, &asked);
+        assert!(
+            hits.iter().any(|(key, _)| *key == accountable),
+            "expected accountable in DFR Gate hits for {q:?}: {hits:?}"
+        );
+        assert_eq!(
+            hits[0].0, accountable,
+            "expected accountable to rank #1 for {q:?}: {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn fix_hold_temporal_strata_limit_flag_and_seeds() {
+    let mut v = vault();
+    let reader = v.let_in("reader", Some(home()));
+    let mut keys = Vec::with_capacity(85);
+    for i in 1..=85u8 {
+        let text = format!("Kyoto milestone {i} cohort{} plan", i % 8);
+        keys.push(put(&mut v, i, &text, home(), level::PUBLIC));
+    }
+
+    let mut run = |rows: Option<u32>, seeds: Vec<RowKey>| -> ArmRows {
+        let asked = ArmAsked {
+            question: "Kyoto milestone plan".into(),
+            rows,
+            seeds,
+            ..Default::default()
+        };
+        let answer = v.call_at(Some(reader), TEMPORAL_STRATA_PPR, &asked, home());
+        let got: ArmRows = decode(&done(answer, &TEMPORAL_STRATA_PPR).0);
+        assert!(
+            got.rows
+                .iter()
+                .all(|r| r.score.is_finite() && r.score > 0.0)
+        );
+        assert!(got.rows.windows(2).all(|w| w[0].score > w[1].score));
+        let unique: std::collections::BTreeSet<_> = got.rows.iter().map(|r| &r.key).collect();
+        assert_eq!(got.rows.len(), unique.len());
+        got
+    };
+
+    let default_ans = run(None, vec![]);
+    assert_eq!(default_ans.rows.len(), 64);
+    assert!(default_ans.stopped_at_limit);
+
+    let explicit_72 = run(Some(72), vec![]);
+    assert_eq!(explicit_72.rows.len(), 72);
+    assert!(explicit_72.stopped_at_limit);
+
+    let explicit_120 = run(Some(120), vec![]);
+    assert_eq!(explicit_120.rows.len(), 85);
+    assert!(!explicit_120.stopped_at_limit);
+
+    let seeds: Vec<RowKey> = keys[..10].to_vec();
+    let seed_set: std::collections::BTreeSet<_> = seeds.iter().collect();
+
+    let seeded_64 = run(Some(64), seeds.clone());
+    assert_eq!(seeded_64.rows.len(), 64);
+    assert!(seeded_64.stopped_at_limit);
+    assert!(seeded_64.rows.iter().all(|r| !seed_set.contains(&r.key)));
+
+    let seeded_75 = run(Some(75), seeds.clone());
+    assert_eq!(seeded_75.rows.len(), 75);
+    assert!(!seeded_75.stopped_at_limit);
+    assert!(seeded_75.rows.iter().all(|r| !seed_set.contains(&r.key)));
+}

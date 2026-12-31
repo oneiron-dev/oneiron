@@ -1,6 +1,4 @@
-use crate::terms::{
-    morph_root, stem_en_deep, tokenize_content_raw, tokenize_lemmas, within_edit_distance_1,
-};
+use crate::terms::{morph_root, stem_en_deep, tokenize_raw_and_lemmas, within_edit_distance_1};
 use crate::{LemmaSpanIndex, SubwordMorphIndex};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,22 +98,17 @@ impl DfrRareAnchorIndex {
         subword_idx: &SubwordMorphIndex,
         top_k: usize,
     ) -> (Vec<(usize, f32)>, BTreeMap<usize, [f64; 4]>) {
-        let q_lems = tokenize_lemmas(query);
-        let q_raw = tokenize_content_raw(query);
-        if q_lems.is_empty() || self.n_active == 0 {
+        let q_pairs = tokenize_raw_and_lemmas(query);
+        if q_pairs.is_empty() || self.n_active == 0 {
             return (Vec::new(), BTreeMap::new());
         }
 
         // Deduplicate query concepts and rank strictly by IDF descending to identify Rare Head Nouns
         let mut uniq_q: Vec<(f64, String, String)> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        for (idx, l) in q_lems.iter().enumerate() {
+        for (raw, l) in &q_pairs {
             if seen.insert(l.clone()) {
-                let st = if idx < q_raw.len() {
-                    stem_en_deep(&q_raw[idx])
-                } else {
-                    stem_en_deep(l)
-                };
+                let st = stem_en_deep(raw);
                 let idf_l = lemma_idx.lemma_idf.get(l).copied().unwrap_or(5.5);
                 let idf_s = subword_idx.stem_idf(&st);
                 let eff_idf = 0.65 * idf_l + 0.35 * idf_s;
@@ -213,12 +206,14 @@ impl DfrRareAnchorIndex {
         // Adjacent lemma bigrams (ordered + unordered), weighted by constituent IDF geometric mean
         // so two common frame words ("choose creator") NEVER outscore a rare head noun ("monitor")
         let mut max_bi_idf = 0.0_f64;
-        for win in q_lems.windows(2) {
-            let idf_a = lemma_idx.lemma_idf.get(&win[0]).copied().unwrap_or(3.0);
-            let idf_b = lemma_idx.lemma_idf.get(&win[1]).copied().unwrap_or(3.0);
+        for win in q_pairs.windows(2) {
+            let a = &win[0].1;
+            let b = &win[1].1;
+            let idf_a = lemma_idx.lemma_idf.get(a).copied().unwrap_or(3.0);
+            let idf_b = lemma_idx.lemma_idf.get(b).copied().unwrap_or(3.0);
             let pair_w = (idf_a * idf_b).sqrt();
             max_bi_idf += pair_w;
-            let ord_key = format!("{}>{}", win[0], win[1]);
+            let ord_key = format!("{a}>{b}");
             if let Some(plist) = self.bigram_postings.get(&ord_key) {
                 let sc_base = 0.28 * pair_w * pair_w / (idf_a.max(idf_b).max(1.0));
                 for &(doc_id, tf) in plist {
@@ -230,10 +225,10 @@ impl DfrRareAnchorIndex {
                     *bigram_acc.entry(doc_id).or_insert(0.0) += pair_w;
                 }
             }
-            let uo_key = if win[0] <= win[1] {
-                format!("{}~{}", win[0], win[1])
+            let uo_key = if a <= b {
+                format!("{a}~{b}")
             } else {
-                format!("{}~{}", win[1], win[0])
+                format!("{b}~{a}")
             };
             if let Some(plist) = self.bigram_postings.get(&uo_key) {
                 let sc_base = 0.12 * pair_w * pair_w / (idf_a.max(idf_b).max(1.0));

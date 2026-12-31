@@ -152,6 +152,17 @@ pub fn morph_root(word: &str) -> String {
     lem
 }
 
+/// Extracts aligned `(raw, lemma)` content pairs, dropping words that lemmatize to a stop word.
+pub fn tokenize_raw_and_lemmas(text: &str) -> Vec<(String, String)> {
+    tokenize_content_raw(text)
+        .into_iter()
+        .filter_map(|raw| {
+            let lem = lemmatize_en(&raw);
+            (!is_stop_word(&lem)).then_some((raw, lem))
+        })
+        .collect()
+}
+
 /// Compound-splitting, stopword-filtering, lemmatized token stream (`description-quality` -> `description`, `quality`).
 pub fn tokenize_lemmas(text: &str) -> Vec<String> {
     tokenize_content_raw(text)

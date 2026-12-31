@@ -375,3 +375,138 @@ fn deadline_can_interrupt_graph_construction_after_seed_resolution() {
     });
     assert!(result.is_err());
 }
+
+#[test]
+fn fix_hold_dfr_stopword_lemma_alignment() {
+    let texts = docs(&["accountable", "think"]);
+    let lem = LemmaSpanIndex::build(&texts);
+    let sub = SubwordMorphIndex::build(&texts);
+    let dfr = DfrRareAnchorIndex::build(&texts, &lem);
+
+    for query in [
+        "What do others think about accountability?",
+        "Who wanted to think about accountability?",
+        "Is yours to think about accountability?",
+        "Telling me to think about accountability?",
+    ] {
+        let (hits, signals) = dfr.search_with_signals(query, &lem, &sub, 5);
+        assert!(!hits.is_empty(), "expected hits for query {query:?}");
+        assert_eq!(
+            hits[0].0, 0,
+            "expected accountable to outrank think for query {query:?}: {hits:?}"
+        );
+        let acc_rare1 = signals.get(&0).map_or(0.0, |sig| sig[0]);
+        let think_rare1 = signals.get(&1).map_or(0.0, |sig| sig[0]);
+        assert!(
+            acc_rare1 > 0.0,
+            "expected accountable to receive rare1_hit for query {query:?}: {signals:?}"
+        );
+        assert_eq!(
+            think_rare1, 0.0,
+            "expected think not to receive rare1_hit for query {query:?}: {signals:?}"
+        );
+    }
+}
+
+#[test]
+fn fix_hold_temporal_strata_limit_flag_and_seeds() {
+    let n = 96usize;
+    let texts: Vec<String> = (0..n)
+        .map(|i| format!("Kyoto milestone {i} cohort{} plan", i % 8))
+        .collect();
+    let times: Vec<u64> = (0..n).map(|i| (i as u64 + 1) * 100).collect();
+    let graph = MemoryGraph::build(&texts, &times);
+    let base: Hits = (0..n).map(|i| (i, 1.0 / (1.0 + i as f32 * 0.05))).collect();
+    let ppr = graph.run_ppr(&[(0, 1.0), (48, 0.9)], 0.24, 16, n, false);
+
+    let hits = run_temporal_strata_ppr(
+        "timeline of Kyoto milestones",
+        &texts,
+        &base,
+        &ppr,
+        &graph,
+        80,
+    );
+    assert_eq!(hits.len(), 80);
+    let unique: std::collections::BTreeSet<usize> = hits.iter().map(|&(id, _)| id).collect();
+    assert_eq!(unique.len(), 80);
+    assert!(hits.iter().all(|&(_, s)| s.is_finite() && s > 0.0));
+    assert!(hits.windows(2).all(|w| w[0].1 > w[1].1));
+
+    let excluded: Vec<usize> = (0..10).collect();
+    let ex_hits = temporal::run_temporal_strata_ppr_excluding(
+        "timeline of Kyoto milestones",
+        &texts,
+        &base,
+        &ppr,
+        &graph,
+        &excluded,
+        80,
+    );
+    assert_eq!(ex_hits.len(), 80);
+    assert!(ex_hits.iter().all(|&(id, _)| !excluded.contains(&id)));
+    let ex_unique: std::collections::BTreeSet<usize> = ex_hits.iter().map(|&(id, _)| id).collect();
+    assert_eq!(ex_unique.len(), 80);
+    assert!(ex_hits.iter().all(|&(_, s)| s.is_finite() && s > 0.0));
+    assert!(ex_hits.windows(2).all(|w| w[0].1 > w[1].1));
+
+    let ex_all = temporal::run_temporal_strata_ppr_excluding(
+        "timeline of Kyoto milestones",
+        &texts,
+        &base,
+        &ppr,
+        &graph,
+        &excluded,
+        n,
+    );
+    assert_eq!(ex_all.len(), n - excluded.len());
+    assert!(ex_all.iter().all(|&(id, _)| !excluded.contains(&id)));
+    assert!(ex_all.iter().all(|&(_, s)| s.is_finite() && s > 0.0));
+    assert!(ex_all.windows(2).all(|w| w[0].1 > w[1].1));
+}
+
+#[test]
+fn fix_hold_temporal_polarity_word_boundaries() {
+    assert_eq!(
+        detect_temporal_polarity("What do you know about the Kyoto trip?"),
+        TemporalPolarity::Neutral
+    );
+    assert_eq!(
+        detect_temporal_polarity("Do you know the earliest plan?"),
+        TemporalPolarity::Backward
+    );
+    assert_eq!(
+        detect_temporal_polarity("What is the plan now?"),
+        TemporalPolarity::Forward
+    );
+    assert_eq!(
+        detect_temporal_polarity("Where do we stand now in Q4?"),
+        TemporalPolarity::Forward
+    );
+    assert_eq!(
+        detect_temporal_polarity("Before and after the rollout"),
+        TemporalPolarity::TimelineSpread
+    );
+    assert_eq!(
+        detect_temporal_polarity("Dive headfirst into hereafter notes"),
+        TemporalPolarity::Neutral
+    );
+    assert_eq!(
+        detect_temporal_polarity("Do you know where we are now?"),
+        TemporalPolarity::Forward
+    );
+    assert_eq!(
+        detect_temporal_polarity("What happened before?"),
+        TemporalPolarity::Backward
+    );
+    assert_eq!(
+        detect_temporal_polarity("What happened after?"),
+        TemporalPolarity::Forward
+    );
+    assert_eq!(
+        detect_temporal_polarity(
+            "What was the consequence of unchanged tasks running concurrently?"
+        ),
+        TemporalPolarity::Neutral
+    );
+}

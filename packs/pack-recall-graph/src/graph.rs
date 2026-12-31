@@ -13,38 +13,55 @@ pub enum TemporalPolarity {
     Neutral,
 }
 
+fn contains_prefix(haystack: &str, prefix: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    haystack
+        .match_indices(prefix)
+        .any(|(start, _)| start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(word).any(|(start, matched)| {
+        let end = start + matched.len();
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        left_ok && right_ok
+    })
+}
+
 pub fn detect_temporal_polarity(question: &str) -> TemporalPolarity {
     let ql = question.to_lowercase();
-    let has_timeline = ql.contains("chronolog")
-        || ql.contains("order of")
-        || ql.contains("sequence of")
-        || ql.contains("timeline")
-        || ql.contains("progression")
-        || ql.contains("from earliest")
-        || ql.contains("step by step")
-        || ql.contains("evolve")
-        || ql.contains("over time");
+    let has_timeline = contains_prefix(&ql, "chronolog")
+        || contains_word(&ql, "order of")
+        || contains_word(&ql, "sequence of")
+        || contains_prefix(&ql, "timeline")
+        || contains_prefix(&ql, "progression")
+        || contains_word(&ql, "from earliest")
+        || contains_word(&ql, "step by step")
+        || contains_prefix(&ql, "evolve")
+        || contains_word(&ql, "over time");
     if has_timeline {
         return TemporalPolarity::TimelineSpread;
     }
-    let has_back = ql.contains("first ")
-        || ql.contains("earliest")
-        || ql.contains("initial")
-        || ql.contains("original")
-        || ql.contains("before ")
-        || ql.contains("began")
-        || ql.contains("started");
-    let has_fwd = ql.contains("latest")
-        || ql.contains("most recent")
-        || ql.contains("currently")
-        || ql.contains("now ")
-        || ql.contains("updated")
-        || ql.contains("changed")
-        || ql.contains("instead")
-        || ql.contains("contradict")
-        || ql.contains("replaced")
-        || ql.contains("after ")
-        || ql.contains("final");
+    let has_back = contains_word(&ql, "first")
+        || contains_prefix(&ql, "earliest")
+        || contains_prefix(&ql, "initial")
+        || contains_prefix(&ql, "original")
+        || contains_word(&ql, "before")
+        || contains_word(&ql, "began")
+        || contains_word(&ql, "started");
+    let has_fwd = contains_word(&ql, "latest")
+        || contains_word(&ql, "most recent")
+        || contains_prefix(&ql, "currently")
+        || contains_word(&ql, "now")
+        || contains_word(&ql, "updated")
+        || contains_word(&ql, "changed")
+        || contains_word(&ql, "instead")
+        || contains_prefix(&ql, "contradict")
+        || contains_word(&ql, "replaced")
+        || contains_word(&ql, "after")
+        || contains_word(&ql, "final");
     match (has_back, has_fwd) {
         (true, true) => TemporalPolarity::TimelineSpread,
         (true, false) => TemporalPolarity::Backward,

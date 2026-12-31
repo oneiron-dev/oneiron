@@ -1,10 +1,11 @@
 //! Local IDs always follow key order. Only the chronological algorithms
 //! permute them; no information about a row outside this corpus is needed.
 use crate::corpus::{Check, Hits, Work};
+use crate::temporal::run_temporal_strata_ppr_excluding;
 use crate::{
     DfrRareAnchorIndex, LemmaSpanIndex, MemoryGraph, SessionExchangeIndex, SpeakerRole,
     SubwordMorphIndex, arms::*, run_directive_rule_arm, run_gar_corpus_graph,
-    run_rm3_lexical_round2, run_temporal_strata_ppr,
+    run_rm3_lexical_round2,
 };
 use core_pack_api::base::register::Name;
 use forms_recall_ranking::ArmAsked;
@@ -196,12 +197,13 @@ impl Corpus {
         let (full, discovery) = graph.run_ppr_both(&seeds, alpha, 16, n);
         if *name == TEMPORAL_STRATA_PPR {
             let base: Hits = seeds.into_iter().map(|(i, s)| (i, s as f32)).collect();
-            return Ok(run_temporal_strata_ppr(
+            return Ok(run_temporal_strata_ppr_excluding(
                 q,
                 &graph.texts,
                 &base,
                 &full,
                 &graph,
+                visible,
                 n,
             ));
         }
