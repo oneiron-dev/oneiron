@@ -410,53 +410,94 @@ fn permitted(
     Some(place)
 }
 
-impl Ledger {
-    fn seat(&self, facts: &CoreFacts<'_>, person: Id) -> Result<&Seat, Refusal> {
-        let mut seats = self
-            .seats
-            .iter()
-            .filter(|s| resident(s, facts) == Some(person));
-        let seat = seats.next().ok_or_else(refused)?;
-        // The wire selects a person, not a subject. Never silently choose between two bindings.
-        if seats.next().is_some() {
-            return Err(refused());
-        }
-        Ok(seat)
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn permitted_places(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    seat: &Seat,
+    person: Id,
+    projects: &[Id],
+) -> Option<Vec<Place>> {
+    if resident(seat, facts) != Some(person)
+        || projects.is_empty()
+        || projects.iter().collect::<BTreeSet<_>>().len() != projects.len()
+    {
+        return None;
     }
+    projects
+        .iter()
+        .map(|id| permitted(view, facts, seat, person, *id))
+        .collect()
+}
+
+impl Ledger {
+    fn seat_by_subject(&self, subject: &str) -> Option<&Seat> {
+        unique(self.seats.iter().filter(|s| s.subject == subject))
+    }
+
+    fn unique_seats(&self) -> impl Iterator<Item = &Seat> {
+        self.seats
+            .iter()
+            .filter_map(|s| self.seat_by_subject(&s.subject))
+    }
+
+    fn usable_seats(&self, facts: &CoreFacts<'_>) -> impl Iterator<Item = (&Seat, Id)> {
+        self.unique_seats()
+            .filter_map(move |seat| Some((seat, resident(seat, facts)?)))
+    }
+
     fn validate(
         &self,
         view: &dyn View,
         facts: &CoreFacts<'_>,
         person: Id,
         projects: &[Id],
+        subject: Option<&str>,
     ) -> Result<(Seat, Vec<Place>), Refusal> {
-        if projects.is_empty() || projects.iter().collect::<BTreeSet<_>>().len() != projects.len() {
+        let resolve = |seat: &Seat| {
+            let places = permitted_places(view, facts, seat, person, projects)?;
+            Some((seat.clone(), places))
+        };
+        match subject {
+            Some(subject) => self.seat_by_subject(subject).and_then(resolve),
+            // A person alone must have exactly one binding covering the entire selection.
+            None => unique(self.unique_seats().filter_map(resolve)),
+        }
+        .ok_or_else(refused)
+    }
+
+    fn session_places(
+        &self,
+        view: &dyn View,
+        facts: &CoreFacts<'_>,
+        s: &Session,
+        projects: &[Id],
+    ) -> Result<Vec<Place>, Refusal> {
+        if self.seat_by_subject(&s.seat.subject) != Some(&s.seat) {
             return Err(refused());
         }
-        let seat = self.seat(facts, person)?;
-        let places = projects
-            .iter()
-            .map(|id| permitted(view, facts, seat, person, *id).ok_or_else(refused))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((seat.clone(), places))
+        permitted_places(view, facts, &s.seat, s.row.person, projects).ok_or_else(refused)
     }
+
     fn residents(&self, facts: &CoreFacts<'_>) -> Vec<Id> {
-        self.seats
-            .iter()
-            .filter_map(|s| resident(s, facts))
-            .filter(|p| self.seat(facts, *p).is_ok())
+        let mut seen = BTreeSet::new();
+        self.usable_seats(facts)
+            .map(|(_, person)| person)
+            .filter(|person| seen.insert(*person))
             .collect()
     }
     fn tiles(&self, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Tile> {
+        let seats: Vec<_> = self.usable_seats(facts).collect();
         core_project::read::held_projects(view)
             .into_iter()
             .map(|p| {
-                let locked = !self.seats.iter().any(|s| {
-                    resident(s, facts).is_some_and(|person| {
-                        self.seat(facts, person).is_ok()
-                            && permitted(view, facts, s, person, p.0).is_some()
-                    })
-                });
+                let locked = !seats
+                    .iter()
+                    .any(|&(seat, person)| permitted(view, facts, seat, person, p.0).is_some());
                 Tile {
                     id: p.0,
                     locked,
@@ -584,6 +625,7 @@ impl Ledger {
         facts: &CoreFacts<'_>,
         i: usize,
         choice: Selection,
+        subject: Option<&str>,
     ) -> Result<(Link, Batch), Refusal> {
         let row = &self.pending[i].row;
         if !row.residents.contains(&choice.person)
@@ -593,7 +635,7 @@ impl Ledger {
         {
             return Err(refused());
         }
-        let (seat, _) = self.validate(view, facts, choice.person, &choice.projects)?;
+        let (seat, _) = self.validate(view, facts, choice.person, &choice.projects, subject)?;
         let batch = close(view, row, &here(cx, facts))?;
         let connection = cx.act.to_hex();
         // A sign-in always gets a fresh id. Reusing a signed-out id would resurrect old bearers.
@@ -642,10 +684,7 @@ impl Ledger {
         if !s.row.active(now) || self.endpoint.as_ref() != Some(&s.resource) {
             return Err(refused());
         }
-        let (live, places) = self.validate(view, facts, s.row.person, &s.row.projects)?;
-        if live != seat {
-            return Err(refused());
-        }
+        let places = self.session_places(view, facts, s, &s.row.projects)?;
         let row = &mut self.sessions[i].row;
         match event {
             Event::Use => row.last_used_at = Some(now),
@@ -733,6 +772,7 @@ fn approve(
             projects: a.projects,
             length: a.length,
         },
+        None,
     )?;
     Ok(save(book, was, batch, &link))
 }
@@ -759,10 +799,10 @@ fn update(
     let a: Edit = args(&UPDATE, input)?;
     let i = book.index(&a.connection)?;
     let s = &book.sessions[i];
-    let (seat, _) = book.validate(view, facts, s.row.person, &a.projects)?;
-    if seat != s.seat || !s.row.active(cx.at.0) {
+    if !s.row.active(cx.at.0) {
         return Err(refused());
     }
+    book.session_places(view, facts, s, &a.projects)?;
     let row = &mut book.sessions[i].row;
     row.projects = a.projects;
     row.length = a.length;
@@ -803,7 +843,7 @@ fn code(
     // The door adds only a digest to the typed arguments. Even a kept call answer
     // contains just the digest. The response adapter swaps it once, after commit.
     let (selection, digest): (Selection, String) = args(&CODE, input)?;
-    book.validate(view, facts, selection.person, &selection.projects)?;
+    book.validate(view, facts, selection.person, &selection.projects, None)?;
     if digest.len() != 64 || book.codes.iter().any(|v| v.digest == digest) {
         return Err(refused());
     }
@@ -888,9 +928,8 @@ fn change(
             let (ask, batch) = post(cx, view, facts, person, end)?;
             side = batch;
             reply.projects = book.tiles(view, facts);
-            for id in &residents {
-                let seat = book.seat(facts, *id)?;
-                let name = (facts.person_labels_of)(&PersonId(*id))
+            for (seat, id) in book.usable_seats(facts) {
+                let name = (facts.person_labels_of)(&PersonId(id))
                     .and_then(|p| p.0)
                     .unwrap_or_default();
                 reply.residents.push(Resident {
@@ -945,11 +984,7 @@ fn change(
                     } else {
                         // A legacy CLI voucher authorizes its one preconfigured project,
                         // never every project of a world-wide seat, and only the default length.
-                        let seat = book
-                            .seats
-                            .iter()
-                            .find(|s| s.subject == c.subject)
-                            .ok_or_else(refused)?;
+                        let seat = book.seat_by_subject(&c.subject).ok_or_else(refused)?;
                         let Axis::One(project) = seat.place.project else {
                             return Err(refused());
                         };
@@ -959,22 +994,23 @@ fn change(
                             length: Length::default(),
                         }
                     };
-                    if book.seat(facts, choice.person)?.subject != c.subject
-                        || choice.length != c.length
+                    if choice.length != c.length
                         || choice.projects.len() != c.projects.len()
                         || !choice.projects.iter().all(|id| c.projects.contains(id))
                     {
                         return Err(refused());
                     }
-                    side = book.approve(cx, view, facts, i, choice)?.1;
+                    side = book
+                        .approve(cx, view, facts, i, choice, Some(&c.subject))?
+                        .1;
                 }
             }
             if let Decision::Approved(id) = book.pending.remove(i).decision {
-                // A revoke between approval and delivery completes as access_denied.
-                if let Ok(index) = book.index(&id)
-                    && book.sessions[index].row.active(now)
+                // Revocation or loss of the binding before delivery completes as access_denied.
+                if let Ok(s) = book.index(&id).map(|i| &book.sessions[i])
+                    && s.row.active(now)
+                    && book.seat_by_subject(&s.seat.subject) == Some(&s.seat)
                 {
-                    let s = &book.sessions[index];
                     reply.seat = Some(s.seat.clone());
                     reply.connection = Some(id);
                     reply.length = Some(s.row.length);
