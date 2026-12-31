@@ -32,11 +32,6 @@
               "Blend": {}
             },
             {
-              "Rerank": {
-                "rows": 50
-              }
-            },
-            {
               "Cut": {
                 "rows": null
               }

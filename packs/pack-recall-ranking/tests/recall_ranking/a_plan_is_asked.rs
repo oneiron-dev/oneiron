@@ -12,7 +12,8 @@ use core_pack_api::rows::memory::{
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
 use pack_recall_ranking::forms::{
-    AskArgs, Cut, CutWhy, Mark, Reply, ServedText, Signal, Step, StepArgs, Why,
+    AskArgs, Cut, CutWhy, Mark, ModelStage, PlanSaveArgs, PlanSaved, Reply, ServedText, Signal,
+    Step, StepArgs, Why,
 };
 use pack_recall_ranking::plan::{LegMade, NotRun, PlanAsked, PlanRan};
 use pack_recall_ranking::{
@@ -264,6 +265,46 @@ fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
     let of_words = ask(&mut vault, &written(&medium));
     assert_eq!(served(&of_words), [&a]);
     assert_eq!(ran(&of_words).legs, [made(1, "recall.arm.words", 1)]);
+}
+
+#[test]
+fn shipped_plans_no_stub_rerank_high_effort_replies_full_not_degraded_and_custom_rerank_reports_not_started() {
+    let mut vault = opened();
+    record(&mut vault, "r1", "a heron by the weir");
+    let rerank_not_started = |why: &Why| {
+        matches!(
+            why,
+            Why::StageNotStarted {
+                stage: ModelStage::Rerank,
+                ..
+            }
+        )
+    };
+    for effort in ["high", "xhigh", "max"] {
+        let args = AskArgs {
+            effort: Some(effort.into()),
+            ..light("heron")
+        };
+        let reply = ask(&mut vault, &args);
+        assert_eq!(reply.mark, Mark::Full, "{effort}: {reply:?}");
+        assert!(!reply.why.iter().any(rerank_not_started));
+        assert!(reply.plan.as_ref().is_none_or(|ran| ran.not_run.is_empty()));
+    }
+
+    let rounds = words_alone(json!([{ "Rerank": { "rows": 10 } }]));
+    let custom = json!({ "name": "custom", "rounds": rounds });
+    let plan = serde_json::from_value(custom).expect("a plan reads");
+    let save = PlanSaveArgs { id: None, plan };
+    let saved: PlanSaved = vault.owner_at(verbs::PLAN_SAVE, &save, home());
+    let args = AskArgs {
+        plan: Some(PlanAsked::Saved {
+            plan: saved.saved.plan,
+            version: None,
+        }),
+        ..light("heron")
+    };
+    let reply = ask(&mut vault, &args);
+    assert!(reply.why.iter().any(rerank_not_started), "{reply:?}");
 }
 
 /// The refusal at the door; that nothing was read is held beside the body (`run_plan_tests`).

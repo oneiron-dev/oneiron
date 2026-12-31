@@ -446,7 +446,7 @@ fn the_plans_kept_at_a_place_and_the_one_an_effort_ships_with_are_read_with_what
     let price = Price {
         reads: 4,
         programs: 0,
-        model_calls: 1,
+        model_calls: 0,
     };
     let (plan, kept) = (of_effort(Effort::High).clone(), None);
     assert_eq!(high, PlanSeen { plan, price, kept });

@@ -182,7 +182,7 @@ mod tests {
         serde_json::from_str(plan).expect("the plan reads")
     }
 
-    /// The five plans are one round each, known in advance, and say the numbers of the old table of efforts.
+    /// The five plans keep the old table's walks and time anchors, but request no model stage.
     #[test]
     fn each_efforts_plan_holds_and_says_what_the_table_of_efforts_says() {
         for effort in Effort::ALL {
@@ -207,11 +207,34 @@ mod tests {
                     _ => {}
                 }
             }
-            assert_eq!((now, rerank), (table.now_anchor, table.rerank_block));
+            assert_eq!((now, rerank), (table.now_anchor, None));
             let price = price(plan);
-            let asks_a_model = u32::from(effort.reranks());
-            assert_eq!((price.programs, price.model_calls), (0, asks_a_model));
+            assert_eq!((price.programs, price.model_calls), (0, 0));
         }
+    }
+
+    #[test]
+    fn shipped_plans_no_stub_rerank_for_high_xhigh_max_and_custom_plan_still_prices() {
+        for effort in Effort::ALL {
+            let plan = of_effort(effort);
+            for round in &plan.rounds {
+                if let Process::Fixed(decision) = &round.process {
+                    for operation in &decision.operations {
+                        assert!(!matches!(operation, Operation::Rerank { .. }), "{effort:?}");
+                    }
+                }
+            }
+            assert_eq!(price(plan).model_calls, 0, "{effort:?}");
+        }
+
+        let custom = read(
+            r#"{"name": "custom", "rounds": [{"process": {"Fixed": {
+                "operations": [{"Rerank": {"rows": 30}}], "next": "Return"
+            }}}]}"#,
+        );
+        let decision = custom.end().expect("a fixed decision");
+        assert_eq!(decision.operations, [Operation::Rerank { rows: 30 }]);
+        assert_eq!(price(&custom).model_calls, 1);
     }
 
     #[test]
