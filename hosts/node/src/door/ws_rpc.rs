@@ -1,4 +1,4 @@
-//! Typed calls of admitted WebSockets, in the door's one queue.
+//! Typed calls of admitted WebSockets, on the read pool or in the writer queue.
 //!
 //! A connection reaches a [`Route`] upgraded, its hello done and its key proved: who may connect is decided before it
 //! and is no matter of this file. It brings a [`Wire`] and the [`BoundKey`] the Gate gave for its one handshake, and
@@ -18,10 +18,11 @@
 //! `null` when the bytes are not that form. `output_raw` carries the bytes in hex unless the request or its
 //! batch sets `omit_raw: true` or `wire: "compact"`. A subscription keeps that choice for every update.
 //!
-//! THE CALLER is looked at again on the door's loop before each call ([`core_gate::Gate::check_bound`]). Once the key
+//! THE CALLER is looked at again before each call, on the published view or on the door's loop. Once the key
 //! no longer speaks for the caller it was bound to, the call is refused and the connection is closed. A caller refused
 //! for any other reason stays connected.
 
+use super::read_pool::ReadPoolHandle;
 use super::ws_sub::{
     CoalescePolicy, ConnId, MAX_SUB_BATCH_BYTES, MAX_SUB_BATCH_ITEMS, SubBook, SubClose,
     SubCloseBatch, SubOpen, SubOpenBatch, SubOpenItem, sub_line, sub_value,
@@ -45,7 +46,7 @@ use serde_json::{Map, Value, json};
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -63,7 +64,7 @@ pub(super) const MAX_WS_BATCH_BYTES: usize = 1 << 20;
 const WS_BATCH_LIMIT: &str = "host.door_batch_limit";
 
 /// What is no answer of a done or held call: the code, the message and the data of a JSON-RPC error.
-type NotDone = (i64, String, Option<Value>);
+pub(super) type NotDone = (i64, String, Option<Value>);
 
 /// A call as its caller writes it.
 #[derive(serde::Deserialize)]
@@ -202,12 +203,12 @@ fn typed_args(forms: &Forms, verb: &str, args: Value) -> Result<(Name, Vec<u8>),
 /// connection proved, which the Gate alone makes: nothing in a request could name another.
 pub(super) struct Call {
     conn: Option<ConnId>,
-    key: BoundKey,
+    pub(super) key: BoundKey,
     call: CallId,
     verb: Name,
     args: Vec<u8>,
     place: Place,
-    acts: Vec<SignedAct>,
+    pub(super) acts: Vec<SignedAct>,
     pub(super) omit_raw: bool,
 }
 
@@ -218,6 +219,21 @@ impl Call {
 
     pub(super) fn conn(&self) -> Option<ConnId> {
         self.conn
+    }
+
+    pub(super) fn bound_req(&self, place_from_input: &std::collections::BTreeSet<Name>) -> CallReq {
+        // Gate reads the bound key instead of the proof. No other entry would accept this.
+        CallReq {
+            call: self.call,
+            verb: self.verb.clone(),
+            input: super::frame_input(place_from_input, &self.verb, self.args.clone(), self.place),
+            presented: Presented::Key {
+                key: self.key.key(),
+                signature: Signature::from_stored(&[0]).expect("a format byte"),
+            },
+            for_whom: None,
+            place: self.place,
+        }
     }
 
     fn with_conn(mut self, conn: ConnId) -> Self {
@@ -251,8 +267,8 @@ pub(super) enum ParsedBatchCall {
 pub(super) struct RpcBatch {
     conn: ConnId,
     key: BoundKey,
-    calls: Vec<ParsedBatchCall>,
-    subs: Vec<SubOpenItem>,
+    pub(super) calls: Vec<ParsedBatchCall>,
+    pub(super) subs: Vec<SubOpenItem>,
 }
 
 impl RpcBatch {
@@ -427,7 +443,7 @@ fn parse_batch_sub_items(
     Ok(items)
 }
 
-fn rpc_item_value(answered: Result<Value, NotDone>) -> Value {
+pub(super) fn rpc_item_value(answered: Result<Value, NotDone>) -> Value {
     match answered {
         Ok(value) => json!({"jsonrpc": "2.0", "id": 1, "result": value}),
         Err((code, message, data)) => {
@@ -438,6 +454,23 @@ fn rpc_item_value(answered: Result<Value, NotDone>) -> Value {
             json!({"jsonrpc": "2.0", "id": 1, "error": err})
         }
     }
+}
+
+pub(super) fn batch_payload(
+    commit: u64,
+    results: Vec<Value>,
+    subscriptions: Vec<Value>,
+    aborted: bool,
+) -> Vec<u8> {
+    let mut payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "commit": commit,
+        "result": {"results": results, "subscriptions": subscriptions, "aborted": aborted}
+    })
+    .to_string();
+    payload.push('\n');
+    payload.into_bytes()
 }
 
 fn batch_limit_not_done(message: &str, data: Value) -> NotDone {
@@ -453,6 +486,7 @@ pub struct Route {
     forms: Arc<Forms>,
     pub(super) commit: Arc<AtomicU64>,
     next_conn: Arc<AtomicU64>,
+    read_pool: Option<ReadPoolHandle>,
 }
 
 impl Route {
@@ -477,11 +511,17 @@ impl Route {
             forms,
             commit,
             next_conn: Arc::new(AtomicU64::new(1)),
+            read_pool: None,
         }
     }
 
+    pub(super) fn with_read_pool(mut self, pool: ReadPoolHandle) -> Self {
+        self.read_pool = Some(pool);
+        self
+    }
+
     /// Serves one admitted connection as the caller `key` was bound to, on the calling thread: each connection has its
-    /// own. Its calls and subscriptions wait in the door's queue among everybody's, and more may come before one is
+    /// own. Independent reads go straight to the pool. More requests may come before one is
     /// answered. `Ok` once the peer closed it, or once this end did because the key no longer speaks for that caller;
     /// an error when the connection breaks or the door has stopped. The connection ends with it.
     pub fn serve<S: Socket>(&self, mut wire: Wire<S>, key: BoundKey) -> io::Result<()> {
@@ -491,32 +531,21 @@ impl Route {
             conn,
             key,
             opened_any_sub: false,
+            pending_writer_calls: Arc::default(),
         };
         wire.pump_door(&mut handler)
     }
 
     /// Hands the loop one call, and the way back for its answer.
     fn submit(&self, call: Call, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked {
-            what: What::Rpc(Box::new(call)),
-            reply: Reply::Rpc(complete),
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
+        let asked = Asked::rpc(What::Rpc(Box::new(call)), complete, Instant::now());
         self.queue.send(asked).map_err(|_| stopped())?;
         self.waiting.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     fn submit_rpc_batch(&self, batch: RpcBatch, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked {
-            what: What::RpcBatch(Box::new(batch)),
-            reply: Reply::Rpc(complete),
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
+        let asked = Asked::rpc(What::RpcBatch(Box::new(batch)), complete, Instant::now());
         self.queue.send(asked).map_err(|_| stopped())?;
         self.waiting.store(true, Ordering::SeqCst);
         Ok(())
@@ -605,14 +634,64 @@ struct ConnHandler<'a> {
     conn: ConnId,
     key: BoundKey,
     opened_any_sub: bool,
+    pending_writer_calls: Arc<AtomicUsize>,
+}
+
+struct PendingWriter(Arc<AtomicUsize>);
+
+impl Drop for PendingWriter {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl ConnHandler<'_> {
+    fn available_pool(&self) -> Option<&ReadPoolHandle> {
+        self.route
+            .read_pool
+            .as_ref()
+            .filter(|_| self.pending_writer_calls.load(Ordering::Acquire) == 0)
+    }
+
+    // Capture the guard before enqueue: a send failure or an unanswered call also releases it.
+    fn writer_reply(&self, complete: Complete<Answer>) -> Complete<Answer> {
+        self.pending_writer_calls.fetch_add(1, Ordering::AcqRel);
+        let pending = PendingWriter(self.pending_writer_calls.clone());
+        Box::new(move |answer| {
+            drop(pending);
+            complete(answer)
+        })
+    }
+
+    fn submit_rpc_batch(&self, batch: RpcBatch, complete: Complete<Answer>) -> io::Result<()> {
+        let (batch, complete) = if let Some(pool) = self.available_pool() {
+            match pool.try_offload_rpc_batch(batch, complete, Instant::now()) {
+                Ok(()) => return Ok(()),
+                Err(work) => work,
+            }
+        } else {
+            (batch, complete)
+        };
+        self.route
+            .submit_rpc_batch(batch, self.writer_reply(complete))
+    }
 }
 
 impl DoorHandler for ConnHandler<'_> {
     fn on_rpc(&mut self, request: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
-        match Call::read(&self.key, &self.route.forms, &request) {
-            Ok(call) => self.route.submit(call.with_conn(self.conn), complete),
-            Err(not) => complete(line(Err(not)).into_bytes().into()),
-        }
+        let call = match Call::read(&self.key, &self.route.forms, &request) {
+            Ok(call) => call.with_conn(self.conn),
+            Err(not) => return complete(line(Err(not)).into_bytes().into()),
+        };
+        let (call, complete) = if let Some(pool) = self.available_pool() {
+            match pool.try_offload_rpc(call, complete, Instant::now()) {
+                Ok(()) => return Ok(()),
+                Err(work) => work,
+            }
+        } else {
+            (call, complete)
+        };
+        self.route.submit(call, self.writer_reply(complete))
     }
 
     fn on_rpc_batch(
@@ -716,19 +795,7 @@ impl DoorHandler for ConnHandler<'_> {
                     SubOpenItem::Ready(_) => unreachable!(),
                 })
                 .collect();
-            let mut payload = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "commit": commit,
-                "result": {
-                    "results": results,
-                    "subscriptions": sub_snapshots,
-                    "aborted": false,
-                }
-            })
-            .to_string();
-            payload.push('\n');
-            return complete(payload.into_bytes().into());
+            return complete(batch_payload(commit, results, sub_snapshots, false).into());
         }
 
         if !sub_items.is_empty() {
@@ -740,7 +807,7 @@ impl DoorHandler for ConnHandler<'_> {
             calls,
             subs: sub_items,
         };
-        self.route.submit_rpc_batch(batch, complete)?;
+        self.submit_rpc_batch(batch, complete)?;
         subs.commit();
         Ok(())
     }
@@ -1079,26 +1146,14 @@ impl Host {
             }
         }
 
-        let commit = self.gate.seq();
-        let mut payload = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "commit": commit,
-            "result": {
-                "results": results,
-                "subscriptions": sub_snapshots,
-                "aborted": aborted,
-            }
-        })
-        .to_string();
-        payload.push('\n');
+        let payload = batch_payload(self.gate.seq(), results, sub_snapshots, aborted);
         let ends = if aborted {
             Ends::Connection
         } else {
             Ends::Nothing
         };
         (
-            Answer::with_closed_subs(payload.into_bytes(), aborted, closed_subs),
+            Answer::with_closed_subs(payload, aborted, closed_subs),
             ends,
         )
     }
@@ -1108,21 +1163,8 @@ impl Host {
     fn call_as_bound(&mut self, call: &Call) -> CallAnswer {
         let times = self.clock.now();
         self.speakers_now();
-        // The Gate reads the bound key in place of what a call presents. An entry that did read this would refuse it.
-        let unsigned = Signature::from_stored(&[0]).expect("a format byte");
-        let mut input = self.framed(&call.verb, call.args.clone(), call.place);
-        let consent = super::consent::Consent::prepare(&call.verb, &mut input);
-        let req = CallReq {
-            call: call.call,
-            verb: call.verb.clone(),
-            input,
-            presented: Presented::Key {
-                key: call.key.key(),
-                signature: unsigned,
-            },
-            for_whom: None,
-            place: call.place,
-        };
+        let mut req = call.bound_req(&self.place_from_input);
+        let consent = super::consent::Consent::prepare(&call.verb, &mut req.input);
         let answer = self.gate.call_bound(&call.key, req, times);
         self.vault_ids.refresh(&self.gate);
         self.meet_paired(&call.verb, &answer);
@@ -1138,6 +1180,8 @@ impl Host {
 pub(in crate::door) mod tests {
     use super::*;
     use crate::Opening;
+    use crate::door::DoorQueue;
+    use crate::door::read_pool::tests::{bound_machine, put_record, records, with_pool};
     use crate::door::{OwnKey, Side, ask, fresh_bytes, fresh_name, new_world_place, proofs_as};
     use crate::outside::SharedPath;
     use crate::ws::{Frame, Limits};
@@ -1169,6 +1213,7 @@ pub(in crate::door) mod tests {
     use host_door_client::Caller;
     use host_door_client::answers::RawAnswer;
     use host_door_client::ws::{Frame as ClientFrame, Wire as ClientWire};
+    use proofs_host::Machine;
     use serde::Serialize;
     use std::io::Write;
     use std::num::NonZeroUsize;
@@ -1935,6 +1980,204 @@ pub(in crate::door) mod tests {
             work(&mut frames, mia, doors);
             frames.0.close(None).unwrap();
         });
+    }
+
+    fn connected(route: &Route, key: BoundKey) -> (Frames, thread::JoinHandle<io::Result<()>>) {
+        let (peer, wire) = crate::door::ws_sub::tests::socket_pair();
+        let route = route.clone();
+        (Frames(peer), thread::spawn(move || route.serve(wire, key)))
+    }
+
+    fn assert_visible(write: Value, read: Value) {
+        use core_gate::core_body::part_a::memory::SeenRow;
+        use core_rows::store::RowKey;
+
+        for reply in [&write, &read] {
+            proofs_host::shows!(reply, {"result": {"answer": "done"}});
+        }
+        let key: RowKey = postcard::from_bytes(
+            &hex::decode_vec(write["result"]["output_raw"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let rows: Vec<SeenRow> = postcard::from_bytes(
+            &hex::decode_vec(read["result"]["output_raw"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(rows.iter().any(|row| row.key == key), "stale read: {read}");
+    }
+
+    #[test]
+    fn ws_rpc_offload_runs_concurrently_while_writer_blocked() {
+        let machine = Machine::new();
+        let (mut host, bound) = bound_machine(&machine);
+        let (pool, route, asked) = with_pool(&host);
+        let (mut writer, _) = connected(&route, bound.clone());
+        let (mut reader, _) = connected(&route, bound);
+        writer.send(METHOD, 1, put_record("blocked"));
+        // This thread owns the writer. Don't let it execute the queued write until the
+        // independent read has actually completed on the other WebSocket.
+        let write = asked.recv_timeout(PATIENCE).unwrap();
+        assert!(matches!(write.what, What::Rpc(_)));
+        reader.send(METHOD, 1, records("beside writer"));
+        assert_eq!(reader.read("rpc.response")["result"]["answer"], "done");
+        assert!(pool.metrics().dispatched > 0);
+        let (pending, _) = mpsc::channel();
+        host.take_up(write, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(writer.read("rpc.response")["result"]["answer"], "done");
+    }
+
+    #[test]
+    fn ws_rpc_pipelined_write_then_read_preserves_causality() {
+        let machine = Machine::new();
+        let (mut host, bound) = bound_machine(&machine);
+        let (pool, route, asked) = with_pool(&host);
+        let (mut socket, _) = connected(&route, bound);
+        let (pending, _) = mpsc::channel();
+        let mut lines = DoorQueue {
+            asked: &asked,
+            pending: &pending,
+            deferred: Default::default(),
+        };
+        socket.send(METHOD, 1, put_record("pipelined"));
+        socket.send(METHOD, 2, records("after mine"));
+        // A local frame error is a fence: the handler has submitted both earlier frames.
+        socket.send(METHOD, 3, json!({}));
+        assert_eq!(socket.read("rpc.response")["error"]["code"], -32602);
+        let write = asked.try_recv().unwrap();
+        let write = pool.try_offload(&mut host, write, &pending).err().unwrap();
+        lines.before_inline(&mut host, &pool, &write);
+        assert_eq!(pool.metrics().dispatched, 0);
+        host.take_up(write, false, &pending, None, None, None, Some(&pool));
+        let write = socket.read("rpc.response");
+        let read = lines
+            .next_after_line(&mut host, &pool, true, Instant::now())
+            .unwrap();
+        assert!(pool.try_offload(&mut host, read, &pending).is_ok());
+        assert_visible(write, socket.read("rpc.response"));
+    }
+
+    #[test]
+    fn ws_rpc_post_write_cross_connection_linearizability() {
+        let machine = Machine::new();
+        let (mut host, bound) = bound_machine(&machine);
+        let (pool, route, asked) = with_pool(&host);
+        let (mut writer, _) = connected(&route, bound.clone());
+        let (mut reader, _) = connected(&route, bound);
+        writer.send(METHOD, 1, put_record("published"));
+        let mut write = asked.recv_timeout(PATIENCE).unwrap();
+        let super::Reply::Rpc(complete) = write.reply else {
+            panic!("expected a writer reply")
+        };
+        // Run the second connection inside completion, before take_up can return to any
+        // post-call maintenance that might otherwise conceal a late publication.
+        write.reply = super::Reply::Rpc(Box::new(move |answer| {
+            complete(answer)?;
+            let write = writer.read("rpc.response");
+            reader.send(METHOD, 1, records("after theirs"));
+            assert_visible(write, reader.read("rpc.response"));
+            Ok(())
+        }));
+        let (pending, _) = mpsc::channel();
+        host.take_up(write, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(pool.metrics().dispatched, 1);
+    }
+
+    #[test]
+    fn ws_rpc_offloaded_revoked_key_refuses_and_disconnects() {
+        use tungstenite::protocol::frame::coding::CloseCode;
+
+        let mut bench = Bench::open();
+        let (person, key, bound) = bench.subscriber();
+        let (pool, route, _asked) = with_pool(&bench.host);
+        let (mut single, one) = connected(&route, bound.clone());
+        let (mut batch, many) = connected(&route, bound);
+        bench.ann(
+            REMOVE_KEY,
+            RemoveKeyArgs {
+                person,
+                key: key.public(),
+            },
+        );
+        pool.sync_view(&bench.host.gate);
+        single.send(METHOD, 1, records("removed"));
+        batch.send(
+            METHOD_BATCH,
+            1,
+            json!({"calls":[records("removed batch"), records("unreachable")]}),
+        );
+        let refused = single.read("rpc.response");
+        let aborted = batch.read("rpc.batch.response");
+        assert_eq!(aborted["result"]["aborted"], true);
+        let results = aborted["result"]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        for reply in [&refused, &results[0]] {
+            assert_eq!(reply["error"]["data"]["word"], "people.key_not_bound");
+            assert!(reply["error"]["data"]["receipt"].is_null());
+        }
+        for (mut socket, served) in [(single, one), (batch, many)] {
+            let Message::Close(Some(close)) = socket.0.read().unwrap() else {
+                panic!("expected a policy close")
+            };
+            assert_eq!(close.code, CloseCode::Policy);
+            served.join().unwrap().unwrap();
+        }
+        assert_eq!(pool.metrics().dispatched, 2);
+    }
+
+    #[test]
+    fn ws_rpc_batch_pure_read_offloads_and_fallback_executes_atomically() {
+        let machine = Machine::new();
+        let (mut host, bound) = bound_machine(&machine);
+        let (pool, route, asked) = with_pool(&host);
+        let (mut socket, _) = connected(&route, bound);
+        let commit = host.gate.seq();
+        let batch = |first| json!({"wire":"compact", "calls":[records(first), records("repeat")]});
+        socket.send(METHOD_BATCH, 1, batch("first"));
+        let first = socket.read("rpc.batch.response");
+        assert_eq!(first["commit"], commit);
+        assert_eq!(pool.metrics().dispatched, 1);
+        assert_eq!(pool.metrics().inline_fallback, 0);
+
+        // Only the second name is repeated. The worker must discard the fresh first
+        // result and give the writer both calls, with the original completion.
+        socket.send(METHOD_BATCH, 2, batch("fresh"));
+        assert!(matches!(
+            asked.recv_timeout(PATIENCE).unwrap().what,
+            What::PeerWake
+        ));
+        let fallback = pool.try_recv_fallback().unwrap();
+        let What::RpcBatch(batch) = &fallback.one.what else {
+            panic!("expected a whole batch")
+        };
+        assert_eq!(batch.calls.len(), 2);
+        let (pending, _) = mpsc::channel();
+        host.take_up(fallback.one, false, &pending, None, None, None, Some(&pool));
+        let retried = socket.read("rpc.batch.response");
+        assert_eq!(retried["commit"], host.gate.seq());
+        for (reply, name) in [(&first, "first"), (&retried, "fresh")] {
+            proofs_host::shows!(reply, {
+                "jsonrpc":"2.0", "id":1, "result":{"subscriptions":[], "aborted":false}
+            });
+            let results = reply["result"]["results"].as_array().unwrap();
+            assert_eq!(results.len(), 2);
+            for (item, call) in results.iter().zip([name, "repeat"]) {
+                proofs_host::shows!(item, {"jsonrpc":"2.0", "id":1, "result":{"answer":"done"}});
+                assert_eq!(
+                    receipt(&item["result"]).call,
+                    CallId::of(&[call.as_bytes()])
+                );
+                assert!(item["result"].get("output_raw").is_none());
+            }
+        }
+        assert_eq!(
+            first["result"]["results"][1],
+            retried["result"]["results"][1]
+        );
+        assert_eq!(pool.metrics().dispatched, 2);
+        assert_eq!(pool.metrics().inline_fallback, 1);
+        assert!(pool.try_recv_fallback().is_none());
+        socket.send(METHOD, 3, records("next reply"));
+        assert_eq!(socket.read("rpc.response")["result"]["answer"], "done");
     }
 
     #[test]

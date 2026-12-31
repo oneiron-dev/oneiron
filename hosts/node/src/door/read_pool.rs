@@ -17,12 +17,13 @@
 //!   the untouched request back to the main loop via the fallback channel (restoring any consumed
 //!   challenge timestamp) and wakes the loop via `What::PeerWake`.
 
+use super::ws_rpc::{self, Call, ParsedBatchCall, RpcBatch};
 use super::{
     AnswerMeta, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request, Side, What, error,
     log_name, needs_report_reconcile, refused_call_for_declared, result, unix_ms,
 };
-use crate::Host;
 use crate::forms::Forms;
+use crate::{Host, ws};
 use core_base::register::Name;
 use core_gate::call::BoundKey;
 use core_gate::call::read_view::PureReadOutcome;
@@ -30,7 +31,7 @@ use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
 use core_gate::{Gate, GateReadView};
 use core_pack_api::Declaration;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, mpsc};
 use std::thread::JoinHandle;
@@ -303,6 +304,27 @@ pub(super) struct FallbackWork {
 enum PoolJob {
     Line(LineReadJob),
     Bound(BoundReadJob),
+    Rpc(RpcReadJob),
+    RpcBatch(RpcBatchReadJob),
+}
+
+struct RpcJob<T> {
+    request: T,
+    complete: ws::Complete<ws::Answer>,
+    came: Instant,
+    snapshot: Arc<ReadPoolSnapshot>,
+}
+
+type RpcReadJob = RpcJob<Call>;
+type RpcBatchReadJob = RpcJob<RpcBatch>;
+
+impl<T> RpcJob<T> {
+    fn fallback(self, shared: &PoolShared, what: fn(Box<T>) -> What) {
+        shared.return_fallback(FallbackWork {
+            one: Asked::rpc(what(Box::new(self.request)), self.complete, self.came),
+            restored_asked: None,
+        });
+    }
 }
 
 struct LineReadJob {
@@ -331,12 +353,43 @@ struct QueueState {
     closed: bool,
 }
 
+/// The host's clock and framing rules stay the same across snapshot publications.
+pub(super) struct ReadContext {
+    forms: Arc<Forms>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    place_from_input: BTreeSet<Name>,
+}
+
+impl From<&Host> for ReadContext {
+    fn from(host: &Host) -> Self {
+        Self {
+            forms: host.forms.clone(),
+            clock: host.clock.clone(),
+            place_from_input: host.place_from_input.clone(),
+        }
+    }
+}
+
+// The bound-request test supplies already-framed requests and its own clock per dispatch.
+#[cfg(test)]
+impl From<Arc<Forms>> for ReadContext {
+    fn from(forms: Arc<Forms>) -> Self {
+        Self {
+            forms,
+            clock: Arc::new(crate::outside::SystemClock),
+            place_from_input: BTreeSet::new(),
+        }
+    }
+}
+
 struct PoolShared {
     config: ReadPoolConfig,
     queue: Mutex<QueueState>,
     available: Condvar,
     slot: SnapshotSlot,
     forms: Arc<Forms>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    place_from_input: BTreeSet<Name>,
     linked: Arc<Vec<Declaration>>,
     metrics: MetricCounters,
     pending_fallbacks: AtomicU64,
@@ -394,6 +447,85 @@ impl PoolShared {
     }
 }
 
+fn needs_writer(verb: &Name) -> bool {
+    needs_report_reconcile(verb)
+        || *verb == pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT
+        || *verb == core_gate::core_body::part_b::oauth::CODE
+        || *verb == core_gate::core_body::part_b::people::INVITE
+        || *verb == core_gate::core_body::part_b::machine::SHOW_LINK
+}
+
+fn eligible(call: &Call, view: &GateReadView) -> bool {
+    call.acts.is_empty() && !needs_writer(call.verb()) && view.is_offloadable_read(call.verb())
+}
+
+/// Submission only: a connection cannot publish a view, take fallbacks or own worker threads.
+#[derive(Clone)]
+pub(super) struct ReadPoolHandle(Arc<PoolShared>);
+
+type NotQueued<T> = (T, ws::Complete<ws::Answer>);
+
+impl ReadPoolHandle {
+    #[allow(clippy::result_large_err)]
+    pub(super) fn try_offload_rpc(
+        &self,
+        call: Call,
+        complete: ws::Complete<ws::Answer>,
+        came: Instant,
+    ) -> Result<(), NotQueued<Call>> {
+        self.try_submit(call, complete, came, eligible, PoolJob::Rpc)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn try_offload_rpc_batch(
+        &self,
+        batch: RpcBatch,
+        complete: ws::Complete<ws::Answer>,
+        came: Instant,
+    ) -> Result<(), NotQueued<RpcBatch>> {
+        self.try_submit(
+            batch,
+            complete,
+            came,
+            |batch, view| {
+                batch.subs.is_empty()
+                    && !batch.calls.is_empty()
+                    && batch.calls.iter().all(
+                        |item| matches!(item, ParsedBatchCall::Ready(call) if eligible(call, view)),
+                    )
+            },
+            PoolJob::RpcBatch,
+        )
+    }
+
+    fn try_submit<T>(
+        &self,
+        request: T,
+        complete: ws::Complete<ws::Answer>,
+        came: Instant,
+        eligible: fn(&T, &GateReadView) -> bool,
+        wrap: fn(RpcJob<T>) -> PoolJob,
+    ) -> Result<(), NotQueued<T>> {
+        if !self.0.config.is_enabled() {
+            return Err((request, complete));
+        }
+        // Check every item against the very view the worker will use.
+        let snapshot = self.0.slot.load();
+        if !eligible(&request, &snapshot.view) {
+            return Err((request, complete));
+        }
+        let job = RpcJob {
+            request,
+            complete,
+            came,
+            snapshot,
+        };
+        self.0
+            .enqueue(job, wrap)
+            .map_err(|job| (job.request, job.complete))
+    }
+}
+
 /// Bounded multi-threaded read-worker pool owned by [`Host::serve_on`].
 pub struct ReadPool {
     shared: Arc<PoolShared>,
@@ -408,7 +540,7 @@ impl ReadPool {
     pub(super) fn start(
         config: ReadPoolConfig,
         view: GateReadView,
-        forms: Arc<Forms>,
+        context: impl Into<ReadContext>,
         linked: Vec<Declaration>,
         wake_tx: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,
@@ -417,6 +549,11 @@ impl ReadPool {
     ) -> Self {
         let config = ReadPoolConfig::bounded(config.workers, config.queue_capacity);
         let (fallback_tx, fallback_rx) = mpsc::channel();
+        let ReadContext {
+            forms,
+            clock,
+            place_from_input,
+        } = context.into();
         let shared = Arc::new(PoolShared {
             config,
             queue: Mutex::new(QueueState {
@@ -426,6 +563,8 @@ impl ReadPool {
             available: Condvar::new(),
             slot: SnapshotSlot::new(view),
             forms,
+            clock,
+            place_from_input,
             linked: Arc::new(linked),
             metrics: MetricCounters::default(),
             pending_fallbacks: AtomicU64::new(0),
@@ -459,6 +598,14 @@ impl ReadPool {
             threads,
             last_logged_total: 0,
         }
+    }
+
+    pub(super) fn handle(&self) -> ReadPoolHandle {
+        ReadPoolHandle(Arc::clone(&self.shared))
+    }
+
+    pub(super) fn queue_capacity(&self) -> usize {
+        self.shared.config.queue_capacity
     }
 
     /// Publishes a fresh [`GateReadView`] into the lock-free snapshot slot whenever the Gate's
@@ -514,11 +661,68 @@ impl ReadPool {
         );
     }
 
+    pub(super) fn wake_for_fallbacks(&self) {
+        if self.shared.pending_fallbacks.load(Ordering::Acquire) != 0 {
+            self.shared.wake_door_loop();
+        }
+    }
+
     /// Receives the next job that fell back from a read worker to the main loop, if any.
     pub(super) fn try_recv_fallback(&self) -> Option<FallbackWork> {
         let item = self.fallback_rx.try_recv().ok()?;
         self.shared.pending_fallbacks.fetch_sub(1, Ordering::AcqRel);
         Some(item)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn try_offload(
+        &self,
+        host: &mut Host,
+        one: Asked,
+        pending: &mpsc::Sender<()>,
+    ) -> Result<(), Asked> {
+        match one.what {
+            What::Line { .. } => self.try_offload_line(host, one, pending),
+            // Only admitted connections may complete independently of the turn. An internal
+            // caller without a connection still expects its answer before the next turn.
+            What::Rpc(ref call) if call.conn().is_some() => self.try_offload_rpc(one),
+            What::RpcBatch(_) => self.try_offload_rpc_batch(one),
+            _ => Err(one),
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn try_offload_rpc(&self, one: Asked) -> Result<(), Asked> {
+        let Asked {
+            what: What::Rpc(call),
+            reply: Reply::Rpc(complete),
+            came,
+            ..
+        } = one
+        else {
+            return Err(one);
+        };
+        self.handle()
+            .try_offload_rpc(*call, complete, came)
+            .map_err(|(call, complete)| Asked::rpc(What::Rpc(Box::new(call)), complete, came))
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn try_offload_rpc_batch(&self, one: Asked) -> Result<(), Asked> {
+        let Asked {
+            what: What::RpcBatch(batch),
+            reply: Reply::Rpc(complete),
+            came,
+            ..
+        } = one
+        else {
+            return Err(one);
+        };
+        self.handle()
+            .try_offload_rpc_batch(*batch, complete, came)
+            .map_err(|(batch, complete)| {
+                Asked::rpc(What::RpcBatch(Box::new(batch)), complete, came)
+            })
     }
 
     /// Attempts to offload a door `What::Line` pure-read call onto the bounded read-worker pool.
@@ -566,12 +770,7 @@ impl ReadPool {
         let Ok(verb_name) = Name::parse(verb_str) else {
             return Err(one);
         };
-        if needs_report_reconcile(&verb_name)
-            || verb_name == pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT
-            || verb_name == core_gate::core_body::part_b::oauth::CODE
-            || verb_name == core_gate::core_body::part_b::people::INVITE
-            || verb_name == core_gate::core_body::part_b::machine::SHOW_LINK
-        {
+        if needs_writer(&verb_name) {
             return Err(one);
         }
 
@@ -733,6 +932,8 @@ fn run_pool_thread(shared: Arc<PoolShared>) {
         match job {
             PoolJob::Line(job) => execute_line_job(&shared, job),
             PoolJob::Bound(job) => execute_bound_job(job),
+            PoolJob::Rpc(job) => execute_rpc_job(&shared, job),
+            PoolJob::RpcBatch(job) => execute_rpc_batch_job(&shared, job),
         }
         shared.metrics.leave_active();
         shared.metrics.in_flight.fetch_sub(1, Ordering::AcqRel);
@@ -768,6 +969,7 @@ fn execute_line_job(shared: &PoolShared, mut job: LineReadJob) {
         answer,
         job.model,
         job.omit_raw,
+        Forms::output,
     );
 
     if let What::Line { ref mut meta, .. } = job.one.what {
@@ -813,6 +1015,116 @@ fn execute_bound_job(job: BoundReadJob) {
     let _ = job.reply.send(outcome);
 }
 
+fn eval_rpc(
+    shared: &PoolShared,
+    snapshot: &ReadPoolSnapshot,
+    call: &Call,
+) -> Option<(Result<Value, ws_rpc::NotDone>, bool)> {
+    let req = call.bound_req(&shared.place_from_input);
+    let times = shared.clock.now();
+    let (answer, disconnect) = match snapshot.view.eval_pure_read_bound(&call.key, req, times) {
+        PureReadOutcome::Done(answer) => (answer, false),
+        PureReadOutcome::Refused { answer, disconnect } => (answer, disconnect),
+        PureReadOutcome::Fallback => return None,
+    };
+    let value = format_call_answer(
+        &shared.forms,
+        &shared.linked,
+        call.verb().clone(),
+        answer,
+        false,
+        call.omit_raw,
+        Forms::rpc_result_value,
+    );
+    Some((value, disconnect))
+}
+
+fn measured_rpc<T>(
+    shared: &PoolShared,
+    came: Instant,
+    method: &str,
+    verbs: impl FnOnce() -> String,
+    run: impl FnOnce() -> T,
+) -> T {
+    let answering = Instant::now();
+    let rows_before = core_store::thread_rows_read();
+    let outcome = run();
+    let rows = core_store::thread_rows_read().saturating_sub(rows_before);
+    DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
+    if shared.trace {
+        let verb = verbs();
+        let waited = answering.duration_since(came);
+        let took = answering.elapsed();
+        eprintln!(
+            "host.line: {} {} {} {method} {verb} read_pool=1 took={}us waited={}us rows={rows}",
+            unix_ms(),
+            took.as_millis(),
+            waited.as_millis(),
+            took.as_micros(),
+            waited.as_micros(),
+        );
+        eprintln!("host.linerows: {method} {verb} {rows}");
+    }
+    outcome
+}
+
+fn execute_rpc_job(shared: &PoolShared, job: RpcReadJob) {
+    let outcome = measured_rpc(
+        shared,
+        job.came,
+        ws_rpc::METHOD,
+        || job.request.verb().to_string(),
+        || eval_rpc(shared, &job.snapshot, &job.request),
+    );
+    let Some((value, disconnect)) = outcome else {
+        return job.fallback(shared, What::Rpc);
+    };
+    let bytes = ws_rpc::line(value).into_bytes();
+    let _ = (job.complete)(if disconnect {
+        ws::Answer::last(bytes)
+    } else {
+        bytes.into()
+    });
+}
+
+fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
+    let batch = &job.request;
+    let outcome = measured_rpc(
+        shared,
+        job.came,
+        ws_rpc::METHOD_BATCH,
+        || batch.verbs(),
+        || {
+            let mut results = Vec::with_capacity(batch.calls.len());
+            let mut aborted = false;
+            for item in &batch.calls {
+                let ParsedBatchCall::Ready(call) = item else {
+                    return None;
+                };
+                let (value, disconnect) = eval_rpc(shared, &job.snapshot, call)?;
+                results.push(ws_rpc::rpc_item_value(value));
+                if disconnect {
+                    aborted = true;
+                    break;
+                }
+            }
+            Some((
+                ws_rpc::batch_payload(job.snapshot.seq, results, Vec::new(), aborted),
+                aborted,
+            ))
+        },
+    );
+    let Some((bytes, aborted)) = outcome else {
+        // Nothing has been sent or taken out of the batch. Retry all items on the writer.
+        return job.fallback(shared, What::RpcBatch);
+    };
+    let _ = (job.complete)(if aborted {
+        ws::Answer::last(bytes)
+    } else {
+        bytes.into()
+    });
+}
+
 fn format_call_answer(
     forms: &Forms,
     linked: &[Declaration],
@@ -820,6 +1132,7 @@ fn format_call_answer(
     answer: CallAnswer,
     model: bool,
     omit_raw: bool,
+    output_of: fn(&Forms, &Name, &[u8]) -> Option<Value>,
 ) -> Result<Value, (i64, String, Option<Value>)> {
     let projected = match &answer {
         CallAnswer::Done { output, .. } if model => forms.typed_model_output(&called, output),
@@ -832,7 +1145,7 @@ fn format_call_answer(
             map.insert("answer".into(), "done".into());
             map.insert(
                 "output".into(),
-                forms.output(&called, &output).unwrap_or(Value::Null),
+                output_of(forms, &called, &output).unwrap_or(Value::Null),
             );
             if !omit_raw {
                 map.insert("output_raw".into(), core_base::hex::encode(&output).into());
@@ -880,7 +1193,7 @@ fn key_admitted_by_known_decl(linked: &[Declaration], called: &Name, key: &Name)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::Opening;
     use core_gate::core_body::part_a::memory::{
@@ -906,6 +1219,120 @@ mod tests {
         opening.first_person = shared.first_person;
         opening.clock = shared.clock;
         opening
+    }
+
+    pub(in crate::door) fn bound_machine(machine: &Machine) -> (Host, BoundKey) {
+        let host = Host::open(opening(machine)).unwrap();
+        machine.at(1_100);
+        let call = CallId::of(&[b"door read admission"]);
+        let now = host.clock.now();
+        let proof = host.gate.present_signing_key(call, now).unwrap();
+        let bound = host.gate.bind_key(call, &proof, now).unwrap();
+        (host, bound)
+    }
+
+    pub(in crate::door) fn with_pool(
+        host: &Host,
+    ) -> (ReadPool, ws_rpc::Route, mpsc::Receiver<Asked>) {
+        let (send, asked) = mpsc::channel();
+        let waiting = Arc::default();
+        let pool = ReadPool::start(
+            ReadPoolConfig::bounded(2, 8),
+            host.gate.read_view(),
+            host,
+            host.linked.clone(),
+            send.clone(),
+            Arc::clone(&waiting),
+            Arc::default(),
+            false,
+        );
+        let route =
+            ws_rpc::Route::new(send, waiting, host.forms.clone()).with_read_pool(pool.handle());
+        (pool, route, asked)
+    }
+
+    pub(in crate::door) fn put_record(name: &str) -> Value {
+        let record = PutRecordInput {
+            kind: Name::new("memory.record"),
+            text: "A note from the WebSocket".into(),
+            fields: Default::default(),
+            source: core_rows::memory::Source::UserStated,
+            level: 0,
+            written_from: Vec::new(),
+            origin: name.as_bytes().to_vec(),
+            occurred: None,
+        };
+        json!({"verb": PUT_RECORD.as_str(), "args": record, "call": name})
+    }
+
+    pub(in crate::door) fn records(name: &str) -> Value {
+        let selection = KindSelection {
+            kind: Name::new("memory.record"),
+            limit: 0,
+        };
+        json!({"verb": READ_BY_KIND.as_str(), "args": selection, "call": name})
+    }
+
+    #[test]
+    fn door_drains_and_offloads_waiting_reads_before_fallback_and_after_whole_tick_budget() {
+        use crate::door::{DoorQueue, WHOLE_TICK_AT_LEAST};
+
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, route, asked) = with_pool(&host);
+        let (pending, _) = mpsc::channel();
+        let mut lines = DoorQueue {
+            asked: &asked,
+            pending: &pending,
+            deferred: VecDeque::new(),
+        };
+        let line = |params: Value| Asked {
+            what: What::Line {
+                line: json!({"id":1,"method":"call","params":params}).to_string(),
+                side: Side::Owners,
+                meta: AnswerMeta::default(),
+            },
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+            items: Vec::new(),
+        };
+        route.queue.send(line(records("before fallback"))).unwrap();
+        pool.shared.return_fallback(FallbackWork {
+            one: line(records("returned")),
+            restored_asked: None,
+        });
+        let fallback = lines.next_fallback(&mut host, &pool).unwrap();
+        assert_eq!(pool.metrics().dispatched, 1);
+        assert!(matches!(
+            lines.deferred.pop_front().unwrap().what,
+            What::PeerWake
+        ));
+        host.take_up(fallback, false, &pending, None, None, None, Some(&pool));
+
+        let expired = Instant::now() - WHOLE_TICK_AT_LEAST;
+        route.queue.send(line(records("after budget"))).unwrap();
+        route.queue.send(line(put_record("first write"))).unwrap();
+        route.queue.send(line(put_record("second write"))).unwrap();
+        route.queue.send(line(records("after writes"))).unwrap();
+        assert!(
+            lines
+                .next_after_line(&mut host, &pool, false, expired)
+                .is_none()
+        );
+        assert_eq!(pool.metrics().dispatched, 2);
+        for name in ["first write", "second write"] {
+            lines.drain_waiting_reads(&mut host, &pool);
+            let one = lines
+                .next_after_line(&mut host, &pool, true, expired)
+                .unwrap();
+            lines.before_inline(&mut host, &pool, &one);
+            assert!(matches!(&one.what, What::Line { line, .. } if line.contains(name)));
+            assert_eq!(pool.metrics().dispatched, 2);
+            host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        }
+        lines.drain_waiting_reads(&mut host, &pool);
+        assert_eq!(pool.metrics().dispatched, 3);
     }
 
     #[test]

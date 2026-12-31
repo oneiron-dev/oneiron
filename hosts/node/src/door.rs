@@ -93,9 +93,9 @@
 //! fills what the caller presents, and every refusal of a call is the Gate's.
 //!
 //! ADMITTED WEBSOCKETS ([`ws_rpc`]): a connection upgraded and proved elsewhere is handed to the [`ws_rpc::Route`]
-//! that [`Host::serve_with_sockets`] gives out, and its typed calls wait in the one queue the lines wait in. It is no
-//! third side: there is no method and no `as` on it, its caller is the key the Gate bound and nobody else, and a call
-//! is answered as `call` is.
+//! that [`Host::serve_with_sockets`] gives out. Pure reads can go straight to the bounded read pool; other calls
+//! wait in the same queue as lines. It is no third side: there is no method and no `as` on it. Its caller is the key
+//! the Gate bound and nobody else, and a call is answered as `call` is.
 //!
 //! THE DOOR'S LOG (row door-logs-each-call-with-its-connection): always, with or without [`TURN_TRACE_VAR`], the door
 //! says on its standard error (the unit's log) who called. Every connection that brings a line other than a beat, a
@@ -137,7 +137,7 @@ use core_vault::SignedAct;
 use host_door_client::{BEAT, Caller, fresh_bytes};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
@@ -391,6 +391,69 @@ struct Asked {
     items: Vec<StepHandle>,
 }
 
+/// The writer owns the head of this FIFO. Stop looking ahead at the first item we cannot
+/// offload: it may be a write, and its successors must see its publication.
+struct DoorQueue<'a> {
+    asked: &'a mpsc::Receiver<Asked>,
+    pending: &'a mpsc::Sender<()>,
+    deferred: VecDeque<Asked>,
+}
+
+impl DoorQueue<'_> {
+    fn drain_waiting_reads(&mut self, host: &mut Host, pool: &read_pool::ReadPool) {
+        if !self.deferred.is_empty() || pool.queue_capacity() == 0 {
+            return;
+        }
+        pool.sync_view(&host.gate);
+        let limit = pool
+            .queue_capacity()
+            .max(read_pool::DEFAULT_MIN_QUEUE_CAPACITY);
+        for _ in 0..limit {
+            let Ok(one) = self.asked.try_recv() else {
+                break;
+            };
+            if let Err(one) = pool.try_offload(host, one, self.pending) {
+                self.deferred.push_back(one);
+                break;
+            }
+        }
+    }
+
+    fn before_inline(&mut self, host: &mut Host, pool: &read_pool::ReadPool, one: &Asked) {
+        if one.what.allows_read_ahead() {
+            self.drain_waiting_reads(host, pool);
+        }
+    }
+
+    fn next_fallback(&mut self, host: &mut Host, pool: &read_pool::ReadPool) -> Option<Asked> {
+        let fallback = pool.try_recv_fallback()?;
+        self.drain_waiting_reads(host, pool);
+        if let Some((call, at)) = fallback.restored_asked {
+            host.asked.insert(call, at);
+        }
+        Some(fallback.one)
+    }
+
+    fn next_after_line(
+        &mut self,
+        host: &mut Host,
+        pool: &read_pool::ReadPool,
+        came_in_the_turn: bool,
+        whole_at: Instant,
+    ) -> Option<Asked> {
+        // Work that waited through a turn never waits through two. Once the budget expires,
+        // give the writer back to the tick, but let snapshot reads run alongside it.
+        if came_in_the_turn || whole_at.elapsed() < WHOLE_TICK_AT_LEAST {
+            self.deferred
+                .pop_front()
+                .or_else(|| self.asked.try_recv().ok())
+        } else {
+            self.drain_waiting_reads(host, pool);
+            None
+        }
+    }
+}
+
 /// The Owner's word to stop, which is not answered as its line is taken up.
 struct Stop {
     /// The id of its request.
@@ -459,6 +522,33 @@ enum What {
 }
 
 impl What {
+    // Treat an inline call that could change the view as a FIFO barrier too, even once
+    // popped from `deferred`. In particular, a pipelined RPC cannot pass its own write.
+    fn allows_read_ahead(&self) -> bool {
+        match self {
+            What::Line { line, .. } => serde_json::from_str::<Request<'_>>(line).is_ok_and(|r| {
+                matches!(
+                    r.method.as_deref(),
+                    Some(
+                        "status"
+                            | "rows_read"
+                            | "memory_by_part"
+                            | "group_commit_status"
+                            | "linked"
+                            | "form_schema"
+                            | "started_as"
+                    )
+                )
+            }),
+            What::Rpc(_)
+            | What::RpcBatch(_)
+            | What::InviteePrepare(_)
+            | What::InviteeLand(_)
+            | What::MachineJoinRedeem(_) => false,
+            _ => true,
+        }
+    }
+
     /// The method and the verb, as the trace says them.
     fn method_and_verb(&self) -> (String, String) {
         match self {
@@ -573,6 +663,16 @@ struct Answer {
 }
 
 impl Asked {
+    fn rpc(what: What, complete: ws::Complete<ws::Answer>, came: Instant) -> Self {
+        Self {
+            what,
+            reply: Reply::Rpc(complete),
+            came,
+            steps: None,
+            items: Vec::new(),
+        }
+    }
+
     /// Whether the asker still waits for the answer: one that gave up, or ended, closed its side of the connection.
     fn is_awaited(&self) -> bool {
         let stream = match &self.reply {
@@ -754,12 +854,24 @@ impl Host {
         let mut subs = ws_sub::SubBook::default();
         let mut subs_seq = self.gate.seq();
         let commit_seq = Arc::new(AtomicU64::new(subs_seq));
+        let peer_wake_pending = Arc::new(AtomicBool::new(false));
+        let mut read_pool = read_pool::ReadPool::start(
+            read_pool::active_config(),
+            self.gate.read_view(),
+            &*self,
+            self.linked.clone(),
+            send.clone(),
+            waiting.clone(),
+            Arc::clone(&peer_wake_pending),
+            tracing(),
+        );
         let route = ws_rpc::Route::with_commit(
             send.clone(),
             waiting.clone(),
             self.forms.clone(),
             Arc::clone(&commit_seq),
-        );
+        )
+        .with_read_pool(read_pool.handle());
         // Bind the WebSocket door and publish `<keys>/ws-door` BEFORE binding the Unix door
         // sockets, so any client observing `<keys>/door` / `<keys>/seats` already sees
         // `<keys>/ws-door` and `status["ws_door"]` ready (order owned by construction).
@@ -772,7 +884,6 @@ impl Host {
         )?;
         let mut ws_sync: Option<WsListenerSync> = None;
         self.lend_peer_proof();
-        let peer_wake_pending = Arc::new(AtomicBool::new(false));
         if let Some(given) = self.given.clone() {
             given.set_peer_redial_ms(self.peer_redial_ms_setting());
             let hook = make_peer_door_hook(
@@ -819,16 +930,6 @@ impl Host {
             };
             accepting.push((at, std::thread::spawn(accepts)));
         }
-        let mut read_pool = read_pool::ReadPool::start(
-            read_pool::active_config(),
-            self.gate.read_view(),
-            self.forms.clone(),
-            self.linked.clone(),
-            send.clone(),
-            waiting.clone(),
-            Arc::clone(&peer_wake_pending),
-            tracing(),
-        );
         drop(send);
         self.profile_from_start = self.steps.as_ref().is_some_and(|steps| steps.is_on());
         say_phases("host.start", self.steps.as_deref());
@@ -859,6 +960,12 @@ impl Host {
         // Set once a tick leaves nothing more and the Gate owes no work: until then every tick runs whole, a line that
         // comes is answered between two ticks, and the work the start owed is done before a line sees the commit.
         let mut started = false;
+        let mut lines = DoorQueue {
+            asked: &asked,
+            pending: &pending,
+            deferred: VecDeque::new(),
+        };
+        read_pool.sync_view(&self.gate);
         while stops.is_empty() {
             let began = Instant::now();
             let parts_before = core_store::write_times();
@@ -933,10 +1040,14 @@ impl Host {
             };
             let turned = Instant::now();
             waiting.store(false, Ordering::SeqCst);
-            let mut next = match asked.recv_timeout(wait) {
-                Ok(one) => Some(one),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
+            let mut next = if let Some(one) = lines.deferred.pop_front() {
+                Some(one)
+            } else {
+                match asked.recv_timeout(wait) {
+                    Ok(one) => Some(one),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             };
             'lines: while let Some(one) = next {
                 if matches!(one.what, What::PeerWake) {
@@ -957,14 +1068,15 @@ impl Host {
                         | What::PeerFetch { .. }
                 );
                 let came_in_the_turn = one.came <= turned;
-                let mut inline = if matches!(one.what, What::Line { .. }) {
-                    read_pool.try_offload_line(self, one, &pending).err()
-                } else {
-                    Some(one)
-                };
+                let mut inline = read_pool.try_offload(self, one, &pending).err();
+                if let Some(one) = &inline {
+                    lines.before_inline(self, &read_pool, one);
+                }
                 // A fallback has already been tried against a snapshot. Run it exactly once
                 // on the writer. All paths, including a sustained burst of accepted reads,
-                // pass through the same between-line timers.
+                // pass through the same between-line timers. Direct submissions can keep
+                // replenishing the fallback channel, so bound each visit to it too.
+                let mut fallbacks_left = read_pool.queue_capacity();
                 loop {
                     if let Some(one) = inline
                         && let Some((one, stop)) = self.take_up(
@@ -974,6 +1086,7 @@ impl Host {
                             Some((&mut ws_manager, &mut ws_sync)),
                             mcp_http.as_mut().map(|m| (m, &mut mcp_http_sync)),
                             Some((&mut subs, &mut subs_seq, &commit_seq)),
+                            Some(&read_pool),
                         )
                     {
                         if stop.if_idle {
@@ -991,20 +1104,20 @@ impl Host {
                     let _ = self.gate.flush_group_commit_if_due(self.clock.now());
                     self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
                     read_pool.sync_view(&self.gate);
-                    let Some(fallback) = read_pool.try_recv_fallback() else {
+                    if fallbacks_left == 0
+                        || (!came_in_the_turn && whole_at.elapsed() >= WHOLE_TICK_AT_LEAST)
+                    {
+                        read_pool.wake_for_fallbacks();
+                        break;
+                    }
+                    let Some(one) = lines.next_fallback(self, &read_pool) else {
                         break;
                     };
-                    if let Some((call, at)) = fallback.restored_asked {
-                        self.asked.insert(call, at);
-                    }
+                    fallbacks_left -= 1;
                     is_ws_internal = false;
-                    inline = Some(fallback.one);
+                    inline = Some(one);
                 }
-                // What came while the turn ran waited for it, and waits for no second one. Beyond that, even a
-                // continuously nonempty queue must give peers their full turn.
-                next = (came_in_the_turn || whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
-                    .then(|| asked.try_recv().ok())
-                    .flatten();
+                next = lines.next_after_line(self, &read_pool, came_in_the_turn, whole_at);
             }
             self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
@@ -1029,6 +1142,7 @@ impl Host {
                 Some((&mut ws_manager, &mut ws_sync)),
                 mcp_http.as_mut().map(|m| (m, &mut mcp_http_sync)),
                 Some((&mut subs, &mut subs_seq, &commit_seq)),
+                None,
             ) {
                 stops.push(stop);
             }
@@ -1292,6 +1406,7 @@ impl Host {
 
     /// Takes one piece of work up and answers it. The Owner's word to stop is given back, to be
     /// answered later.
+    #[allow(clippy::too_many_arguments)]
     fn take_up(
         &mut self,
         mut one: Asked,
@@ -1300,6 +1415,7 @@ impl Host {
         ws: Option<(&mut ws_listener::Manager, &mut Option<WsListenerSync>)>,
         mcp_http: Option<(&mut Box<dyn McpHttpController>, &mut Option<McpHttpSync>)>,
         mut subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
+        read_pool: Option<&read_pool::ReadPool>,
     ) -> Option<(Asked, Stop)> {
         enum AnswerOut {
             Text(String),
@@ -1503,6 +1619,10 @@ impl Host {
                 force_immediate,
             );
         }
+        // Another connection can submit directly as soon as this reply is visible.
+        if let Some(pool) = read_pool {
+            pool.sync_view(&self.gate);
+        }
         match answer {
             AnswerOut::Text(line) => one.answer(line, ends, pending),
             AnswerOut::Ws(ws_answer) => one.answer_ws(ws_answer),
@@ -1551,7 +1671,7 @@ impl Host {
                 break;
             }
             if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
-                match self.take_up(one, trace, pending, None, None, None) {
+                match self.take_up(one, trace, pending, None, None, None, None) {
                     // The door stops on another's word: this asker is not the one to start the next host.
                     Some((one, stop)) if stop.if_idle => one.answer_if_idle(stop, false, pending),
                     stop => stops.extend(stop),
@@ -2945,13 +3065,7 @@ impl Host {
 
     /// The arguments in the frame the Gate reads, with the call's place in it for a verb that takes it from there.
     fn framed(&self, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8> {
-        let frame_place = self.place_from_input.contains(verb).then_some(place);
-        core_pack_api::ActInput {
-            place: frame_place,
-            args,
-            ..core_pack_api::ActInput::default()
-        }
-        .encode()
+        frame_input(&self.place_from_input, verb, args, place)
     }
 
     /// One call of `verb`, with what reports handed in taken up around it: before a verb that reads or changes what they
@@ -3162,6 +3276,20 @@ impl Host {
         }
         true
     }
+}
+
+fn frame_input(
+    place_from_input: &BTreeSet<Name>,
+    verb: &Name,
+    args: Vec<u8>,
+    place: Place,
+) -> Vec<u8> {
+    core_pack_api::ActInput {
+        place: place_from_input.contains(verb).then_some(place),
+        args,
+        ..core_pack_api::ActInput::default()
+    }
+    .encode()
 }
 
 /// Unwraps the Gate's one-time [`core_gate::call::HandedValue`] returned beside `people.invite`
