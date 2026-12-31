@@ -33,6 +33,7 @@
 //! - [`TABLE_TEXT`] and [`TABLE_VECTOR`], keyed by the row's key: the text a vector is made from,
 //!   and the vector.
 
+mod doc_head;
 mod graph;
 mod impact;
 pub use impact::{sights_reach, walk_words, whole_sight};
@@ -49,6 +50,7 @@ mod words;
 #[cfg(test)]
 mod tests;
 
+pub use doc_head::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key, document_head_owner};
 pub use graph::{EdgeEntry, RESTART, ScanEdges, WALK_STEPS_MAX, edge_key};
 pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, facet_of_row_kind, facet_of_tag, facet_of_writer, facets_of, file_held_by_writer, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix, newest_entries};
 pub use physics_embed::{
@@ -116,8 +118,19 @@ pub const TABLE_VECTOR: Name = Name::new("memory.index.vector.entry");
 pub const TABLE_VECTOR_NODE: Name = Name::new("memory.index.vector.node");
 
 /// Every index table. Each is also the name of the one kind of row it holds.
-pub const INDEX_TABLES: &[Name] =
-    &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR, TABLE_VECTOR_NODE, TABLE_ORDER, TABLE_ORDER_ROW];
+pub const INDEX_TABLES: &[Name] = &[
+    TABLE_ROW,
+    TABLE_POSTING,
+    TABLE_DOCUMENT,
+    TABLE_COUNT,
+    TABLE_EDGE,
+    TABLE_TEXT,
+    TABLE_VECTOR,
+    TABLE_VECTOR_NODE,
+    TABLE_ORDER,
+    TABLE_ORDER_ROW,
+    TABLE_DOC_HEAD,
+];
 
 /// The purposes this module declares (the Gate's `open` checks them against every other).
 pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES, PURPOSE_SPACE];
@@ -615,6 +628,8 @@ pub fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow>
         row.body::<IndexedRow>()
     } else if *t == TABLE_ORDER_ROW {
         row.body::<OrderEntries>().map(|e| e.of)
+    } else if *t == TABLE_DOC_HEAD {
+        row.body::<DocumentHeadSummary>().map(|e| e.of)
     } else {
         None
     }

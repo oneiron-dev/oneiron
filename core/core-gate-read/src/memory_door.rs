@@ -19,7 +19,6 @@ use crate::view::{BodyOf, NarrowedView};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, HitRead, HowFar, Seen, read_back, row_of_hit};
-use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
@@ -455,13 +454,12 @@ impl ActMemory<'_> {
     /// The act's view gives every edit of a document or none, so through it a document its readers are not shown
     /// reads as empty: a body replaces a document whole, and must not write over one it is not shown.
     fn document_shown(&self, kind: &KindDecl, new: &NewEntity) -> Result<(), Refusal> {
-        let edits_of = core_memory::entity_id(&kind.name, &new.origin)
-            .0
-            .to_stored();
-        if new.document.is_none()
-            || self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len()
-                == self.0.scan(&TABLE_DOCUMENT, &edits_of).len()
-        {
+        if new.document.is_none() {
+            return Ok(());
+        }
+        let entity = core_memory::entity_id(&kind.name, &new.origin);
+        let (rows, whole) = self.0.document_rows_and_count(entity);
+        if whole == rows.len() {
             return Ok(());
         }
         Err(Refusal::new(
@@ -470,18 +468,40 @@ impl ActMemory<'_> {
         ))
     }
 
+    fn plain_head(&self, entity: EntityId) -> Option<core_memory::index::DocumentHeadSummary> {
+        use core_memory::index::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};
+        let key = core_memory::entity_key(entity);
+        if !self.shown(&key) {
+            return None;
+        }
+        let stored = self.0.whole().get(&doc_head_key(entity))?;
+        let head = stored.read::<DocumentHeadSummary>()?;
+        if stored.kind != TABLE_DOC_HEAD
+            || !head.uniform_plain
+            || head.of.row != key
+            || head.version.is_none()
+        {
+            return None;
+        }
+        let (row, body) = narrowed::read_entity_seen(self.0, entity)?;
+        (head.of.place == row.place
+            && stored.place == row.place
+            && head.of.level == body.level
+            && head.of.written == row.stamp.when
+            && self.0.document_head_admitted(entity, &head))
+        .then_some(head)
+    }
+
     /// Need G37: [`Self::document_given`], returning the `memory.document` rows scanned during the check when the
     /// judgement ran here rather than hitting the per-act cache (`None`: withheld; `Some(None)`: given from cache;
     /// `Some(Some(rows))`: given and already scanned through `self.0`).
     fn document_given_rows(&self, entity: EntityId) -> Option<Option<Vec<(Vec<u8>, Row)>>> {
-        let rows_of = entity.0.to_stored();
         let mut scanned = None;
         let given = self.0.document_given_once(entity, || {
             if !self.shown(&core_memory::entity_key(entity)) {
                 return false;
             }
-            let whole = self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len();
-            let rows = self.0.scan(&TABLE_DOCUMENT, &rows_of);
+            let (rows, whole) = self.0.document_rows_and_count(entity);
             let given = whole == rows.len();
             scanned = Some(rows);
             given
@@ -489,9 +509,7 @@ impl ActMemory<'_> {
         given.then_some(scanned)
     }
 
-    /// Need G37: true when the act's own view gives the entity and EVERY row of its document (each old-door edit and
-    /// each text operation, of every line). The view gives a document's rows all or none (`view::memory_admits`), so
-    /// a count against the whole view tells; one row withheld answers false, never a shorter document.
+    /// Need G37: true only if the entity and EVERY row of its document are given.
     fn document_given(&self, entity: EntityId) -> bool {
         self.document_given_rows(entity).is_some()
     }
@@ -1043,6 +1061,9 @@ impl MemoryCalls for ActMemory<'_> {
         _handed: &dyn View,
         entity: EntityId,
     ) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
+        if let Some(head) = self.plain_head(entity) {
+            return head.edited;
+        }
         let scanned = self.document_given_rows(entity)?;
         core_memory::text_ops::document_edited_scanned(self.0, entity, scanned)
     }
@@ -1056,6 +1077,9 @@ impl MemoryCalls for ActMemory<'_> {
         Option<Version>,
         Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>,
     ) {
+        if let Some(head) = self.plain_head(entity) {
+            return (head.version, head.edited);
+        }
         let Some(scanned) = self.document_given_rows(entity) else {
             return (None, None);
         };

@@ -153,11 +153,17 @@ pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>
             if !crate::moves::document_rows(&left, id).iter().any(|(edit, _)| lineage_carried(view, edit).sealed.is_some()) {
                 ix.owe(&entity);
             }
+            ix.remove_head(&entity);
             continue;
         };
         match stored_doc(&left, &entity) {
-            Some((_, doc, _)) => ix.index(&doc, &indexed),
-            None => ix.remove(&entity),
+            Some((_, doc, _)) => {
+                ix.index(&doc, &indexed);
+                ix.refresh_head(&left, &entity);
+            }
+            None => {
+                ix.remove(&entity);
+            }
         };
     }
 }
@@ -420,7 +426,7 @@ pub(crate) fn reindex_waiting_dependents(
     }
     let mut seen: BTreeSet<RowKey> = already_indexed.clone();
     for waiting_key in waiting {
-        let Some(target) = indexed_key_of(after, &waiting_key) else {
+        let Some(target) = indexed_key_of(&waiting_key) else {
             continue;
         };
         if !seen.insert(target.clone()) {
@@ -441,6 +447,7 @@ pub(crate) fn reindex_waiting_dependents(
         {
             ix.order(&doc);
         }
+        ix.refresh_head(after, &target);
     }
 }
 
@@ -482,12 +489,27 @@ pub(crate) fn reindex_waiting_for_batch(
         stamp: &stamp,
         use_draft_wb_stamp: false,
     };
+    let entities: BTreeSet<_> = landed
+        .iter()
+        .filter_map(|row| {
+            // At birth the document rows below file the head. A new entity
+            // without a document (e.g. the root project) has no head to file.
+            if row.table == TABLE_ENTITY {
+                view.get(row).map(|_| row.clone())
+            } else {
+                crate::keys::entity_of_document_key(row).map(entity_key)
+            }
+        })
+        .collect();
+    for key in &entities {
+        ix.refresh_head(&after, key);
+    }
     let already_indexed: BTreeSet<RowKey> = landed.iter().cloned().collect();
     reindex_waiting_dependents(&after, ix, landed, None, &already_indexed);
 }
 
 pub fn index_arrived(view: &dyn View, row: &RowKey, kinds: &Register<KindDecl>) -> Batch {
-    let Some(key) = indexed_key_of(view, row) else { return Batch::new() };
+    let Some(key) = indexed_key_of(row) else { return Batch::new() };
     let mut ix = Upkeep::new(view);
     index_stored(view, &mut ix, &key, kinds);
     if view.get(row).is_some() && presence(view, row) == Some(PresenceState::Shown) {
@@ -507,7 +529,7 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
     let mut seen: BTreeSet<RowKey> = BTreeSet::new();
     let mut landed: Vec<RowKey> = Vec::new();
     for row in rows {
-        if let Some(key) = indexed_key_of(view, row)
+        if let Some(key) = indexed_key_of(row)
             && seen.insert(key.clone())
         {
             index_stored(view, &mut ix, &key, kinds);
@@ -520,13 +542,12 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
     ix.finish()
 }
 
-/// The row whose index entries an arrived row changes: a row of a document (an edit, a text or a layout operation)
-/// changes its entity's; any other row its own. `None` for a document row that does not read as one.
-fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
-    if row.table == TABLE_DOCUMENT {
-        return document_row_entity(view, row).map(entity_key);
+/// An arrived edit, or a change to its visibility, changes the entity's entries.
+fn indexed_key_of(row: &RowKey) -> Option<RowKey> {
+    if let Some(id) = crate::index::document_head_owner(row) {
+        return Some(entity_key(id));
     }
-    Some(row.clone())
+    (row.table != TABLE_DOCUMENT).then(|| row.clone())
 }
 
 /// The entity of the stored row at `key` where it reads as a row of a document (`crate::keys::entity_of_document_row`).
@@ -550,6 +571,8 @@ fn index_stored(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, kinds: &Regi
         }
         None => {
             ix.remove(key);
+            return;
         }
     }
+    ix.refresh_head(view, key);
 }

@@ -64,7 +64,9 @@ fn is_index_table(table: &Name) -> bool {
 /// Row hole-list-index: Memory's order of entity rows by time, where its move files a held row too (no view gives
 /// an entry of a held row; Memory's own read of the order reads each row back through the reader's view).
 fn is_order_table(table: &Name) -> bool {
-    *table == core_memory::index::TABLE_ORDER || *table == core_memory::index::TABLE_ORDER_ROW
+    *table == core_memory::index::TABLE_ORDER
+        || *table == core_memory::index::TABLE_ORDER_ROW
+        || *table == core_memory::index::TABLE_DOC_HEAD
 }
 
 /// The tables of Memory's content that hold a kind the pack declared (of Memory's shape).
@@ -100,6 +102,10 @@ fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
         ix::vector_entry_owner(body)
     } else if table == &ix::TABLE_ORDER {
         postcard::from_bytes::<ix::IndexedRow>(body).ok()
+    } else if table == &ix::TABLE_DOC_HEAD {
+        postcard::from_bytes::<ix::DocumentHeadSummary>(body)
+            .ok()
+            .map(|e| e.of)
     } else if table == &ix::TABLE_ORDER_ROW {
         postcard::from_bytes::<ix::OrderEntries>(body).ok().map(|e| e.of)
     } else {

@@ -30,7 +30,8 @@ pub const ORDER_TAGS_FIELD: &str = "tags";
 /// 1) was the order of the kind facets alone; 2 files each tag too (row m3-notes-reads-flat-in-old-vault), so a vault
 /// built at 1 is filed again once, at its next open, and a list of one tag reads every note that has it; 3 files each
 /// held row by its writer too (row m3-notes-find-flat-in-old-vault, [`facet_of_writer`]).
-pub const ORDER_BUILT: u8 = 3;
+/// Issue 4 also files a document head for each entity.
+pub const ORDER_BUILT: u8 = 4;
 
 /// Whether this program keeps the order (row hole-list-edited-index): always, but in a program made to stand for one
 /// from before the order ([`keep_no_order`]).
@@ -255,7 +256,7 @@ pub fn order_owed(view: &dyn View, world: core_base::fingerprint::Id) -> core_ro
     for (key, _) in view.scan(&TABLE_ENTITY, b"") {
         let entity = RowKey::new(TABLE_ENTITY, key);
         if let Some((_, doc, _)) = crate::indexing::stored_doc(view, &entity) {
-            ix.order(&doc);
+            ix.order(&doc).refresh_head(view, &entity);
         }
     }
     batch.and(ix.finish()).put(crate::stored::draft(order_built_key(), TABLE_ORDER_ROW, Place::whole_world(world), &ORDER_BUILT))

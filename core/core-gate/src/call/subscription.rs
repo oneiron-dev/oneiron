@@ -145,6 +145,23 @@ impl ReadDeps {
         for key in read_inside {
             t.note_key(key);
         }
+        // A head lookup stands for a scan of this document. Keep the subscription
+        // dependent on the operations themselves, not just the local index feed.
+        let heads = core_memory::index::TABLE_DOC_HEAD;
+        let documents = core_memory::shapes::TABLE_DOCUMENT;
+        if t.tables.contains(&heads) {
+            t.note_table(&documents);
+        } else {
+            let prefixes: Vec<_> = t
+                .keys
+                .iter()
+                .filter(|key| key.table == heads)
+                .filter_map(|key| core_memory::index::decode_row_key(&key.key))
+                .collect();
+            for entity in prefixes {
+                t.note_prefix(&documents, &entity.key);
+            }
+        }
         // Resolve opaque indexes once, not on each feed item. A put may remove an old
         // index key that cannot be recovered even by fetching the new row.
         for (name, table) in t.index_tables {

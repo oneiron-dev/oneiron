@@ -12,6 +12,7 @@
 //! never expect the same row, and no refusal tells a writer that a row it may not see exists.
 
 use crate::stored::Body;
+use super::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};
 use super::graph::{EdgeEntry, edge_key, edges_of};
 use super::vector::{TextEntry, text_fingerprint, text_key, vector_key};
 use super::vector_codec::VectorRow;
@@ -149,6 +150,33 @@ impl<'v> Upkeep<'v> {
         self.orders.insert(encoded.to_vec(), (present, Some(OrderEntries { of, keys })));
     }
 
+    /// File the head beside the order. Both are serialized by the expectation on
+    /// TABLE_ORDER_ROW; a pack never needs to read the private head to replace it.
+    pub(crate) fn refresh_head(&mut self, after: &dyn View, row: &RowKey) {
+        if !super::order_kept() || row.table != crate::TABLE_ENTITY {
+            return;
+        }
+        let Some(id) = Id::from_stored(&row.key).map(crate::EntityId) else {
+            return;
+        };
+        let key = doc_head_key(id);
+        self.order_now(&key.key);
+        if let Some(head) = DocumentHeadSummary::from_view(after, id) {
+            self.put(key, &TABLE_DOC_HEAD, &head.of, &head);
+        } else {
+            self.delete(key);
+        }
+    }
+
+    pub(crate) fn remove_head(&mut self, row: &RowKey) {
+        if let Some(id) = super::document_head_owner(row) {
+            let key = doc_head_key(id);
+            if self.order_now(&key.key).is_some() || self.view.get(&key).is_some() {
+                self.delete(key);
+            }
+        }
+    }
+
     fn vector_now(&mut self, row: &[u8]) -> Option<VectorRow> {
         if let Some(now) = self.vectors.get(row) {
             return now.clone();
@@ -170,6 +198,7 @@ impl<'v> Upkeep<'v> {
     /// with no entries gives no change (ME-10).
     pub fn remove(&mut self, row: &RowKey) -> &mut Self {
         let encoded = encode_row_key(row);
+        self.remove_head(row);
         self.remove_order(&encoded);
         let list = self.list_now(&encoded);
         let had_text = list.as_ref().is_some_and(|l| l.text);

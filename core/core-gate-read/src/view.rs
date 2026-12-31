@@ -344,7 +344,8 @@ pub fn viewer_row_level(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
 /// `View` reads through `&self`. It is made for one body run and dropped after it.
 type ServedAtMap = BTreeMap<(RowKey, Id), Vec<usize>>;
 type DocumentJudgements = BTreeMap<EntityId, Vec<(Reader, HeldFor, bool)>>;
-type DocumentScans = BTreeMap<Vec<u8>, Vec<(Vec<u8>, Row)>>;
+type DocumentScan = (Vec<(Vec<u8>, Row)>, usize);
+type DocumentScans = BTreeMap<Vec<u8>, DocumentScan>;
 
 pub struct NarrowedView {
     /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
@@ -357,6 +358,7 @@ pub struct NarrowedView {
     body: BodyOf,
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
+    has_audience: bool,
     served: RefCell<Arc<BTreeMap<RowKey, ServedRow>>>,
     /// Whether a cross-pack helper has already given this act a held row.
     held_from_helper: std::cell::Cell<bool>,
@@ -683,6 +685,7 @@ impl MadeByMemory {
             core_rows::memory::TABLE_CLAIM,
             core_rows::memory::TABLE_EDGE,
             core_memory::TABLE_GOES_WITH,
+            core_memory::index::TABLE_DOC_HEAD,
         ]
         .contains(&key.table)
             || core_memory::text_ops::op_of_key(key).is_some()
@@ -730,6 +733,7 @@ fn is_keyed_by_row_index(table: &Name) -> bool {
         || *table == core_memory::index::TABLE_TEXT
         || *table == core_memory::index::TABLE_VECTOR
         || *table == core_memory::index::TABLE_ORDER_ROW
+        || *table == core_memory::index::TABLE_DOC_HEAD
 }
 
 /// Pure read-only view for `BodyOf::Core` word-index walks: evaluates admission directly against
@@ -938,6 +942,7 @@ impl NarrowedView {
             served_at: RefCell::default(),
             tables: read.tables.clone(),
             body,
+            has_audience: readers.len() > 1,
             readers,
             served: RefCell::default(),
             held_from_helper: std::cell::Cell::new(false),
@@ -1114,6 +1119,8 @@ impl NarrowedView {
     }
 
     pub fn judging_writes_by(mut self, judges: &[bool]) -> NarrowedView {
+        // One flag per holder on the way. Only readers after those are audience.
+        self.has_audience = self.readers.len() > judges.len();
         self.judges_writes = (0..self.readers.len())
             .map(|at| at == 0 || judges.get(at).copied().unwrap_or(false))
             .collect();
@@ -1678,6 +1685,11 @@ impl NarrowedView {
         row: &Row,
         extra: Option<&crate::types::HeardRow>,
     ) -> bool {
+        // Unlike the order this contains a document version, not just a row key.
+        // Only the Memory door may disclose it, after proving document admission.
+        if key.table == core_memory::index::TABLE_DOC_HEAD {
+            return false;
+        }
         if !self.run_sight_admits_row_as(body, key, row) {
             return false;
         }
@@ -2516,6 +2528,16 @@ impl NarrowedView {
         let Some(entity) = core_memory::keys::entity_of_document_key(key) else {
             return false;
         };
+        self.document_admits_over_scan(&*self.base.borrow(), reader, held, entity)
+    }
+
+    fn document_admits_over_scan(
+        &self,
+        view: &dyn View,
+        reader: &Reader,
+        held: HeldFor,
+        entity: EntityId,
+    ) -> bool {
         let summing = self.summing.borrow().is_some();
         let judged =
             |(who, against, _): &&(Reader, HeldFor, bool)| who == reader && *against == held;
@@ -2528,19 +2550,12 @@ impl NarrowedView {
         {
             return *admits;
         }
-        let admits = self.document_admits_now(reader, held, entity);
+        let admits = self.document_admits_in_view(view, reader, held, entity);
         let mut judgements = self.document_judgements.borrow_mut();
         let all = judgements.entry(entity).or_default();
         all.retain(|(who, against, _)| !(who == reader && *against == held));
         all.push((reader.clone(), held, admits));
         admits
-    }
-
-    /// [`NarrowedView::document_admits`] judged now: the entity's document read whole over the base, by Memory's rule
-    /// for this one reader against `held`.
-    fn document_admits_now(&self, reader: &Reader, held: HeldFor, entity: EntityId) -> bool {
-        let base = self.base.borrow();
-        self.document_admits_in_view(&*base, reader, held, entity)
     }
 
     fn document_admits_in_view(
@@ -3095,6 +3110,9 @@ impl NarrowedView {
     }
 
     fn gives_in(&self, view: &dyn View, raw_base: &Snapshot, key: &RowKey, row: &Row) -> bool {
+        if key.table == core_memory::index::TABLE_DOC_HEAD {
+            return false;
+        }
         if !self.run_sight_admits_row_in(view, raw_base, &self.body, key, row) {
             return false;
         }
@@ -4451,29 +4469,105 @@ impl NarrowedView {
         (!judged).then_some(of.row)
     }
 
+    /// The rows admitted, and the number before narrowing, from the same scan.
+    /// Only the Memory door may compare the two: a pack never sees the raw count.
+    pub(crate) fn document_rows_and_count(&self, entity: EntityId) -> DocumentScan {
+        self.document_scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored())
+    }
+
+    /// A head substitutes for serving the edits only when no receipt or audience
+    /// needs their individual keys. One sight must cover BOTH ends: the union of
+    /// two windows can have a hole in the middle.
+    pub(crate) fn document_head_admitted(
+        &self,
+        entity: EntityId,
+        head: &core_memory::index::DocumentHeadSummary,
+    ) -> bool {
+        if self.run_sight.is_some()
+            || !self.inputs.is_empty()
+            || self.viewer_disclosure.is_some()
+            || self.summing.borrow().is_some()
+            || self.needs_document_admission_check()
+            || !self.document_admitted(entity)
+        {
+            return false;
+        }
+        if head.doc_row_count == 0 {
+            return head.edited.is_none();
+        }
+        if self.has_audience
+            || head.min_when > head.max_when
+            || head.edited.map(|(at, _)| at) != Some(head.max_when)
+            || !self
+                .base
+                .borrow()
+                .scan_range(&core_replica::TABLE_VERSION_BESIDE, &[], None, 1)
+                .is_empty()
+        {
+            return false;
+        }
+        let of = &head.of;
+        let worlds = BTreeSet::from([of.place.world]);
+        self.readers.iter().all(|reader| {
+            reader.value_over(&worlds).sights.iter().any(|s| {
+                of.place.is_inside(&s.place)
+                    && of.level <= s.floor
+                    && s.window.contains(head.min_when)
+                    && s.window.contains(head.max_when)
+            })
+        })
+    }
+
+    /// Share the base scan with the whole-document reader rule, which itself
+    /// consults the operations for each reader. `given` still judges every row.
+    fn scan_for_judgement(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let base = self.base.borrow();
+        let (BodyOf::Pack(pack), Some(id)) = (&self.body, Id::from_stored(prefix)) else {
+            return base.scan(table, prefix);
+        };
+        let entity = EntityId(id);
+        let once = core_memory::text_ops::scanned_once(&*base, entity);
+        let rows = once.scan(table, prefix);
+        if let Some((k, row)) = rows.first() {
+            let key = RowKey::new(table.clone(), k.clone());
+            for (at, reader) in self.readers.iter().enumerate() {
+                let held = self.held_for(at, pack, &key, row);
+                self.document_admits_over_scan(&once, reader, held, entity);
+            }
+        }
+        rows
+    }
+
     /// [`View::scan`] of one document's rows ([`NarrowedView::document_scans`]): the rows this view gave of `prefix` the
     /// first time, each recorded as served at every scan, as [`NarrowedView::narrowed`] records them. A row of a
     /// document is handed as it stands (`handed` changes only the mark of a purged row).
-    fn document_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+    fn document_scan(&self, table: &Name, prefix: &[u8]) -> DocumentScan {
+        if self.summing.borrow().is_some() {
+            let rows = self.base.borrow().scan(table, prefix);
+            let total = rows.len();
+            let given = self.narrowed(table, rows);
+            return (given, total);
+        }
         let kept = self.document_scans.borrow().get(prefix).cloned();
-        let given = match kept {
-            Some(given) => given,
+        let (given, total) = match kept {
+            Some(scan) => scan,
             None => {
-                let rows = self.base.borrow().scan(table, prefix);
+                let rows = self.scan_for_judgement(table, prefix);
+                let total = rows.len();
                 let given = self.given(table, rows);
                 // An act that reads many documents (an export, a sweep) keeps the first ones only: what it reads again is
                 // a list's own notes, and the rest is read as before.
                 let mut scans = self.document_scans.borrow_mut();
                 if scans.len() < DOCUMENT_SCANS_KEPT {
-                    scans.insert(prefix.to_vec(), given.clone());
+                    scans.insert(prefix.to_vec(), (given.clone(), total));
                 }
-                given
+                (given, total)
             }
         };
         for (k, row) in &given {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        given
+        (given, total)
     }
 
     /// Gives up any sum being computed for [`View::kept`], so later reads are recorded as rows and
@@ -4867,7 +4961,7 @@ impl View for NarrowedView {
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         if *table == core_memory::shapes::TABLE_DOCUMENT && !prefix.is_empty() && self.summing.borrow().is_none() {
-            return self.document_scan(table, prefix);
+            return self.document_scan(table, prefix).0;
         }
         let rows = self.base.borrow().scan(table, prefix);
         // Core walks the full lineage table only to rebuild a reverse lookup when a
@@ -6313,6 +6407,162 @@ mod tests {
         let read = owner_view.memory().read_at(&snapshot, DocumentId::head(entity), None).expect("the Owner reads the document whole");
         let refusal = door.edit(&snapshot, &kind, &cx, DocumentId::head(entity), &read.version, vec![TextChange { from: read.cursor(0), to: read.cursor(0), insert: "x".into() }], Source::UserStated, &[]).expect_err("no edit of a document not given whole");
         assert_eq!(refusal.word, core_memory::words::NOT_SHOWN, "refused as not shown whole, never by editing a shorter text");
+    }
+
+    #[test]
+    fn head_disclosure_matches_the_whole_prefix_even_for_non_plain_or_corrupt_edits() {
+        use core_memory::lineage::{Lineage, SealCause, lineage_draft};
+        use core_memory::shapes::TABLE_DOCUMENT;
+        use core_memory::text_ops::{OpRow, head_edited_scanned};
+        use core_rows::memory::{Holders, KIND_HOLDERS, MemoryCalls, NewEntity};
+        use core_rows::readers::Readers;
+
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).unwrap().clone();
+        let place = world("a");
+        let stamp = |at| Stamp {
+            who: id("owner"),
+            when: Moment(at),
+            basis: id("receipt"),
+            machine: id("machine"),
+        };
+        let mut cx = WriteContext {
+            writer: Writer {
+                id: stamp(10).who,
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
+        let new = NewEntity {
+            origin: b"page/1".to_vec(),
+            place,
+            label: "pond".into(),
+            fields: BTreeMap::new(),
+            level: level::PUBLIC,
+            document: Some("a".into()),
+            source: Source::UserStated,
+            written_from: Vec::new(),
+        };
+        let (entity, birth) =
+            core_memory::put_entity_with_document(&v.store.snapshot(), &|_| true, &kind, &cx, new)
+                .unwrap();
+        v.write
+            .apply(Change::from_batch(birth, &stamp(10)))
+            .unwrap();
+        for at in [20, 30] {
+            cx.at = Moment(at);
+            let change = core_memory::DocumentChange {
+                offset: 1,
+                remove: 0,
+                insert: "b".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            };
+            let edit = core_memory::edit_document(&v.store.snapshot(), &kind, &cx, entity, change)
+                .unwrap();
+            v.write.apply(Change::from_batch(edit, &stamp(at))).unwrap();
+        }
+        let reader = person("reader", &[place], level::PUBLIC);
+        let check = |v: &Vault, caller: Reader, plain: bool| {
+            let snap = v.store.snapshot();
+            let key = ix::doc_head_key(entity);
+            let head = snap
+                .get(&key)
+                .unwrap()
+                .read::<ix::DocumentHeadSummary>()
+                .unwrap();
+            assert_eq!(head.uniform_plain, plain);
+            let raw = view(v, caller.clone());
+            let prefix = entity.0.to_stored();
+            let rows = raw.scan(&TABLE_DOCUMENT, &prefix);
+            let expected = if rows.len() == snap.scan(&TABLE_DOCUMENT, &prefix).len() {
+                head_edited_scanned(&raw, entity, Some(rows))
+            } else {
+                (None, None)
+            };
+            let narrowed = view(v, caller);
+            assert!(narrowed.get(&key).is_none());
+            let answer = narrowed.memory().head_edited(&snap, entity);
+            assert_eq!(answer, expected);
+            assert!(
+                narrowed
+                    .served()
+                    .iter()
+                    .any(|r| r.key == core_memory::entity_key(entity))
+            );
+            answer
+        };
+        assert!(check(&v, reader.clone(), true).0.is_some());
+        let Reader::Value(mut cut) = reader.clone() else {
+            unreachable!()
+        };
+        cut.sights[0].window.until = Some(Moment(20));
+        assert_eq!(check(&v, Reader::Value(cut.clone()), true), (None, None));
+        // Both ends visible, the edit in between still withheld.
+        cut.sights.push(Sight {
+            place,
+            floor: level::PUBLIC,
+            window: Window {
+                from: Some(Moment(30)),
+                until: None,
+            },
+        });
+        assert_eq!(check(&v, Reader::Value(cut), true), (None, None));
+        let snap = v.store.snapshot();
+        let (edit, row) = core_memory::document_rows(&snap, entity)
+            .into_iter()
+            .find(|(_, row)| row.stamp.when == Moment(30))
+            .unwrap();
+        let original = Draft::new(edit.clone(), row.kind.clone(), place, row.body.clone());
+        let mut elsewhere = original.clone();
+        elsewhere.place = world("b");
+        let mut corrupt = row.read::<OpRow>().unwrap();
+        corrupt.op.insert.push('!');
+        let corrupt = Draft::of(edit.clone(), row.kind.clone(), place, &corrupt);
+        let seal = Lineage {
+            sealed: Some(SealCause::SourceErased),
+            ..Lineage::default()
+        };
+        let holders = Draft::of(
+            core_memory::holders::holders_key(&edit),
+            KIND_HOLDERS,
+            place,
+            &Holders::of_writer(cx.writer.id),
+        );
+        let source = put(
+            &mut v,
+            owner(),
+            place,
+            level::RESTRICTED,
+            "secret",
+            "source",
+        )
+        .unwrap();
+        let restricted = core_memory::lineage::lineage_for(&v.store.snapshot(), &[source]).unwrap();
+        for draft in [
+            original.clone().with_readers(Some(Readers::named([]))),
+            elsewhere,
+            corrupt,
+            holders,
+            lineage_draft(&edit, place, &restricted),
+            lineage_draft(&edit, place, &seal),
+        ] {
+            let key = draft.key.clone();
+            v.write
+                .apply(Change::from_batch(Batch::new().put(draft), &stamp(30)))
+                .unwrap();
+            let refresh = core_memory::index_arrived(&v.store.snapshot(), &key, &v.tables.kinds);
+            v.write
+                .apply(Change::from_batch(refresh, &stamp(31)))
+                .unwrap();
+            check(&v, reader.clone(), false);
+            let undo = if key == edit {
+                Batch::new().put(original.clone())
+            } else {
+                Batch::new().delete(key)
+            };
+            v.write.apply(Change::from_batch(undo, &stamp(30))).unwrap();
+        }
     }
 
     // Guards forged human provenance written by an act no human made.

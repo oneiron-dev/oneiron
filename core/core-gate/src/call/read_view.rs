@@ -8,7 +8,8 @@
 //!   Copy-standing, Grant, Scope, Readers, Settings, Audience, and Sight checks as [`Gate::call`].
 //! - Only pure-read verbs (no writes, no logged reads, no hooks, no money/effects/losses/ports,
 //!   no dynamic act-power selectors, no special Gate-hand routes, and for packs only verbs
-//!   explicitly marked [`VerbMark::ReadBeside`]) are eligible.
+//!   marked [`VerbMark::ReadBeside`] or row lists marked [`VerbMark::ReadBesideOnTheGatesThread`])
+//!   are eligible.
 //! - Any post-proof refusal (which must commit a GA-1 refusal receipt), repeat call (GA-3),
 //!   daily app/agent Grant `last_use` write, metered/blocked/named-refusal call, `RunCut` frame,
 //!   non-empty body batch/acts, pack `CoreCalls` escape, store stop, or snapshot fault returns
@@ -133,7 +134,7 @@ impl GateReadView {
     ///
     /// Never admits write verbs, logged reads, verbs with effects/losses/money/ports, `CoreOnly`
     /// or port-filler verbs, verbs with `Before`/`After` hooks, verbs with registered act-power
-    /// descriptors, special Gate-hand core verbs, or pack verbs lacking [`VerbMark::ReadBeside`].
+    /// descriptors, special Gate-hand core verbs, or pack verbs without an eligible read mark.
     pub fn is_offloadable_read(&self, verb: &Name) -> bool {
         self.verbs
             .get(verb)
@@ -226,11 +227,10 @@ impl GateReadView {
                 true
             }
             VerbBody::Pack(_) => {
-                row.entry.marks.contains(&VerbMark::ReadBeside)
-                    && !row
-                        .entry
-                        .marks
-                        .contains(&VerbMark::ReadBesideOnTheGatesThread)
+                let marks = &row.entry.marks;
+                marks.contains(&VerbMark::ReadBeside)
+                    || (marks.contains(&VerbMark::ListsRows)
+                        && marks.contains(&VerbMark::ReadBesideOnTheGatesThread))
             }
             VerbBody::Sandboxed { .. } | VerbBody::NotHere => false,
         }
@@ -504,6 +504,15 @@ impl GateReadView {
                 let escaped = Cell::new(false);
                 let calls = ReadOnlyCalls {
                     memory: view.memory(),
+                    read,
+                    settings: super::nested::Settings {
+                        view: &view,
+                        machine: read.machine,
+                        pack: &row.owner,
+                        place: judged.input.place,
+                        actor: Some(judged.actor.holder()),
+                        for_whom: Some(judged.for_whom),
+                    },
                     escaped: &escaped,
                     owners,
                     readers: judged.readers.clone(),
@@ -582,13 +591,15 @@ impl GateReadView {
     }
 }
 
-/// Pure read-only [`CoreCalls`] adapter for [`VerbMark::ReadBeside`] pack bodies.
+/// Pure read-only [`CoreCalls`] adapter for eligible pack bodies.
 ///
 /// Any escape attempt (nested verb call, port call, blob staging/reading, room membership query,
 /// turn-making-model lookup, or explicit deadline hook) sets `escaped` so [`GateReadView`]
 /// discards the probe and falls back cleanly to the main Gate thread.
 struct ReadOnlyCalls<'a> {
     memory: crate::memory_door::ActMemory<'a>,
+    read: &'a ReadState,
+    settings: super::nested::Settings<'a>,
     escaped: &'a Cell<bool>,
     owners: Vec<Id>,
     readers: Vec<crate::view::Reader>,
@@ -605,6 +616,35 @@ fn read_only_escape() -> Refusal {
 impl CoreCalls for ReadOnlyCalls<'_> {
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.memory
+    }
+    fn setting_at_row(
+        &self,
+        key: &Name,
+        kind: &Name,
+        row: &RowKey,
+        person: Option<Id>,
+    ) -> Result<core_decls::setting::Value, Refusal> {
+        self.settings.at_row(key, kind, row, person)
+    }
+    fn setting_at(&self, key: &Name, place: &Place) -> Result<core_decls::setting::Value, Refusal> {
+        self.settings.at(key, place)
+    }
+    fn setting_of_person(
+        &self,
+        key: &Name,
+        person: Id,
+    ) -> Result<core_decls::setting::Value, Refusal> {
+        self.settings.of_person(key, person, false)
+    }
+    fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
+        self.settings.origin(&self.read.folded, key, None)
+    }
+    fn setting_origin_for_machine(
+        &self,
+        key: &Name,
+        machine: Id,
+    ) -> Result<core_pack_api::SettingOrigin, Refusal> {
+        self.settings.origin(&self.read.folded, key, Some(machine))
     }
     fn owners(&self) -> Result<Vec<Id>, Refusal> {
         Ok(self.owners.clone())

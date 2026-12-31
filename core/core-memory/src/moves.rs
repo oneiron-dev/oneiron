@@ -1770,6 +1770,7 @@ pub fn restore(view: &dyn View, key: &RowKey) -> Result<Batch, Refusal> {
     };
     let mut ix = Upkeep::new(view);
     ix.order(&doc);
+    ix.refresh_head(view, key);
     Ok(batch.and(ix.finish()))
 }
 
@@ -1943,6 +1944,7 @@ fn reindex_document(view: &dyn View, ix: &mut Upkeep<'_>, entity: EntityId) {
     } else {
         ix.order(&doc);
     }
+    ix.refresh_head(view, &key);
 }
 
 /// Replace a row's words, rebuild the entries that contained them and seal its
@@ -2060,6 +2062,7 @@ pub fn redact(
         reindex_document(&after, &mut ix, entity);
     } else if let Some((_, doc, words)) = crate::indexing::stored_doc(&after, key) {
         index_into(&mut ix, kind, &doc, words.as_deref());
+        ix.refresh_head(&after, key);
     } else {
         ix.remove(key);
     }

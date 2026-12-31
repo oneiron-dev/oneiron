@@ -440,6 +440,9 @@ impl RunSight {
         row: &Row,
         excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
+        if key.table == core_memory::index::TABLE_DOC_HEAD {
+            return false;
+        }
         let Some(of) = core_memory::index::entry_of(key, row) else {
             return false;
         };

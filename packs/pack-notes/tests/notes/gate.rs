@@ -630,3 +630,138 @@ fn a_list_with_no_count_is_cut_at_the_default_and_no_list_passes_the_most() {
         "a list of one kind takes the default too"
     );
 }
+
+#[test]
+fn list_reads_heads_not_the_operations_and_skips_bookkeeping_before_kind_settings() {
+    use core_gate::{CallId, CallReq, PureReadOutcome, Times};
+    use core_pack_api::document::{DocumentId, TextChange, Version};
+    use core_pack_api::rows::memory::{EntityId, Source, WriteContext};
+    use core_pack_api::rows::scope::Moment;
+    use core_pack_api::{ActInput, Answer};
+    use proofs_host::openings::overlaid;
+    use std::sync::{Arc, Mutex};
+
+    // Batch the fixture's edits under the owning pack, one commit per note.
+    // Each TextChange becomes a separate operation. Reads use the real body.
+    let decl = pack_notes::declaration();
+    let kind_decl = decl
+        .kinds
+        .iter()
+        .find(|k| k.name == kinds::NOTE)
+        .unwrap()
+        .clone();
+    let body = overlaid(
+        &decl,
+        pack_notes::body(),
+        move |_, verb, cx, view, input, core| {
+            if *verb != verbs::EDIT {
+                return None;
+            }
+            let frame: ActInput = proofs_host::decode(input);
+            let args: EditArgs = proofs_host::decode(&frame.args);
+            let document = DocumentId::head(EntityId(args.note));
+            let memory = core.memory();
+            let read = memory.read_at(view, document, None).unwrap();
+            let writer = memory.writer().unwrap();
+            let cx = WriteContext { writer, at: cx.at };
+            let changes = (1..=201)
+                .map(|at| TextChange {
+                    from: read.cursor(at),
+                    to: read.cursor(at),
+                    insert: args.text.clone(),
+                })
+                .collect();
+            let (version, batch) = memory
+                .edit(
+                    view,
+                    &kind_decl,
+                    &cx,
+                    document,
+                    &read.version,
+                    changes,
+                    Source::UserStated,
+                    &[],
+                )
+                .unwrap();
+            Some(Ok(Answer {
+                batch,
+                output: postcard::to_allocvec(&version).unwrap(),
+                ..Answer::default()
+            }))
+        },
+    );
+    let mut n = Notes::with_body(Build::default(), body);
+    n.v.start_project("North", home().world);
+    n.v.start_project("South", home().world);
+    let mut expected = Vec::new();
+    for i in 0..64 {
+        let entry = note("observation", &format!("Plot {i}"), &"a".repeat(201));
+        let note = n.write(None, &entry);
+        let edit = EditArgs {
+            note,
+            text: "b".into(),
+        };
+        let after: Version = n.call(None, verbs::EDIT, &edit);
+        let full = n.view(None, note);
+        assert_eq!(full.text.len(), 402);
+        assert_eq!(full.version, Some(after.clone()));
+        assert_eq!(full.note.version, full.version);
+        assert_eq!(full.note.pin, after.pin());
+        expected.push(full.note);
+    }
+    let docs = Name::new("memory.document");
+    assert!(n.rows(docs.clone()) >= 64 * 202);
+    let _: KindNamed = n.call(None, verbs::KIND_REGISTER, &kind("memo", Level::Vault));
+    let registered: Vec<KindSeen> = n.call(None, verbs::KINDS, &());
+    let skipped = registered
+        .into_iter()
+        .find(|k| k.kind == "memo")
+        .unwrap()
+        .key
+        .unwrap();
+    for i in 0..101 {
+        let mut start = note("memo", &format!("Start {i}"), TEXT);
+        start.tags.push("start-map".into());
+        n.write(None, &start);
+    }
+    expected.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note)));
+    let at = Moment(n.v.now());
+    let times = Times {
+        authority: at,
+        recording: at,
+    };
+    let call = CallId::of(&[b"flat list"]);
+    let req = CallReq {
+        call,
+        verb: verbs::LIST,
+        place: home(),
+        for_whom: None,
+        input: proofs_host::frame(postcard::to_allocvec(&ListArgs::default()).unwrap()),
+        presented: n.v.host().gate().present_signing_key(call, times).unwrap(),
+    };
+    let trace = Arc::new(Mutex::new(Default::default()));
+    let result =
+        n.v.host()
+            .gate()
+            .read_handle()
+            .try_call_pure_read(&req, times, Some(trace.clone()));
+    let PureReadOutcome::Done { output, .. } = result else {
+        panic!("{result:?}")
+    };
+    let page: Vec<NoteSeen> = proofs_host::decode(&output);
+    assert_eq!(page.len(), expected.len());
+    for (listed, full) in page.iter().zip(&expected) {
+        assert_eq!(listed, full);
+    }
+    let trace = trace.lock().unwrap();
+    let heads = Name::new("memory.index.doc_head");
+    assert!(
+        trace.tables.contains(&heads)
+            || trace.keys.iter().filter(|k| k.table == heads).count() == 64
+    );
+    assert!(!trace.whole && !trace.tables.contains(&docs));
+    assert!(!trace.keys.iter().any(|key| key.table == docs));
+    assert!(!trace.prefixes.iter().any(|(table, _)| *table == docs));
+    assert!(!trace.ranges.iter().any(|(table, _, _)| *table == docs));
+    assert!(!trace.keys.contains(&skipped));
+}

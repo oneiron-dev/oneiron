@@ -448,3 +448,153 @@ fn gate_registers_lineage_by_source_index_on_open() {
         "LINEAGE_BY_SOURCE must contain the derived row under its source key"
     );
 }
+
+mod read_view_settings {
+    use super::*;
+    use core_decls::setting::PlaceKind;
+    use core_gate::call::read_view::PureReadOutcome as OffLoop;
+    use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+    use core_pack_api::Answer;
+    use core_rows::memory::Source;
+    use core_rows::scope::Place;
+    use core_rows::store::RowKey;
+    use pack_notes::forms::{
+        CreateArgs, Created, KindArgs, KindNamed, KindSeen, ListArgs, NoteSeen,
+    };
+    use pack_notes::note_kinds::{Extraction, Level, Retention};
+    use pack_notes::{keys, kinds, verbs};
+    use proofs_host::Build;
+
+    fn register(v: &mut Vault) {
+        let kind = KindArgs {
+            kind: "memo".into(),
+            name: "Memo".into(),
+            extraction: Extraction::Allowed,
+            level: Level::Vault,
+            retention: Retention::Durable,
+            archive_after_days: None,
+        };
+        let _: KindNamed = v.owner(verbs::KIND_REGISTER, &kind, log_place());
+    }
+
+    fn same(v: &mut Vault, verb: Name, args: Vec<u8>) -> Vec<u8> {
+        let (mut request, times) = request_as(v, None, b"off-loop", verb.clone(), ONE);
+        request.input = frame(args.clone());
+        let view = v.host().gate().read_view();
+        let got = view.eval_pure_read(request, times, times);
+        let OffLoop::Done(CallAnswer::Done { output, .. }) = got else {
+            panic!("{verb} did not finish on the snapshot: {got:?}");
+        };
+        let (mut request, _) = request_as(v, None, b"inline", verb.clone(), ONE);
+        request.input = frame(args);
+        assert_eq!(output, done(v.host().call(request), &verb).0);
+        output
+    }
+
+    #[test]
+    fn registered_kind_settings_run_on_the_read_view() {
+        let decl = pack_notes::declaration();
+        let mut v = Vault::open(Build::default().with_pack(decl.clone(), pack_notes::body()));
+        v.install(&decl);
+        register(&mut v);
+        let listed: Vec<KindSeen> = v.owner(verbs::KINDS, &(), log_place());
+        let row = listed
+            .into_iter()
+            .find(|k| k.kind == "memo")
+            .unwrap()
+            .key
+            .unwrap();
+        let slot = RowSlotValue {
+            at: RowSlot {
+                key: keys::KIND_ARCHIVE_AFTER,
+                kind: kinds::KIND,
+                row,
+                person: None,
+            },
+            value: SettingValue::Int(17),
+        };
+        let answer = v.owner_answer(SET_AT_ROW, &slot, log_place());
+        v.done_or_confirmed(answer, &SET_AT_ROW);
+        let note = CreateArgs {
+            kind: "memo".into(),
+            title: "Depth".into(),
+            text: "two metres".into(),
+            tags: Vec::new(),
+            about: Vec::new(),
+            overrides: Default::default(),
+            source: Source::UserStated,
+            written_from: Vec::new(),
+            origin: None,
+        };
+        let made: Created = v.owner(verbs::CREATE, &note, log_place());
+        let args = postcard::to_allocvec(&ListArgs::default()).unwrap();
+        let notes: Vec<NoteSeen> = decode(&same(&mut v, verbs::LIST, args));
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].note, made.note);
+        let kinds: Vec<KindSeen> = decode(&same(&mut v, verbs::KINDS, vec![]));
+        assert!(
+            kinds
+                .iter()
+                .any(|k| k.kind == "memo" && k.archive_after_days == Some(17))
+        );
+    }
+
+    #[test]
+    fn refusals_match_for_row_place_person_and_origin() {
+        let mut decl = pack_notes::declaration();
+        // Exercise the person-at-row guard, not just rejection of an unsupported slot.
+        let level = decl
+            .keys
+            .iter_mut()
+            .find(|k| k.name == keys::KIND_LEVEL)
+            .unwrap();
+        level.places.push(PlaceKind::PersonAtRow);
+        // Return the refusals as data so both adapters must answer, not retry a refused verb.
+        let probe = proofs_host::openings::overlaid(
+            &decl,
+            pack_notes::body(),
+            |_, verb, _, view, _, core| {
+                if *verb != verbs::KINDS {
+                    return None;
+                }
+                let (key, _) = view.scan(&kinds::KIND, b"").pop().unwrap();
+                let row = RowKey::new(kinds::KIND, key);
+                let other = CallId::of(&[b"someone else"]).0;
+                let words = [
+                    core.setting_at_row(&keys::KIND_LEVEL, &kinds::KIND, &row, Some(other))
+                        .unwrap_err()
+                        .word,
+                    core.setting_at(&keys::KIND_LEVEL, &Place::whole_world(other))
+                        .unwrap_err()
+                        .word,
+                    core.setting_of_person(&keys::LIST_COUNT_DEFAULT, other)
+                        .unwrap_err()
+                        .word,
+                    core.setting_origin(&ONE).err().unwrap().word,
+                    core.setting_origin_for_machine(&keys::KIND_LEVEL, other)
+                        .err()
+                        .unwrap()
+                        .word,
+                ];
+                Some(Ok(Answer {
+                    output: postcard::to_allocvec(&words).unwrap(),
+                    ..Answer::default()
+                }))
+            },
+        );
+        let mut v = Vault::open(Build::default().with_pack(decl.clone(), probe));
+        v.install(&decl);
+        register(&mut v);
+        let words: [Name; 5] = decode(&same(&mut v, verbs::KINDS, Vec::new()));
+        assert_eq!(
+            words,
+            [
+                core_gate::core_body::part_a::words::OUTSIDE_THE_PLACE,
+                core_setting::words::OUTSIDE_THE_JUDGED_PLACE,
+                core_setting::words::ANOTHER_PERSONS_VALUE,
+                core_setting::words::UNKNOWN_KEY,
+                core_setting::words::PLACE_NOT_ADMITTED,
+            ]
+        );
+    }
+}

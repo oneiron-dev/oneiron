@@ -89,7 +89,7 @@ impl Notes {
         Self::with_body(others, body())
     }
 
-    fn with_body(
+    pub(crate) fn with_body(
         others: Build,
         notes: impl core_pack_api::CompiledBody + Send + Sync + 'static,
     ) -> Notes {

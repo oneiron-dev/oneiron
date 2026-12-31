@@ -847,6 +847,7 @@ fn land_with_outcomes(
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
     expects.extend(numbered.expects);
+    finalize_document_heads(&before, &mut ops);
     let text_witness_ops = commit_text_witness_ops(
         &before,
         &gate.tables.kinds,
@@ -1944,6 +1945,53 @@ fn lineage_marks_of_view(view: &dyn View, row: &RowKey) -> Option<Vec<core_memor
         core_memory::Held::Ground => Some(Vec::new()),
         core_memory::Held::Lineage(lin) if lin.sealed.is_none() => Some(lin.marks()),
         core_memory::Held::Lineage(_) | core_memory::Held::Unreadable => None,
+    }
+}
+
+/// A move works through a narrowed view, before the served floor and the final
+/// stamp are known. Certify the actual rows, including arrivals and side-row changes,
+/// on the commit overlay. An unindexed change must not leave an older head live.
+fn finalize_document_heads(before: &dyn View, ops: &mut Vec<Op>) {
+    use core_memory::index::{DocumentHeadSummary, doc_head_key, document_head_owner};
+    let touched: std::collections::BTreeSet<_> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Put { key, .. } | Op::Delete { key } => document_head_owner(key),
+            _ => None,
+        })
+        .collect();
+    if touched.is_empty() {
+        return;
+    }
+    let staged = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Put { key, row } => Some((key.clone(), Some(row.clone()))),
+            Op::Delete { key } => Some((key.clone(), None)),
+            _ => None,
+        })
+        .collect();
+    let after = CommitOverlay { before, staged };
+    for entity in touched {
+        let key = doc_head_key(entity);
+        match after.staged.get(&key) {
+            Some(Some(_)) => {
+                let head = DocumentHeadSummary::from_view(&after, entity);
+                for op in ops.iter_mut() {
+                    if let Op::Put { key: k, row } = op
+                        && *k == key
+                    {
+                        if let Some(head) = &head {
+                            row.body = core_memory::stored::bytes(head);
+                        } else {
+                            *op = Op::Delete { key: key.clone() };
+                        }
+                    }
+                }
+            }
+            None if before.get(&key).is_some() => ops.push(Op::Delete { key }),
+            _ => {}
+        }
     }
 }
 

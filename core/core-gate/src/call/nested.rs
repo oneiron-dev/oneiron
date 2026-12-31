@@ -170,6 +170,7 @@ mod calls_ports;
 mod calls_producer;
 mod calls_scan;
 mod calls_settings;
+pub(super) use calls_settings::Settings;
 mod calls_talk;
 mod calls_verbs;
 mod calls_view;
@@ -1598,6 +1599,11 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         &self,
         place: &Place,
     ) -> Result<(&crate::view::NarrowedView, core_setting::ReadAt), Refusal> {
+        let settings = self.settings()?;
+        Ok((settings.view, settings.read_at(place)))
+    }
+
+    fn settings(&self) -> Result<Settings<'_>, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
         }
@@ -1612,28 +1618,14 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             })?
             .state(self.times)
             .machine;
-        let view = self.header.memory.act_view();
-        let chain = match place.project {
-            core_rows::scope::Axis::One(project) => {
-                core_project::parent_chain(&view.whole(), core_project::ProjectId(project))
-                    .unwrap_or_default()
-            }
-            core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(*place),
-        };
-        let person = self
-            .for_whom
-            .or(self.chain.first().copied())
-            .and_then(|h| h.person_id());
-        Ok((
-            view,
-            core_setting::ReadAt {
-                chain,
-                person,
-                machine: Some(machine),
-                item: None,
-                row: None,
-            },
-        ))
+        Ok(Settings {
+            view: self.header.memory.act_view(),
+            machine,
+            pack: &self.pack,
+            place: self.place,
+            actor: self.chain.first().copied(),
+            for_whom: self.for_whom,
+        })
     }
 
     fn setting_origin_read(
@@ -1641,46 +1633,14 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         key: &Name,
         machine: Option<core_base::fingerprint::Id>,
     ) -> Result<core_pack_api::SettingOrigin, Refusal> {
-        let (view, mut at) = self.setting_reader(&self.place)?;
-        if let Some(m) = machine {
-            if view.tables().keys.owner_of(key) != Some(&self.pack) {
-                return Err(Refusal::new(
-                    core_setting::words::UNKNOWN_KEY,
-                    format!("the pack {} declares no setting key {key}", self.pack),
-                ));
-            }
-            let decl = view.tables().keys.require(key)?;
-            if !decl.admits(core_decls::setting::PlaceKind::Machine) {
-                return Err(Refusal::new(
-                    core_setting::words::PLACE_NOT_ADMITTED,
-                    format!("the setting key {key} keeps no value at a machine's place"),
-                ));
-            }
-            at.machine = Some(m);
-        }
+        let settings = self.settings()?;
         let gate = self.gate.try_borrow().map_err(|_| {
             Refusal::new(
                 super::words::NESTED_TOO_DEEP,
                 "the Gate is already lent to a call of this body",
             )
         })?;
-        let origin = core_setting::value_with_origin(
-            &view.whole(),
-            &gate.folded().setting,
-            &view.tables().keys,
-            &self.pack,
-            key,
-            &at,
-            gate.folded().rooted,
-        )?;
-        let named = |act: &core_base::fingerprint::Id| {
-            bound_place::signing_act(&view.whole(), gate.folded(), act)
-        };
-        Ok(core_pack_api::SettingOrigin {
-            value: origin.in_force.value,
-            mark: origin.mark,
-            acts: origin.acts.iter().filter_map(named).collect(),
-        })
+        settings.origin(gate.folded(), key, machine)
     }
 
     fn check_room_member(

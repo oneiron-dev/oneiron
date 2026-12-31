@@ -515,7 +515,7 @@ fn scan_document_with(
     view: &dyn View,
     entity: EntityId,
     scanned: Option<Vec<(Vec<u8>, Row)>>,
-    read_op: impl Fn(&RowKey, &mut Row, OpId) -> Option<OpRow>,
+    mut read_op: impl FnMut(&RowKey, &mut Row, OpId) -> Option<OpRow>,
     read_edit: impl Fn(&Row) -> Option<DocumentEdit>,
 ) -> ScannedDocument {
     let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
@@ -1518,13 +1518,44 @@ pub fn head_edited_scanned(
     entity: EntityId,
     scanned: Option<Vec<(Vec<u8>, Row)>>,
 ) -> (Option<Version>, Option<(Moment, Id)>) {
-    let mut doc = scan_document_with(
+    let doc = scan_document_with(
         view,
         entity,
         scanned,
         |key, row, id| head_op(view, key, row, entity, id),
         edit_metadata,
     );
+    head_from_scan(view, entity, doc)
+}
+
+/// For index upkeep, report any rejected operation as well as the standing head.
+/// A rejected operation can still have the newest stamp; never certify that prefix.
+pub(crate) fn checked_head(
+    view: &dyn View,
+    entity: EntityId,
+    rows: Vec<(Vec<u8>, Row)>,
+) -> (Option<Version>, Option<(Moment, Id)>, bool) {
+    let mut bound = true;
+    let doc = scan_document_with(
+        view,
+        entity,
+        Some(rows),
+        |key, row, id| {
+            let op = bound_op(view, key, row, entity, id);
+            bound &= op.is_some();
+            op
+        },
+        edit_metadata,
+    );
+    let (version, edited) = head_from_scan(view, entity, doc);
+    (version, edited, bound)
+}
+
+fn head_from_scan(
+    view: &dyn View,
+    entity: EntityId,
+    mut doc: ScannedDocument,
+) -> (Option<Version>, Option<(Moment, Id)>) {
     let newest = doc.newest;
     let Some((_, body)) = crate::read_entity(view, &entity) else {
         return (None, newest);

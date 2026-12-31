@@ -449,15 +449,17 @@ fn noted_one_with_edited(
     order: ListOrder,
     pre_edited: Option<Option<(Moment, Id)>>,
 ) -> Result<Option<NoteSeen>, Refusal> {
-    // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
-    if args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+    if args.kind.as_deref().is_some_and(|kind| note.kind() != kind)
+        || !tags_are_listed(&note.tags(), args.tag.as_deref())
+        || args
+            .about
+            .is_some_and(|about| !note.about().contains(&about))
+    {
         return Ok(None);
     }
     let level = act.try_level_of(&note)?;
     if (args.exclude_writer_only == Some(true) && level == Level::WriterOnly)
         || !act.level_admits_reader(level, &note, args.kind.as_deref())
-        || !tags_are_listed(&note.tags(), args.tag.as_deref())
-        || args.about.is_some_and(|about| !note.about().contains(&about))
     {
         return Ok(None);
     }
@@ -575,12 +577,25 @@ fn listed_in_order(
     let moment_of = |seen: &NoteSeen| if edited { seen.edited } else { seen.written };
     let mut top_moments: BinaryHeap<Reverse<Moment>> = BinaryHeap::with_capacity(count.min(1024));
     loop {
-        for walk in walks.iter_mut().filter(|walk| walk.page.is_empty() && !walk.ended) {
+        for (i, walk) in walks.iter_mut().enumerate() {
+            if !walk.page.is_empty() || walk.ended {
+                continue;
+            }
+            // One entry proves the cut unless it ties. Start secondary facets small;
+            // a facet that contributes notes can grow to fill the remaining places.
+            let left = count - top_moments.len();
+            let take = if left == 0 {
+                1
+            } else if i > 0 && walk.after.is_none() {
+                left.min(8)
+            } else {
+                left.clamp(8, WALK_PAGE)
+            };
             let Some((page, next)) = act.core.memory().newest_entries(
                 act.view,
                 &walk.at,
                 walk.after.as_deref(),
-                WALK_PAGE,
+                take,
                 &place_admits,
             ) else {
                 return Ok(None);
