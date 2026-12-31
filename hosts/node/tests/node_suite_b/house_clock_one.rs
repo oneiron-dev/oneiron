@@ -184,10 +184,15 @@ fn limits_and_deadline() {
     assert_eq!(refused("gap")["eligible_ms"], admitted + 20_000);
     h.limits(1, 1, 60);
     assert_eq!(refused("cap")["bound"], 1);
-    for (n, by_pause, deadline) in [(2, true, 60), (3, false, 6)] {
+    // The clock is paused while a round is set up: it can take no timer that is left over and start no turn under the
+    // last limits. Round 2 ends with the pause that round 3 is set up in.
+    h.control("paused");
+    // Round 3's deadline counts from the clock's own start: a loaded machine has 18 s to bring the harness up.
+    for (n, by_pause, deadline) in [(2, true, 60), (3, false, 20)] {
         plan(&h, "tree");
-        h.timer(1, &[]);
         h.limits(1, 10, deadline);
+        h.timer(1, &[]);
+        h.control("resumed");
         let tree = h.wait_for_trace("the tree", "detached", n - 2);
         let pid = tree["pid"].as_str().unwrap();
         let procfs = Path::new("/proc");
@@ -218,7 +223,7 @@ fn limits_and_deadline() {
         } else {
             let after = told["at"].as_u64().unwrap() - start;
             assert!(
-                (3_900..6_000).contains(&after),
+                (17_900..20_000).contains(&after),
                 "told {after} ms after the start"
             );
         }
@@ -228,7 +233,6 @@ fn limits_and_deadline() {
             if by_pause { "stopped" } else { "deadline" }
         );
         assert!(end["turn"].is_null());
-        h.control("resumed");
     }
     clock.stop("-TERM");
 }

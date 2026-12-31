@@ -39,8 +39,9 @@ const CARRIES: [&str; 3] = ["talk.wake.read", "talk.wake.take", "talk.turn.job_e
 
 /// The stand-in harness. It reads `plan` beside itself (`{"mode", "nonce", "answer"}`), writes to `trace` what it was
 /// started with, writes a note titled with the nonce through the kit's MCP server, and says the answer. In the mode
-/// `hold` it waits for the file `finish` first; in the mode `tree` it and a program that left its session hear TERM
-/// and stay.
+/// `hold` it waits for the file `finish` first. In the mode `tree` it calls no MCP server and says nothing: right after
+/// its row `start` it installs its SIGTERM handler and forks a child that leaves its session (the row `detached`), and
+/// both hear TERM and stay.
 const HARNESS: &str = r#"#!/usr/bin/python3 -I
 import json, os, pathlib, signal, subprocess, sys, time
 root = pathlib.Path(__file__).parent
@@ -50,6 +51,12 @@ def trace(event, **details):
     with open(root/'trace', 'ab', buffering=0) as f:
         f.write((json.dumps(row)+'\n').encode())
 trace('start', cwd=os.getcwd(), argv=sys.argv[1:], stdin=sys.stdin.read(), env=dict(os.environ), session=os.environ['ONEIRON_SESSION'])
+if plan['mode'] == 'tree':
+    signal.signal(signal.SIGTERM, lambda sig, frame: trace('term'))
+    if not os.fork():
+        os.setsid()
+        trace('detached')
+    while True: signal.pause()
 server = json.loads(pathlib.Path('.mcp.json').read_text())['mcpServers']['oneiron']
 p = subprocess.Popen([server['command']] + server['args'], env={**os.environ, **server['env']},
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -66,12 +73,6 @@ body = json.loads(result['content'][0]['text'])
 p.stdin.close()
 assert p.wait() == 0
 trace('mcp', actor=body['receipt']['actor']['id'], note=body['output']['note'])
-if plan['mode'] == 'tree':
-    signal.signal(signal.SIGTERM, lambda sig, frame: trace('term'))
-    if not os.fork():
-        os.setsid()
-        trace('detached')
-    while True: signal.pause()
 while plan['mode'] == 'hold' and not (root/'finish').exists(): time.sleep(.01)
 print(plan['answer'], flush=True)
 trace('exit')
