@@ -1493,8 +1493,8 @@ impl Sight for Points<'_, '_> {
     }
 }
 
-/// A read of a room or of one turn by the index, when this act is shown the room's marker; `None`: the room is read
-/// whole, as before (a room written before the index, or another read).
+/// A read of a room by the index, when this act is shown the room's marker; `None`: the room is read whole, as before
+/// (a room written before the index, or a read its rows cannot answer).
 pub(super) fn read(
     call: &Call<'_>,
     ask: &ReadAsk,
@@ -1506,17 +1506,15 @@ pub(super) fn read(
         ReadAsk::Span(args) => args.room,
         ReadAsk::Thread(args) => args.room,
         ReadAsk::Replies(args) => args.room,
-        ReadAsk::TurnModels(args) if args.thread.is_some() => args.room,
-        _ => return None,
+        ReadAsk::TurnModels(args) => args.room,
     };
     let marker = call.view.get(&marker_key(room))?;
     if !call.cx.place.is_inside(&marker.place) {
         return None;
     }
-    if matches!(
-        ask,
-        ReadAsk::Thread(_) | ReadAsk::Replies(_) | ReadAsk::TurnModels(_)
-    ) {
+    if matches!(ask, ReadAsk::Thread(_) | ReadAsk::Replies(_))
+        || matches!(ask, ReadAsk::TurnModels(args) if args.thread.is_some())
+    {
         call.view.get(&links_marker_key(room))?;
     }
     let points = Points::new(call, room);
@@ -1800,6 +1798,9 @@ pub(super) fn read(
                 empty,
             )
         }
+        ReadAsk::TurnModels(args) if args.thread.is_none() => {
+            return main_line_models(&points, args.after, rows);
+        }
         ReadAsk::TurnModels(args) => {
             let thread = args.thread?;
             let (found, more) = if points.ensure_turn(thread) {
@@ -1866,6 +1867,60 @@ pub(super) fn read(
         }
     };
     Some(Ok(answer))
+}
+
+/// The turn models of a room's main line by the index (row p1-pack-talk-indexed-main-line-turn-models): this machine's
+/// head and the turns it follows, each by one point read, so no turn of a thread or of a fork is read, and no message.
+/// `None`: the head or a turn on its line is not shown to this act, stands in a thread or comes round again. What is
+/// shown of such a line, or its refusal, is the whole read's to give.
+fn main_line_models(
+    points: &Points<'_, '_>,
+    after: Option<Id>,
+    rows: usize,
+) -> Option<Result<(Answer, bool), Refusal>> {
+    let (call, room) = (points.call, points.room);
+    let head = points.head_for_read();
+    // A reader shown no turn of a room whose roster is out of its sight is refused by name, as the whole read refuses it.
+    if head.is_none()
+        && super::roster_out_of_sight(call, room)
+        && !super::house_access::has_visible_turn_in_room(call, room, &[])
+    {
+        return Some(Err(crate::body::refuse(
+            crate::words::NOT_IN_ROOM,
+            format!(
+                "room {room} is not a room this reader is in at this place: it reads no turn and no roster of it here"
+            ),
+        )));
+    }
+    let (mut line, mut met, mut next) = (Vec::new(), BTreeSet::new(), head);
+    while let Some(id) = next {
+        let turn = points.turn(id).filter(|turn| turn.thread.is_none())?;
+        if !met.insert(id) {
+            return None;
+        }
+        line.push(id);
+        next = turn.follows;
+    }
+    line.reverse();
+    let cut = match crate::room_pages::cut_page_after(&line, |id| *id, after, rows) {
+        Ok(cut) => cut,
+        Err(refused) => return Some(Err(page_refused(refused))),
+    };
+    let turns: Vec<_> = line[cut.start..cut.end]
+        .iter()
+        .map(|&turn| crate::forms::TurnModel {
+            turn,
+            model: call
+                .core
+                .turn_making_model(&turn_row_key_in(points.conv, turn)),
+        })
+        .collect();
+    let empty = turns.is_empty();
+    let page = crate::forms::TurnModels {
+        turns,
+        next_after: cut.next_after,
+    };
+    Some(Ok((done(&page, Batch::new()), empty)))
 }
 
 /// Selective per-turn loading requirements for `read_named_with_needs`.

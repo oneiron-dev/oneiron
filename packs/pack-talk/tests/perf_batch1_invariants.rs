@@ -12,10 +12,11 @@ use core_pack_api::rows::scope::ScopeValue;
 use core_pack_api::rows::store::{ReaderRule, RowIndex};
 use laboratory::*;
 use pack_talk::forms::*;
-use pack_talk::kept_forms::turn_row_key;
+use pack_talk::kept_forms::{conversation_row_key, turn_row_key};
 use pack_talk::placed::{
     Action, Claim, Finish, GuardedWake, Outcome, Win, encode_read_args, encode_take_args,
 };
+use pack_talk::room_pages::PageRefused;
 use pack_talk::{keys, kinds, powers, verbs, words};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -742,6 +743,86 @@ fn replies_turn_models_and_thread_tip_paginate_without_full_thread_decode() {
         "ask_again must load messages only for target turn, got {}: {ask_c:?}",
         ask_c.scans(&TABLE_MESSAGE)
     );
+}
+
+/// A page of the main line's turn models reads each turn of the trunk once and nothing else of the room: no turn of a
+/// thread or of a fork, no message, no scan. A room with no turn reads none, under the first marker of its index alone.
+/// A cursor that names no turn of the line is refused.
+#[test]
+fn main_line_turn_models_reads_trunk_without_room_or_message_scans() {
+    let mut lab = Lab::open();
+    let full = lab.room;
+    let trunk: Vec<Id> = (0..5)
+        .map(|i| lab.post(None, lab.to(&[]), &format!("trunk {i}")).turn)
+        .collect();
+    // Off the line, under the four turns below the head.
+    let below = |i: usize| trunk[i % 4];
+    let replies: Vec<Id> = (0..40)
+        .map(|i| {
+            let reply = reply_placing(full.id, below(i), below(i));
+            lab.post(None, reply, "in a thread").turn
+        })
+        .collect();
+    let forks: Vec<Id> = (0..15)
+        .map(|i| {
+            let fork = placing(full.id, Some(below(i)));
+            lab.post(None, fork, "a fork").turn
+        })
+        .collect();
+
+    // The turns a page tells, where the next one starts, and how many turns the call read.
+    let read = |lab: &mut Lab, after: Option<Id>| {
+        let counts = measure_next(lab, verbs::READ_TURN_MODELS);
+        let args = ReadTurnModelsArgs {
+            room: lab.room.id,
+            thread: None,
+            after,
+        };
+        let page: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args);
+        let c = counts.lock().unwrap().clone();
+        for table in [&TABLE_TURN, &TABLE_MESSAGE] {
+            assert_eq!(c.scans(table) + c.scan_ranges(table), 0, "{table}: {c:?}");
+        }
+        assert_eq!(c.gets(&TABLE_MESSAGE), 0, "{c:?}");
+        let turns: Vec<Id> = page.turns.iter().map(|t| t.turn).collect();
+        (turns, page.next_after, c.gets(&TABLE_TURN))
+    };
+    lab.set(keys::READ_TURN_MODELS_MAX, json!(3));
+    let mut after = None;
+    for (line, next) in [(&trunk[..3], Some(trunk[2])), (&trunk[3..], None)] {
+        let (turns, next_after, gets) = read(&mut lab, after);
+        assert_eq!((turns.as_slice(), next_after), (line, next));
+        assert!(
+            gets <= trunk.len(),
+            "{gets} turns read for a trunk of 5 in a room of 60"
+        );
+        after = next_after;
+    }
+
+    let empty = lab.make_room(inside(world("home"), "empty"));
+    lab.enter(empty);
+    let marker = [conversation_row_key(empty.id).key.as_slice(), b"/index"].concat();
+    lab.plant(vec![Draft::new(
+        RowKey::new(kinds::ROOM_INDEX, marker),
+        kinds::ROOM_INDEX,
+        empty.place,
+        Vec::from(*b"indexed"),
+    )]);
+    assert_eq!(read(&mut lab, None), (Vec::new(), None, 0));
+
+    for (room, after) in [(full, replies[0]), (full, forks[0]), (empty, trunk[0])] {
+        lab.enter(room);
+        let args = ReadTurnModelsArgs {
+            room: room.id,
+            thread: None,
+            after: Some(after),
+        };
+        let refusal = proofs_host::refused(lab.call(None, verbs::READ_TURN_MODELS, &args));
+        assert_eq!(
+            (refusal.word, refusal.why.as_str()),
+            (words::PAGE_REFUSED, PageRefused::CursorNotInList.reason())
+        );
+    }
 }
 
 #[test]

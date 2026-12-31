@@ -15,7 +15,8 @@ use core_pack_api::{
 };
 use laboratory::*;
 use pack_talk::forms::*;
-use pack_talk::verbs;
+use pack_talk::kept_forms::conversation_row_key;
+use pack_talk::{kinds, verbs, words};
 
 const PACK: Name = Name::new("model");
 const ORDER: Name = Name::new("model.order");
@@ -307,4 +308,101 @@ fn turn_models_without_thread_returns_only_main_line_not_off_head_fork() {
     let turns: Vec<_> = page.turns.iter().map(|t| t.turn).collect();
     assert_eq!(turns, [root, head]);
     assert_eq!(page.next_after, None);
+}
+
+/// On an indexed room's main line each turn is told with the model that made it, and no turn of a thread or of a fork is
+/// told. One who is not in the room is refused by name wherever he asks, whether a turn stands in it yet or not: by the
+/// read when he may read rosters there, and else by the guard on his empty page. One who came late is told of the turns
+/// since he came alone, though they follow turns he is not shown.
+#[test]
+fn main_line_turn_models_matches_visibility_not_in_room_and_making_models() {
+    let more = Build::default().with_pack(writer(), Writer);
+    let mut lab = Lab::with(pack_talk::declaration(), more);
+    lab.join_with(pack_holder(&PACK).id, History::Full);
+    let room = lab.room;
+    let args = |room: Id| ReadTurnModelsArgs {
+        room,
+        thread: None,
+        after: None,
+    };
+
+    let mut line = Vec::new();
+    for made in [Some(("cedar", None)), Some(("pine", Some("birch"))), None] {
+        let post = turn(placing(room.id, line.last().copied()), "words");
+        match made {
+            Some(names) => {
+                let post = frame(Some(room.place), raw(&post));
+                done(
+                    lab.call(None, ORDER, &(frame(None, raw(&names)), post)),
+                    &ORDER,
+                );
+                lab.vault.ticks(3);
+            }
+            None => drop(lab.post_with(None, verbs::TURN_POST, &post)),
+        }
+        line.extend(lab.page(None).head);
+    }
+    let thread = TurnPlacing {
+        thread: Some(line[0]),
+        ..placing(room.id, None)
+    };
+    lab.post(None, thread, "in a thread");
+    lab.post(None, placing(room.id, Some(line[0])), "a fork");
+    let told: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args(room.id));
+    let told: Vec<_> = told
+        .turns
+        .iter()
+        .map(|t| (t.turn, t.model.as_deref()))
+        .collect();
+    let models = [Some("cedar"), Some("birch"), None];
+    assert_eq!(told, line.iter().copied().zip(models).collect::<Vec<_>>());
+
+    let empty = lab.make_room(inside(room.place, "nothing said yet"));
+    lab.enter(empty);
+    let marker = [conversation_row_key(empty.id).key.as_slice(), b"/index"].concat();
+    lab.plant(vec![Draft::new(
+        RowKey::new(kinds::ROOM_INDEX, marker),
+        kinds::ROOM_INDEX,
+        empty.place,
+        Vec::from(*b"indexed"),
+    )]);
+    lab.enter(room);
+    for (label, holds, why) in [
+        (
+            "reads rosters",
+            vec![pack_talk::powers::READ, powers::READ],
+            "this reader is in at this place: it reads no turn and no roster of it here",
+        ),
+        (
+            "reads no roster",
+            vec![pack_talk::powers::READ],
+            "this actor is in at this place: no standing room membership here",
+        ),
+    ] {
+        let outsider = lab.vault.let_in_agent(label, None);
+        lab.allow(outsider, &holds);
+        for asked in [empty.id, room.id] {
+            for at in [empty.place, room.place] {
+                let (key, args) = (Some(outsider.key), args(asked));
+                let answer = lab.call_at(at, key, verbs::READ_TURN_MODELS, &args);
+                let refusal = proofs_host::refused(answer);
+                assert_eq!(refusal.word, words::NOT_IN_ROOM);
+                assert_eq!(refusal.why, format!("room {asked} is not a room {why}"));
+            }
+        }
+    }
+
+    lab.vault.machine.later(1_000);
+    let late = lab.vault.let_in("late", Some(room.place));
+    lab.join_with(late.person.0, History::FromNow);
+    lab.vault.machine.later(1_000);
+    let told_to_late = |lab: &mut Lab| -> Vec<Id> {
+        let told: TurnModels = lab.done(Some(late.key), verbs::READ_TURN_MODELS, &args(room.id));
+        told.turns.iter().map(|t| t.turn).collect()
+    };
+    assert!(told_to_late(&mut lab).is_empty());
+    let since = lab.post(None, placing(room.id, None), "since he came").turn;
+    let follows = lab.read_turn(None, since).turn.unwrap().row.follows;
+    assert_eq!(follows, line.last().copied());
+    assert_eq!(told_to_late(&mut lab), [since]);
 }
