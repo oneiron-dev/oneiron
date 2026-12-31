@@ -2,8 +2,101 @@
 use super::*;
 use std::time::Instant;
 
+const WATCH_TICK: Duration = Duration::from_secs(1);
+const SUSPEND_THRESHOLD: Duration = Duration::from_secs(10);
 const FAIL_AFTER: Duration = Duration::from_secs(15);
-const HOLD: Duration = Duration::from_secs(60);
+const INITIAL_QUARANTINE_HOLD: Duration = Duration::from_secs(60);
+const MAX_QUARANTINE_HOLD: Duration = Duration::from_secs(900);
+const STABLE_RESET_AFTER: Duration = Duration::from_secs(120);
+
+fn detect_suspend_jump(
+    mono_elapsed: Duration,
+    wall_elapsed: Option<Duration>,
+    expected_tick: Duration,
+    threshold: Duration,
+) -> bool {
+    let limit = expected_tick.saturating_add(threshold);
+    mono_elapsed > limit || wall_elapsed.is_some_and(|elapsed| elapsed > limit)
+}
+
+struct SuspendWatcher {
+    mono: Instant,
+    wall: SystemTime,
+}
+
+impl SuspendWatcher {
+    fn new() -> Self {
+        Self {
+            mono: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> bool {
+        let wall = SystemTime::now();
+        let resumed = detect_suspend_jump(
+            now.duration_since(self.mono),
+            wall.duration_since(self.wall).ok(),
+            WATCH_TICK,
+            SUSPEND_THRESHOLD,
+        );
+        self.mono = now;
+        self.wall = wall;
+        resumed
+    }
+}
+
+struct HeldRelay {
+    until: Instant,
+    slot: usize,
+    config: Arc<iroh::RelayConfig>,
+}
+
+/// Only the selected home can demonstrate continuous health. An unobserved
+/// relay keeps its last hold, but gets no credit for time off the map.
+#[derive(Default)]
+struct QuarantineTracker {
+    holds: BTreeMap<usize, Duration>,
+    observed: Option<(usize, bool, Instant)>,
+}
+
+impl QuarantineTracker {
+    /// Returns the slot due for quarantine, if any. A change of home or of
+    /// connectivity starts a new interval, not a continuation of the old one.
+    fn observe(&mut self, slot: Option<usize>, connected: bool, now: Instant) -> Option<usize> {
+        let Some(slot) = slot else {
+            self.observed = None;
+            return None;
+        };
+        let since = match self.observed {
+            Some((last, up, since)) if last == slot && up == connected => since,
+            _ => now,
+        };
+        self.observed = Some((slot, connected, since));
+        let elapsed = now.duration_since(since);
+        if connected && elapsed >= STABLE_RESET_AFTER {
+            self.holds.remove(&slot);
+        }
+        if !connected && elapsed >= FAIL_AFTER {
+            self.observed = None;
+            return Some(slot);
+        }
+        None
+    }
+
+    fn quarantine(&mut self, slot: usize) -> Duration {
+        *self
+            .holds
+            .entry(slot)
+            .and_modify(|hold| *hold = (*hold * 2).min(MAX_QUARANTINE_HOLD))
+            .or_insert(INITIAL_QUARANTINE_HOLD)
+    }
+
+    fn reset_all(&mut self) {
+        self.holds.clear();
+        self.observed = None;
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayHealth {
@@ -59,20 +152,22 @@ fn close_failed_links(shared: &Shared, url: &RelayUrl) {
 }
 
 pub(super) async fn watch_home(shared: Arc<Shared>) {
-    let RelayChoice::Private(raw) = &shared.config.relay else {
-        return;
+    let urls: Vec<RelayUrl> = match &shared.config.relay {
+        RelayChoice::Private(raw) => raw
+            .iter()
+            .map(|s| s.parse().expect("validated relay"))
+            .collect(),
+        _ => Vec::new(),
     };
-    let urls: Vec<RelayUrl> = raw
-        .iter()
-        .map(|s| s.parse().expect("validated relay"))
-        .collect();
     let mut status = shared.endpoint.home_relay_status();
     let mut stop = shared.stop.subscribe();
+    let mut suspend = SuspendWatcher::new();
+    let mut tracker = QuarantineTracker::default();
     let mut prev = None;
-    let mut down = None;
-    let mut held = None;
+    let mut held: Option<HeldRelay> = None;
     while !*stop.borrow_and_update() {
         let now = Instant::now();
+        let resumed = suspend.tick(now);
         let current = status.get();
         let home = current.first();
         let index = home
@@ -85,49 +180,53 @@ pub(super) async fn watch_home(shared: Arc<Shared>) {
             Some(r) if r.last_error().is_some() => "failed",
             Some(_) => "connecting",
         };
-        if prev != Some((index, state)) {
-            if state == "connected" {
-                lock(&shared.redial).clear();
-                shared.dial_wake.notify_one();
-            }
+        if resumed {
+            // Neither outage time nor apparent stability during sleep counts.
+            tracker.reset_all();
+        }
+        // Never remove a second home while the first is still quarantined,
+        // but do count continuous uptime of the surviving home.
+        let connected = state == "connected";
+        let watched = index.filter(|_| connected || (urls.len() > 1 && held.is_none()));
+        let failed = tracker.observe(watched, connected, now);
+        let changed = !urls.is_empty() && prev != Some((index, state));
+        if changed {
             record(&shared, index, state);
             prev = Some((index, state));
         }
-        // Let iroh choose and retry normally. A persistent disconnected home
-        // (including a TLS or authorization failure) must not pin selection.
-        if let Some((until, slot, url, config)) = held.take() {
-            if now >= until {
-                let _ = shared.endpoint.insert_relay(url, config).await;
+        if let Some(home) = held.take_if(|h| resumed || now >= h.until) {
+            let url = urls[home.slot - 1].clone();
+            let _ = shared.endpoint.insert_relay(url, home.config).await;
+            refresh_routes(&shared);
+            record(&shared, Some(home.slot), "restored");
+            prev = None;
+        } else if resumed {
+            refresh_routes(&shared);
+        }
+        if resumed || (changed && connected) {
+            shared.reset_redial();
+            shared.dial_wake.notify_one();
+        }
+        if resumed {
+            record(&shared, index, "resumed");
+        }
+        if let Some(slot) = failed {
+            let url = &urls[slot - 1];
+            if let Some(config) = shared.endpoint.remove_relay(url).await {
                 refresh_routes(&shared);
-                record(&shared, Some(slot), "restored");
+                close_failed_links(&shared, url);
+                held = Some(HeldRelay {
+                    until: now + tracker.quarantine(slot),
+                    slot,
+                    config,
+                });
+                record(&shared, Some(slot), "quarantined");
                 prev = None;
-            } else {
-                held = Some((until, slot, url, config));
             }
-            down = None;
-        } else if let Some(slot) = index.filter(|_| urls.len() > 1 && state != "connected") {
-            match down {
-                Some((i, since)) if i == slot => {
-                    if now.duration_since(since) >= FAIL_AFTER {
-                        let url = urls[slot - 1].clone();
-                        if let Some(config) = shared.endpoint.remove_relay(&url).await {
-                            refresh_routes(&shared);
-                            close_failed_links(&shared, &url);
-                            held = Some((now + HOLD, slot, url, config));
-                            record(&shared, Some(slot), "quarantined");
-                            prev = None;
-                        }
-                        down = None;
-                    }
-                }
-                _ => down = Some((slot, now)),
-            }
-        } else {
-            down = None;
         }
         tokio::select! {
             _ = stop.changed() => break,
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = tokio::time::sleep(WATCH_TICK) => {}
         }
     }
 }
@@ -169,5 +268,61 @@ pub(super) fn token() -> Result<Option<String>, MeshFault> {
             return Err(fail());
         }
         Ok(Some(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suspend_jump_needs_only_one_forward_clock_beyond_the_tick_allowance() {
+        let jump = |mono, wall: Option<u64>| {
+            detect_suspend_jump(
+                Duration::from_secs(mono),
+                wall.map(Duration::from_secs),
+                WATCH_TICK,
+                SUSPEND_THRESHOLD,
+            )
+        };
+        assert!(!jump(1, Some(1)));
+        assert!(!jump(11, Some(11)));
+        assert!(jump(1, Some(15)));
+        assert!(jump(15, Some(1)));
+        assert!(!jump(1, None));
+        assert!(jump(15, None));
+    }
+
+    #[test]
+    fn quarantine_escalates_per_slot_until_resume() {
+        let mut tracker = QuarantineTracker::default();
+        for seconds in [60, 120, 240, 480, 900, 900] {
+            assert_eq!(tracker.quarantine(1), Duration::from_secs(seconds));
+        }
+        assert_eq!(tracker.quarantine(2), Duration::from_secs(60));
+        tracker.reset_all();
+        assert_eq!(tracker.quarantine(1), Duration::from_secs(60));
+        assert_eq!(tracker.quarantine(2), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn only_continuous_connection_to_the_same_home_resets_its_streak() {
+        let mut tracker = QuarantineTracker::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        tracker.quarantine(1);
+        tracker.observe(Some(1), true, start);
+        tracker.observe(Some(1), true, at(119));
+        tracker.observe(Some(1), false, at(120));
+        tracker.observe(Some(1), true, at(130));
+        tracker.observe(Some(1), true, at(140));
+        tracker.observe(Some(1), false, at(141));
+        assert_eq!(tracker.observe(Some(1), false, at(156)), Some(1));
+        assert_eq!(tracker.quarantine(1), Duration::from_secs(120));
+        tracker.quarantine(2);
+        tracker.observe(Some(1), true, at(300));
+        tracker.observe(Some(1), true, at(420));
+        assert_eq!(tracker.quarantine(1), Duration::from_secs(60));
+        assert_eq!(tracker.quarantine(2), Duration::from_secs(120));
     }
 }

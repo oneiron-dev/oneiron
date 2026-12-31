@@ -32,7 +32,9 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 
 mod health;
+mod hygiene;
 pub use health::RelayHealth;
+use hygiene::{jittered_redial_delay, sanitize_direct_addrs};
 
 /// The largest binding a peer may present on [`alpn::BIND`].
 pub const LARGEST_BINDING: usize = 4096;
@@ -348,8 +350,8 @@ struct Shared {
     tickets: Mutex<BTreeMap<MachineId, PeerTicket>>,
     links: Mutex<HashMap<MachineId, Arc<Link>>>,
     dialing: Mutex<BTreeSet<MachineId>>,
-    /// Per-machine redial backoff updated when a dial finishes without connecting (never while a dial is in flight).
-    redial: Mutex<BTreeMap<MachineId, (tokio::time::Instant, Duration)>>,
+    /// Retry deadlines. Only failed dials increase the attempt count.
+    redial: Mutex<BTreeMap<MachineId, Redial>>,
     dial_wake: Notify,
     presented: Mutex<BTreeSet<MachineId>>,
     inbound: Mutex<InboundQueue>,
@@ -445,22 +447,25 @@ fn close_word(reason: &ConnectionError) -> String {
     }
 }
 
-/// Applies ±20% jitter to a redial wait so peers do not synchronize into repeated duplicate-dial collisions.
-fn jittered(base: Duration, to: MachineId) -> Duration {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos() as u64);
-    let stored = to.0.to_stored();
-    let id_mix = stored
-        .get(..8)
-        .and_then(|s| <[u8; 8]>::try_from(s).ok())
-        .map_or(0, u64::from_le_bytes);
-    let mut mix = nanos ^ id_mix;
-    mix ^= mix >> 33;
-    mix = mix.wrapping_mul(0xff51afd7ed558ccd);
-    mix ^= mix >> 33;
-    let pct = 80 + (mix % 41);
-    Duration::from_millis((base.as_millis() as u64).saturating_mul(pct) / 100)
+struct Redial {
+    at: tokio::time::Instant,
+    attempt: u32,
+}
+
+impl Redial {
+    fn new(me: MachineId, peer: MachineId, attempt: u32, now: tokio::time::Instant) -> Self {
+        // Leave room for the full quarter-window even after a long outage.
+        let base = REDIAL_FIRST
+            .saturating_mul(2u32.saturating_pow(attempt.saturating_sub(1)))
+            .min(REDIAL_LONGEST * 4 / 5);
+        let delay = jittered_redial_delay(base, me, peer, attempt, REDIAL_LONGEST);
+        // Attempt zero is a fresh start: keep only the stagger, not a failure penalty.
+        let wait = if attempt == 0 { delay - base } else { delay };
+        Self {
+            at: now + wait,
+            attempt,
+        }
+    }
 }
 
 /// RAII guard ensuring `dialing` is cleared even if a dial task is cancelled or panics.
@@ -881,14 +886,17 @@ impl Shared {
         }
     }
     fn note_dial_failed(&self, to: MachineId) {
-        let now = tokio::time::Instant::now();
         let mut redial = lock(&self.redial);
-        let next_wait = match redial.get(&to) {
-            Some((_, prev)) => (*prev * 2).min(REDIAL_LONGEST),
-            None => REDIAL_FIRST,
-        };
-        let at = now + jittered(next_wait, to);
-        redial.insert(to, (at, next_wait));
+        let attempt = redial.get(&to).map_or(1, |r| r.attempt.saturating_add(1));
+        let now = tokio::time::Instant::now();
+        redial.insert(to, Redial::new(self.me, to, attempt, now));
+    }
+    /// Discard every stale deadline and streak, spreading pending retries over 0..=62.5 ms.
+    fn reset_redial(&self) {
+        let now = tokio::time::Instant::now();
+        for (&to, retry) in lock(&self.redial).iter_mut() {
+            *retry = Redial::new(self.me, to, 0, now);
+        }
     }
     /// Dials the machine in the background, once at a time (if its redial backoff has elapsed).
     fn start_dial_if_due(self: &Arc<Self>, handle: &Handle, to: MachineId) {
@@ -897,7 +905,7 @@ impl Shared {
         }
         let _inside = handle.enter();
         let now = tokio::time::Instant::now();
-        if lock(&self.redial).get(&to).is_some_and(|(at, _)| now < *at) {
+        if lock(&self.redial).get(&to).is_some_and(|r| now < r.at) {
             return;
         }
         self.start_dial(to);
@@ -1081,7 +1089,7 @@ const KEEP_CONNECTED_POLL: Duration = Duration::from_millis(100);
 
 /// Keeps every admitted machine with a ticket connected, whether or not the host has frames for it now: a joining
 /// copy holds nothing to send before the vault's log arrives, and the machine that has the log may hold no ticket of
-/// it. One dial at a time a machine; after a dial finishes without connecting, the wait doubles with ±20% jitter up
+/// it. One dial at a time a machine; after a dial finishes without connecting, the wait doubles with 0–25% jitter up
 /// to [`REDIAL_LONGEST`]. Exits promptly when [`Mesh::close`] signals shutdown.
 async fn keep_connected(shared: Arc<Shared>) {
     let mut stop = shared.stop.subscribe();
@@ -1100,7 +1108,7 @@ async fn keep_connected(shared: Arc<Shared>) {
             {
                 continue;
             }
-            let due = lock(&shared.redial).get(&machine).map(|(at, _)| *at);
+            let due = lock(&shared.redial).get(&machine).map(|r| r.at);
             if let Some(at) = due
                 && now < at
             {
@@ -1469,7 +1477,8 @@ async fn watch_close(
     if was_live {
         // A peer that comes back may have forgotten this machine's binding: it is presented again before a redial.
         lock(&shared.presented).remove(&machine);
-        lock(&shared.redial).remove(&machine);
+        let now = tokio::time::Instant::now();
+        lock(&shared.redial).insert(machine, Redial::new(shared.me, machine, 0, now));
         shared.dial_wake.notify_one();
         shared.note(
             side,
@@ -1773,9 +1782,7 @@ impl Mesh {
             stop: watch::channel(false).0,
             config,
         });
-        if matches!(&shared.config.relay, RelayChoice::Private(_)) {
-            runtime.spawn(health::watch_home(shared.clone()));
-        }
+        runtime.spawn(health::watch_home(shared.clone()));
         runtime.spawn(keep_connected(shared.clone()));
         let router = {
             let _inside = runtime.enter();
@@ -1874,7 +1881,14 @@ impl Mesh {
     /// enters the endpoint's one address lookup and any previous redial backoff is cleared.
     pub fn add_peer(&self, mut ticket: PeerTicket) -> Result<MachineId, MeshFault> {
         // Validate the original binding and address bounds before replacing any unsigned hints.
-        let addr = ticket.endpoint_addr()?;
+        let mut addr = ticket.endpoint_addr()?;
+        // Select in ticket order, not EndpointAddr's sorted order. Install exactly the
+        // same candidates in MemoryLookup and in the ticket used for fresh dials.
+        ticket.direct = sanitize_direct_addrs(ticket.direct);
+        addr.addrs.retain(|a| match a {
+            TransportAddr::Ip(ip) => ticket.direct.contains(ip),
+            _ => true,
+        });
         // Keep all configured candidates in the ticket, even during a temporary quarantine.
         match &self.shared.config.relay {
             RelayChoice::Disabled => ticket.relays.clear(),
@@ -1910,6 +1924,14 @@ impl Mesh {
     /// The tickets of the peers this mesh may dial.
     pub fn peer_tickets(&self) -> Vec<PeerTicket> {
         lock(&self.shared.tickets).values().cloned().collect()
+    }
+    /// How many direct candidates are installed in the roster lookup for this peer.
+    pub fn direct_route_count(&self, machine: MachineId) -> usize {
+        self.shared
+            .desk
+            .endpoint_of(machine)
+            .and_then(|id| self.shared.lookup.get_endpoint_info(id))
+            .map_or(0, |info| info.into_endpoint_addr().ip_addrs().count())
     }
     /// Whether the mesh knows where to dial the machine.
     pub fn has_route(&self, machine: MachineId) -> bool {

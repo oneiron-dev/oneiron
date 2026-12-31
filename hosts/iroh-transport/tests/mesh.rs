@@ -202,6 +202,36 @@ fn a_ticket_reads_back_and_a_forged_or_cut_one_is_refused() {
 }
 
 #[test]
+fn a_mixed_ticket_installs_only_the_dialable_loopback_route() {
+    let mut a = Node::start(loopback(), true);
+    let mut b = Node::start(loopback(), true);
+    let (ma, mb) = (a.mesh.machine(), b.mesh.machine());
+    let mut ticket = b.mesh.ticket();
+    let local = ticket
+        .direct
+        .iter()
+        .copied()
+        .find(|addr| addr.ip().is_loopback())
+        .expect("loopback listener");
+    ticket.direct = vec![
+        "169.254.1.2:4242".parse().unwrap(),
+        "224.0.0.1:4242".parse().unwrap(),
+        local,
+        "[fe80::1]:4242".parse().unwrap(),
+        "[::ffff:255.255.255.255]:4242".parse().unwrap(),
+        local,
+    ];
+    a.mesh.add_peer(ticket).unwrap();
+    assert_eq!(a.mesh.direct_route_count(mb), 1);
+    assert_eq!(a.mesh.peer_tickets()[0].direct, [local]);
+    a.admits.insert(mb);
+    b.admits.insert(ma);
+    turn_until("mixed ticket", &mut [&mut a, &mut b], |nodes| {
+        nodes[0].mesh.path_to(mb) == Some(PathKind::Direct) && nodes[1].mesh.is_connected(ma)
+    });
+}
+
+#[test]
 fn discovery_is_the_roster_alone_and_nothing_is_dialed_outside_it() {
     let mut a = Node::start(loopback(), true);
     assert_eq!(
