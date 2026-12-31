@@ -872,3 +872,55 @@ fn seen_program(
     item.opening = Some(preview);
     Some(item)
 }
+
+#[test]
+fn list_verbs_on_a_large_catalogue_takes_under_ten_ms() {
+    use crate::core_body::part_a::pack::{LIST_VERBS, Nothing, VerbListed};
+    use core_base::register::Name;
+    use core_grant::Reach;
+    use core_pack_api::VerbDecl;
+    use proofs_host::{Build, Vault, calling_pack, decode, done, log_place};
+    use std::time::{Duration, Instant};
+
+    let (pack, body) = calling_pack::calling_any([]);
+    let build = Build::default().with_pack(pack, body).linked_before(|d| {
+        let form = d.verbs[0].input.clone();
+        d.verbs.extend((0..650).map(|i| {
+            let name = Name::parse(&format!("{}.item{i}", d.name)).unwrap();
+            VerbDecl::read(name, form.clone(), form.clone())
+        }));
+    });
+    let pack = build.compiled[0].clone();
+    let mut vault = Vault::open(build);
+    vault.install(&pack);
+    let reader = vault.let_in("reader", None);
+    for verb in pack.verbs.iter().skip(1).take(500) {
+        vault.give(
+            Holder::person(reader.person),
+            None,
+            std::slice::from_ref(&verb.power),
+            Reach::Vault,
+        );
+    }
+    assert!(vault.standing_grants().len() >= 500);
+    // Time complete calls, including encoding the list but not the client's decoding.
+    let mut list = || {
+        let start = Instant::now();
+        let answer = vault.owner_answer(LIST_VERBS, &Nothing, log_place());
+        let elapsed = start.elapsed();
+        let rows: Vec<VerbListed> = decode(&done(answer, &LIST_VERBS).0);
+        assert!(
+            rows.iter()
+                .filter(|v| v.owner == pack.name && v.granted)
+                .count()
+                >= 650
+        );
+        elapsed
+    };
+    list();
+    let best = (0..5).map(|_| list()).min().unwrap();
+    assert!(
+        best < Duration::from_millis(10),
+        "pack.list_verbs: {best:?}"
+    );
+}

@@ -26,8 +26,10 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{owner_open_key, powers};
 use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
-use core_decls::setting::{CompareRule, PlaceKind, SetBy, SlotStanding, Value, ValueType};
-use core_grant::{HolderPerson, Reach, judge::OwnerAccessIn};
+use core_decls::setting::{CompareRule, PlaceKind, SetBy, Value, ValueType};
+use core_grant::HolderPerson;
+#[cfg(test)]
+use core_grant::Reach;
 use core_pack::verbs as pv;
 use core_pack::{
     AutoLanded, BodyHere, CarriedGive, CatalogueRow, Here, PackState, UpgradeAsks, Verdict,
@@ -2305,108 +2307,58 @@ pub fn opening_control(tables: &core_pack::Tables, verb: &VerbDecl) -> Option<Na
     .then_some(key)
 }
 
-/// One caller and place for the entire list. Only Grant's ordinary live selector
-/// judges named candidates; a one-act approval is never a catalogue opening.
-pub struct Openings<'a> {
-    view: &'a dyn View,
-    facts: &'a CoreFacts<'a>,
-    owner: bool,
-    named: BTreeSet<Name>,
-}
+/// Live `owner_open` keys are retired from verb listing. Grant act powers govern access.
+pub struct Openings<'a>(std::marker::PhantomData<&'a ()>);
 
 impl<'a> Openings<'a> {
     pub fn at(
-        view: &'a dyn View,
-        facts: &'a CoreFacts<'a>,
-        cx: &ActContext,
-        chain: &ParentChain,
-        direct_owner: bool,
-        self_person: bool,
+        _view: &'a dyn View,
+        _facts: &'a CoreFacts<'a>,
+        _cx: &ActContext,
+        _chain: &ParentChain,
+        _direct_owner: bool,
+        _self_person: bool,
     ) -> Self {
-        let mut out = Self {
-            view,
-            facts,
-            owner: direct_owner,
-            named: BTreeSet::new(),
-        };
-        if direct_owner || !self_person {
-            return out;
-        }
-        let Some(person) = cx.actor.as_person() else {
-            return out;
-        };
-        let folded = facts.folded;
-        let after = pause_after(view, facts, chain);
-        for grant in folded.grant.standing_of(&cx.actor) {
-            for (key, verb) in core_grant::fold::opening_names(grant) {
-                let input = OwnerAccessIn {
-                    caller: Some(person),
-                    direct_eligible: false,
-                    verb: &verb,
-                    at: &Reach::At(cx.place),
-                    grants: &folded.grant,
-                    people: &folded.people,
-                    chain,
-                    authority_now: facts.times.authority,
-                    recording_now: facts.times.recording,
-                    pause_after: &after,
-                    setting_open: false,
-                };
-                if input.named_candidate(grant.id, |id| core_grant::access::last_use_of(view, id)) {
-                    out.named.insert(key);
-                }
-            }
-        }
-        out
+        Self(std::marker::PhantomData)
     }
 
     fn listed(&self, _verb: &VerbDecl) -> Option<OpeningListed> {
-        // Live `owner_open` keys are retired from verb listing; Grant act powers govern access.
         None
-    }
-
-    // As at the bound check, a rooted vault needs the signed fold as well as the row.
-    fn setting_open(&self, key: &Name) -> bool {
-        use core_setting::{ReadAt, SettingPlace, SlotId, SlotRead};
-        let keys = &self.facts.tables.keys;
-        let folded = self.facts.folded;
-        let Ok(value) = core_setting::value_in_force(self.view, keys, key, &ReadAt::vault()) else {
-            return false;
-        };
-        if value.value != Value::Bool(true)
-            || value.source != core_setting::Source::Row(SettingPlace::Vault)
-            || value.standing != SlotStanding::Settled
-        {
-            return false;
-        }
-        if !folded.rooted {
-            return core_setting::mark_in_force(self.view, keys, key).ok() == Some(SetBy::Risky);
-        }
-        let slot = SlotId {
-            key: key.clone(),
-            place: SettingPlace::Vault,
-        };
-        folded.setting.mark(key) != Some(SetBy::Normal)
-            && matches!(
-                folded.setting.read(&slot, keys, &SlotRead::NoRow),
-                Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
-            )
     }
 }
 
-fn pause_after(view: &dyn View, facts: &CoreFacts<'_>, chain: &ParentChain) -> Value {
-    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
-    let table = &facts.tables.keys;
-    if table.get(&key).is_none() {
-        return Value::Absent;
+// The pack body check selects `core_body::pack`; the production module lives under part_a.
+#[cfg(test)]
+mod core_body {
+    use super::super::testing::{Bench, world};
+    use super::{LIST_VERBS, Openings, ParentChain, verbs};
+    use core_people::PersonKind;
+
+    #[test]
+    fn pack_list_verbs_reads_no_retired_openings_for_a_non_owner() {
+        let mut core = super::super::testing::core_declaration();
+        core.keys.extend(core_grant::access::setting_keys());
+        let mut b = Bench::of(&core);
+        let caller = b.person("reader", PersonKind::Human);
+        let list = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == LIST_VERBS)
+            .unwrap();
+        let (_, cx) = b.framed(&list, caller, world(), Vec::new());
+        let mut view = b.view();
+        view.note_reads();
+        let facts = b.facts();
+        let openings = Openings::at(
+            &view,
+            &facts,
+            &cx,
+            &ParentChain::alone(world()),
+            false,
+            true,
+        );
+        assert!(openings.listed(&list.decl).is_none());
+        assert!(view.reads_noted().unwrap().is_empty());
     }
-    let at = core_setting::ReadAt {
-        chain: chain.clone(),
-        ..core_setting::ReadAt::vault()
-    };
-    core_setting::value_in_force(view, table, &key, &at)
-        .map(|v| v.value)
-        .unwrap_or(Value::Int(0))
 }
 
 /// Every verb in force on this machine: the table of verbs. A verb whose body is not here (DESIGN.md 4.3 item 12:

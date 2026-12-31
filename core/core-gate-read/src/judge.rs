@@ -1921,12 +1921,212 @@ pub struct PowersAt<'r> {
     stands: Option<Standing<'r>>,
 }
 
+use core_grant::GrantId;
+use std::cell::{LazyCell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+
+/// Ordinary powers shared by all holders. Only a structural Owner has a wildcard.
+enum OrdinaryPowers {
+    Judge,
+    All,
+    Named {
+        granted: HashSet<Name>,
+        // Even the starter circles have templates. Ask Grant about membership only for
+        // powers a live clause could add, once per power, not once per verb.
+        conditional: HashMap<Name, OnceCell<bool>>,
+    },
+}
+
 struct Standing<'r> {
     chain: ParentChain,
     role_table: Value,
     table: Result<core_grant::RoleTable, Refusal>,
     effective_grant: std::borrow::Cow<'r, core_grant::GrantPart>,
     pause_after: Result<Value, Refusal>,
+    non_owner_grade: bool,
+    ordinary: OrdinaryPowers,
+    last_use: RefCell<HashMap<GrantId, Option<Moment>>>,
+    not_paused: RefCell<HashMap<GrantId, bool>>,
+}
+
+impl Standing<'_> {
+    fn last_use_of(&self, read: &ReadState, id: &GrantId) -> Option<Moment> {
+        *self
+            .last_use
+            .borrow_mut()
+            .entry(*id)
+            .or_insert_with(|| core_grant::access::last_use_of(&read.snapshot, id))
+    }
+
+    // As in `grant_chain_not_paused`, only Delegate links carry the ordinary pause.
+    // A standing path is acyclic. Cache its suffixes too, including a paused parent.
+    fn chain_not_paused(&self, read: &ReadState, mut id: GrantId, after: &Value) -> bool {
+        if after.as_int().is_none() {
+            return true;
+        }
+        let mut cache = self.not_paused.borrow_mut();
+        let mut path = Vec::new();
+        let live = loop {
+            if let Some(&live) = cache.get(&id) {
+                break live;
+            }
+            let Some((grant, _)) = read.folded.grant.grant(&id) else {
+                break true;
+            };
+            path.push(id);
+            let people = &read.folded.people;
+            if core_grant::access::is_app_or_agent(&grant.holder, people)
+                && core_grant::access::paused(
+                    grant,
+                    self.last_use_of(read, &id),
+                    after,
+                    people,
+                    read.times.recording,
+                )
+                .is_err()
+            {
+                break false;
+            }
+            let Some(parent) = grant.parent.filter(|_| grant.kind.is_delegate()) else {
+                break true;
+            };
+            id = parent;
+        };
+        cache.extend(path.into_iter().map(|id| (id, live)));
+        live
+    }
+
+    fn index(&self, read: &ReadState, holders: &[Holder], reach: &Reach) -> OrdinaryPowers {
+        let (Ok(table), Ok(after)) = (&self.table, &self.pause_after) else {
+            return OrdinaryPowers::Judge;
+        };
+        let part = &self.effective_grant;
+        let now = read.times.authority;
+        if holders.is_empty()
+            || holders.iter().any(|h| {
+                h.kind == HolderKind::Pack
+                    || h.as_person().is_some_and(|p| !read.folded.people.is_in(&p))
+                    || part
+                        .limits(*h)
+                        .any(|l| l.active(now) && l.limit.reach.reaches(reach, &self.chain))
+                    || part.circles().any(|c| {
+                        c.reach.reaches(reach, &self.chain)
+                            && c.restrictions.iter().any(|power| {
+                                core_grant::judge::suppressed_at(
+                                    part,
+                                    *h,
+                                    power,
+                                    reach,
+                                    &self.chain,
+                                    now,
+                                    None,
+                                )
+                            })
+                    })
+            })
+        {
+            return OrdinaryPowers::Judge;
+        }
+
+        // Grant keeps Bound sponsors private. Zero-hop standing identifies grants
+        // that need no sponsor; it is never used to decide a sponsored power.
+        let independent = LazyCell::new(|| grant_part_for_hops(part, 0));
+        let mut common: Option<HashSet<Name>> = None;
+        for holder in holders {
+            let standing = part.standing_of(holder);
+            if let Some(owner) = standing
+                .iter()
+                .find(|g| core_grant::judge::is_owner_grant(g))
+            {
+                if !self.chain_not_paused(read, owner.id, after) {
+                    return OrdinaryPowers::Judge;
+                }
+                continue;
+            }
+            let granted = self.granted(read, &standing, reach, table, after, || {
+                independent
+                    .standing_of(holder)
+                    .into_iter()
+                    .map(|g| g.id)
+                    .collect()
+            });
+            match &mut common {
+                Some(names) => names.retain(|p| granted.contains(p)),
+                None => common = Some(granted),
+            }
+        }
+        let Some(granted) = common else {
+            return OrdinaryPowers::All;
+        };
+        let conditional = part
+            .circles()
+            .flat_map(|c| part.template(c.id))
+            .filter(|c| c.give.reach.reaches(reach, &self.chain))
+            .flat_map(|c| &c.give.powers)
+            .map(|p| (p.clone(), OnceCell::new()))
+            .collect();
+        OrdinaryPowers::Named {
+            granted,
+            conditional,
+        }
+    }
+
+    fn granted(
+        &self,
+        read: &ReadState,
+        standing: &[&core_grant::Grant],
+        reach: &Reach,
+        table: &core_grant::RoleTable,
+        after: &Value,
+        independent: impl FnOnce() -> HashSet<GrantId>,
+    ) -> HashSet<Name> {
+        let part = &self.effective_grant;
+        let now = read.times.authority;
+        let direct = LazyCell::new(independent);
+        let mut selected = HashSet::new();
+        let mut granted = HashSet::new();
+        // Grant chooses the first ordinary path, or the first proposal if none.
+        // The pause is checked *after* selection: a second path cannot rescue it.
+        for g in standing
+            .iter()
+            .filter(|g| !g.kind.is_proposal())
+            .chain(standing.iter().filter(|g| g.kind.is_proposal()))
+        {
+            if g.kind.ends().is_some_and(|end| now >= end) || !g.reach.reaches(reach, &self.chain) {
+                continue;
+            }
+            let role = g.role.as_ref().and_then(|r| table.powers_of(r));
+            for power in g.powers.iter().chain(role.into_iter().flatten()) {
+                if selected.contains(power)
+                    || g.narrowings
+                        .iter()
+                        .any(|n| n.removes.contains(power) && n.at.reaches(reach, &self.chain))
+                {
+                    continue;
+                }
+                if (g.kind.is_delegate() || !direct.contains(&g.id))
+                    && !judge_under_with_effective_grant(
+                        read,
+                        g.id,
+                        &g.holder,
+                        power,
+                        reach,
+                        part,
+                        Ok(table),
+                        &self.chain,
+                    )
+                    .is_yes()
+                {
+                    continue;
+                }
+                selected.insert(power);
+                if self.chain_not_paused(read, g.id, after) {
+                    granted.insert(power.clone());
+                }
+            }
+        }
+        granted
+    }
 }
 
 /// The judge of every verb's power for `actor` at `place` ([`PowersAt::gives`]).
@@ -1944,13 +2144,21 @@ pub fn powers_at<'r>(read: &'r ReadState, actor: &'r ProvedActor, place: &Place)
         let table = core_grant::RoleTable::read(&role_table);
         let effective_grant = grant_with_max_hops(read, &chain);
         let pause_after = pause_after(read, &chain);
-        Some(Standing {
+        let mut s = Standing {
             chain,
             role_table,
             table,
             effective_grant,
             pause_after,
-        })
+            non_owner_grade: matches!(actor, ProvedActor::Person(p) if !live_owner_grade(read, p)),
+            ordinary: OrdinaryPowers::Judge,
+            last_use: RefCell::default(),
+            not_paused: RefCell::default(),
+        };
+        if !matches!(actor, ProvedActor::Invitee { .. }) {
+            s.ordinary = s.index(read, &holders, &Reach::At(*place));
+        }
+        Some(s)
     })();
     PowersAt {
         read,
@@ -1962,59 +2170,48 @@ pub fn powers_at<'r>(read: &'r ReadState, actor: &'r ProvedActor, place: &Place)
 }
 
 impl PowersAt<'_> {
-    /// Whether the caller's Grants give `verb`'s power at the place: `judge_power(read, verb, actor, None, place).is_ok()`.
+    /// The ordinary verdict of `judge_power` plus the listing's live act-power rules.
     pub fn gives(&self, verb: &VerbDecl) -> bool {
         let Some(s) = &self.stands else { return false };
         let (read, actor) = (self.read, self.actor);
         if let ProvedActor::Invitee { invitation, .. } = actor {
             return invitation_power(read, verb, invitation, actor.holder()).is_ok();
         }
+        if matches!(s.ordinary, OrdinaryPowers::All) && !s.non_owner_grade {
+            return true;
+        }
+        let Ok(after) = s.pause_after.as_ref() else {
+            return false;
+        };
         let reach = Reach::At(self.place);
         let desc = read.folded.act_power_descriptor(&read.tables, &verb.name);
-        let non_owner_grade_person =
-            matches!(actor, ProvedActor::Person(p) if !live_owner_grade(read, p));
-        let judged = if desc.is_some() && non_owner_grade_person && self.holders.len() == 1 {
-            non_owner_ordinary_allowed(read, &self.holders[0], &verb.power, &reach, s)
-        } else {
-            judge_all_with_table_effective_grant(
-                read,
-                &self.holders,
-                &verb.power,
-                &reach,
-                &s.effective_grant,
-                s.table.as_ref(),
-                &s.chain,
-            )
-            .into_result()
+        let without_owner = s.non_owner_grade && desc.is_some();
+        let check = || self.check_ordinary(s, &verb.power, &reach, after, without_owner);
+        let given = match &s.ordinary {
+            OrdinaryPowers::All if !without_owner => true,
+            // Act-power names in an ordinary role are subject to Grant's per-place cells.
+            OrdinaryPowers::Named {
+                granted,
+                conditional,
+            } if !core_decls::grant::is_act_power_name(&verb.power) => {
+                if !without_owner && let Some(answer) = conditional.get(&verb.power) {
+                    *answer.get_or_init(check)
+                } else {
+                    granted.contains(&verb.power)
+                }
+            }
+            _ => check(),
         };
-        if let Ok(allowed) = judged.and_then(|allowed| {
-            packs_grants_count(
-                read,
-                actor,
-                &self.holders,
-                &verb.power,
-                &reach,
-                &s.role_table,
-                &s.chain,
-                allowed,
-            )
-        }) && s
-            .pause_after
-            .as_ref()
-            .is_ok_and(|after| not_paused_after(read, &allowed, after).is_ok())
-        {
+        if given {
             return true;
         }
         let Some(desc) = desc else {
             return false;
         };
-        let Ok(after) = s.pause_after.as_ref() else {
-            return false;
-        };
         let route = match actor {
-            ProvedActor::Person(p) if self.holders.len() == 1 => {
+            ProvedActor::Person(_) if self.holders.len() == 1 => {
                 core_grant::ActPowerRoute::Direct {
-                    direct_owner_eligible: live_owner_grade(read, p),
+                    direct_owner_eligible: !s.non_owner_grade,
                     machine_reach: core_grant::AgentReach::Acts,
                     run_grants: None,
                 }
@@ -2035,11 +2232,56 @@ impl PowersAt<'_> {
                 authority_now: read.times.authority,
                 recording_now: read.times.recording,
                 pause_after: after,
-                last_use_of: &|id| core_grant::access::last_use_of(&read.snapshot, id),
+                last_use_of: &|id| s.last_use_of(read, id),
             },
             role_presets: Some(read.verbs.role_presets()),
         };
         judge_act_power_with_effective_grant(read, &s.effective_grant, &query).is_allowed()
+    }
+
+    fn check_ordinary(
+        &self,
+        s: &Standing<'_>,
+        power: &Name,
+        reach: &Reach,
+        after: &Value,
+        without_owner: bool,
+    ) -> bool {
+        let read = self.read;
+        let judged = if without_owner {
+            non_owner_ordinary_allowed(read, &self.holders[0], power, reach, s)
+        } else {
+            judge_all_with_table_effective_grant(
+                read,
+                &self.holders,
+                power,
+                reach,
+                &s.effective_grant,
+                s.table.as_ref(),
+                &s.chain,
+            )
+            .into_result()
+        };
+        judged
+            .and_then(|allowed| {
+                packs_grants_count(
+                    read,
+                    self.actor,
+                    &self.holders,
+                    power,
+                    reach,
+                    &s.role_table,
+                    &s.chain,
+                    allowed,
+                )
+            })
+            .is_ok_and(|allowed| {
+                allowed
+                    .under
+                    .iter()
+                    .filter_map(|u| u.basis.grant())
+                    .all(|id| s.chain_not_paused(read, id, after))
+            })
     }
 }
 
@@ -7697,6 +7939,14 @@ mod tests {
     impl People {
         /// The first human is the vault's Owner.
         fn new(humans: &[&'static str], agents: &[&'static str]) -> People {
+            Self::with_defaults(humans, agents, vec![])
+        }
+
+        fn with_defaults(
+            humans: &[&'static str],
+            agents: &[&'static str],
+            defaults: Vec<core_grant::fold::DefaultLine>,
+        ) -> People {
             let mut v = People {
                 ks: Keystore::in_memory(),
                 keys: BTreeMap::new(),
@@ -7724,7 +7974,7 @@ mod tests {
                 act_kinds::FIRST_GRANTS,
                 payload(&FirstGrants {
                     first_person: first,
-                    defaults: vec![],
+                    defaults,
                     build_table: [7; 32],
                 }),
             )
@@ -7861,8 +8111,28 @@ mod tests {
         came_with: Option<(GrantId, bool)>,
         mode_rows: &[core_checkin::ModeRow],
     ) -> Vault {
-        let tables = put_together(&core_declaration(), &[notes(), mail()])
-            .expect("the test build puts together");
+        vault_with_declarations(
+            settings,
+            source_not_held,
+            came_with,
+            mode_rows,
+            &core_declaration(),
+            notes(),
+            Batch::new(),
+        )
+    }
+
+    fn vault_with_declarations(
+        settings: &[(Name, core_setting::SettingPlace, Value)],
+        source_not_held: bool,
+        came_with: Option<(GrantId, bool)>,
+        mode_rows: &[core_checkin::ModeRow],
+        core: &Declaration,
+        pack: Declaration,
+        extra: Batch,
+    ) -> Vault {
+        let tables =
+            put_together(core, &[pack.clone(), mail()]).expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
         let stamp = Stamp {
@@ -7876,7 +8146,7 @@ mod tests {
                 .apply(Change::from_batch(b, &stamp))
                 .expect("the test batch applies");
         };
-        apply(core_setting::first_commit(&tables.keys));
+        apply(core_setting::first_commit(&tables.keys).and(extra));
         for (key, place, value) in settings {
             apply(
                 core_setting::set(&store.snapshot(), &tables.keys, key, *place, value.clone())
@@ -7893,7 +8163,7 @@ mod tests {
                 .expect("the mode row is written"),
             );
         }
-        for decl in [notes(), mail()] {
+        for decl in [pack, mail()] {
             let (_, batch) = core_pack::install(&store.snapshot(), &decl, world("a"))
                 .expect("the pack is installed");
             apply(match came_with {
@@ -9695,6 +9965,232 @@ mod tests {
         std::sync::Arc::make_mut(&mut read.folded).vault = rooted_by_the_owner(&p).into();
         let j = judged(&read, &req).expect("the agent holds the power");
         assert_eq!(j.power.agent, AgentReach::Proposes);
+    }
+
+    #[test]
+    fn powers_at_matches_individual_judgements_at_catalogue_scale() {
+        use core_grant::access::{TABLE_LAST_USE, last_use_row};
+        use core_grant::fold::DefaultLine;
+        use core_grant::{Change as GrantChange, ChangeSet, EndChoice, Limit, LimitKind, roles};
+
+        let a = world("a");
+        let b = world("b");
+        let mut pack = notes();
+        let bot = Holder::person(PersonId::of(&[b"bot"]));
+        let verbs: Vec<_> = (0..650)
+            .map(|i| {
+                let name = Name::parse(&format!("notes.item{i}")).unwrap();
+                VerbDecl::read(name, n("notes.query"), n("notes.items"))
+            })
+            .collect();
+        let defaults = verbs
+            .iter()
+            .take(500)
+            .map(|v| DefaultLine {
+                holder: bot,
+                role: None,
+                powers: [v.power.clone()].into(),
+                reach: Reach::Vault,
+            })
+            .collect();
+        pack.verbs.extend(verbs);
+        let mut p = People::with_defaults(&["ann", "bob"], &["bot"], defaults);
+        let ann = p.holder("ann");
+        let bob = p.holder("bob");
+        let owner = p.grants.standing_of(&ann)[0].id;
+        let pack_holder = pack_holder(&pack.name);
+        let installed = p.give(pack_holder, &[n("notes.list")], Reach::Vault);
+        p.give(bob, &[powers::GIVE, n("notes.show")], Reach::Vault);
+        let paused = p.give(bot, &[n("notes.post")], Reach::Vault);
+        let upgrade = core_pack::verbs::ACCEPT_UPGRADE;
+        let branch = core_grant::act_power_name(upgrade.as_str()).unwrap();
+        let explicit = p.give(bot, &[n("notes.list"), branch], Reach::Vault);
+        for (by, role, names, kind) in [
+            (
+                "ann",
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                GrantKind::Ordinary,
+            ),
+            (
+                "bob",
+                None,
+                [n("notes.show")].into(),
+                GrantKind::Delegate { ends: Moment(200) },
+            ),
+            (
+                "ann",
+                None,
+                [n("notes.send")].into(),
+                GrantKind::Support { ends: Moment(100) },
+            ),
+            (
+                "ann",
+                None,
+                [n("notes.write"), n("notes.post")].into(),
+                GrantKind::Proposal {
+                    end: EndChoice::Never,
+                },
+            ),
+        ] {
+            let give = Give::new(bot, role, names, Reach::Vault, kind);
+            p.fold(by, act_kinds::GIVE, payload(&give)).unwrap();
+        }
+        let limit = ChangeSet {
+            change_set_id: id("restrict one world"),
+            authored_under: Some(owner),
+            change: GrantChange::Block(Limit {
+                subject: bot,
+                reach: Reach::At(b),
+                kind: LimitKind::Restrict {
+                    removes: [n("notes.list")].into(),
+                },
+                expires: None,
+            }),
+        };
+        p.fold("ann", limit.kind(), payload(&limit)).unwrap();
+        let invite = core_people::invitation::invite(
+            &p.people,
+            p.person("ann"),
+            PersonKind::Human,
+            "invited",
+            id("this machine"),
+            Moment(50),
+            500,
+            [3; 32],
+            false,
+        )
+        .unwrap();
+        let invitation = invite.invitation.clone();
+        let rows = invite
+            .batch(None, a)
+            .unwrap()
+            .put(last_use_row(owner, Moment(10), &a))
+            .put(last_use_row(paused, Moment(10), &a))
+            .put(last_use_row(explicit, Moment(90), &a));
+        let mut core = core_declaration();
+        core.kinds.extend(core_grant::kinds());
+        core.kinds.extend(core_people::kinds());
+        core.keys.extend(core_grant::access::setting_keys());
+        core.act_powers = vec![core_pack_api::ActPowerDecl::shut(
+            upgrade.clone(),
+            core_decls::setting::Loss::SecretLeaving,
+        )];
+        let v = vault_with_declarations(
+            &[(
+                core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(50),
+            )],
+            false,
+            Some((installed, true)),
+            &[],
+            &core,
+            pack,
+            rows,
+        );
+        let mut read = read_state(&v, &p, MachinePart::default(), true);
+        let prove = |who| {
+            let req = request(&p, who, "notes.list", ActInput::default());
+            let ProvedActor::Person(proved) =
+                prove_actor(&read, &req, &Origin::Host, &challenge()).unwrap()
+            else {
+                panic!("expected a person")
+            };
+            proved
+        };
+        let proved = prove("ann");
+        let owner = ProvedActor::Person(Proved {
+            owner_grade: true,
+            ..proved
+        });
+        let limited_key = ProvedActor::Person(Proved {
+            owner_grade: false,
+            ..proved
+        });
+        let agent = ProvedActor::Person(Proved {
+            owner_grade: false,
+            ..prove("bot")
+        });
+        let carried = |second| ProvedActor::Carried {
+            outer: CallId(id("outer")),
+            first: ann,
+            chain: vec![ann, second],
+            owner_grade: true,
+            sign_in_alone: false,
+        };
+        let invitee = ProvedActor::Invitee {
+            proved: Proved {
+                person: invitation.person,
+                owner_grade: false,
+                ..proved
+            },
+            invitation: invitation.id,
+            kind: invitation.kind,
+        };
+        let accept = VerbDecl::read(INVITEE_VERBS[0].clone(), n("in"), n("out"));
+        let role = VerbDecl::read(powers::START_PROJECT, n("in"), n("out"));
+        let verbs: Vec<_> = read
+            .tables
+            .verbs
+            .iter()
+            .map(|v| &v.what.decl)
+            .chain([&accept, &role])
+            .collect();
+        assert!(verbs.len() >= 650 && read.folded.grant.standing_of(&bot).len() >= 500);
+        assert_eq!(
+            pause_after(&read, &ParentChain::alone(a)).unwrap(),
+            Value::Int(50)
+        );
+        assert!(
+            read.folded
+                .act_power_descriptor(&read.tables, &upgrade)
+                .is_some()
+        );
+        for (actor, place) in [
+            (&owner, a),
+            (&limited_key, a),
+            (&agent, a),
+            (&agent, b),
+            (&carried(bob), a),
+            (&carried(pack_holder), a),
+            (&invitee, a),
+        ] {
+            read.snapshot.note_reads();
+            let listed = powers_at(&read, actor, &place);
+            let answers: Vec<_> = verbs.iter().map(|verb| listed.gives(verb)).collect();
+            let answer = |name: &Name| answers[verbs.iter().position(|v| v.name == *name).unwrap()];
+            if actor == &agent {
+                assert!(
+                    answer(&role.name) && answer(&n("notes.show")) && answer(&n("notes.write"))
+                );
+                assert!(!answer(&n("notes.send")) && !answer(&n("notes.post")));
+                assert_eq!(answer(&n("notes.list")), place == a);
+                // The explicit grant is used both by an ordinary verb and by the act-power route.
+                let before = core_store::thread_rows_read();
+                let act = &read.tables.verbs.declared(&upgrade).unwrap().what.decl;
+                assert!(listed.gives(act));
+                assert_eq!(core_store::thread_rows_read(), before);
+            }
+            let tables = read.snapshot.reads_noted().unwrap();
+            if actor == &owner {
+                assert!(
+                    !tables.contains(&TABLE_LAST_USE),
+                    "a human Owner never pauses"
+                );
+            }
+            for (verb, &given) in verbs.iter().zip(&answers) {
+                // The ordinary judge has no proof-grade or explicit act-power route.
+                let expected = if verb.power == upgrade && actor == &limited_key {
+                    false
+                } else if verb.power == upgrade && actor == &agent {
+                    true
+                } else {
+                    judge_power(&read, verb, actor, None, &place).is_ok()
+                };
+                assert_eq!(given, expected, "{} for {actor:?} at {place:?}", verb.name);
+            }
+        }
     }
 
     #[test]
