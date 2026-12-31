@@ -6,9 +6,10 @@
 //! Keys: a campaign and a cohort sit at their own id. What goes with a campaign (candidates, verdicts, picks) and
 //! with a cohort (cases, exposures) is keyed by that id's stored form, then a part that begins with `/`.
 
-use crate::forms::{ArchiveDescriptor, OutputRef, Placement, Score};
+use crate::forms::{ArchiveDescriptor, MergeProposalState, OutputRef, Placement, Score};
 use crate::forms::{AxisFrom, AxisKind, AxisMeasured, CampaignStateWord, CandidateStateWord, CasePurpose, GoalAxis, MarkReason, PartsPerMillion, PickedBy, Scorer, Target, VerdictWord, VersionHash};
 use crate::kinds;
+use core_pack_api::Pin;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
@@ -104,6 +105,22 @@ pub struct ArchiveSpecRow {
 pub struct ArchiveEntryRow {
     pub placement: Placement,
     pub score: Score,
+}
+
+/// Keep the two original pins through every decision. The restore pair is derived, not supplied.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeProposalRow {
+    pub parent_a: Pin,
+    pub parent_b: Pin,
+    pub merged_pin: Pin,
+    pub intent: String,
+    pub campaign: Option<Id>,
+    pub widening_requires_owner: bool,
+    pub state: MergeProposalState,
+    pub verdict: Option<Id>,
+    pub owner_approved: bool,
+    pub reason: Option<String>,
+    pub at: Moment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +361,14 @@ pub const EXPOSURES: &[u8] = b"/exposure/";
 
 pub fn candidate_key(campaign: Id, hash: &VersionHash) -> RowKey {
     under(kinds::CANDIDATE, campaign, &[CANDIDATES, hash])
+}
+
+pub fn preview_key(campaign: Id, hash: &VersionHash) -> RowKey {
+    under(kinds::VISUAL_PREVIEW, campaign, &[b"/preview/", hash])
+}
+
+pub fn merge_proposal_key(proposal: Id) -> RowKey {
+    RowKey::by_id(kinds::MERGE_PROPOSAL, proposal)
 }
 
 /// Keyed by the candidate's hash, then the cohort: the verdicts of one candidate are one stretch of the table.

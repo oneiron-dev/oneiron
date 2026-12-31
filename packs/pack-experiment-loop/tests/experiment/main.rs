@@ -2,6 +2,7 @@
 //! every row written through a verb. One binary; each test is named as the sentence it proves.
 
 mod b10_budget_and_archive;
+mod b19_preview_merge;
 mod caps;
 mod gate;
 mod model_seat;

@@ -3,6 +3,7 @@
 //! here. Those another pack speaks are written once, in the crate `forms-experiment-loop`: do not
 //! change one; a field is added at the END of a form, a variant at the END of an enum.
 
+use core_pack_api::Pin;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
@@ -34,6 +35,13 @@ pub mod names {
     pub const ARCHIVE_RECORD_ARGS: Name = Name::new("experiment.form.archive_record_args");
     pub const ARCHIVE_RECORDED: Name = Name::new("experiment.form.archive_recorded");
     pub const ARCHIVE_VIEW: Name = Name::new("experiment.form.archive_view");
+    pub const PREVIEW_PUT_ARGS: Name = Name::new("experiment.form.preview_put_args");
+    pub const PREVIEW_READ: Name = Name::new("experiment.form.preview_read");
+    pub const MERGE_PROPOSE_ARGS: Name = Name::new("experiment.form.merge_propose_args");
+    pub const MERGE_DECIDE_ARGS: Name = Name::new("experiment.form.merge_decide_args");
+    pub const MERGE_PROPOSAL_REF: Name = Name::new("experiment.form.merge_proposal_ref");
+    pub const MERGE_PROPOSAL_SEEN: Name = Name::new("experiment.form.merge_proposal_seen");
+    pub const MERGE_READ: Name = Name::new("experiment.form.merge_read");
     pub const FORK_ARGS: Name = Name::new("experiment.form.fork_args");
     pub const WEAVE_ARGS: Name = Name::new("experiment.form.weave_args");
     pub const CANDIDATE_REF: Name = Name::new("experiment.form.candidate_ref");
@@ -283,6 +291,179 @@ pub struct ArchiveView {
     pub occupied_cells: u32,
     pub needs_axes_reproposal: bool,
     pub best: Vec<ArchiveWinner>,
+}
+
+/// `experiment.preview.put` returns the CandidateRef that `experiment.preview.read` takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewPutArgs {
+    pub campaign: Id,
+    pub candidate: VersionHash,
+    pub incumbent_artifact: RowKey,
+    pub candidate_artifact: RowKey,
+    pub media_type: String,
+    pub summary: String,
+}
+
+/// The pair as a whole, or nothing: `experiment.preview.read` answers Option<VisualPreviewSeen>.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualPreviewSeen {
+    pub campaign: Id,
+    pub candidate: VersionHash,
+    pub incumbent_artifact: RowKey,
+    pub candidate_artifact: RowKey,
+    pub media_type: String,
+    pub summary: String,
+    pub at: Moment,
+}
+
+/// The input of `experiment.merge.propose`. No pin here changes the installed pack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeProposeArgs {
+    pub parent_a: Pin,
+    pub parent_b: Pin,
+    pub merged_pin: Pin,
+    pub intent: String,
+    pub non_widening: bool,
+    pub campaign: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeProposalState {
+    Proposed,
+    Admitted,
+    RolledBack,
+    Rejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeDecision {
+    Admit {
+        verdict: Option<Id>,
+        owner_approved: bool,
+    },
+    Rollback {
+        reason: String,
+    },
+    Reject {
+        reason: String,
+    },
+}
+
+/// The input of `experiment.merge.decide`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeDecideArgs {
+    pub proposal: Id,
+    pub decision: MergeDecision,
+}
+
+/// The input of `experiment.merge.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeProposalRef {
+    pub proposal: Id,
+}
+
+/// The proposal after a write, or as read at its place. Rollback retains the admission evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeProposalSeen {
+    pub proposal: Id,
+    pub parent_a: Pin,
+    pub parent_b: Pin,
+    pub merged_pin: Pin,
+    pub intent: String,
+    pub campaign: Option<Id>,
+    pub widening_requires_owner: bool,
+    pub state: MergeProposalState,
+    pub verdict: Option<Id>,
+    pub owner_approved: bool,
+    pub reason: Option<String>,
+    pub at: Moment,
+    /// Both parents, in proposal order, on rejection or rollback only.
+    pub restore_parents: Option<[Pin; 2]>,
+}
+
+/// These verbs publish their postcard layouts in the declaration itself, independently of the
+/// host's walk of the older experiment forms.
+pub(crate) fn preview_merge_forms() -> Vec<core_pack_api::FormDecl> {
+    use core_pack_api::{FieldDecl, FormDecl, FormShape as S};
+    let form = |name, shape| FormDecl { name, shape };
+    let field = |name: &str, shape| FieldDecl {
+        name: name.into(),
+        shape,
+    };
+    let optional = |shape| S::Optional(Box::new(shape));
+    let key = S::Record(vec![field("table", S::Text), field("key", S::Bytes)]);
+    let mut pair = vec![
+        field("campaign", S::Bytes),
+        field("candidate", S::Tuple(vec![S::U8; 32])),
+        field("incumbent_artifact", key.clone()),
+        field("candidate_artifact", key),
+        field("media_type", S::Text),
+        field("summary", S::Text),
+    ];
+    let put = S::Record(pair.clone());
+    pair.push(field("at", S::U64));
+
+    let version = S::Record(vec![
+        field("major", S::U32),
+        field("minor", S::U32),
+        field("patch", S::U32),
+    ]);
+    let pin = S::Record(vec![
+        field("name", S::Text),
+        field("version", version),
+        field("hash", S::Bytes),
+    ]);
+    let terms = [
+        field("parent_a", pin.clone()),
+        field("parent_b", pin.clone()),
+        field("merged_pin", pin.clone()),
+        field("intent", S::Text),
+    ];
+    let campaign = field("campaign", optional(S::Bytes));
+    let mut propose = terms.to_vec();
+    propose.extend([field("non_widening", S::Bool), campaign.clone()]);
+    let id = field("proposal", S::Bytes);
+    let verdict = field("verdict", optional(S::Bytes));
+    let approved = field("owner_approved", S::Bool);
+    let reason = S::Record(vec![field("reason", S::Text)]);
+    let decision = S::OneOf(vec![
+        field("Admit", S::Record(vec![verdict.clone(), approved.clone()])),
+        field("Rollback", reason.clone()),
+        field("Reject", reason),
+    ]);
+    let state = S::OneOf(vec![
+        field("Proposed", S::Nothing),
+        field("Admitted", S::Nothing),
+        field("RolledBack", S::Nothing),
+        field("Rejected", S::Nothing),
+    ]);
+    let mut seen = vec![id.clone()];
+    seen.extend(terms);
+    seen.extend([
+        campaign,
+        field("widening_requires_owner", S::Bool),
+        field("state", state),
+        verdict,
+        approved,
+        field("reason", optional(S::Text)),
+        field("at", S::U64),
+        field("restore_parents", optional(S::Tuple(vec![pin; 2]))),
+    ]);
+    vec![
+        form(names::PREVIEW_PUT_ARGS, put),
+        form(names::PREVIEW_READ, optional(S::Record(pair))),
+        form(names::MERGE_PROPOSE_ARGS, S::Record(propose)),
+        form(
+            names::MERGE_DECIDE_ARGS,
+            S::Record(vec![id.clone(), field("decision", decision)]),
+        ),
+        form(names::MERGE_PROPOSAL_REF, S::Record(vec![id])),
+        form(names::MERGE_PROPOSAL_SEEN, S::Record(seen)),
+        form(
+            names::MERGE_READ,
+            optional(S::Form(names::MERGE_PROPOSAL_SEEN)),
+        ),
+    ]
 }
 
 // ---------------------------------------------------------------------------------------------

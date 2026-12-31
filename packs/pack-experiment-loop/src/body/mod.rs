@@ -5,6 +5,7 @@ mod advance;
 mod archive;
 mod campaign;
 mod cases;
+mod preview_merge;
 pub(crate) mod rows;
 pub(crate) mod scoring;
 
@@ -191,6 +192,10 @@ enum Args {
     BudgetSet(crate::forms::BudgetSetArgs),
     ArchiveConfigure(crate::forms::ArchiveConfigureArgs),
     ArchiveRecord(crate::forms::ArchiveRecordArgs),
+    PreviewPut(crate::forms::PreviewPutArgs),
+    MergePropose(crate::forms::MergeProposeArgs),
+    MergeDecide(crate::forms::MergeDecideArgs),
+    MergeRead(crate::forms::MergeProposalRef),
     Fork(crate::forms::ForkArgs),
     Weave(crate::forms::WeaveArgs),
     Candidate(crate::forms::CandidateRef),
@@ -220,11 +225,19 @@ fn decode(name: &Name, bytes: &[u8]) -> Result<Args, Refusal> {
         Args::ArchiveConfigure(args(bytes, "the campaign's archive descriptor")?)
     } else if name == &ARCHIVE_RECORD {
         Args::ArchiveRecord(args(bytes, "the output's placement and score")?)
+    } else if name == &PREVIEW_PUT {
+        Args::PreviewPut(args(bytes, "the preview pair")?)
+    } else if name == &MERGE_PROPOSE {
+        Args::MergePropose(args(bytes, "the merge proposal")?)
+    } else if name == &MERGE_DECIDE {
+        Args::MergeDecide(args(bytes, "the merge decision")?)
+    } else if name == &MERGE_READ {
+        Args::MergeRead(args(bytes, "the proposal")?)
     } else if name == &FORK {
         Args::Fork(args(bytes, "the fork")?)
     } else if name == &WEAVE {
         Args::Weave(args(bytes, "the weave")?)
-    } else if name == &READY {
+    } else if name == &READY || name == &PREVIEW_READ {
         Args::Candidate(args(bytes, "the candidate")?)
     } else if name == &PRUNE || name == &MARK_INVALID {
         Args::Mark(args(bytes, "the candidate to mark")?)
@@ -348,6 +361,13 @@ impl CompiledBody for ExperimentBody {
             Args::BudgetSet(lease) => campaign::budget_set(&call, lease),
             Args::ArchiveConfigure(spec) => archive::configure(&call, spec),
             Args::ArchiveRecord(entry) => archive::record(&call, entry),
+            Args::PreviewPut(pair) => preview_merge::put(&call, pair),
+            Args::Candidate(of) if is(&verbs::PREVIEW_READ) => {
+                done(&preview_merge::preview(&call, of)?, Batch::new())
+            }
+            Args::MergePropose(terms) => preview_merge::propose(&call, terms),
+            Args::MergeDecide(choice) => preview_merge::decide(&call, choice),
+            Args::MergeRead(of) => done(&preview_merge::read(&call, of)?, Batch::new()),
             Args::Campaign(of) => done(&campaign::select(&call, of)?, Batch::new()),
             Args::Fork(fork) => {
                 campaign::make(&call, fork.campaign, vec![fork.parent], fork.change)

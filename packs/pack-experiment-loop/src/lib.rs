@@ -42,7 +42,7 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("experiment");
 
-/// The published kinds and the campaign's budget, archive pin and receipts. No output body is kept here.
+/// The published kinds and the pack's own tables. No output body is kept here.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     pub use forms_experiment_loop::kinds::*;
@@ -50,6 +50,8 @@ pub mod kinds {
     pub const BUDGET: Name = Name::new("experiment.budget");
     pub const ARCHIVE_SPEC: Name = Name::new("experiment.archive_spec");
     pub const ARCHIVE_ENTRY: Name = Name::new("experiment.archive_entry");
+    pub const VISUAL_PREVIEW: Name = Name::new("experiment.visual_preview");
+    pub const MERGE_PROPOSAL: Name = Name::new("experiment.merge_proposal");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -62,6 +64,11 @@ pub mod verbs {
     pub const ARCHIVE_CONFIGURE: Name = Name::new("experiment.archive.configure");
     pub const ARCHIVE_RECORD: Name = Name::new("experiment.archive.record");
     pub const ARCHIVE_READ: Name = Name::new("experiment.archive.read");
+    pub const PREVIEW_PUT: Name = Name::new("experiment.preview.put");
+    pub const PREVIEW_READ: Name = Name::new("experiment.preview.read");
+    pub const MERGE_PROPOSE: Name = Name::new("experiment.merge.propose");
+    pub const MERGE_DECIDE: Name = Name::new("experiment.merge.decide");
+    pub const MERGE_READ: Name = Name::new("experiment.merge.read");
     pub const FORK: Name = Name::new("experiment.fork");
     pub const WEAVE: Name = Name::new("experiment.weave");
     pub const MEASURE: Name = Name::new("experiment.measure");
@@ -188,6 +195,10 @@ pub mod words {
     // Refusals.
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("experiment.input_unreadable");
+    pub const INPUT_REFUSED: Name = Name::new("experiment.input_refused");
+    pub const NOT_SHOWN: Name = Name::new("experiment.not_shown");
+    pub const MERGE_WIDENING_NEEDS_OWNER: Name = Name::new("experiment.merge_widening_needs_owner");
+    pub const MERGE_STATE_INVALID: Name = Name::new("experiment.merge_state_invalid");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("experiment.no_such_entry");
     /// No campaign of that id at the call's place.
@@ -269,6 +280,10 @@ pub mod words {
 
     pub const ERRORS: &[Name] = &[
         INPUT_UNREADABLE,
+        INPUT_REFUSED,
+        NOT_SHOWN,
+        MERGE_WIDENING_NEEDS_OWNER,
+        MERGE_STATE_INVALID,
         NO_SUCH_ENTRY,
         NO_SUCH_CAMPAIGN,
         NO_SUCH_CANDIDATE,

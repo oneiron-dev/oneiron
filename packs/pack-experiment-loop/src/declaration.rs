@@ -65,6 +65,7 @@ pub fn declaration() -> Declaration {
         )),
     ];
     d.verbs = declared_verbs();
+    d.forms = crate::forms::preview_merge_forms();
     d.keys = declared_keys();
     d.act_powers = vec![ActPowerDecl::open(verbs::CASES_AUDIT)];
     // The job on its period, and sooner on a heard candidate or verdict of the pack's own.
@@ -123,6 +124,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         kinds::BUDGET,
         kinds::ARCHIVE_SPEC,
         kinds::ARCHIVE_ENTRY,
+        kinds::VISUAL_PREVIEW,
         kinds::CANDIDATE,
         kinds::VERDICT,
         kinds::WAITING,
@@ -147,6 +149,9 @@ fn declared_kinds() -> Vec<KindDecl> {
         from_sources(kinds::BUDGET),
         from_sources(kinds::ARCHIVE_SPEC),
         from_sources(kinds::ARCHIVE_ENTRY),
+        // Preview metadata is private to the pack. Only its read may show it, after both lookups.
+        table(kinds::VISUAL_PREVIEW),
+        table(kinds::MERGE_PROPOSAL).read_by(ReaderRule::AnyoneInThePlace),
         goal_axes,
         table(kinds::GOAL_AXES_AT),
         heard(kinds::CANDIDATE),
@@ -225,6 +230,42 @@ fn declared_verbs() -> Vec<VerbDecl> {
             &campaign_rows,
         ),
         VerbDecl::read(verbs::ARCHIVE_READ, form::CAMPAIGN_REF, form::ARCHIVE_VIEW),
+        VerbDecl::write(
+            verbs::PREVIEW_PUT,
+            form::PREVIEW_PUT_ARGS,
+            form::CANDIDATE_REF,
+            REVERSIBLE_WORK,
+            by(verbs::PREVIEW_PUT),
+            &campaign_rows,
+        ),
+        VerbDecl {
+            answer_not_kept: true,
+            ..VerbDecl::read(verbs::PREVIEW_READ, form::CANDIDATE_REF, form::PREVIEW_READ)
+        },
+        VerbDecl::write(
+            verbs::MERGE_PROPOSE,
+            form::MERGE_PROPOSE_ARGS,
+            form::MERGE_PROPOSAL_SEEN,
+            REVERSIBLE_WORK,
+            by(verbs::MERGE_DECIDE),
+            &campaign_rows,
+        ),
+        VerbDecl::write(
+            verbs::MERGE_DECIDE,
+            form::MERGE_DECIDE_ARGS,
+            form::MERGE_PROPOSAL_SEEN,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &campaign_rows,
+        ),
+        VerbDecl {
+            answer_not_kept: true,
+            ..VerbDecl::read(
+                verbs::MERGE_READ,
+                form::MERGE_PROPOSAL_REF,
+                form::MERGE_READ,
+            )
+        },
         makes(VerbDecl::write(
             verbs::FORK,
             form::FORK_ARGS,
@@ -458,6 +499,8 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::SELECT,
         verbs::BUDGET_GET,
         verbs::ARCHIVE_READ,
+        verbs::PREVIEW_READ,
+        verbs::MERGE_READ,
     ];
     let steward: Vec<Name> = reads
         .iter()
@@ -468,6 +511,8 @@ fn role_presets() -> Vec<RolePreset> {
             verbs::BUDGET_SET,
             verbs::ARCHIVE_CONFIGURE,
             verbs::ARCHIVE_RECORD,
+            verbs::PREVIEW_PUT,
+            verbs::MERGE_PROPOSE,
             verbs::FORK,
             verbs::WEAVE,
             verbs::MEASURE,
@@ -492,6 +537,7 @@ fn role_presets() -> Vec<RolePreset> {
             verbs::CONFIRM,
             verbs::VERDICT_VOID,
             verbs::TRADEOFF,
+            verbs::MERGE_DECIDE,
             verbs::ADVANCE,
             verbs::CASES_AUDIT,
             act_power_name(verbs::CASES_AUDIT.as_str()).expect("experiment.power.cases.audit"),
