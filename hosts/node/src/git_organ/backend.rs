@@ -3,6 +3,7 @@
 //! management.
 
 use crate::git_organ::GitOrganError;
+use crate::git_organ::admission::AdmittedUpload;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -28,7 +29,7 @@ const MAX_STDERR_CAPTURE: usize = 64 * 1024;
 pub(crate) const MAX_BUFFERED_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Pinned `-c` config overrides always passed to `git` to disable background,
-/// fsmonitor, and GPG side effects.
+/// fsmonitor, and GPG side effects and disallow unadvertised upload-pack wants.
 pub const PINNED_GIT_CONFIG_ARGS: &[&str] = &[
     "receive.autogc=false",
     "gc.auto=0",
@@ -37,6 +38,9 @@ pub const PINNED_GIT_CONFIG_ARGS: &[&str] = &[
     "gpg.program=false",
     "gpg.ssh.program=false",
     "gpg.x509.program=false",
+    "uploadpack.allowTipSHA1InWant=false",
+    "uploadpack.allowReachableSHA1InWant=false",
+    "uploadpack.allowAnySHA1InWant=false",
 ];
 
 /// Validates a repository path segment and returns its canonical bare-repo key
@@ -89,8 +93,10 @@ pub fn validate_repo_name(raw: &str) -> Result<String, GitOrganError> {
 /// during an authorized writable `git-receive-pack` exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendMode<'a> {
-    /// Read-only `git-upload-pack` (`info/refs` or `POST`), or any read-only repo.
+    /// Base read-only configuration.
     ReadOnly,
+    /// Caller-scoped `git-upload-pack` (`info/refs` or `POST`), in Git match order.
+    UploadPack { hide_refs: &'a [String] },
     /// `GET /info/refs?service=git-receive-pack` advertisement on a writable repo.
     ReceivePackAdvertisement,
     /// `POST /git-receive-pack` on a writable repo behind the per-exchange door hook.
@@ -124,7 +130,7 @@ pub fn build_backend_args(mode: &BackendMode<'_>) -> Vec<OsString> {
         args.push(OsString::from(setting));
     }
     match mode {
-        BackendMode::ReadOnly => {
+        BackendMode::ReadOnly | BackendMode::UploadPack { .. } => {
             args.push(OsString::from("-c"));
             args.push(OsString::from("http.receivepack=false"));
             args.push(OsString::from("-c"));
@@ -147,6 +153,12 @@ pub fn build_backend_args(mode: &BackendMode<'_>) -> Vec<OsString> {
             let mut kv = OsString::from("core.hooksPath=");
             kv.push(hooks_dir.as_os_str());
             args.push(kv);
+        }
+    }
+    if let BackendMode::UploadPack { hide_refs } = mode {
+        for rule in *hide_refs {
+            args.push(OsString::from("-c"));
+            args.push(OsString::from(format!("transfer.hideRefs={rule}")));
         }
     }
     args.push(OsString::from("http-backend"));
@@ -463,6 +475,7 @@ pub(crate) fn default_status_reason(code: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -734,6 +747,52 @@ fn write_all_stdin(mut stdin: std::process::ChildStdin, body: &[u8]) {
     let _ = stdin.flush();
 }
 
+/// Only accept gzip (not the other formats understood by `gzip -d`). Closing
+/// stdout at the first excess byte stops expansion even for a tiny input.
+pub(super) fn decode_gzip(
+    body: &[u8],
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, GitOrganError> {
+    if !body.starts_with(b"\x1f\x8b") {
+        return Err(GitOrganError::MalformedHttp("not a gzip stream".into()));
+    }
+    let deadline = Instant::now() + timeout;
+    let mut cmd = Command::new("gzip");
+    cmd.env_clear()
+        .env("PATH", host_path_env())
+        .arg("-dc")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut guard = ChildGuard::spawn(&mut cmd)?;
+    let (Some(stdin), Some(stdout), _) = guard.take_stdio()? else {
+        return Err(GitOrganError::Io(io::Error::other("missing gzip pipe")));
+    };
+    std::thread::scope(|scope| {
+        let cleanup = ScopeChildCleanup::new(&mut guard);
+        scope.spawn(move || write_all_stdin(stdin, body));
+        let reader = scope.spawn(move || {
+            let mut decoded = Vec::new();
+            stdout
+                .take(limit.saturating_add(1) as u64)
+                .read_to_end(&mut decoded)?;
+            Ok::<_, io::Error>(decoded)
+        });
+        let status = cleanup.guard.wait_until(deadline)?;
+        let decoded = reader
+            .join()
+            .map_err(|_| io::Error::other("gzip reader failed"))??;
+        if decoded.len() > limit {
+            return Err(GitOrganError::HttpBodyTooLarge { limit });
+        }
+        if !status.success() {
+            return Err(GitOrganError::MalformedHttp("invalid gzip stream".into()));
+        }
+        Ok(decoded)
+    })
+}
+
 /// Runs `git http-backend`, buffers its CGI header and body (up to `max_body`),
 /// and guarantees child process reaping on every path.
 pub(crate) fn run_http_backend_buffered(
@@ -820,9 +879,9 @@ pub(crate) fn run_http_backend_buffered(
 ///
 /// Any client write error (early disconnect) or timeout immediately kills and
 /// reaps the child process group before returning.
-pub(crate) fn run_http_backend_streaming<W, F>(
+pub(super) fn run_http_backend_streaming<W, F>(
     req: &BackendRequest<'_>,
-    request_body: &[u8],
+    upload: AdmittedUpload<'_>,
     timeout: Duration,
     sink: &mut W,
     write_head: F,
@@ -831,6 +890,7 @@ where
     W: Write,
     F: FnOnce(&mut W, &CgiResponseHead) -> io::Result<()>,
 {
+    let request_body = upload.body();
     let deadline = Instant::now() + timeout;
     let mut child_guard = spawn_backend_command(req)?;
     let (stdin_opt, stdout_opt, stderr_opt) = child_guard.take_stdio()?;

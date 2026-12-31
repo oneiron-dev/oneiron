@@ -30,12 +30,13 @@ import sys
 
 
 def main():
-    prompt = (sys.argv[1] if len(sys.argv) > 1 else "").lower()
     base = os.path.dirname(os.path.abspath(__file__))
-    if "username" in prompt:
-        target = os.path.join(base, "user")
-    elif "password" in prompt or "passphrase" in prompt or "token" in prompt:
+    prompt = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+    head = prompt.split(" for ", 1)[0].split(":", 1)[0].strip()
+    if "password" in head or "passphrase" in head or "token" in head:
         target = os.path.join(base, "secret")
+    elif "username" in head:
+        target = os.path.join(base, "user")
     else:
         sys.exit(1)
     with open(target, "r", encoding="utf-8") as fh:
@@ -294,7 +295,7 @@ fn normalize_mirror_refspec(raw: &str) -> Result<String, GitOrganError> {
     }
 }
 
-fn create_askpass_dir(
+pub(super) fn create_askpass_dir(
     creds: &MirrorCredentials,
 ) -> Result<(PrivateTempDir, PathBuf), GitOrganError> {
     if creds.username.is_empty()

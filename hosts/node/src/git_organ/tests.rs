@@ -148,12 +148,16 @@ fn bearer_auth_header(token: &str) -> String {
 }
 
 fn send_raw_http(addr: SocketAddr, raw_request: &[u8]) -> String {
+    String::from_utf8_lossy(&raw_http_bytes(addr, raw_request)).into_owned()
+}
+
+fn raw_http_bytes(addr: SocketAddr, raw_request: &[u8]) -> Vec<u8> {
     let mut stream = TcpStream::connect(addr).expect("connect raw http");
     stream.write_all(raw_request).expect("write raw http");
     stream.flush().expect("flush raw http");
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).expect("read raw http");
-    String::from_utf8_lossy(&resp).into_owned()
+    resp
 }
 
 fn ref_oid_in_bare(bare_dir: &Path, ref_name: &str) -> Option<String> {
@@ -1238,6 +1242,324 @@ fn c3_git_organ_advertisement_filter_hides_unpermitted_refs_from_clone() {
     );
 
     server.shutdown();
+}
+
+#[test]
+fn c3_git_organ_upload_pack_enforces_allowed_refs_and_blocks_replace_refs() {
+    let machine = proofs_host::Machine::new();
+    let root = machine.folder();
+    let (bare, public) = create_seeded_bare_repo(root, "scope.git", "public");
+    let git = |args: &[&str]| git_stdout(Some(&bare), args);
+    // Parentless commits, neither reachable from public nor from each other.
+    let tree = git(&["mktree"]);
+    let secret = git(&["commit-tree", &tree, "-m", "secret"]);
+    let replacement = git(&["commit-tree", &tree, "-m", "replacement"]);
+    git(&["update-ref", "refs/heads/secret", &secret]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/secret"]);
+    git(&[
+        "update-ref",
+        &format!("refs/replace/{public}"),
+        &replacement,
+    ]);
+    for key in [
+        "uploadpack.allowAnySHA1InWant",
+        "uploadpack.allowTipSHA1InWant",
+        "uploadpack.allowReachableSHA1InWant",
+    ] {
+        git(&["config", key, "true"]);
+    }
+
+    let mut config = GitOrganConfig::default();
+    for (token, allowed_refs) in [
+        ("public_only", RefFilter::exact(["refs/heads/public"])),
+        ("none_refs", RefFilter::None),
+        ("all_refs", RefFilter::All),
+    ] {
+        config
+            .policy
+            .add_grant(
+                "scope",
+                token,
+                GitCaller {
+                    principal: token.into(),
+                    can_read: true,
+                    can_push: false,
+                    can_force_push: false,
+                    allowed_refs,
+                },
+            )
+            .unwrap();
+    }
+    config
+        .register_repo("scope", RepoRegistration::read_only(&bare))
+        .unwrap();
+    config.max_body_bytes = 4096;
+    let limit = config.max_body_bytes;
+    let server = GitOrganServer::bind("127.0.0.1:0", config).unwrap();
+    let post = |token: &str, coding: &str, body: &[u8]| {
+        let auth = bearer_auth_header(token);
+        let mut request = format!(
+            "POST /scope.git/git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{auth}\r\n\
+             Content-Type: application/x-git-upload-pack-request\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if !coding.is_empty() {
+            request.push_str(&format!("Content-Encoding: {coding}\r\n"));
+        }
+        let request = [request.as_bytes(), b"\r\n", body].concat();
+        raw_http_bytes(server.local_addr(), &request)
+    };
+    let rejected = |token: &str, coding: &str, body: &[u8], status: &str| {
+        let before = server.spawn_count();
+        let response = post(token, coding, body);
+        assert!(
+            response.starts_with(format!("HTTP/1.1 {status}\r\n").as_bytes()),
+            "{token} {coding} expected {status}: {}",
+            String::from_utf8_lossy(&response)
+        );
+        assert!(!response.windows(4).any(|w| w == b"PACK"));
+        assert_eq!(server.spawn_count(), before);
+    };
+    let pkt = |line: &str| format!("{:04x}{line}", line.len() + 4);
+    let want = |oid: &str| format!("{}00000009done\n", pkt(&format!("want {oid}\n"))).into_bytes();
+    let gzip = |body: &[u8]| {
+        proofs_host::kit::python(
+            "import gzip, sys\nsys.stdout.buffer.write(gzip.compress(sys.stdin.buffer.read()))",
+            &[],
+            body,
+        )
+    };
+    let public_want = want(&public);
+    let secret_want = want(&secret);
+    let zipped = gzip(&public_want);
+    let forbidden = "403 Forbidden";
+    rejected("public_only", "", &secret_want, forbidden);
+    for token in ["public_only", "all_refs"] {
+        rejected(token, "", &want(&replacement), forbidden);
+    }
+    rejected("none_refs", "", &public_want, forbidden);
+    rejected("public_only", "gzip", &gzip(&secret_want), forbidden);
+    let mixed = [
+        pkt(&format!("want {public} multi_ack\n")).as_bytes(),
+        &secret_want,
+    ]
+    .concat();
+    rejected("public_only", "IdEnTiTy", &mixed, forbidden);
+
+    for encoding in ["br", "gzip, gzip", "gzip\r\nContent-Encoding: identity"] {
+        rejected(
+            "public_only",
+            encoding,
+            &public_want,
+            "415 Unsupported Media Type",
+        );
+    }
+    rejected(
+        "public_only",
+        "x-GZIP",
+        &zipped[..zipped.len() - 1],
+        "400 Bad Request",
+    );
+    rejected(
+        "public_only",
+        "gzip",
+        &gzip(&vec![0; limit + 1]),
+        "413 Payload Too Large",
+    );
+    for bad in [
+        "000".into(),
+        "+000".into(),
+        "0001".into(),
+        "0010short".into(),
+        pkt("command=fetch\n"),
+        pkt("want-ref refs/heads/public\n"),
+        pkt("want\n"),
+        pkt("want not-an-oid\n"),
+        pkt(&format!("want\t{public}\n")),
+        pkt(&format!("want {public}x\n")),
+    ] {
+        rejected("public_only", "", bad.as_bytes(), "400 Bad Request");
+    }
+    let before = server.spawn_count();
+    assert!(post("none_refs", "", b"0000").starts_with(b"HTTP/1.1 200 OK"));
+    assert_eq!(server.spawn_count(), before + 1);
+
+    // Layer A alone: stock upload-pack under the scope's arguments refuses what admission refuses.
+    let unadmitted = |allowed: RefFilter, request: &[u8]| {
+        let scope = admission::UploadPackScope::resolve(&bare, &allowed).unwrap();
+        let mut args = build_backend_args(&scope.mode());
+        assert_eq!(args.pop().as_deref(), Some(OsStr::new("http-backend")));
+        proofs_host::program::fed(
+            Command::new("git")
+                .env_clear()
+                .env("PATH", backend::host_path_env())
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .current_dir(&bare)
+                .args(&args)
+                .args(["upload-pack", "--stateless-rpc", "."]),
+            request,
+        )
+    };
+    for (allowed, request) in [
+        (RefFilter::exact(["refs/heads/public"]), &secret_want),
+        (RefFilter::All, &want(&replacement)),
+        (RefFilter::None, &public_want),
+    ] {
+        let refused = unadmitted(allowed, request);
+        assert!(!refused.status.success());
+        assert!(!refused.stdout.windows(4).any(|w| w == b"PACK"));
+    }
+    let served = unadmitted(RefFilter::exact(["refs/heads/public"]), &public_want);
+    assert!(served.stdout.windows(4).any(|w| w == b"PACK"));
+
+    // Decode each raw response with stock Git, in an empty object store.
+    for (coding, request) in [("gzip", &zipped), ("", &public_want)] {
+        let response = post("public_only", coding, request);
+        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        let start = response
+            .windows(4)
+            .position(|w| w == b"PACK")
+            .expect("packfile");
+        let destination = root.join(format!("pack-{coding}.git"));
+        git_stdout(
+            None,
+            &["init", "--bare", "-q", destination.to_str().unwrap()],
+        );
+        let indexed = proofs_host::program::fed(
+            Command::new("git")
+                .env_clear()
+                .env("PATH", backend::host_path_env())
+                .current_dir(&destination)
+                .args(["index-pack", "--strict", "--stdin"]),
+            &response[start..],
+        );
+        assert_git_ok(&indexed, "verify upload-pack response");
+        assert_eq!(
+            git_stdout(Some(&destination), &["cat-file", "-t", &public]),
+            "commit"
+        );
+        for hidden in [&secret, &replacement] {
+            assert!(
+                !run_git(Some(&destination), &["cat-file", "-e", hidden], &[])
+                    .status
+                    .success()
+            );
+        }
+    }
+
+    let auth = bearer_auth_header("public_only");
+    let adv = send_raw_http(server.local_addr(), format!(
+        "GET /scope.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{auth}\r\n\r\n"
+    ).as_bytes());
+    assert!(adv.contains("refs/heads/public"));
+    assert!(!adv.contains("allow-tip-sha1-in-want"));
+    assert!(!adv.contains("allow-reachable-sha1-in-want"));
+    let header = format!("http.extraHeader={auth}");
+    let url = server.repo_url("scope").unwrap();
+    git_stdout(
+        Some(root),
+        &["-c", &header, "clone", "--branch", "public", &url, "clone"],
+    );
+    let clone = root.join("clone");
+    assert_eq!(git_stdout(Some(&clone), &["rev-parse", "HEAD"]), public);
+    let next = git(&[
+        "--no-replace-objects",
+        "commit-tree",
+        &tree,
+        "-p",
+        &public,
+        "-m",
+        "next",
+    ]);
+    git(&["update-ref", "refs/heads/public", &next]);
+    git_stdout(
+        Some(&clone),
+        &["-c", &header, "fetch", "origin", "refs/heads/public"],
+    );
+    assert_eq!(git_stdout(Some(&clone), &["rev-parse", "FETCH_HEAD"]), next);
+
+    git(&["update-ref", "--no-deref", "HEAD", &secret]);
+    git(&["update-ref", "-d", "refs/heads/secret"]);
+    rejected("public_only", "", &secret_want, forbidden);
+    assert!(
+        post("all_refs", "X-Gzip", &gzip(&secret_want))
+            .windows(4)
+            .any(|w| w == b"PACK")
+    );
+
+    // With an unborn HEAD, the annotated tag alone permits its peeled commit.
+    git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    rejected("all_refs", "", &secret_want, forbidden);
+    git(&["tag", "-a", "archive", "-m", "archive", &secret]);
+    let before = server.spawn_count();
+    let _ = post("all_refs", "", &secret_want);
+    assert_eq!(server.spawn_count(), before + 1);
+    rejected("public_only", "", &secret_want, forbidden);
+}
+
+#[test]
+fn c3_git_organ_mirror_askpass_handles_username_in_credentials_and_password_in_url() {
+    let machine = proofs_host::Machine::new();
+    let root = machine.folder();
+    let (source, oid) = create_seeded_bare_repo(root, "source.git", "main");
+    let targets = [
+        ("target", "bot-username", "first-mirror-token"),
+        ("password-target", "username", "second-mirror-token"),
+    ];
+    let mut config = GitOrganConfig::default();
+    for (repo, user, token) in targets {
+        let dir = root.join(format!("{repo}.git"));
+        git_stdout(None, &["init", "--bare", "-q", dir.to_str().unwrap()]);
+        config
+            .register_repo(repo, RepoRegistration::writable(&dir))
+            .unwrap();
+        config
+            .policy
+            .add_grant_with_username(
+                repo,
+                user,
+                token,
+                GitCaller {
+                    principal: user.into(),
+                    can_read: true,
+                    can_push: true,
+                    can_force_push: false,
+                    allowed_refs: RefFilter::All,
+                },
+            )
+            .unwrap();
+    }
+    let server = GitOrganServer::bind("127.0.0.1:0", config).unwrap();
+    for (repo, user, token) in targets {
+        let creds = MirrorCredentials::new(user, token);
+        let report = mirror_refs(
+            &source,
+            &server.repo_url(repo).unwrap(),
+            &["refs/heads/main".into()],
+            Some(&creds),
+        )
+        .expect("authenticated mirror push");
+        assert!(!report.stdout.contains(token));
+        assert!(!report.stderr.contains(token));
+        let dir = root.join(format!("{repo}.git"));
+        assert_eq!(
+            ref_oid_in_bare(&dir, "refs/heads/main").as_ref(),
+            Some(&oid)
+        );
+    }
+
+    let creds = MirrorCredentials::new("bot-username", "askpass-test-token");
+    let (_dir, script) = mirror::create_askpass_dir(&creds).unwrap();
+    let prompt = |question: &str| proofs_host::output_of(Command::new(&script).arg(question));
+    let password = prompt("Password for 'http://bot-username@username.local/repo.git': ");
+    assert!(password.status.success());
+    assert_eq!(password.stdout, b"askpass-test-token\n");
+    let username = prompt("Username for 'http://password.local/password.git': ");
+    assert!(username.status.success());
+    assert_eq!(username.stdout, b"bot-username\n");
+    let unknown = prompt("Unknown: http://username.local/password");
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty());
 }
 
 #[test]

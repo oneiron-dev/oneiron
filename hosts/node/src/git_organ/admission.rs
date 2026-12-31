@@ -3,7 +3,7 @@
 //! verification.
 
 use crate::git_organ::backend::{
-    ChildGuard, PINNED_GIT_CONFIG_ARGS, host_path_env, validate_repo_name,
+    BackendMode, ChildGuard, PINNED_GIT_CONFIG_ARGS, host_path_env, validate_repo_name,
 };
 use crate::git_organ::{GitOrganError, PrivateTempDir, random_hex};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -174,6 +174,13 @@ impl RefFilter {
         Self::AllowList {
             exact: exact.into_iter().map(Into::into).collect(),
             prefixes: prefixes.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    fn permits_head(&self, target: Option<&str>) -> bool {
+        match target {
+            Some(name) => self.permits(name),
+            None => matches!(self, Self::All),
         }
     }
 
@@ -432,6 +439,154 @@ pub fn validate_ref_name(ref_name: &str) -> Result<(), GitOrganError> {
     Ok(())
 }
 
+/// One snapshot drives both Git's ordered visibility rules and POST admission.
+pub(super) struct UploadPackScope {
+    hide_refs: Vec<String>,
+    permitted_oids: BTreeSet<String>,
+}
+
+pub(super) enum UploadPackDenial {
+    Malformed,
+    Forbidden,
+}
+
+/// Only `UploadPackScope::admit` can supply the bytes to the streaming backend.
+pub(super) struct AdmittedUpload<'a>(&'a [u8]);
+
+impl<'a> AdmittedUpload<'a> {
+    pub(super) fn body(&self) -> &'a [u8] {
+        self.0
+    }
+}
+
+impl UploadPackScope {
+    pub(super) fn resolve(bare_dir: &Path, allowed: &RefFilter) -> Result<Self, GitOrganError> {
+        let listing = git_ref_output(
+            bare_dir,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)%00%(*objectname)%00%(refname)",
+            ],
+        )?;
+        let mut permitted_oids = BTreeSet::new();
+        let mut permitted_refs = Vec::new();
+        for line in listing.lines() {
+            let mut fields = line.split('\0');
+            let (Some(oid), Some(peeled), Some(name), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return Err(GitOrganError::InvalidConfig(
+                    "invalid git ref listing".into(),
+                ));
+            };
+            if !allowed.permits(name) {
+                continue;
+            }
+            permitted_refs.push(name);
+            validate_oid(oid)?;
+            permitted_oids.insert(oid.to_owned());
+            if !peeled.is_empty() {
+                validate_oid(peeled)?;
+                permitted_oids.insert(peeled.to_owned());
+            }
+        }
+
+        let target = head_value(bare_dir, &["symbolic-ref", "-q", "HEAD"])?;
+        let head = head_value(bare_dir, &["rev-parse", "--verify", "-q", "HEAD"])?;
+        let mut head_permitted = false;
+        if let Some(oid) = head
+            && allowed.permits_head(target.as_deref())
+        {
+            validate_oid(&oid)?;
+            // A symbolic HEAD cannot confer an extra tip if it changed between queries.
+            // A detached HEAD can be the only reference to a still-existing object.
+            if permitted_oids.contains(&oid) {
+                head_permitted = true;
+            } else if target.is_none()
+                && head_value(
+                    bare_dir,
+                    &["rev-parse", "--verify", "-q", &format!("{oid}^{{object}}")],
+                )?
+                .is_some()
+            {
+                permitted_oids.insert(oid);
+                head_permitted = true;
+            }
+        }
+
+        let mut hide_refs = match allowed {
+            RefFilter::All => vec!["refs/replace/".into()],
+            RefFilter::None => vec!["refs/".into()],
+            RefFilter::AllowList { .. } => {
+                let mut rules = vec!["refs/".into()];
+                rules.extend(permitted_refs.into_iter().map(|name| format!("!{name}")));
+                rules.push("refs/replace/".into());
+                rules
+            }
+        };
+        if !head_permitted {
+            hide_refs.push("HEAD".into());
+        }
+        Ok(Self {
+            hide_refs,
+            permitted_oids,
+        })
+    }
+
+    pub(super) fn mode(&self) -> BackendMode<'_> {
+        BackendMode::UploadPack {
+            hide_refs: &self.hide_refs,
+        }
+    }
+
+    pub(super) fn admit<'a>(&self, body: &'a [u8]) -> Result<AdmittedUpload<'a>, UploadPackDenial> {
+        use UploadPackDenial::{Forbidden, Malformed};
+        if body.is_empty() {
+            return Err(Malformed);
+        }
+        let mut input = body;
+        while !input.is_empty() {
+            let PktLine::Data(data) = read_pkt_line(&mut input).map_err(|_| Malformed)? else {
+                continue;
+            };
+            let line = data.strip_suffix(b"\n").unwrap_or(data);
+            if line.starts_with(b"command=") || line.starts_with(b"want-ref ") {
+                return Err(Malformed);
+            }
+            if !line.starts_with(b"want") {
+                continue;
+            }
+            let rest = line.strip_prefix(b"want ").ok_or(Malformed)?;
+            let rest = std::str::from_utf8(rest).map_err(|_| Malformed)?;
+            let oid = match rest.split_once(' ') {
+                Some((_, caps))
+                    if caps.trim().is_empty() || caps.bytes().any(|b| b.is_ascii_control()) =>
+                {
+                    return Err(Malformed);
+                }
+                Some((oid, _)) => oid,
+                None => rest,
+            };
+            validate_oid(oid).map_err(|_| Malformed)?;
+            if !self.permitted_oids.contains(oid) {
+                return Err(Forbidden);
+            }
+        }
+        Ok(AdmittedUpload(body))
+    }
+}
+
+/// Quiet symbolic-ref and rev-parse report detached and unborn HEADs with exit 1.
+fn head_value(bare_dir: &Path, args: &[&str]) -> Result<Option<String>, GitOrganError> {
+    match git_ref_output(bare_dir, args) {
+        Ok(value) => Ok(Some(value.trim_end_matches('\n').to_owned())),
+        Err(GitOrganError::ProcessFailed {
+            status: Some(1), ..
+        }) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// Filters a Git Smart-HTTP `info/refs` pkt-line advertisement body according to
 /// `allowed_refs` while unconditionally stripping `refs/replace/*` and any
 /// `symref=HEAD:<target>` pointing to an unpermitted ref.
@@ -477,7 +632,7 @@ pub fn filter_ref_advertisement(
             PktLine::Data(data) => {
                 let (ref_part, caps_part) = match data.iter().position(|&b| b == 0) {
                     Some(nul) => (&data[..nul], Some(&data[nul + 1..])),
-                    None => (data.as_slice(), None),
+                    None => (*data, None),
                 };
                 if capabilities_raw.is_none()
                     && let Some(raw_caps) = caps_part
@@ -520,10 +675,7 @@ pub fn filter_ref_advertisement(
         ));
     }
 
-    let head_permitted = match head_symref_target.as_deref() {
-        Some(target) => !is_replace_ref(target) && allowed_refs.permits(target),
-        None => matches!(allowed_refs, RefFilter::All),
-    };
+    let head_permitted = allowed_refs.permits_head(head_symref_target.as_deref());
 
     let filtered_caps = capabilities_raw
         .as_deref()
@@ -592,44 +744,40 @@ fn filter_capabilities(caps: &str, allowed_refs: &RefFilter) -> String {
 }
 
 #[derive(Debug)]
-enum PktLine {
+enum PktLine<'a> {
     Flush,
-    Data(Vec<u8>),
+    Data(&'a [u8]),
 }
 
-fn parse_pkt_lines(input: &[u8]) -> Result<Vec<PktLine>, GitOrganError> {
-    let mut pos = 0usize;
+fn read_pkt_line<'a>(input: &mut &'a [u8]) -> Result<PktLine<'a>, GitOrganError> {
+    let (prefix, rest) = input
+        .split_at_checked(4)
+        .ok_or_else(|| GitOrganError::InvalidPktLine("truncated pkt-line length prefix".into()))?;
+    let len = std::str::from_utf8(prefix)
+        .ok()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|s| usize::from_str_radix(s, 16).ok())
+        .ok_or_else(|| GitOrganError::InvalidPktLine("invalid pkt-line hex length".into()))?;
+    if len == 0 {
+        *input = rest;
+        return Ok(PktLine::Flush);
+    }
+    if !(4..=65520).contains(&len) {
+        return Err(GitOrganError::InvalidPktLine(format!(
+            "unsupported pkt-line length {len:04x}"
+        )));
+    }
+    let (data, rest) = rest
+        .split_at_checked(len - 4)
+        .ok_or_else(|| GitOrganError::InvalidPktLine("truncated pkt-line payload".into()))?;
+    *input = rest;
+    Ok(PktLine::Data(data))
+}
+
+fn parse_pkt_lines(mut input: &[u8]) -> Result<Vec<PktLine<'_>>, GitOrganError> {
     let mut packets = Vec::new();
-    while pos < input.len() {
-        if input.len() - pos < 4 {
-            return Err(GitOrganError::InvalidPktLine(
-                "truncated pkt-line length prefix".to_string(),
-            ));
-        }
-        let len_str = std::str::from_utf8(&input[pos..pos + 4]).map_err(|_| {
-            GitOrganError::InvalidPktLine("pkt-line length prefix is not UTF-8".to_string())
-        })?;
-        let len = usize::from_str_radix(len_str, 16).map_err(|_| {
-            GitOrganError::InvalidPktLine(format!("invalid pkt-line hex length: {len_str:?}"))
-        })?;
-        pos += 4;
-        if len == 0 {
-            packets.push(PktLine::Flush);
-            continue;
-        }
-        if len < 4 {
-            return Err(GitOrganError::InvalidPktLine(format!(
-                "unsupported pkt-line control packet {len:04x}"
-            )));
-        }
-        let payload_len = len - 4;
-        if input.len() - pos < payload_len {
-            return Err(GitOrganError::InvalidPktLine(
-                "truncated pkt-line payload".to_string(),
-            ));
-        }
-        packets.push(PktLine::Data(input[pos..pos + payload_len].to_vec()));
-        pos += payload_len;
+    while !input.is_empty() {
+        packets.push(read_pkt_line(&mut input)?);
     }
     Ok(packets)
 }
@@ -1187,7 +1335,7 @@ pub fn realized_updates(
     Ok(realized)
 }
 
-fn read_bare_refs(bare_dir: &Path) -> Result<BTreeMap<String, String>, GitOrganError> {
+fn git_ref_output(bare_dir: &Path, args: &[&str]) -> Result<String, GitOrganError> {
     let mut cmd = Command::new("git");
     cmd.current_dir(bare_dir);
     cmd.env_clear();
@@ -1198,7 +1346,8 @@ fn read_bare_refs(bare_dir: &Path) -> Result<BTreeMap<String, String>, GitOrganE
     for setting in PINNED_GIT_CONFIG_ARGS {
         cmd.arg("-c").arg(setting);
     }
-    cmd.args(["for-each-ref", "--format=%(objectname) %(refname)"]);
+    cmd.arg("-c").arg("core.hooksPath=/dev/null");
+    cmd.args(args);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -1212,8 +1361,8 @@ fn read_bare_refs(bare_dir: &Path) -> Result<BTreeMap<String, String>, GitOrganE
     let (out_bytes, err_bytes, status) = thread::scope(|scope| {
         let out_handle = scope.spawn(move || {
             let mut buf = Vec::new();
-            let _ = stdout.read_to_end(&mut buf);
-            buf
+            stdout.read_to_end(&mut buf)?;
+            Ok::<_, io::Error>(buf)
         });
         let err_handle = scope.spawn(move || {
             let mut buf = Vec::new();
@@ -1221,25 +1370,33 @@ fn read_bare_refs(bare_dir: &Path) -> Result<BTreeMap<String, String>, GitOrganE
             buf
         });
         let status = guard.wait_until(deadline)?;
-        let out_bytes = out_handle.join().unwrap_or_default();
+        let out_bytes = out_handle
+            .join()
+            .map_err(|_| io::Error::other("git ref reader failed"))??;
         let err_bytes = err_handle.join().unwrap_or_default();
         Ok::<_, GitOrganError>((out_bytes, err_bytes, status))
     })?;
 
     if !status.success() {
         return Err(GitOrganError::ProcessFailed {
-            context: "git for-each-ref".to_string(),
+            context: format!("git {}", args[0]),
             status: status.code(),
             stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
         });
     }
 
-    let text = std::str::from_utf8(&out_bytes).map_err(|_| GitOrganError::ProcessFailed {
-        context: "git for-each-ref".to_string(),
+    String::from_utf8(out_bytes).map_err(|_| GitOrganError::ProcessFailed {
+        context: format!("git {}", args[0]),
         status: status.code(),
         stderr: "non-UTF-8 ref listing".to_string(),
-    })?;
+    })
+}
 
+fn read_bare_refs(bare_dir: &Path) -> Result<BTreeMap<String, String>, GitOrganError> {
+    let text = git_ref_output(
+        bare_dir,
+        &["for-each-ref", "--format=%(objectname) %(refname)"],
+    )?;
     let mut refs = BTreeMap::new();
     for line in text.lines() {
         if line.is_empty() {

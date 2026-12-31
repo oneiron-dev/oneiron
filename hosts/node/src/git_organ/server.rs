@@ -2,11 +2,12 @@
 
 use crate::git_organ::admission::{
     DoorHookOutcome, DoorHookSession, GitAccessPolicy, PushAdmissionHook, RealizedRefUpdate,
-    RefPolicy, filter_ref_advertisement, install_door_hooks_dir, realized_updates,
+    RefPolicy, UploadPackDenial, UploadPackScope, filter_ref_advertisement, install_door_hooks_dir,
+    realized_updates,
 };
 use crate::git_organ::backend::{
     BackendMode, BackendRequest, CgiResponseHead, DEFAULT_BACKEND_TIMEOUT, DEFAULT_MAX_BODY_BYTES,
-    MAX_BUFFERED_RESPONSE_BYTES, default_status_reason, is_valid_header_name,
+    MAX_BUFFERED_RESPONSE_BYTES, decode_gzip, default_status_reason, is_valid_header_name,
     run_http_backend_buffered, run_http_backend_streaming, validate_repo_name,
 };
 use crate::git_organ::{GitOrganError, PrivateTempDir};
@@ -547,50 +548,26 @@ fn handle_connection(stream: TcpStream, state: &ServerState) {
     };
 
     match route {
-        GitRoute::InfoRefsUploadPack { ref repo_name } => {
-            serve_info_refs(
+        GitRoute::InfoRefsUploadPack { .. } | GitRoute::PostUploadPack { .. } => {
+            serve_upload_pack(
                 state,
                 repo,
-                repo_name,
                 &caller,
+                &head,
+                request_body,
                 &remote_addr,
-                "service=git-upload-pack",
-                BackendMode::ReadOnly,
                 &mut writer,
             );
         }
-        GitRoute::InfoRefsReceivePack { ref repo_name } => {
+        GitRoute::InfoRefsReceivePack { .. } => {
             serve_info_refs(
                 state,
                 repo,
-                repo_name,
                 &caller,
                 &remote_addr,
                 "service=git-receive-pack",
                 BackendMode::ReceivePackAdvertisement,
                 &mut writer,
-            );
-        }
-        GitRoute::PostUploadPack { .. } => {
-            state.spawn_count.fetch_add(1, Ordering::AcqRel);
-            let backend_req = BackendRequest {
-                bare_dir: &repo.bare_dir,
-                method: "POST",
-                endpoint: "git-upload-pack",
-                query_string: "",
-                content_type: head.content_type.as_deref(),
-                content_length: Some(request_body.len()),
-                content_encoding: head.content_encoding.as_deref(),
-                remote_user: &caller.principal,
-                remote_addr: &remote_addr,
-                mode: BackendMode::ReadOnly,
-            };
-            let _ = run_http_backend_streaming(
-                &backend_req,
-                &request_body,
-                state.backend_timeout,
-                &mut writer,
-                |w, cgi_head| write_cgi_http_head(w, cgi_head, None),
             );
         }
         GitRoute::PostReceivePack { ref repo_name } => {
@@ -608,11 +585,114 @@ fn handle_connection(stream: TcpStream, state: &ServerState) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn decode_upload_body(
+    state: &ServerState,
+    encoding: Option<&str>,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, u16> {
+    let encoding = encoding.unwrap_or("identity");
+    if encoding.eq_ignore_ascii_case("identity") {
+        return Ok(body);
+    }
+    if !encoding.eq_ignore_ascii_case("gzip") && !encoding.eq_ignore_ascii_case("x-gzip") {
+        return Err(415);
+    }
+    decode_gzip(&body, state.max_body_bytes, state.backend_timeout).map_err(|err| match err {
+        GitOrganError::HttpBodyTooLarge { .. } => 413,
+        GitOrganError::MalformedHttp(_) => 400,
+        GitOrganError::Timeout(_) => 504,
+        _ => 502,
+    })
+}
+
+fn serve_upload_pack(
+    state: &ServerState,
+    repo: &RepoRegistration,
+    caller: &crate::git_organ::GitCaller,
+    head: &ParsedHttpRequestHead,
+    request_body: Vec<u8>,
+    remote_addr: &str,
+    writer: &mut TcpStream,
+) {
+    let decoded = if head.method == HttpMethod::Post {
+        match decode_upload_body(state, head.content_encoding.as_deref(), request_body) {
+            Ok(body) => body,
+            Err(code) => {
+                let _ = write_simple_response(
+                    writer,
+                    code,
+                    default_status_reason(code),
+                    &[],
+                    "upload-pack body rejected\n",
+                );
+                return;
+            }
+        }
+    } else {
+        request_body
+    };
+    let scope = match UploadPackScope::resolve(&repo.bare_dir, &caller.allowed_refs) {
+        Ok(scope) => scope,
+        Err(_) => {
+            let _ =
+                write_simple_response(writer, 502, "Bad Gateway", &[], "cannot resolve git refs\n");
+            return;
+        }
+    };
+    if head.method == HttpMethod::Get {
+        return serve_info_refs(
+            state,
+            repo,
+            caller,
+            remote_addr,
+            "service=git-upload-pack",
+            scope.mode(),
+            writer,
+        );
+    }
+
+    let upload = match scope.admit(&decoded) {
+        Ok(upload) => upload,
+        Err(denial) => {
+            let code = match denial {
+                UploadPackDenial::Malformed => 400,
+                UploadPackDenial::Forbidden => 403,
+            };
+            let _ = write_simple_response(
+                writer,
+                code,
+                default_status_reason(code),
+                &[],
+                "upload-pack request denied\n",
+            );
+            return;
+        }
+    };
+    let backend_req = BackendRequest {
+        bare_dir: &repo.bare_dir,
+        method: "POST",
+        endpoint: "git-upload-pack",
+        query_string: "",
+        content_type: head.content_type.as_deref(),
+        content_length: Some(upload.body().len()),
+        content_encoding: None,
+        remote_user: &caller.principal,
+        remote_addr,
+        mode: scope.mode(),
+    };
+    state.spawn_count.fetch_add(1, Ordering::AcqRel);
+    let _ = run_http_backend_streaming(
+        &backend_req,
+        upload,
+        state.backend_timeout,
+        writer,
+        |w, cgi_head| write_cgi_http_head(w, cgi_head, None),
+    );
+}
+
 fn serve_info_refs(
     state: &ServerState,
     repo: &RepoRegistration,
-    _repo_name: &str,
     caller: &crate::git_organ::GitCaller,
     remote_addr: &str,
     query_string: &str,
@@ -891,7 +971,13 @@ fn read_http_request_head<R: BufRead>(
         } else if name_raw.eq_ignore_ascii_case("content-type") {
             content_type = Some(val.to_string());
         } else if name_raw.eq_ignore_ascii_case("content-encoding") {
-            content_encoding = Some(val.to_string());
+            // Multiple fields are one coding list, never a last-value override.
+            if let Some(encodings) = &mut content_encoding {
+                encodings.push(',');
+                encodings.push_str(val);
+            } else {
+                content_encoding = Some(val.to_string());
+            }
         } else if name_raw.eq_ignore_ascii_case("expect") {
             expect_100_continue |= val.eq_ignore_ascii_case("100-continue");
         } else if name_raw.eq_ignore_ascii_case("content-length") {
