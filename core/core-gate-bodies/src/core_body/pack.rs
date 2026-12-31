@@ -461,9 +461,8 @@ pub struct VerbListed {
     pub power: Name,
     pub effects: Vec<Name>,
     pub holds_on_silence: bool,
-    /// Whether the caller's Grant gives the verb's power at the place the list was asked at, by the Gate's own
-    /// judgement of that power (`judge::judge_power`, the same that judges the call). A list of tools for the
-    /// caller is the granted verbs; every call is still judged when it is made. On a bench with no Gate: true.
+    /// Whether the verb can be called by name and the caller's Grant gives its power at this place.
+    /// The Gate still judges each call when it is made. On a bench with no Gate: true.
     pub granted: bool,
     /// `None`: the verb runs here. Else its pack's body that matches the declaration in force is not on this machine,
     /// and a call is refused `gate.not_available_here` until it is (row hole-verbs-listed-when-passed-on: such a verb
@@ -2364,7 +2363,7 @@ mod core_body {
 /// Every verb in force on this machine: the table of verbs. A verb whose body is not here (DESIGN.md 4.3 item 12:
 /// such a verb would be passed on, which is not built, so it is reported as not available here) is listed with
 /// `not_here`, what `not_here` says of its pack (row hole-verbs-listed-when-passed-on); every other with none.
-/// `granted` says of each verb whether the caller's Grant gives its power where the list is asked.
+/// Core-only verbs and port fillers stay listed but are never `granted`, even to an Owner.
 pub fn verbs_here(
     verbs: &crate::verbs::VerbTable,
     granted: impl Fn(&VerbDecl) -> bool,
@@ -2373,25 +2372,29 @@ pub fn verbs_here(
 ) -> Vec<VerbListed> {
     verbs
         .iter()
-        .map(|row| VerbListed {
-            not_here: matches!(row.body, crate::verbs::VerbBody::NotHere)
-                .then(|| not_here(&row.owner)),
-            granted: granted(&row.entry.decl),
-            opening: openings.listed(&row.entry.decl),
-            name: row.entry.decl.name.clone(),
-            owner: row.owner.clone(),
-            input: row.entry.decl.input.clone(),
-            output: row.entry.decl.output.clone(),
-            writes: row.entry.decl.is_write(),
-            power: row.entry.decl.power.clone(),
-            effects: row.entry.decl.effects.clone(),
-            holds_on_silence: row.entry.holds_on_silence,
-            class: match &row.entry.decl.access {
-                core_pack_api::Access::Write { class, .. } => Some(class.clone()),
-                core_pack_api::Access::Read => None,
-            },
-            spends: row.entry.decl.money.is_some(),
-            place: row.entry.decl.place,
+        .map(|row| {
+            let callable = row.entry.decl.callers != core_pack_api::Callers::CoreOnly
+                && row.entry.decl.fills.is_none();
+            VerbListed {
+                not_here: matches!(row.body, crate::verbs::VerbBody::NotHere)
+                    .then(|| not_here(&row.owner)),
+                granted: callable && granted(&row.entry.decl),
+                opening: openings.listed(&row.entry.decl),
+                name: row.entry.decl.name.clone(),
+                owner: row.owner.clone(),
+                input: row.entry.decl.input.clone(),
+                output: row.entry.decl.output.clone(),
+                writes: row.entry.decl.is_write(),
+                power: row.entry.decl.power.clone(),
+                effects: row.entry.decl.effects.clone(),
+                holds_on_silence: row.entry.holds_on_silence,
+                class: match &row.entry.decl.access {
+                    core_pack_api::Access::Write { class, .. } => Some(class.clone()),
+                    core_pack_api::Access::Read => None,
+                },
+                spends: row.entry.decl.money.is_some(),
+                place: row.entry.decl.place,
+            }
         })
         .collect()
 }

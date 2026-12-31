@@ -11,7 +11,9 @@ use core_decls::setting::Loss;
 use core_gate::core_body::part_a::pack::*;
 use core_gate::core_body::part_b::machine::SET_NAME;
 use core_gate::open::vault_place;
-use core_pack_api::{Access, MoneyOut, PayerLine, Quote, VerbDecl};
+use core_pack_api::{
+    Access, Callers, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, VerbDecl,
+};
 use core_rows::scope::Place;
 use laboratory::*;
 use std::collections::BTreeMap;
@@ -104,5 +106,33 @@ fn list_verbs_class_and_spends() {
     let seen = listed(&mut lab, OWNER, vault_place());
     for verb in VERBS {
         assert_eq!(seen[&verb].not_here, Some(NotHereListed::no_body()));
+    }
+}
+
+#[test]
+fn cm8_core_only_not_granted_port_filler_and_core_only_verb_report_false_for_owner_while_callable_verb_reports_true()
+ {
+    const INTERNAL: Name = Name::new("probe.internal");
+    const FILLER: Name = Name::new("probe.filler");
+    const CALLABLE: Name = Name::new("probe.callable");
+    const PORT: Name = Name::new("probe.port");
+    const OP: Name = Name::new("probe.port.read");
+
+    let mut d = declared(PROBE, &[INTERNAL, CALLABLE]);
+    d.verbs[0].callers = Callers::CoreOnly;
+    let op = PortOperation::new(OP, Reach::Inside, PROBE, PROBE);
+    d.ports_offered
+        .push(PortDecl::new(PORT, PROBE, PROBE).with(op));
+    d.ports_filled.push(PORT);
+    d.verbs
+        .push(VerbDecl::read(FILLER, PROBE, PROBE).filling(PORT, OP));
+
+    let mut lab = Lab::with_packs(vec![pack_of(d, |_| Ok(Default::default()))]);
+    let reader = lab.let_in("Reader", &[powers::READ, INTERNAL, FILLER, CALLABLE]);
+    for who in [OWNER, Some(&reader)] {
+        let verbs = listed(&mut lab, who, vault_place());
+        assert!(!verbs[&INTERNAL].granted);
+        assert!(!verbs[&FILLER].granted);
+        assert!(verbs[&CALLABLE].granted);
     }
 }
