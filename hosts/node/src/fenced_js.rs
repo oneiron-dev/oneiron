@@ -255,6 +255,17 @@ const RUN: &str = include_str!("../../../components/code-run-quickjs/loader.js")
 /// The host verbs of the loader, one a line: the component is built with these names bound.
 const LOADER_VERBS: &str = include_str!("../../../components/code-run-quickjs/loader-verbs.txt");
 
+/// `each(...)` and `skill(...)`: the text a program that names one of them gets before [`SDK`], which puts what
+/// `__helpers` holds on `globalThis` and on `oneiron`. They are no `const` of the SDK: a program may say `var each`.
+const HELPERS: &str = include_str!("fenced_js/helpers.js");
+
+/// Whether `source` says a name of [`HELPERS`]. A program that says none is not made to read that text.
+fn names_a_helper(source: &str) -> bool {
+    source
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|word| matches!(word, "each" | "skill" | "__PAGED_VERBS"))
+}
+
 // The component freezes oneiron before installing __callVerb. Keep the SDK
 // lexical. Capture the caller before awaiting: a refusal is constructed in
 // the loader, after the guest's stack has unwound. Never replace a Held.
@@ -275,16 +286,20 @@ const __callVerb = async function(verb, args, view) {
     }
 };
 globalThis.__callVerb = __callVerb;
+// Under this symbol, which no listing of a path shows, a path tells its dotted name.
+const __verbSym = Symbol.for("oneiron.verb");
 const __probes = new Set(["then", "toJSON", "toString", "valueOf", "constructor", "prototype"]);
 const __path = (path, target = (args, view) => __callVerb(path, args, view)) => new Proxy(target, {
     get(obj, key) {
+        if (key === __verbSym) return path || undefined;
         if (typeof key !== "string" || __probes.has(key)) return undefined;
         if (!path && Object.hasOwn(obj, key)) return obj[key];
         return __path(path ? `${path}.${key}` : key);
     }
 });
 const oneiron = __path("", Object.freeze({
-    clock: globalThis.oneiron.clock, random: globalThis.oneiron.random, call: __callVerb
+    clock: globalThis.oneiron.clock, random: globalThis.oneiron.random, call: __callVerb,
+    ...__helpers
 }));
 const __page = verb => (args, view) => __callVerb(`artifacts.${verb}`, args, view);
 const pages = Object.freeze({
@@ -310,6 +325,7 @@ const __codec = async (codec, value) => {
     return Array.isArray(result) ? new Uint8Array(result) : result;
 };
 Object.assign(globalThis, {
+    ...__helpers,
     fromBase64: text => __codec("fromBase64", text),
     toBase64: bytes => __codec("toBase64", bytes),
     TextEncoder: class TextEncoder {
@@ -985,7 +1001,12 @@ fn sdk(source: &str) -> String {
     } else {
         "whole"
     };
-    format!("const __defaultView = \"{view}\";{SDK}")
+    let helpers = if names_a_helper(source) {
+        HELPERS
+    } else {
+        "const __helpers = {};"
+    };
+    format!("const __defaultView = \"{view}\";{helpers}{SDK}")
 }
 
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
@@ -1017,7 +1038,11 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
                 source.to_owned()
             });
             let guarded = guard_recursion(js);
-            let js = if act || guarded.code.contains("pages") || guarded.code.contains("oneiron.") {
+            let js = if act
+                || guarded.code.contains("pages")
+                || guarded.code.contains("oneiron.")
+                || names_a_helper(&guarded.code)
+            {
                 format!(
                     "{}{}{BEGIN}\n{}{CATCH}",
                     sdk(source),
@@ -1503,7 +1528,10 @@ mod sandboxed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forms::WalkForms;
     use core_pack_api::runner::with_run_values;
+    use core_pack_api::{Access, Declaration, FormWalker};
+    use std::collections::BTreeMap;
 
     /// Fuel counts the guest's own instructions, the same on every machine. A boot takes 58 million: a
     /// component without the snapshot, or one built with another loader or other verbs, fails here.
@@ -1629,6 +1657,242 @@ mod tests {
         assert!(first.starts_with("[1749124800123,["), "{first}");
         assert_eq!(run(1_749_124_800_123, 7), first);
         assert_ne!(run(1_749_124_800_123, 8), first);
+    }
+
+    /// The rows of `helpers.js` as a program is given them.
+    fn paged_verbs() -> BTreeMap<String, Value> {
+        let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
+        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        let mut guest = fence
+            .load(b"finish(__PAGED_VERBS);", b"", &mut fuel)
+            .unwrap();
+        match guest.step(None, &mut fuel) {
+            GuestStep::Done { output } => serde_json::from_slice(&output).unwrap(),
+            other => panic!("{other:?}: {:?}", guest.trap_text()),
+        }
+    }
+
+    /// `helpers.js` reads as a script, and only a program that says one of its names is made to read it. Its rows
+    /// hold every way a read of the catalogue is paged.
+    #[test]
+    fn cm10_helpers_parse_and_have_a_row_for_each_way_to_page() {
+        compile_ts_to_js(HELPERS, "helpers.js").unwrap();
+        for (source, said) in [
+            ("for await (const n of each(notes.list)) finish(n);", true),
+            ("finish(await oneiron.skill('count-notes'));", true),
+            ("['reach'].forEach(finish); skills.list({});", false),
+        ] {
+            assert_eq!(sdk(source).contains(HELPERS), said, "{source}");
+        }
+        let rows = paged_verbs();
+        for (cursor, kind) in [
+            ("after", "token"),
+            ("after", "last"),
+            ("from", "token"),
+            ("from", "count"),
+            ("from", "piece"),
+            ("page", "token"),
+            ("page.after", "token"),
+            ("offset", "token"),
+            ("offset", "count"),
+            ("cursor", "token"),
+            ("handle", "step"),
+        ] {
+            let has = |row: &Value| row["inKey"] == cursor && row["kind"] == kind;
+            assert!(rows.values().any(has), "no row goes on by {cursor}, {kind}");
+        }
+        for bare in ["memory.search", "notes.find", "notes.list", "skills.list"] {
+            assert_eq!(rows[bare]["kind"], "once", "{bare}");
+        }
+    }
+
+    /// The schema at the dotted `path`, a number being a place in a list, through what may be null. `None`: the form
+    /// has no such field.
+    fn field<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
+        path.split('.').try_fold(schema, |at, name| {
+            let within = |form: &'a Value| match name.parse::<usize>() {
+                Ok(place) => form["prefixItems"].get(place).or(form.get("items")),
+                Err(_) => form["properties"].get(name),
+            };
+            within(at).or_else(|| at["anyOf"].as_array()?.iter().find_map(within))
+        })
+    }
+
+    /// Whether the form is any JSON: its schema names no field to hold a row to.
+    fn any_json(form: &Value) -> bool {
+        form.get("type").is_none() && form.get("anyOf").is_none()
+    }
+
+    /// What is wrong with `row` by the forms of its verb: where the cursor goes in and comes out, where the items
+    /// are, and what the first call has to say of the page.
+    fn misfits(row: &Value, input: &Value, output: &Value) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let (kind, list) = (row["kind"].as_str().unwrap(), row["listKey"].as_str());
+        let items = list.map_or(Some(output), |list| field(output, list));
+        let piece = list.is_some_and(|list| list.ends_with("bytes") || list.ends_with("text"));
+        let list_there = items.is_some_and(|items| piece || items["type"] == "array");
+        if !any_json(output) && !list_there {
+            wrong.push(format!("no list at {list:?}"));
+        }
+        if let Some(cursor) = row["inKey"].as_str() {
+            if !any_json(input) && field(input, cursor).is_none() {
+                wrong.push(format!("takes no {cursor}"));
+            }
+            let needed = input["required"].as_array().into_iter().flatten();
+            for name in needed.filter_map(Value::as_str) {
+                let of_a_page = [cursor, "count", "len", "limit", "size"].contains(&name);
+                if of_a_page && row["first"].get(name).is_none() {
+                    wrong.push(format!("the first call must say {name}"));
+                }
+            }
+        }
+        if let Some(out) = row["outKey"].as_str() {
+            let from = if kind == "last" {
+                items.map(|items| &items["items"])
+            } else {
+                Some(output)
+            };
+            if !any_json(output) && from.and_then(|from| field(from, out)).is_none() {
+                wrong.push(format!("answers no {out}"));
+            }
+        }
+        let nothing = row.get("first").is_some_and(Value::is_null);
+        if nothing != (input["type"] == "null") {
+            wrong.push("a verb that takes nothing says first: null, and no other does".into());
+        }
+        wrong
+    }
+
+    /// The forms of three packs that only the home host walks, those of their reads in the table.
+    fn walked_at_home(forms: &mut Forms) {
+        use pack_model_training::forms as training;
+        use pack_room_participation::forms as room;
+        use pack_skills::forms as skills;
+
+        forms.form::<room::ThreadsArgs>(room::names::THREADS_ARGS);
+        forms.form::<room::Threads>(room::names::THREADS);
+        forms.form::<skills::ListArgs>(skills::names::LIST_ARGS);
+        forms.form::<Vec<skills::SkillSeen>>(skills::names::SEEN_LIST);
+        forms.form::<training::ResultAsk>(training::names::RESULT_ASK);
+        forms.form::<training::ResultSeen>(training::names::RESULT_SEEN);
+    }
+
+    /// Every read of the core and of the packs linked here that takes a cursor has a row, and each row is what the
+    /// verb's own forms say. A row for a verb of another pack is named, so that one whose verb is gone or misspelt
+    /// fails here.
+    #[test]
+    fn cm10_every_paged_read_linked_here_has_a_row_that_fits_its_forms() {
+        const CURSORS: [&str; 6] = ["after", "from", "page", "offset", "cursor", "handle"];
+        // They have a field of such a name that is no cursor: the bounds of a range, the size of a page, the address
+        // of a web page, or a field that the verb passes over.
+        const NOT_PAGED: [&str; 5] = [
+            "skills.find",
+            "talk.read.span",
+            "talk.read.threads",
+            "talk.wake.read",
+            "tasks.get",
+        ];
+        const LINKED_AT_HOME: [&str; 16] = [
+            "app.row.query",
+            "app.stream.read",
+            "artifacts.list",
+            "artifacts.read",
+            "artifacts.serve",
+            "artifacts.tree.read",
+            "codemode.calls.read",
+            "codemode.result.read",
+            "consolidate.conflict.page",
+            "consolidate.strength.page",
+            "dispatch.inbox",
+            "extract.owed.page",
+            "fold.output.read",
+            "loop.steps",
+            "rented.gce.account.list",
+            "seatattach.wakes.take",
+        ];
+        let core = core_gate::tables::core_decl().unwrap();
+        let packs: [(Declaration, WalkForms); 19] = [
+            (
+                pack_budget_presets::declaration(),
+                pack_budget_presets::forms,
+            ),
+            (pack_context_board::declaration(), pack_context_board::forms),
+            (pack_gpu_jobs::declaration(), pack_gpu_jobs::forms),
+            (pack_lens::declaration(), pack_lens::forms),
+            (pack_linux_scope::declaration(), pack_linux_scope::forms),
+            (
+                pack_local_inference::declaration(),
+                pack_local_inference::forms,
+            ),
+            (pack_model_library::declaration(), pack_model_library::forms),
+            (pack_model_routing::declaration(), pack_model_routing::forms),
+            (pack_model_training::declaration(), walked_at_home),
+            (pack_notes::declaration(), pack_notes::forms),
+            (pack_program::declaration(), pack_program::forms),
+            (
+                pack_recall_ranking::declaration(),
+                pack_recall_ranking::forms,
+            ),
+            (pack_room_participation::declaration(), walked_at_home),
+            (
+                pack_sandbox_runner::declaration(),
+                pack_sandbox_runner::forms,
+            ),
+            (pack_skills::declaration(), walked_at_home),
+            (pack_source_import::declaration(), pack_source_import::forms),
+            (pack_talk::declaration(), pack_talk::forms),
+            (pack_tasks::declaration(), pack_tasks::forms),
+            (pack_timers::declaration(), pack_timers::forms),
+        ];
+        let (compiled, walks): (Vec<_>, Vec<_>) = packs.into_iter().unzip();
+        let forms = Forms::of(&core, &compiled, &walks);
+        let mut rows = paged_verbs();
+        let (mut wrong, mut unheld) = (Vec::new(), Vec::new());
+        let verbs = std::iter::once(&core)
+            .chain(&compiled)
+            .flat_map(|pack| &pack.verbs);
+        // An entry that fills a port is called by the core alone.
+        for verb in verbs.filter(|verb| verb.access == Access::Read && verb.fills.is_none()) {
+            let name = verb.name.as_str();
+            let (row, form) = (rows.remove(name), forms.rpc_binding(&verb.name));
+            let Some(form) = form else {
+                if row.is_some() {
+                    wrong.push(format!("{name}: its forms are not walked here"));
+                }
+                continue;
+            };
+            let (input, output) = (&form.input_schema, &form.output_schema);
+            let Some(row) = row else {
+                let takes = |cursor: &&str| field(input, cursor).is_some();
+                let nothing = input["type"] == "null" && output["type"] == "array";
+                if nothing || CURSORS.iter().any(takes) && !NOT_PAGED.contains(&name) {
+                    wrong.push(format!("{name}: takes a cursor or nothing, and has no row"));
+                }
+                continue;
+            };
+            for (side, form) in [("input", input), ("output", output)] {
+                if any_json(form) {
+                    unheld.push(format!("{name}: {side}"));
+                }
+            }
+            let otherwise = row["with"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(_, change)| {
+                    let mut row = row.clone();
+                    let change = change.as_object().unwrap().clone();
+                    row.as_object_mut().unwrap().extend(change);
+                    row
+                });
+            for row in std::iter::once(row.clone()).chain(otherwise) {
+                let misfits = misfits(&row, input, output).into_iter();
+                wrong.extend(misfits.map(|why| format!("{name}: {why}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(unheld, ["program.read: input", "talk.read.session: output"]);
+        assert_eq!(rows.keys().collect::<Vec<_>>(), LINKED_AT_HOME);
     }
 
     #[test]
