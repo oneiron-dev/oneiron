@@ -229,7 +229,7 @@ pub(crate) fn run_sandboxed_hook(
 
     match step {
         RunnerStep::Done { output } => {
-            let outcomes = decode_hook_outcomes(&output)?;
+            let outcomes = decode_hook_outcomes(hook, point, &output)?;
             core_pack_api::check_outcomes(&hook.decl, &outcomes)?;
             Ok(outcomes)
         }
@@ -334,6 +334,9 @@ fn encode_heard_changes_json(heard: &HeardChanges) -> String {
 }
 
 fn encode_hook_event_json(hook: &HookEntry, context: &ActContext, point: &HookPoint) -> String {
+    use core_pack_api::{HookAt, HostMoment, body::BudgetHit};
+    use std::fmt::Write;
+
     let mut out = String::with_capacity(256);
     out.push_str("{\"hook\":");
     write_json_str(hook.decl.name.as_str(), &mut out);
@@ -355,13 +358,38 @@ fn encode_hook_event_json(hook: &HookEntry, context: &ActContext, point: &HookPo
     write_place_json(context.place, &mut out);
     out.push_str(",\"at\":");
     out.push_str(&context.at.0.to_string());
+    // Both representations expose the verb's arguments, never its authority frame.
+    let verb_args = match hook.decl.at {
+        HookAt::Before(_) | HookAt::After(_) => postcard::from_bytes::<ActInput>(&point.args)
+            .ok()
+            .map(|frame| frame.args),
+        HookAt::Host { .. } => None,
+    };
+    let args = verb_args.as_deref().unwrap_or(&point.args);
     out.push_str(",\"args\":");
-    match parse_json(&point.args) {
-        Ok(value) => value.write_json(&mut out),
-        Err(()) => out.push_str("null"),
+    if matches!(
+        hook.decl.at,
+        HookAt::Host {
+            moment: HostMoment::BudgetHit,
+            ..
+        }
+    ) && let Ok(hit) = postcard::from_bytes::<BudgetHit>(&point.args)
+    {
+        write!(
+            out,
+            r#"{{"line":"{}","period":{},"held":{},"spent":{},"cap":{}}}"#,
+            core_base::hex::encode(&hit.line),
+            hit.period,
+            hit.held,
+            hit.spent,
+            hit.cap,
+        )
+        .expect("writing to a string");
+    } else {
+        parse_json(args).unwrap_or(Json::Null).write_json(&mut out);
     }
     out.push_str(",\"args_b64\":");
-    write_json_str(&base64_encode(&point.args), &mut out);
+    write_json_str(&base64_encode(args), &mut out);
     out.push_str(",\"result\":");
     match &point.result {
         Some(bytes) => match parse_json(bytes) {
@@ -402,18 +430,22 @@ fn write_axis_json(axis: Axis, out: &mut String) {
     }
 }
 
-fn decode_hook_outcomes(bytes: &[u8]) -> Result<Vec<HookOutcome>, Refusal> {
+fn decode_hook_outcomes(
+    hook: &HookEntry,
+    point: &HookPoint,
+    bytes: &[u8],
+) -> Result<Vec<HookOutcome>, Refusal> {
     let bad = |why: &str| Refusal::new(crate::words::INPUT_UNREADABLE, why.to_owned());
     let root = parse_json(bytes).map_err(|()| bad("sandboxed hook output is not valid JSON"))?;
     match root {
-        Json::Obj(entries) => Ok(vec![decode_one_outcome(&entries)?]),
+        Json::Obj(entries) => Ok(vec![decode_one_outcome(hook, point, &entries)?]),
         Json::Arr(items) => {
             let mut outcomes = Vec::with_capacity(items.len());
             for item in items {
                 let Json::Obj(entries) = item else {
                     return Err(bad("each sandboxed hook outcome must be a JSON object"));
                 };
-                outcomes.push(decode_one_outcome(&entries)?);
+                outcomes.push(decode_one_outcome(hook, point, &entries)?);
             }
             Ok(outcomes)
         }
@@ -423,7 +455,11 @@ fn decode_hook_outcomes(bytes: &[u8]) -> Result<Vec<HookOutcome>, Refusal> {
     }
 }
 
-fn decode_one_outcome(entries: &[(String, Json)]) -> Result<HookOutcome, Refusal> {
+fn decode_one_outcome(
+    hook: &HookEntry,
+    point: &HookPoint,
+    entries: &[(String, Json)],
+) -> Result<HookOutcome, Refusal> {
     let bad = |why: &str| Refusal::new(crate::words::INPUT_UNREADABLE, why.to_owned());
     let get = |key: &str| entries.iter().rfind(|(k, _)| k == key).map(|(_, v)| v);
     let get_str = |key: &str| -> Result<String, Refusal> {
@@ -473,7 +509,19 @@ fn decode_one_outcome(entries: &[(String, Json)]) -> Result<HookOutcome, Refusal
                     ));
                 }
             };
-            Ok(HookOutcome::Rewrite(bytes))
+            if matches!(hook.decl.at, core_pack_api::HookAt::Before(_)) {
+                // Only the args belong to the hook. Retain the caller's place, binds and other fields.
+                let mut frame: ActInput = postcard::from_bytes(&point.args).map_err(|_| {
+                    Refusal::new(
+                        core_pack::words::INPUT_FRAME,
+                        "a sandboxed verb rewrite needs the act's input frame",
+                    )
+                })?;
+                frame.args = bytes;
+                Ok(HookOutcome::Rewrite(frame.encode()))
+            } else {
+                Ok(HookOutcome::Rewrite(bytes))
+            }
         }
         "enqueue" => {
             let verb_str = get_str("verb")?;

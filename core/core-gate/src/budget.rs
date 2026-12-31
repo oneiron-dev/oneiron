@@ -987,6 +987,9 @@ impl Observation {
             result: None,
         };
         if let Some(code) = read.verbs.sandbox_code(owner) {
+            if !self.first {
+                return Ok(Vec::new());
+            }
             if !read.tables.pins.contains(&target.pin) {
                 return Err(unavailable());
             }

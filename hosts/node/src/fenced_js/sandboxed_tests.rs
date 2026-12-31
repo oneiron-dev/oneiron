@@ -818,3 +818,234 @@ fn b8_typescript_host_moments_session_open_close_compact_and_wake_fire() {
     .expect("Wake receipt stored");
     assert_eq!(wake_rcpt.verb, host_moment_verb(HostMoment::Wake));
 }
+
+#[test]
+fn b8_ts_verb_hook_reads_decoded_args_and_rewrites_act_input() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use core_gate::call::read_measurement;
+    use core_pack_api::rows::scope::{Axis, Place};
+    use core_pack_api::{HookAt, HookDecl, OutcomeKind, PlaceFrom, VerbPattern, VerbSelector};
+    use serde_json::{Value, json};
+
+    let verb_src = r#"finish({ answer: JSON.parse(input).n * 2 });"#;
+    let hook_src = r#"
+        const { args, args_b64, result, place } = event;
+        const text = JSON.stringify({ args, args_b64, result });
+        if (event.phase === "before") {
+            const change = args === null
+                ? { args_b64: "eyJuIjoyMX0=" } // {"n":21}
+                : { args: { n: args.n + 1 } };
+            finish([
+                { kind: "add_note", text },
+                { kind: "rewrite", ...change, place: { ...place, facet: "Whole" } },
+            ]);
+            return;
+        }
+        finish({ kind: "annotate", text });
+    "#;
+    let (files, body) = filing();
+    let mut vault = Vault::open(javascript().with_pack(files.clone(), body));
+    vault.install(&files);
+    vault.file("example.ts", verb_src.as_bytes(), log_place());
+    vault.file("change.ts", hook_src.as_bytes(), log_place());
+
+    let mut target = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
+    target.body = BodyForm::Sandboxed {
+        code: ContentHash::of(verb_src.as_bytes()),
+    };
+    target.verbs.push(VerbDecl {
+        place: PlaceFrom::Input,
+        ..VerbDecl::read(READ, Name::new("example.in"), Name::new("example.out"))
+    });
+    vault.install(&target);
+
+    let mut change = Declaration::new(Name::new("change"), Version::new(1, 0, 0));
+    change.body = BodyForm::Sandboxed {
+        code: ContentHash::of(hook_src.as_bytes()),
+    };
+    change.grant_asked.powers.insert(READ);
+    let selector = VerbSelector {
+        verbs: vec![VerbPattern::Exact(READ)],
+        keys: Vec::new(),
+    };
+    change.hooks = vec![
+        HookDecl {
+            name: Name::new("change.before"),
+            at: HookAt::Before(selector.clone()),
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![OutcomeKind::AddNote, OutcomeKind::Rewrite],
+        },
+        HookDecl {
+            name: Name::new("change.after"),
+            at: HookAt::After(selector),
+            actors: Vec::new(),
+            priority: 0,
+            outcomes: vec![OutcomeKind::Annotate],
+        },
+    ];
+    vault.install(&change);
+
+    let place = Place {
+        facet: Axis::One(proofs_host::models::id("one facet")),
+        ..log_place()
+    };
+    for (args, original, n) in [
+        (br#"{"n":7}"#.as_slice(), json!({"n": 7}), 8),
+        (b"\xff\x00".as_slice(), Value::Null, 21),
+    ] {
+        let frame = ActInput {
+            place: Some(place),
+            args: args.to_vec(),
+            ..ActInput::default()
+        };
+        let (output, receipt) = done(vault.owner_frame(READ, frame, log_place()), &READ);
+        assert_eq!(
+            receipt.place, place,
+            "the hook cannot widen the act's place"
+        );
+        let result: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(result["answer"], n * 2);
+        let snap = vault.host().gate().store_snapshot();
+        let notes = read_measurement(&snap, &receipt.call).unwrap().hooks;
+        let observed = |hook: &str| {
+            let note = notes
+                .iter()
+                .find(|note| note.hook.as_str() == hook)
+                .unwrap();
+            serde_json::from_str::<Value>(&note.note).unwrap()
+        };
+        let before = observed("change.before");
+        assert_eq!(before["args"], original);
+        assert_eq!(before["args_b64"], STANDARD.encode(args));
+        let after = observed("change.after");
+        let rewritten = json!({"n": n});
+        assert_eq!(after["args"], rewritten);
+        assert_eq!(after["args_b64"], STANDARD.encode(rewritten.to_string()));
+        assert_eq!(after["result"], result);
+    }
+}
+
+#[test]
+fn b8_ts_budget_hit_hook_fires_only_on_first_hit_with_json_args() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use core_gate::call::Measurement;
+    use core_gate::kinds::TABLE_MEASUREMENT;
+    use core_pack_api::body::BudgetHit;
+    use core_pack_api::decls::checkin::classes;
+    use core_pack_api::decls::setting::{Loss, Value};
+    use core_pack_api::rows::store::View;
+    use core_pack_api::{
+        EffectDecl, HookAt, HookDecl, HostMoment, MoneyOut, OutcomeKind, PayerLine, Phase, Quote,
+        Undo,
+    };
+    use proofs_host::{Unit, UnitClass};
+
+    const BUY: Name = Name::new("charge.buy");
+    const HIT: Name = Name::new("charge.hit");
+    const UNIT: Name = Name::new("charge.cents");
+    const EFFECT: Name = Name::new("charge.consume");
+    const FORM: Name = Name::new("charge.payload");
+    let source = r#"
+        if (typeof verb !== "undefined") {
+            finish(null);
+            return;
+        }
+        finish({ kind: "add_note", text: JSON.stringify({
+            args: event.args, args_b64: event.args_b64,
+        }) });
+    "#;
+    let (files, body) = filing();
+    let mut vault = Vault::open(javascript().with_pack(files.clone(), body));
+    vault.install(&files);
+    vault.file("charge.ts", source.as_bytes(), log_place());
+    let mut pack = Declaration::new(Name::new("charge"), Version::new(1, 0, 0));
+    pack.body = BodyForm::Sandboxed {
+        code: ContentHash::of(source.as_bytes()),
+    };
+    pack.effects.push(EffectDecl {
+        name: EFFECT,
+        guarded: false,
+    });
+    let mut buy = VerbDecl::write(
+        BUY,
+        FORM,
+        FORM,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb { verb: BUY },
+        &[EFFECT],
+    );
+    buy.losses = vec![Loss::MoneyLeaving];
+    buy.money = Some(MoneyOut {
+        quote: Quote::Input { unit: UNIT },
+        payer: PayerLine::Input,
+    });
+    pack.verbs.push(buy);
+    pack.grant_asked.powers.insert(powers::BILLING);
+    pack.hooks.push(HookDecl {
+        name: HIT,
+        at: HookAt::Host {
+            moment: HostMoment::BudgetHit,
+            phase: Phase::After,
+        },
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![OutcomeKind::AddNote],
+    });
+    vault.install(&pack);
+
+    let owner = vault.owner_person();
+    let line = vault.open_line_with_cap(owner, Unit::new(UnitClass::Cash, UNIT), log_place(), 100);
+    let charge = |vault: &mut Vault, amount| {
+        let frame = ActInput {
+            payer: Some(line.0),
+            amount: Some(amount),
+            ..ActInput::default()
+        };
+        done(vault.owner_frame(BUY, frame, log_place()), &BUY);
+        let receipts = vault.ticks(3);
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r.verb.as_str() == "gate.budget_observed")
+        );
+        vault
+            .host()
+            .gate()
+            .store_snapshot()
+            .scan(&TABLE_MEASUREMENT, b"")
+            .into_iter()
+            .flat_map(|(_, row)| row.read::<Measurement>().unwrap().hooks)
+            .filter(|note| note.hook == HIT)
+            .map(|note| note.note)
+            .collect::<Vec<_>>()
+    };
+    assert!(charge(&mut vault, 40).is_empty());
+    let notes = charge(&mut vault, 60);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let event: serde_json::Value = serde_json::from_str(&notes[0]).unwrap();
+    let hit = BudgetHit {
+        line: line.0.to_stored().to_vec(),
+        period: 0,
+        held: 60,
+        spent: 40,
+        cap: 100,
+    };
+    assert_eq!(event["args"]["line"], core_base::hex::encode(&hit.line));
+    assert_eq!(event["args"]["period"], hit.period);
+    assert_eq!(event["args"]["held"], hit.held);
+    assert_eq!(event["args"]["spent"], hit.spent);
+    assert_eq!(event["args"]["cap"], hit.cap);
+    assert_eq!(
+        event["args_b64"],
+        STANDARD.encode(postcard::to_allocvec(&hit).unwrap())
+    );
+
+    // Fill the line again in the same period, with a real charge rather than a refused draw.
+    vault.put_setting_at(
+        core_line::KEY_CAP,
+        core_line::cap_place(&line),
+        Value::Int(125),
+    );
+    assert_eq!(charge(&mut vault, 25), notes);
+}
