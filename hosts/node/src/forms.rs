@@ -1,5 +1,5 @@
 //! Text forms at the door (the host's door, run 2, piece 2a): a verb's arguments typed as JSON reach the Gate as the
-//! postcard bytes of a walked Rust form or as UTF-8 JSON for a sandboxed verb's declared shape.
+//! postcard bytes of a compiled verb's walked Rust form or as UTF-8 JSON for a sandboxed verb.
 //! A done call's output comes back as that form's JSON.
 //!
 //! The host walks the core's forms (`core_gate_bodies::forms::all`) and each linked pack's (`Opening::forms`) once at
@@ -328,6 +328,12 @@ impl std::fmt::Display for NotTheForm {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    Postcard,
+    Json,
+}
+
 struct RpcForms<'a> {
     input: &'a Name,
     output: &'a Name,
@@ -394,9 +400,9 @@ impl Forms {
     }
 
     // Walking a Rust form can call other verbs. Drop the registry lock first.
-    fn verb_forms(&self, verb: &Name) -> Option<Cow<'_, (Name, Name)>> {
+    fn verb_forms(&self, verb: &Name) -> Option<(Cow<'_, (Name, Name)>, Wire)> {
         if let Some(pair) = self.verbs.get(verb) {
-            return Some(Cow::Borrowed(pair));
+            return Some((Cow::Borrowed(pair), Wire::Postcard));
         }
         self.declared
             .read()
@@ -404,7 +410,7 @@ impl Forms {
             .verbs
             .get(verb)
             .cloned()
-            .map(Cow::Owned)
+            .map(|pair| (Cow::Owned(pair), Wire::Json))
     }
 
     /// The core's forms and the forms of the packs `walks` lists, each walked once, with no verb and no kind: what a
@@ -552,7 +558,7 @@ impl Forms {
         from_input: Option<&str>,
         model: bool,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
-        let pair = self.verb_forms(verb)?;
+        let (pair, wire) = self.verb_forms(verb)?;
         let form = &pair.0;
         if self.bytes.contains(form) {
             return Some(raw_bytes(text).map_err(|why| NotTheForm {
@@ -563,11 +569,7 @@ impl Forms {
             }));
         }
         let Some(typed) = self.typed.get(form) else {
-            return self
-                .declared
-                .read()
-                .unwrap()
-                .args(verb, form, serde_json::from_str(text));
+            return self.declared_args(verb, form, text, from_input);
         };
         let refused = |why: String, at: (String, Value)| NotTheForm {
             verb: verb.clone(),
@@ -605,7 +607,35 @@ impl Forms {
             .map_err(|not| refused(not.why, not.at));
         // A field the form does not have would be dropped unread: the call is refused by its name, with the fields
         // the form takes there.
-        Some(stray_or_bytes(verb, form, &value, typed.fields(), taken))
+        let bytes = stray_or_bytes(verb, form, &value, typed.fields(), taken);
+        Some(match wire {
+            Wire::Postcard => bytes,
+            Wire::Json => bytes.and_then(|postcard| typed_wire_json(verb, form, typed, &postcard)),
+        })
+    }
+
+    fn declared_args(
+        &self,
+        verb: &Name,
+        form: &Name,
+        text: &str,
+        from_input: Option<&str>,
+    ) -> Option<Result<Vec<u8>, NotTheForm>> {
+        let registry = self.declared.read().unwrap();
+        let value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(err) => return registry.args(verb, form, Err(err)),
+        };
+        let first = registry.args(verb, form, Ok(value.clone()))?;
+        let Err(err) = first else {
+            return Some(first);
+        };
+        Some(
+            as_bytes_field(value, from_input)
+                .and_then(|converted| registry.args(verb, form, Ok(converted)))
+                .and_then(Result::ok)
+                .ok_or(err),
+        )
     }
 
     /// A done call's output as the JSON of `verb`'s output form, when this host reads that form; each row it holds
@@ -622,15 +652,34 @@ impl Forms {
     }
 
     fn output_in_view(&self, verb: &Name, bytes: &[u8], model: bool) -> Option<Value> {
-        let pair = self.verb_forms(verb)?;
+        let (pair, wire) = self.verb_forms(verb)?;
         let form = &pair.1;
         if self.bytes.contains(form) {
             return Some(Value::String(core_base::hex::encode(bytes)));
         }
         if let Some(typed) = self.typed.get(form) {
-            return self.typed_output(verb, typed, bytes, model);
+            return match wire {
+                Wire::Postcard => self.typed_output(verb, typed, bytes, model),
+                Wire::Json => self.sandboxed_typed_output(verb, form, typed, bytes, model),
+            };
         }
         self.declared.read().unwrap().output(verb, form, bytes)
+    }
+
+    fn sandboxed_typed_output(
+        &self,
+        verb: &Name,
+        form: &Name,
+        typed: &Typed,
+        bytes: &[u8],
+        model: bool,
+    ) -> Option<Value> {
+        let value: Value = serde_json::from_slice(bytes).ok()?;
+        let taken = typed
+            .take(&ModelIds::default(), &value)
+            .map_err(|not| refused_form(verb, form, not.why, not.at));
+        let postcard = stray_or_bytes(verb, form, &value, typed.fields(), taken).ok()?;
+        self.typed_output(verb, typed, &postcard, model)
     }
 
     fn typed_output(&self, verb: &Name, typed: &Typed, bytes: &[u8], model: bool) -> Option<Value> {
@@ -660,7 +709,7 @@ impl Forms {
     }
 
     pub(crate) fn typed_model_output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
-        let pair = self.verb_forms(verb)?;
+        let (pair, _) = self.verb_forms(verb)?;
         if self.bytes.contains(&pair.1) {
             return None;
         }
@@ -749,14 +798,14 @@ impl Forms {
         mut args: Value,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
         let input;
-        let (form, typed) = if let Some(binding) = self.rpc_forms(verb) {
-            (binding.input, binding.input_form)
+        let (form, typed, wire) = if let Some(binding) = self.rpc_forms(verb) {
+            (binding.input, binding.input_form, Wire::Postcard)
         } else {
             input = self.sandbox_rpc(verb)?.0;
             let Some(typed) = self.typed.get(&input) else {
                 return self.declared.read().unwrap().args(verb, &input, Ok(args));
             };
-            (&input, typed)
+            (&input, typed, Wire::Json)
         };
         canonical_setting_key(verb, &mut args);
         if let Err(refused) = self.questions_written_out(verb, &mut args, false) {
@@ -766,7 +815,11 @@ impl Forms {
         let taken = typed
             .take(&self.model, &args)
             .map_err(|not| refused_form(verb, form, not.why, not.at));
-        Some(stray_or_bytes(verb, form, &args, schema, taken))
+        let bytes = stray_or_bytes(verb, form, &args, schema, taken);
+        Some(match wire {
+            Wire::Postcard => bytes,
+            Wire::Json => bytes.and_then(|postcard| typed_wire_json(verb, form, typed, &postcard)),
+        })
     }
 
     /// JSON of `verb`'s typed output for `bytes`, rows opened as [`Forms::output`] opens them.
@@ -815,6 +868,25 @@ fn stray_or_bytes(
             let shown = crate::wants::place(&format!("unknown field `{name}`"), "", args, schema);
             Err(refused_form(verb, form, why, shown))
         }
+    })
+}
+
+/// Re-encode validated postcard bytes of a walked form as canonical UTF-8 JSON for a sandboxed guest.
+fn typed_wire_json(
+    verb: &Name,
+    form: &Name,
+    typed: &Typed,
+    postcard: &[u8],
+) -> Result<Vec<u8>, NotTheForm> {
+    let canonical = (typed.to_text)(postcard)
+        .map_err(|why| refused_form(verb, form, why, (String::new(), typed.fields().clone())))?;
+    serde_json::to_vec(&canonical).map_err(|e| {
+        refused_form(
+            verb,
+            form,
+            e.to_string(),
+            (String::new(), typed.fields().clone()),
+        )
     })
 }
 
@@ -993,6 +1065,352 @@ mod tests {
 
     fn forms() -> Forms {
         Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
+    }
+
+    #[test]
+    fn up4_fix_hold_sandboxed_verb_with_walked_forms_uses_json_wire_not_postcard() {
+        use core_pack_api::{ContentHash, VerbDecl, Version};
+
+        #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+        struct WalkedRecord {
+            id: Id,
+            data: Vec<u8>,
+        }
+
+        const UNIT_IN: Name = Name::new("example.walked_unit");
+        const COUNT_OUT: Name = Name::new("example.walked_u64");
+        const RECORD_FORM: Name = Name::new("example.walked_record");
+        const SANDBOX_PING: Name = Name::new("example.sandbox_ping");
+        const SANDBOX_ECHO: Name = Name::new("example.sandbox_echo");
+        const COMPILED_PING: Name = Name::new("example.compiled_ping");
+
+        let target = Id::from_stored(&[1; 33]).unwrap();
+        let mut compiled = Declaration::new(Name::new("compiled"), Version::new(1, 0, 0));
+        compiled.body = BodyForm::Compiled;
+        compiled
+            .verbs
+            .push(VerbDecl::read(COMPILED_PING, UNIT_IN, COUNT_OUT));
+
+        let core = core_gate::tables::core_decl().unwrap();
+        let forms = Forms::of(
+            &core,
+            &[compiled],
+            &[|w| {
+                w.form::<()>(UNIT_IN);
+                w.form::<u64>(COUNT_OUT);
+                w.form::<WalkedRecord>(RECORD_FORM);
+            }],
+        )
+        .with_model_ids(
+            Arc::new(move |text| (text == "m1").then_some(target)),
+            Arc::new(move |id| (id == target).then(|| "m1".to_string())),
+        );
+
+        let mut sandboxed = Declaration::new(Name::new("sandboxed"), Version::new(1, 0, 0));
+        sandboxed.body = BodyForm::Sandboxed {
+            code: ContentHash::of(b"finish(42)"),
+        };
+        sandboxed
+            .verbs
+            .push(VerbDecl::read(SANDBOX_PING, UNIT_IN, COUNT_OUT));
+        sandboxed
+            .verbs
+            .push(VerbDecl::read(SANDBOX_ECHO, RECORD_FORM, RECORD_FORM));
+        forms.register_declaration(&sandboxed);
+
+        // Sandboxed unit input encodes to UTF-8 JSON "null", never 0-byte postcard.
+        assert_eq!(
+            forms.args(&SANDBOX_PING, "null", None),
+            Some(Ok(b"null".to_vec()))
+        );
+        assert_eq!(
+            forms.rpc_request_bytes(&SANDBOX_PING, Value::Null),
+            Some(Ok(b"null".to_vec()))
+        );
+        assert!(forms.args(&SANDBOX_PING, "123", None).unwrap().is_err());
+
+        // Sandboxed u64 output parses UTF-8 JSON "42" as 42, never postcard byte '4' (52).
+        assert_eq!(forms.output(&SANDBOX_PING, b"42"), Some(json!(42)));
+        assert_eq!(forms.model_output(&SANDBOX_PING, b"42"), Some(json!(42)));
+        assert_eq!(
+            forms.rpc_result_value(&SANDBOX_PING, b"42"),
+            Some(json!(42))
+        );
+        for bad in [b"".as_slice(), b"not json", b"\"42\""] {
+            assert_eq!(forms.output(&SANDBOX_PING, bad), None);
+            assert_eq!(forms.model_output(&SANDBOX_PING, bad), None);
+            assert_eq!(forms.rpc_result_value(&SANDBOX_PING, bad), None);
+        }
+
+        // Sandboxed walked struct: short model IDs expand to canonical full-ID UTF-8 JSON,
+        // from_input converts bytes fields, stray fields are refused, and model_output projects short IDs.
+        let full_json = json!({"id": target, "data": [1, 2]});
+        let short_json = json!({"id": "m1", "data": [1, 2]});
+        let args_wire = forms
+            .args(&SANDBOX_ECHO, &short_json.to_string(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&args_wire).unwrap(),
+            full_json
+        );
+        let model_args_wire = forms
+            .model_args(&SANDBOX_ECHO, &short_json.to_string(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&model_args_wire).unwrap(),
+            full_json
+        );
+        let rpc_wire = forms
+            .rpc_request_bytes(&SANDBOX_ECHO, short_json.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&rpc_wire).unwrap(),
+            full_json
+        );
+
+        let from_stdin_wire = forms
+            .args(
+                &SANDBOX_ECHO,
+                &json!({"id": "m1", "data": "hi"}).to_string(),
+                Some("data"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&from_stdin_wire).unwrap(),
+            json!({"id": target, "data": [104, 105]})
+        );
+
+        let stray = json!({"id": target, "data": [], "extra": 1});
+        let stray_err = forms
+            .args(&SANDBOX_ECHO, &stray.to_string(), None)
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            stray_err.why.contains("unknown field `extra`"),
+            "{stray_err}"
+        );
+        let rpc_stray_err = forms
+            .rpc_request_bytes(&SANDBOX_ECHO, stray.clone())
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            rpc_stray_err.why.contains("unknown field `extra`"),
+            "{rpc_stray_err}"
+        );
+
+        assert_eq!(
+            forms.output(&SANDBOX_ECHO, &args_wire),
+            Some(full_json.clone())
+        );
+        assert_eq!(
+            forms.rpc_result_value(&SANDBOX_ECHO, &args_wire),
+            Some(full_json)
+        );
+        assert_eq!(
+            forms.model_output(&SANDBOX_ECHO, &args_wire),
+            Some(short_json.clone())
+        );
+
+        // Invalid guest outputs (stray field, unexpanded short ref, raw postcard) return None.
+        let stray_bytes = serde_json::to_vec(&stray).unwrap();
+        let short_bytes = serde_json::to_vec(&short_json).unwrap();
+        let raw_postcard = postcard::to_allocvec(&WalkedRecord {
+            id: target,
+            data: vec![1, 2],
+        })
+        .unwrap();
+        for bad in [&stray_bytes, &short_bytes, &raw_postcard] {
+            assert_eq!(forms.output(&SANDBOX_ECHO, bad), None);
+            assert_eq!(forms.model_output(&SANDBOX_ECHO, bad), None);
+            assert_eq!(forms.rpc_result_value(&SANDBOX_ECHO, bad), None);
+        }
+
+        // Compiled verbs using the exact same walked forms stay binary postcard.
+        assert_eq!(
+            forms.args(&COMPILED_PING, "null", None),
+            Some(Ok(Vec::new()))
+        );
+        assert_eq!(
+            forms.rpc_request_bytes(&COMPILED_PING, Value::Null),
+            Some(Ok(Vec::new()))
+        );
+        let postcard_42 = postcard::to_allocvec(&42u64).unwrap();
+        assert_eq!(forms.output(&COMPILED_PING, &postcard_42), Some(json!(42)));
+        assert_eq!(
+            forms.rpc_result_value(&COMPILED_PING, &postcard_42),
+            Some(json!(42))
+        );
+        assert_eq!(forms.output(&COMPILED_PING, b"42"), Some(json!(52)));
+    }
+
+    #[test]
+    fn up4_fix_hold_declared_map_with_bare_oneof_keys_accepts_plain_keys_and_publishes_schema() {
+        use core_pack_api::{ContentHash, FieldDecl, FormDecl, FormShape as S, VerbDecl, Version};
+
+        const TALLY: Name = Name::new("example.tally");
+        const MIXED: Name = Name::new("example.mixed_tally");
+        const COLOR: Name = Name::new("example.color");
+        const COUNTS: Name = Name::new("example.counts");
+        const MIXED_KEY: Name = Name::new("example.mixed_key");
+        const MIXED_MAP: Name = Name::new("example.mixed_map");
+        let field = |name: &str, shape| FieldDecl {
+            name: name.into(),
+            shape,
+        };
+        let mut pack = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
+        pack.body = BodyForm::Sandboxed {
+            code: ContentHash::of(b"finish(JSON.parse(input))"),
+        };
+        pack.verbs.push(VerbDecl::read(TALLY, COUNTS, COUNTS));
+        pack.verbs.push(VerbDecl::read(MIXED, MIXED_MAP, MIXED_MAP));
+        pack.forms = vec![
+            FormDecl {
+                name: COLOR,
+                shape: S::OneOf(vec![field("Red", S::Nothing), field("Blue", S::Nothing)]),
+            },
+            FormDecl {
+                name: COUNTS,
+                shape: S::Map {
+                    key: Box::new(S::Form(COLOR)),
+                    value: Box::new(S::U32),
+                },
+            },
+            FormDecl {
+                name: MIXED_KEY,
+                shape: S::OneOf(vec![field("Red", S::Nothing), field("Custom", S::U32)]),
+            },
+            FormDecl {
+                name: MIXED_MAP,
+                shape: S::Map {
+                    key: Box::new(S::Form(MIXED_KEY)),
+                    value: Box::new(S::U32),
+                },
+            },
+        ];
+
+        let core = core_gate::tables::core_decl().unwrap();
+        let forms = Forms::of(&core, &[pack], &[]);
+
+        let schema = forms.schema(&COUNTS).unwrap();
+        assert_eq!(schema["propertyNames"]["enum"], json!(["Red", "Blue"]));
+        assert_eq!(schema["additionalProperties"]["type"], json!("integer"));
+
+        let good = json!({"Red": 1, "Blue": 2});
+        let bytes = serde_json::to_vec(&good).unwrap();
+        assert_eq!(
+            forms.args(&TALLY, &good.to_string(), None),
+            Some(Ok(bytes.clone()))
+        );
+        assert_eq!(
+            forms.rpc_request_bytes(&TALLY, good.clone()),
+            Some(Ok(bytes.clone()))
+        );
+        assert_eq!(forms.output(&TALLY, &bytes), Some(good.clone()));
+        assert_eq!(forms.rpc_result_value(&TALLY, &bytes), Some(good));
+
+        for bad in [r#"{"Green":1}"#, r#"{"\"Red\"":1}"#] {
+            let err = forms.args(&TALLY, bad, None).unwrap().unwrap_err();
+            assert_eq!((err.verb, err.form), (TALLY, COUNTS));
+            assert_eq!(forms.output(&TALLY, bad.as_bytes()), None);
+        }
+
+        // Mixed OneOf key: bare cases accept plain keys, non-bare cases accept JSON objects,
+        // double-quoted bare cases are still refused, and schema omits propertyNames.
+        assert!(
+            forms
+                .schema(&MIXED_MAP)
+                .unwrap()
+                .get("propertyNames")
+                .is_none()
+        );
+        let mixed_good = json!({"Red": 1, "{\"Custom\":7}": 2});
+        let mixed_bytes = serde_json::to_vec(&mixed_good).unwrap();
+        assert_eq!(
+            forms.args(&MIXED, &mixed_good.to_string(), None),
+            Some(Ok(mixed_bytes.clone()))
+        );
+        assert_eq!(forms.output(&MIXED, &mixed_bytes), Some(mixed_good));
+        for bad in [r#"{"Green":1}"#, r#"{"\"Red\"":1}"#] {
+            assert!(forms.args(&MIXED, bad, None).unwrap().is_err());
+            assert_eq!(forms.output(&MIXED, bad.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn up4_fix_hold_declared_bytes_field_honors_from_input_and_rejects_without() {
+        use core_pack_api::{ContentHash, FieldDecl, FormDecl, FormShape as S, VerbDecl, Version};
+
+        const UPLOAD: Name = Name::new("example.upload");
+        const PAYLOAD: Name = Name::new("example.payload");
+        let field = |name: &str, shape| FieldDecl {
+            name: name.into(),
+            shape,
+        };
+        let mut pack = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
+        pack.body = BodyForm::Sandboxed {
+            code: ContentHash::of(b"finish(null)"),
+        };
+        pack.verbs.push(VerbDecl::read(UPLOAD, PAYLOAD, PAYLOAD));
+        pack.forms = vec![FormDecl {
+            name: PAYLOAD,
+            shape: S::Record(vec![
+                field("data", S::Bytes),
+                field("label", S::Optional(Box::new(S::Text))),
+            ]),
+        }];
+
+        let core = core_gate::tables::core_decl().unwrap();
+        let forms = Forms::of(&core, &[pack], &[]);
+
+        let converted = forms
+            .args(&UPLOAD, r#"{"data":"hi"}"#, Some("data"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&converted).unwrap(),
+            json!({"data": [104, 105]})
+        );
+        let model_converted = forms
+            .model_args(&UPLOAD, r#"{"data":"hi"}"#, Some("data"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(model_converted, converted);
+
+        let refused = forms
+            .args(&UPLOAD, r#"{"data":"hi"}"#, None)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!((&refused.verb, &refused.form), (&UPLOAD, &PAYLOAD));
+        assert!(
+            refused.why.contains("expected an array"),
+            "unexpected refusal: {refused}"
+        );
+
+        let wrong_field = forms
+            .args(&UPLOAD, r#"{"data":"hi","label":"note"}"#, Some("label"))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            wrong_field.why.contains("expected an array"),
+            "unexpected refusal: {wrong_field}"
+        );
+
+        let text_from_stdin = forms
+            .args(
+                &UPLOAD,
+                r#"{"data":[104,105],"label":"note"}"#,
+                Some("label"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&text_from_stdin).unwrap(),
+            json!({"data": [104, 105], "label": "note"})
+        );
     }
 
     #[test]

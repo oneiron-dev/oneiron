@@ -105,12 +105,11 @@ impl Registry {
                 let Some(map) = value.as_object() else {
                     return Err("expected a map".into());
                 };
-                let text_keys = matches!(self.resolve(key, levels), Some((S::Text, _)));
+                let Some((key_shape, key_levels)) = self.resolve(key, levels) else {
+                    return Err("missing or too deeply nested form".into());
+                };
                 for (name, item) in map {
-                    if !text_keys {
-                        let parsed = serde_json::from_str(name).map_err(|_| "invalid map key")?;
-                        check(key, &parsed)?;
-                    }
+                    self.map_key(key, key_shape, key_levels, name, levels)?;
                     check(entry, item)?;
                 }
                 return Ok(());
@@ -170,6 +169,51 @@ impl Registry {
         }
         Err("expected one declared case".into())
     }
+
+    fn map_key(
+        &self,
+        key: &S,
+        key_shape: &S,
+        key_levels: usize,
+        name: &str,
+        levels: usize,
+    ) -> Result<(), String> {
+        match key_shape {
+            S::Text => Ok(()),
+            S::OneOf(cases) => self.one_of_map_key(cases, name, key_levels),
+            _ => {
+                let parsed = serde_json::from_str(name).map_err(|_| "invalid map key")?;
+                self.validate(key, &parsed, levels)
+            }
+        }
+    }
+
+    fn one_of_map_key(&self, cases: &[FieldDecl], name: &str, levels: usize) -> Result<(), String> {
+        if cases
+            .iter()
+            .any(|case| self.bare(case, levels) && case.name == *name)
+        {
+            return Ok(());
+        }
+        if cases.iter().all(|case| self.bare(case, levels)) {
+            return Err("expected one declared case".into());
+        }
+        let parsed: Value = serde_json::from_str(name).map_err(|_| "invalid map key")?;
+        let Some((tag, item)) = parsed
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .and_then(|object| object.iter().next())
+        else {
+            return Err("expected one declared case".into());
+        };
+        let Some(case) = cases
+            .iter()
+            .find(|case| !self.bare(case, levels) && case.name == *tag)
+        else {
+            return Err("expected one declared case".into());
+        };
+        self.validate(&case.shape, item, levels)
+    }
 }
 
 // serde_json::Value holds integers from i64::MIN through u64::MAX. Avoid rounding
@@ -223,8 +267,17 @@ impl Schema<'_> {
             S::Bytes => json!({"type":"array", "items": self.shape(&S::U8, 1)}),
             S::Optional(inner) => json!({"anyOf":[self.shape(inner, levels), {"type":"null"}]}),
             S::List(inner) => json!({"type":"array", "items": self.shape(inner, levels)}),
-            S::Map { value, .. } => {
-                json!({"type":"object", "additionalProperties": self.shape(value, levels)})
+            S::Map { key, value } => {
+                let mut map =
+                    json!({"type":"object", "additionalProperties": self.shape(value, levels)});
+                if let Some((S::OneOf(cases), key_levels)) = self.registry.resolve(key, levels)
+                    && !cases.is_empty()
+                    && cases.iter().all(|c| self.registry.bare(c, key_levels))
+                {
+                    let names: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
+                    map["propertyNames"] = json!({"enum": names});
+                }
+                map
             }
             S::Tuple(items) => {
                 let mut tuple =
