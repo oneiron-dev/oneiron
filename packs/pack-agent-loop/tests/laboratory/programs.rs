@@ -59,7 +59,7 @@ pub fn answer_with(steps: &Steps, state: RunState) {
         let mut ran: RunAnswer = decode(&answer.output);
         if state == RunState::AwaitingReview {
             assert!(matches!(ran.state, RunState::Failed { .. }));
-            assert_eq!(ran.calls, 1);
+            assert_eq!(ran.calls, 2, "the write, then the read");
         }
         ran.state = state;
         ran.output.clear();

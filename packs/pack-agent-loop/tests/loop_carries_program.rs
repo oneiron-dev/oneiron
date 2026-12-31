@@ -2,6 +2,7 @@
 
 mod laboratory;
 
+use core_gate::core_body::part_a::memory::PUT_RECORD;
 use core_pack_api::ArmersProgramLanguage;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -84,17 +85,25 @@ fn cm11_loop_seat_runs_codemode_with_model_ids_and_teaches_help() {
     );
 }
 
+/// CM-6 through the seat: a resume answers the program's write from the journal and never makes it again, and makes
+/// its read anew.
 #[test]
 fn held_program_parks_and_resumes_without_rerunning_journaled_calls() {
     let code = Steps::default();
     let (mut seat, mut run) = seat(
         &[
-            "await people.read(null);\nthrow new Error('after the read');",
+            // The write comes first: unanswered it throws, and the read is never reached. It names no origin, so that
+            // made again it would put a second record and be counted, not be refused as a row already there.
+            "await memory.put_record({ kind: 'memory.record', text: 'written once', fields: {}, \
+             source: 'Observed', level: 1, written_from: [], origin: [] });\n\
+             await people.read(null);\n\
+             throw new Error('after the read');",
             "finish('second program');",
             "rest()",
         ],
         Some(&code),
     );
+    seat.v.never_ask_for_reversible_work();
     answer_with(&code, RunState::AwaitingReview);
     let wait = seat.drive(&mut run);
     assert!(
@@ -106,13 +115,16 @@ fn held_program_parks_and_resumes_without_rerunning_journaled_calls() {
     assert_eq!(parked.acts.len(), 1);
     assert_eq!(seat.sent().len(), 1);
     assert_eq!(seat.nested_calls(RESUME), 0);
+    assert_eq!(seat.nested_calls(PUT_RECORD), 1);
+    assert_eq!(seat.nested_calls(Name::new("people.read")), 1);
     let held = id("inner act");
     answer_with(&code, RunState::EndedOnHeld { held: Some(held) });
     assert_eq!(seat.drive(&mut run), SeatEnd::Ended);
     let resumed = seat.closed(0);
     assert_eq!(resumed.acts, parked.acts);
     assert_eq!(resumed.end, StepEnd::Ran);
-    assert_eq!(seat.nested_calls(Name::new("people.read")), 1);
+    assert_eq!(seat.nested_calls(PUT_RECORD), 1);
+    assert_eq!(seat.nested_calls(Name::new("people.read")), 2);
     let ended = seat.closed(1);
     assert_eq!(ended.end, StepEnd::Ran);
     assert_eq!(ended.acts.last(), Some(&held));

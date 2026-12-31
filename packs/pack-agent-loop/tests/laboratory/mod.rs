@@ -9,7 +9,7 @@ use core_gate::host::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::powers::READ;
+use core_pack_api::decls::grant::powers::{READ, WORK};
 use core_pack_api::decls::grant::{Holder, Reach as GrantReach};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_RECORD};
 use core_pack_api::rows::scope::{Place, level};
@@ -144,6 +144,8 @@ fn dispatch() -> Declaration {
     d.verbs = vec![hand];
     let onward = [
         READ,
+        // For a write of the program's own. The real dispatcher asks for no such power.
+        WORK,
         verbs::MOMENT_WAKE,
         verbs::MOMENT_GENERATE,
         verbs::MOMENT_REPLY,
@@ -414,7 +416,7 @@ impl Loop {
         ended.end
     }
 
-    /// Admits an agent at `home()` with the stand-in dispatcher's onward powers and sets
+    /// Admits an agent at `home()` with the stand-in dispatcher's onward powers but `WORK`, and sets
     /// reversible work to never ask so effect-targeted Check-In rules isolate the moment verbs.
     pub fn admit_seat_agent(&mut self, label: &str) -> LetIn {
         let agent = self.v.let_in_agent(label, Some(home()));
