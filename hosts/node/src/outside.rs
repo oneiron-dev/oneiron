@@ -127,4 +127,25 @@ impl Port for SharedPath {
     fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
         self.port().take(at)
     }
+    fn take_up_to(&mut self, at: MachineId, max_bytes: usize) -> Vec<(MachineId, Vec<u8>)> {
+        self.port().take_up_to(at, max_bytes)
+    }
+    fn send_bulk_keyed(
+        &mut self,
+        from: MachineId,
+        to: MachineId,
+        key: [u8; 32],
+        frame: Vec<u8>,
+    ) -> Result<bool, Refusal> {
+        self.port().send_bulk_keyed(from, to, key, frame)
+    }
+    fn is_bulk_in_flight(&self, to: MachineId, key: [u8; 32]) -> bool {
+        self.port().is_bulk_in_flight(to, key)
+    }
+    fn bulk_outbound_fits(&self, to: MachineId, frame_bytes: usize) -> bool {
+        self.port().bulk_outbound_fits(to, frame_bytes)
+    }
+    fn peer_bulk_bytes_in(&self, from: MachineId) -> u64 {
+        self.port().peer_bulk_bytes_in(from)
+    }
 }

@@ -33,6 +33,37 @@ pub trait Port {
     /// Takes every unit that has arrived for `at`, each with the machine that sent it, in the
     /// order they arrived.
     fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)>;
+
+    /// Takes a prefix of the arrivals on paths that support a byte budget.
+    fn take_up_to(&mut self, at: MachineId, _max_bytes: usize) -> Vec<(MachineId, Vec<u8>)> {
+        self.take(at)
+    }
+
+    /// Sends one piece. `Ok(false)` means the same key is already queued or streaming.
+    fn send_bulk_keyed(
+        &mut self,
+        from: MachineId,
+        to: MachineId,
+        _key: [u8; 32],
+        frame: Vec<u8>,
+    ) -> Result<bool, Refusal> {
+        self.send(from, to, vec![frame]).map(|()| true)
+    }
+
+    /// Whether preparing another piece for this key would duplicate a send.
+    fn is_bulk_in_flight(&self, _to: MachineId, _key: [u8; 32]) -> bool {
+        false
+    }
+
+    /// Whether the bulk lane has room now. This does not reserve the space.
+    fn bulk_outbound_fits(&self, _to: MachineId, _frame_bytes: usize) -> bool {
+        true
+    }
+
+    /// Bulk bytes received, including partial frames, or zero on a path without a counter.
+    fn peer_bulk_bytes_in(&self, _from: MachineId) -> u64 {
+        0
+    }
 }
 
 /// The purpose a machine's own key signs under when it proves, at the door that is handed its units, that it is the

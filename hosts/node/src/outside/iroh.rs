@@ -22,6 +22,7 @@ use core_base::register::Refusal;
 use core_gate::Gate;
 use core_machine::MachineId;
 use core_replica::path::Port;
+use host_iroh_transport::BulkSendOutcome;
 pub use host_iroh_transport::{
     Judgement, LONGEST_TICKET, Lane, Mesh, MeshConfig, MeshCounts, Outcome, PathKind, PathReceipt,
     PeerTicket, RelayChoice, RelayHealth, Side, TransportIdentity, alpn, words,
@@ -562,6 +563,15 @@ fn lane_of(frame: &[u8]) -> Lane {
     }
 }
 
+fn not_started(to: MachineId) -> Refusal {
+    Refusal::new(
+        core_replica::words::PEER_UNREACHABLE,
+        format!(
+            "the iroh path to the machine {to} has not started (no transport key is lent yet, or it is off)"
+        ),
+    )
+}
+
 impl Port for IrohPath {
     fn send(
         &mut self,
@@ -573,18 +583,46 @@ impl Port for IrohPath {
             .into_iter()
             .map(|frame| (lane_of(&frame), frame))
             .collect();
-        match self.with_mesh(|mesh| mesh.send(to, frames)) {
-            Some(sent) => sent,
-            None => Err(Refusal::new(
-                core_replica::words::PEER_UNREACHABLE,
-                format!(
-                    "the iroh path to the machine {to} has not started (no transport key is lent yet, or it is off)"
-                ),
-            )),
-        }
+        self.with_mesh(|mesh| mesh.send(to, frames))
+            .ok_or_else(|| not_started(to))?
     }
     fn take(&mut self, _at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
         self.with_mesh(Mesh::take).unwrap_or_default()
+    }
+    fn take_up_to(&mut self, _at: MachineId, max_bytes: usize) -> Vec<(MachineId, Vec<u8>)> {
+        self.with_mesh(|mesh| mesh.take_up_to(max_bytes))
+            .unwrap_or_default()
+    }
+    fn send_bulk_keyed(
+        &mut self,
+        _from: MachineId,
+        to: MachineId,
+        key: [u8; 32],
+        frame: Vec<u8>,
+    ) -> Result<bool, Refusal> {
+        self.with_mesh(|mesh| mesh.send_bulk_keyed(to, key, frame))
+            .ok_or_else(|| not_started(to))?
+            .map(|outcome| match outcome {
+                BulkSendOutcome::Sent => true,
+                BulkSendOutcome::AlreadyInFlight => false,
+            })
+    }
+    fn is_bulk_in_flight(&self, to: MachineId, key: [u8; 32]) -> bool {
+        self.with_mesh(|mesh| mesh.is_bulk_in_flight(to, key))
+            .unwrap_or(false)
+    }
+    fn bulk_outbound_fits(&self, to: MachineId, frame_bytes: usize) -> bool {
+        self.with_mesh(|mesh| mesh.bulk_outbound_room(to))
+            .flatten()
+            .is_none_or(|room| {
+                room.available_frames > 0
+                    && (room.available_bytes >= frame_bytes
+                        || (room.available_bytes == room.max_bytes && frame_bytes > room.max_bytes))
+            })
+    }
+    fn peer_bulk_bytes_in(&self, from: MachineId) -> u64 {
+        self.with_mesh(|mesh| mesh.peer_bulk_bytes_in(from))
+            .unwrap_or(0)
     }
 }
 
@@ -635,12 +673,14 @@ impl DoorAndIrohPath {
             door_failed: std::collections::BTreeMap::new(),
         }
     }
-}
 
-impl Port for DoorAndIrohPath {
-    fn send(&mut self, from: MachineId, to: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+    fn send_on_route<T>(
+        &mut self,
+        to: MachineId,
+        send: impl FnOnce(&mut dyn Port) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
         if self.iroh.is_connected(to) {
-            return self.iroh.send(from, to, units);
+            return send(&mut self.iroh);
         }
         let door_recently_failed = self
             .door_failed
@@ -648,9 +688,9 @@ impl Port for DoorAndIrohPath {
             .is_some_and(|at| at.elapsed() < DOOR_FAILED_FOR);
         let door_first = self.door.linked(to) || (self.door.has_door(to) && !door_recently_failed);
         if self.iroh.routes_to(to) && !door_first {
-            return self.iroh.send(from, to, units);
+            return send(&mut self.iroh);
         }
-        let sent = self.door.send(from, to, units);
+        let sent = send(&mut self.door);
         if sent.is_err() && self.iroh.routes_to(to) {
             let now = std::time::Instant::now();
             self.door_failed
@@ -661,10 +701,42 @@ impl Port for DoorAndIrohPath {
         }
         sent
     }
+}
+
+impl Port for DoorAndIrohPath {
+    fn send(&mut self, from: MachineId, to: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+        self.send_on_route(to, |path| path.send(from, to, units))
+    }
     fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
         let mut arrived = self.door.take(at);
         arrived.extend(self.iroh.take(at));
         arrived
+    }
+    fn take_up_to(&mut self, at: MachineId, max_bytes: usize) -> Vec<(MachineId, Vec<u8>)> {
+        let mut arrived = self.door.take_up_to(at, max_bytes);
+        let used: usize = arrived.iter().map(|(_, f)| f.len()).sum();
+        // Leave a turn for at least one mesh frame even when the door used the whole budget.
+        let rem = max_bytes.saturating_sub(used).max(1);
+        arrived.extend(self.iroh.take_up_to(at, rem));
+        arrived
+    }
+    fn send_bulk_keyed(
+        &mut self,
+        from: MachineId,
+        to: MachineId,
+        key: [u8; 32],
+        frame: Vec<u8>,
+    ) -> Result<bool, Refusal> {
+        self.send_on_route(to, |path| path.send_bulk_keyed(from, to, key, frame))
+    }
+    fn is_bulk_in_flight(&self, to: MachineId, key: [u8; 32]) -> bool {
+        self.iroh.is_connected(to) && self.iroh.is_bulk_in_flight(to, key)
+    }
+    fn bulk_outbound_fits(&self, to: MachineId, frame_bytes: usize) -> bool {
+        !self.iroh.is_connected(to) || self.iroh.bulk_outbound_fits(to, frame_bytes)
+    }
+    fn peer_bulk_bytes_in(&self, from: MachineId) -> u64 {
+        self.iroh.peer_bulk_bytes_in(from)
     }
 }
 
@@ -719,6 +791,31 @@ impl MeshWiring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iroh_wireup_before_start_uses_the_door_for_pieces_and_arrivals() {
+        let me = MachineId::of(&[b"here"]);
+        let peer = MachineId::of(&[b"there"]);
+        let mut iroh = IrohPath::new(IrohOptions::default(), None);
+        let frame = crate::frame::piece(b"ask", b"piece");
+        let key = crate::bulk_piece_key(b"ask");
+        let refused = iroh
+            .send_bulk_keyed(me, peer, key, frame.clone())
+            .unwrap_err();
+        assert_eq!(refused.word, core_replica::words::PEER_UNREACHABLE);
+        assert!(iroh.bulk_outbound_fits(peer, frame.len()));
+
+        let mut door = DoorPath::new();
+        door.given().put(peer, vec![frame.clone()]);
+        let expected = door.send(me, peer, vec![frame.clone()]).unwrap_err();
+        let mut path = DoorAndIrohPath::new(door, iroh);
+        assert!(!path.is_bulk_in_flight(peer, key));
+        assert!(path.bulk_outbound_fits(peer, frame.len()));
+        assert_eq!(path.peer_bulk_bytes_in(peer), 0);
+        assert_eq!(path.take_up_to(me, 1), [(peer, frame.clone())]);
+        let err = path.send_bulk_keyed(me, peer, key, frame).unwrap_err();
+        assert_eq!(err.why, expected.why);
+    }
 
     #[test]
     fn the_flags_of_the_iroh_path_read_into_its_options_and_a_wrong_one_is_refused() {

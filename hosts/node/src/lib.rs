@@ -80,7 +80,7 @@ use core_run::{TryRow, TryState};
 use core_secret::Keystore;
 use handover::Carry;
 use outside::{HttpPort, Network, NoPath, OsRandom, SharedPath, SteadyStd, SystemClock};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -313,12 +313,20 @@ const LEFT_OUT_OWES: &str = "a hand-over left rows out: their large bytes could 
 /// Why a machine is owed the whole vault: it said it refused units of a hand-over.
 const REFUSED_OWES: &str = "the other machine refused units of a hand-over";
 
-/// How long an ask that the path took is on its way: till then no second one leaves for the same piece.
+/// The mesh intake budget for one turn. A single larger frame can still make progress.
+const MAX_INBOUND_TAKE_BYTES: usize = 8 * 1024 * 1024;
+/// Yield between runs or peers once a line at the door has waited through a slice.
+const HANDOVER_SLICE: Duration = Duration::from_millis(20);
+/// How long an ask may go without progress before asking again.
 const ASK_IN_FLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The bytes a second that a slow path carries, and the most large bytes asked of one machine at a time (one piece may
 /// be larger): the rows of one lot can name far more than either machine should hold in memory.
 const SLOW_PATH_BYTES: u64 = 64 * 1024;
 const PIECES_ASKED_BYTES: u64 = 8 * 1024 * 1024;
+
+fn bulk_piece_key(ask: &[u8]) -> [u8; 32] {
+    core_base::fingerprint::file_hash(ask)
+}
 
 /// The large bytes that `ask` asks for.
 fn asked_bytes(ask: &[u8]) -> u64 {
@@ -585,10 +593,16 @@ pub struct Host {
     /// The asks the path took whose piece is not here yet, by the machine asked, each with the moment it is on its way
     /// from ([`ASK_IN_FLIGHT_TIMEOUT`]). An ask that did not leave yet is in `owed` alone.
     asks_in_flight: BTreeMap<MachineId, BTreeMap<Vec<u8>, Instant>>,
+    /// For a run waiting on bulk: bytes received from its peer and when the count last advanced.
+    peer_bulk_progress: BTreeMap<MachineId, (u64, Instant)>,
     /// For each sender, its last run whose rows wait for a piece asked of it (with the sender's commit it was handed
     /// at, when named): handed in again in the turn its pieces arrive, and replaced by its next run. A lot that goes
     /// on with the same hand-over replaces nothing: it is added when it waits too.
     waiting: BTreeMap<MachineId, Run>,
+    /// Runs not handed in before yielding to the door, ahead of the next turn's arrivals.
+    pending_runs: VecDeque<Run>,
+    /// Waiting runs still due a turn, even if their peer answered only one of several asks.
+    pending_again: BTreeSet<MachineId>,
     /// How far each machine's split hand-over came. A lot that does not follow the one before it gives no run to the
     /// Gate.
     incoming: handover::Incoming,
@@ -906,6 +920,9 @@ impl Host {
             owed,
             pieces,
             asks_in_flight: BTreeMap::new(),
+            peer_bulk_progress: BTreeMap::new(),
+            pending_runs: VecDeque::new(),
+            pending_again: BTreeSet::new(),
             waiting,
             incoming: Default::default(),
             kept_back: Vec::new(),
@@ -1238,6 +1255,7 @@ impl Host {
         }
         self.handed.remove(&machine);
         self.asks_in_flight.remove(&machine);
+        self.peer_bulk_progress.remove(&machine);
         self.meet(machine);
     }
 
@@ -1325,8 +1343,9 @@ impl Host {
     /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived(Carry::All).0;
-        let received = arrived
+        let received = std::mem::take(&mut self.pending_runs)
             .into_iter()
+            .chain(arrived)
             .map(|run| {
                 (
                     run.from,
@@ -1348,8 +1367,9 @@ impl Host {
         ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>,
     ) -> Vec<(MachineId, ReceiveReport)> {
         let arrived = self.arrived(Carry::All).0;
-        let received = arrived
+        let received = std::mem::take(&mut self.pending_runs)
             .into_iter()
+            .chain(arrived)
             .map(|run| {
                 let from = run.from;
                 let report =
@@ -1384,13 +1404,19 @@ impl Host {
         let mut runs: Vec<Run> = Vec::new();
         let mut answered = BTreeSet::new();
         let mut messages = std::mem::take(&mut self.kept_back);
-        messages.extend(self.path.take(self.machine()));
+        messages.extend(self.path.take_up_to(self.machine(), MAX_INBOUND_TAKE_BYTES));
         if carry == Carry::Few {
             (messages, self.kept_back) = handover::few_of(messages);
         }
         for (from, message) in messages {
-            // One split hand-over of a machine a turn: what follows its end waits until that one has its word.
-            if runs.iter().any(|run| run.split && run.from == from) && !handover::is_word(&message)
+            // A pending lot still needs its own end offset for LOT_APPLIED. Do not advance its
+            // cut, or start the next hand-over, before the Gate sees that lot.
+            if !handover::is_word(&message)
+                && self
+                    .pending_runs
+                    .iter()
+                    .chain(&runs)
+                    .any(|run| run.split && run.from == from)
             {
                 self.kept_back.push((from, message));
                 continue;
@@ -1477,6 +1503,9 @@ impl Host {
 
     /// Owes `peer` the piece it asks for, when the Gate gives it one. An ask that came twice is answered once.
     fn answer_ask(&mut self, peer: MachineId, ask: &[u8], now: Times) {
+        if self.path.is_bulk_in_flight(peer, bulk_piece_key(ask)) {
+            return;
+        }
         let owed = self.owed.entry(peer).or_default();
         if owed.iter().any(|frame| frame::answers(frame, ask)) {
             return;
@@ -1496,64 +1525,105 @@ impl Host {
     /// piece), this machine's word for it is owed to its sender: for the commit the run was handed at, or for a lot
     /// that is not its hand-over's last. What only waits here in memory is not said to be applied, so a sender hands it
     /// again to a machine that stopped before its Gate had it.
-    fn carry_in(&mut self, carry: Carry) -> Vec<(MachineId, ReceiveReport)> {
+    fn carry_in(
+        &mut self,
+        carry: Carry,
+        waiting: &impl Fn() -> bool,
+    ) -> Vec<(MachineId, ReceiveReport)> {
+        let slice_began = Instant::now();
         for (peer, handed) in &mut self.handed {
             if std::mem::take(&mut handed.relinked) {
                 self.asks_in_flight.remove(peer);
+                self.peer_bulk_progress.remove(peer);
             }
         }
         let (runs, answered) = self.arrived(carry);
-        if carry == Carry::Few && runs.is_empty() {
+        self.pending_runs.extend(runs);
+        self.pending_again.extend(answered);
+        if carry == Carry::All {
+            let again = std::mem::take(&mut self.pending_again);
+            self.pending_again = self.to_hand_in_again(again);
+        } else if self.pending_runs.is_empty() {
             return Vec::new();
         }
-        let mut again = match carry {
-            Carry::All => self.to_hand_in_again(answered),
-            Carry::Few => answered,
-        };
         let now = self.clock.now();
-        let mut received = Vec::with_capacity(runs.len() + again.len());
-        for run in runs {
-            // A hand-over supersedes the run that waits here of its machine. A lot that goes on with the hand-over
-            // that waits does not, nor do units handed beside it (an erase's marks).
-            let beside = self.waiting.get(&run.from).is_some_and(|waits| {
-                waits.split && (run.at.is_none() || self.incoming.goes_on(&run))
-            });
-            if !beside {
-                self.waiting.remove(&run.from);
-                again.remove(&run.from);
+        let mut received = Vec::new();
+        let mut processed = 0usize;
+        while !self.pending_runs.is_empty()
+            || (carry == Carry::All && !self.pending_again.is_empty())
+        {
+            if processed >= 1 && waiting() && slice_began.elapsed() >= HANDOVER_SLICE {
+                break;
             }
+            let run = if let Some(run) = self.pending_runs.pop_front() {
+                // A new hand-over supersedes the waiting run, but not another lot of it or
+                // units handed beside it (an erase's marks).
+                let beside = self.waiting.get(&run.from).is_some_and(|waits| {
+                    waits.split && (run.at.is_none() || self.incoming.goes_on(&run))
+                });
+                if !beside {
+                    self.waiting.remove(&run.from);
+                    self.pending_again.remove(&run.from);
+                }
+                run
+            } else {
+                // Only after the new lots: a lot's word speaks for all that came before its end.
+                let Some(from) = self.pending_again.pop_first() else {
+                    break;
+                };
+                let Some(run) = self.waiting.remove(&from) else {
+                    continue;
+                };
+                run
+            };
             received.push(self.take_in(run, now));
-        }
-        // Behind the lots that came now: the word for a lot speaks for all that came before its end.
-        for from in again {
-            if let Some(run) = self.waiting.remove(&from) {
-                received.push(self.take_in(run, now));
-            }
+            processed += 1;
         }
         self.owed.retain(|_, frames| !frames.is_empty());
         let waiting = &self.waiting;
         self.asks_in_flight
             .retain(|from, asks| !asks.is_empty() && waiting.contains_key(from));
+        self.peer_bulk_progress
+            .retain(|from, _| waiting.contains_key(from));
         self.keep_came_in();
         received
     }
 
+    fn peer_bulk_making_progress(&mut self, peer: MachineId, now: Instant) -> bool {
+        let bytes_in = self.path.peer_bulk_bytes_in(peer);
+        let (prev_bytes, progressed_at) = self
+            .peer_bulk_progress
+            .get(&peer)
+            .copied()
+            .unwrap_or((0, now));
+        if bytes_in > prev_bytes {
+            self.peer_bulk_progress.insert(peer, (bytes_in, now));
+            return true;
+        }
+        bytes_in > 0
+            && bytes_in == prev_bytes
+            && now.saturating_duration_since(progressed_at) < ASK_IN_FLIGHT_TIMEOUT
+    }
+
     /// The machines whose run that waits here is handed in again: the ones that `answered`, and each that is to be
     /// asked again, because an answer is late or no ask of it is on its way any more (its link is a new one).
-    fn to_hand_in_again(&self, mut answered: BTreeSet<MachineId>) -> BTreeSet<MachineId> {
+    fn to_hand_in_again(&mut self, mut answered: BTreeSet<MachineId>) -> BTreeSet<MachineId> {
         let now = Instant::now();
-        for peer in self.waiting.keys() {
-            let asked = match self.asks_in_flight.get(peer) {
-                Some(asks) if !asks.is_empty() => asks
-                    .values()
-                    .all(|sent| now.saturating_duration_since(*sent) < ASK_IN_FLIGHT_TIMEOUT),
+        for peer in self.waiting.keys().copied().collect::<Vec<_>>() {
+            let asked = match self.asks_in_flight.get(&peer) {
+                Some(asks) if !asks.is_empty() => {
+                    let fresh = asks
+                        .values()
+                        .all(|sent| now.saturating_duration_since(*sent) < ASK_IN_FLIGHT_TIMEOUT);
+                    self.peer_bulk_making_progress(peer, now) || fresh
+                }
                 _ => self
                     .owed
-                    .get(peer)
+                    .get(&peer)
                     .is_some_and(|owed| owed.iter().any(|f| frame::ask_of(f).is_some())),
             };
             if !asked {
-                answered.insert(*peer);
+                answered.insert(peer);
             }
         }
         answered
@@ -1612,13 +1682,16 @@ impl Host {
     /// waits for its piece.
     fn receive_run(&mut self, run: &Run, now: Times) -> (ReceiveReport, bool) {
         let from = run.from;
+        let instant = Instant::now();
+        let progressing = self.peer_bulk_making_progress(from, instant);
         let (pieces, asks, owed) = (
             self.pieces.entry(from).or_default(),
             self.asks_in_flight.entry(from).or_default(),
             self.owed.entry(from).or_default(),
         );
-        let instant = Instant::now();
-        asks.retain(|_, sent| instant.saturating_duration_since(*sent) < ASK_IN_FLIGHT_TIMEOUT);
+        if !progressing {
+            asks.retain(|_, sent| instant.saturating_duration_since(*sent) < ASK_IN_FLIGHT_TIMEOUT);
+        }
         let mut asking = Asking::of(asks, owed);
         let (mut used, mut missed) = (BTreeSet::new(), BTreeSet::new());
         let mut report = handover::receive(&mut self.gate, run, now, &mut |ask| {
@@ -1673,14 +1746,15 @@ impl Host {
     /// (`Gate::units_for`) with the frames owed to it. The Gate is asked again after a commit, and at one commit
     /// until that machine said it applied the units handed at it: the path's taking them moves nothing, and while
     /// its word is not in the same units are handed again after a wait that doubles as the pause does. A refusal of
-    /// the path keeps everything owed and starts or doubles that machine's pause. The changes of a few commits leave in
-    /// the turn after each commit, whether the turn yields to the door or not ([`Handed::owes_few`]). While the loop
-    /// serves, a larger hand-over leaves one lot a turn, and waits for the other machine's word when enough lots are
-    /// under way ([`handover::Sending`]).
+    /// the interactive send keeps everything owed and starts or doubles that machine's pause. A full
+    /// bulk lane defers only the pieces. A few changes leave in the turn after each commit, even
+    /// when the turn yields to the door ([`Handed::owes_few`]). While serving, a larger hand-over
+    /// leaves one lot a turn and waits for a word when enough lots are under way ([`handover::Sending`]).
     fn carry_out(
         &mut self,
         carry: Carry,
         passes: &mut Vec<(MachineId, Pass)>,
+        waiting: &impl Fn() -> bool,
     ) -> Vec<(MachineId, Result<usize, Refusal>)> {
         let (me, now, commit, carriage) = (
             self.machine(),
@@ -1694,18 +1768,19 @@ impl Host {
         };
         let (machines, mut sent) = self.machines_to_carry_to(me, now, carry);
         let serving = self.serving.load(std::sync::atomic::Ordering::SeqCst);
-        // A turn that yields to the door looks only at the machines it has something for: it moves no other's turn.
-        let start = match carry {
-            Carry::All => self.next % machines.len().max(1),
-            Carry::Few => 0,
-        };
+        // Even a succession of turns that yield to the door must rotate among ready peers.
+        let start = self.next % machines.len().max(1);
         let mut looked = 0;
+        let slice_began = Instant::now();
         for peer in machines
             .iter()
             .cycle()
             .skip(start)
             .take(machines.len().min(carriage.machines_a_turn))
         {
+            if looked >= 1 && waiting() && slice_began.elapsed() >= HANDOVER_SLICE {
+                break;
+            }
             looked += 1;
             let handed = self.handed.entry(*peer).or_default();
             if now.authority.0 < handed.retry_at {
@@ -1753,59 +1828,102 @@ impl Host {
                     .hold_feed_for(*peer, handed.applied, now.recording);
             }
             let count = part.as_ref().map_or(0, |p| p.units.len());
-            if owed.is_empty() && !part.as_ref().is_some_and(handover::Part::has_frames) {
+            let (interactive_owed, bulk_owed): (Vec<_>, Vec<_>) =
+                owed.into_iter().partition(|f| !handover::is_piece(f));
+            let has_interactive = !interactive_owed.is_empty()
+                || part.as_ref().is_some_and(handover::Part::has_frames);
+            if !has_interactive && bulk_owed.is_empty() {
                 continue;
             }
-            let result = handed.send(&mut self.path, me, *peer, part.as_ref(), &owed);
-            if serving {
-                handed.held_the_loop(count, began.elapsed());
-            }
-            match result {
-                Ok(()) => {
-                    (handed.pause_ms, handed.retry_at) = (0, 0);
-                    if owed.iter().any(|frame| frame::ask_of(frame).is_some()) {
-                        note_asks(self.asks_in_flight.entry(*peer).or_default(), &owed);
-                    }
-                    door::trace_sent(*peer, count, began.elapsed());
-                    // Without an applied base after open, retain the changes
-                    // made during this lot for the next pass. This moves no
-                    // progress: only the peer's word may set `applied`.
-                    if serving
-                        && handed.applied.is_none()
-                        && let Some(first) = part.as_ref().filter(|p| p.starts_lot())
-                    {
-                        self.gate
-                            .hold_feed_for(*peer, Some(first.at), now.recording);
-                    }
-                    if let Some(end) = part.filter(|p| p.finished && !p.empty_pass()) {
-                        let cost = u64::try_from(end.began.elapsed().as_millis())
-                            .unwrap_or(u64::MAX)
-                            .saturating_mul(AGAIN_PER_COST);
-                        let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
-                        let first = cost.clamp(carriage.first_pause_ms, longest);
-                        // A hand-over that ended the wait doubles it; the few changes that left inside it do not.
-                        handed.again_ms = match (unanswered, waits) {
-                            (false, _) => first,
-                            (true, true) => handed.again_ms.max(first),
-                            (true, false) => doubled(handed.again_ms).max(first),
-                        };
-                        handed.sent = Some(end.at);
-                        handed.again_at = now.authority.0.saturating_add(handed.again_ms);
-                        handed.flying.insert(end.at, (Some(end.wants), end.owes()));
-                        while handed.flying.len() > FLYING_KEPT {
-                            handed.flying.pop_first();
-                        }
-                    }
-                    sent.push((*peer, Ok(count)));
+            if has_interactive {
+                let result =
+                    handed.send(&mut self.path, me, *peer, part.as_ref(), &interactive_owed);
+                if serving {
+                    handed.held_the_loop(count, began.elapsed());
                 }
-                Err(refusal) => {
+                if let Err(refusal) = result {
                     handed.back_off(now, doubled(pause_ms));
-                    self.owed.entry(*peer).or_default().extend(owed);
+                    let owed = self.owed.entry(*peer).or_default();
+                    owed.extend(interactive_owed);
+                    owed.extend(bulk_owed);
                     sent.push((*peer, Err(refusal)));
+                    continue;
                 }
+                (handed.pause_ms, handed.retry_at) = (0, 0);
+                if interactive_owed
+                    .iter()
+                    .any(|frame| frame::ask_of(frame).is_some())
+                {
+                    note_asks(
+                        self.asks_in_flight.entry(*peer).or_default(),
+                        &interactive_owed,
+                    );
+                }
+                door::trace_sent(*peer, count, began.elapsed());
+                // Without an applied base after open, retain the changes
+                // made during this lot for the next pass. This moves no
+                // progress: only the peer's word may set `applied`.
+                if serving
+                    && handed.applied.is_none()
+                    && let Some(first) = part.as_ref().filter(|p| p.starts_lot())
+                {
+                    self.gate
+                        .hold_feed_for(*peer, Some(first.at), now.recording);
+                }
+                if let Some(end) = part.filter(|p| p.finished && !p.empty_pass()) {
+                    let cost = u64::try_from(end.began.elapsed().as_millis())
+                        .unwrap_or(u64::MAX)
+                        .saturating_mul(AGAIN_PER_COST);
+                    let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
+                    let first = cost.clamp(carriage.first_pause_ms, longest);
+                    // A hand-over that ended the wait doubles it; the few changes that left inside it do not.
+                    handed.again_ms = match (unanswered, waits) {
+                        (false, _) => first,
+                        (true, true) => handed.again_ms.max(first),
+                        (true, false) => doubled(handed.again_ms).max(first),
+                    };
+                    handed.sent = Some(end.at);
+                    handed.again_at = now.authority.0.saturating_add(handed.again_ms);
+                    handed.flying.insert(end.at, (Some(end.wants), end.owes()));
+                    while handed.flying.len() > FLYING_KEPT {
+                        handed.flying.pop_first();
+                    }
+                }
+                sent.push((*peer, Ok(count)));
+            }
+
+            let mut bulk_iter = bulk_owed.into_iter().peekable();
+            let mut bulk_sent = false;
+            while let Some(frame) = bulk_iter.peek() {
+                let frame_len = frame.len();
+                if !self.path.bulk_outbound_fits(*peer, frame_len) {
+                    break;
+                }
+                let key = frame
+                    .strip_prefix(&[frame::PIECE])
+                    .and_then(frame::split_piece)
+                    .map(|(ask, _)| bulk_piece_key(ask))
+                    .unwrap_or_else(|| bulk_piece_key(frame));
+                // The port consumes the frame even on refusal. Keep the original until accepted.
+                if let Err(refusal) = self.path.send_bulk_keyed(me, *peer, key, frame.clone()) {
+                    if !has_interactive && self.path.bulk_outbound_fits(*peer, frame_len) {
+                        handed.back_off(now, doubled(pause_ms));
+                        sent.push((*peer, Err(refusal)));
+                    }
+                    break;
+                }
+                // Already in flight is as good as sent.
+                bulk_iter.next();
+                bulk_sent = true;
+            }
+            if bulk_iter.peek().is_some() {
+                self.owed.entry(*peer).or_default().extend(bulk_iter);
+            }
+            if !has_interactive && bulk_sent {
+                sent.push((*peer, Ok(0)));
             }
         }
-        if carry == Carry::All {
+        if carry == Carry::All || looked < machines.len() {
             self.next = start + looked;
         }
         sent
@@ -1909,13 +2027,13 @@ impl Host {
             self.iroh_join = Some(desk);
         }
         self.follow_rosters();
-        let received = self.carry_in(carry());
+        let received = self.carry_in(carry(), &waiting);
         let carried_in = Instant::now();
         let _ = self.drive_machine_switch();
         let tick = self.tick(budget);
         let ticked = Instant::now();
         let mut passes = Vec::new();
-        let sent = self.carry_out(carry(), &mut passes);
+        let sent = self.carry_out(carry(), &mut passes, &waiting);
         let took = [carried_in - began, ticked - carried_in, ticked.elapsed()];
         Turn {
             received,
@@ -2176,6 +2294,35 @@ mod tests {
 
     type Frames = Vec<(MachineId, Vec<u8>)>;
 
+    /// A hand-stepped host: no door caller interrupts a step of `Two`.
+    struct QuietHost(Host);
+
+    impl std::ops::Deref for QuietHost {
+        type Target = Host;
+        fn deref(&self) -> &Host {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for QuietHost {
+        fn deref_mut(&mut self) -> &mut Host {
+            &mut self.0
+        }
+    }
+
+    impl QuietHost {
+        fn carry_in(&mut self, carry: Carry) -> Vec<(MachineId, ReceiveReport)> {
+            self.0.carry_in(carry, &|| false)
+        }
+        fn carry_out(
+            &mut self,
+            carry: Carry,
+            passes: &mut Vec<(MachineId, Pass)>,
+        ) -> Vec<(MachineId, Result<usize, Refusal>)> {
+            self.0.carry_out(carry, passes, &|| false)
+        }
+    }
+
     /// An Owner's vault with `build`'s packs, and its copy on his second machine: the copy is to keep everything, holds
     /// the log alone, and is owed `units` units or more.
     fn paired(build: proofs_host::Build, units: usize) -> [proofs_host::Vault; 2] {
@@ -2207,8 +2354,8 @@ mod tests {
     /// Two machines of one vault, `a` handing `b` what it has. Each is opened by this crate's own host, so that a test
     /// steps its loop by hand, as while it serves, and holds what goes between the two.
     struct Two {
-        a: Host,
-        b: Host,
+        a: QuietHost,
+        b: QuietHost,
         wire: SharedPath,
         /// The passes that `a` began.
         passes: Vec<(MachineId, Pass)>,
@@ -2237,8 +2384,8 @@ mod tests {
             a.meet(b.machine());
             b.handed.entry(a.machine()).or_default();
             Two {
-                a,
-                b,
+                a: QuietHost(a),
+                b: QuietHost(b),
                 wire,
                 passes: Vec::new(),
                 vaults: [of_a, of_b],
@@ -2268,7 +2415,7 @@ mod tests {
     }
 
     /// One turn of `host` takes `frames` in.
-    fn give(host: &mut Host, frames: Frames) -> Vec<(MachineId, ReceiveReport)> {
+    fn give(host: &mut QuietHost, frames: Frames) -> Vec<(MachineId, ReceiveReport)> {
         host.kept_back.extend(frames);
         host.carry_in(Carry::All)
     }
@@ -2287,6 +2434,313 @@ mod tests {
         }
         let through = (through as u64).to_le_bytes();
         [&[frame::LOT_APPLIED][..], &at.to_le_bytes(), &through].concat()
+    }
+    #[derive(Default)]
+    struct Lanes {
+        arrivals: Frames,
+        interactive: Frames,
+        bulk: Vec<([u8; 32], Vec<u8>)>,
+        in_flight: Option<(MachineId, [u8; 32])>,
+        full: bool,
+        refuse_after: Option<usize>,
+        received: BTreeMap<MachineId, u64>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Wire(Arc<std::sync::Mutex<Lanes>>);
+
+    impl Wire {
+        fn lanes(&self) -> std::sync::MutexGuard<'_, Lanes> {
+            self.0.lock().unwrap()
+        }
+
+        fn host(&self, machine: &proofs_host::Machine) -> Host {
+            let opening = machine.opening();
+            Host::open(Opening {
+                path: SharedPath::new(self.clone()),
+                clock: opening.clock,
+                first_person: opening.first_person,
+                ..Opening::on_this_machine(opening.data, opening.keys)
+            })
+            .unwrap()
+        }
+    }
+
+    impl Port for Wire {
+        fn take(&mut self, _: MachineId) -> Frames {
+            panic!("unbounded take")
+        }
+        fn take_up_to(&mut self, _: MachineId, max_bytes: usize) -> Frames {
+            assert_eq!(max_bytes, 8 * 1024 * 1024);
+            std::mem::take(&mut self.lanes().arrivals)
+        }
+        fn send(
+            &mut self,
+            _: MachineId,
+            to: MachineId,
+            units: Vec<Vec<u8>>,
+        ) -> Result<(), Refusal> {
+            self.lanes()
+                .interactive
+                .extend(units.into_iter().map(|f| (to, f)));
+            Ok(())
+        }
+        fn is_bulk_in_flight(&self, to: MachineId, key: [u8; 32]) -> bool {
+            self.lanes().in_flight == Some((to, key))
+        }
+        fn bulk_outbound_fits(&self, _: MachineId, _: usize) -> bool {
+            !self.lanes().full
+        }
+        fn send_bulk_keyed(
+            &mut self,
+            _: MachineId,
+            to: MachineId,
+            key: [u8; 32],
+            frame: Vec<u8>,
+        ) -> Result<bool, Refusal> {
+            let mut lanes = self.lanes();
+            assert!(!lanes.full);
+            if lanes.refuse_after == Some(lanes.bulk.len()) {
+                return Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, "cut"));
+            }
+            lanes.bulk.push((key, frame));
+            Ok(lanes.in_flight != Some((to, key)))
+        }
+        fn peer_bulk_bytes_in(&self, from: MachineId) -> u64 {
+            self.lanes().received.get(&from).copied().unwrap_or(0)
+        }
+    }
+
+    fn asking_for_files() -> (Two, Frames) {
+        let (pack, body) = proofs_host::large_files::filing();
+        let [mut owner, copy] = paired(proofs_host::Build::default().with_pack(pack, body), 0);
+        for name in ["a", "b"] {
+            owner.file(name, name.as_bytes(), proofs_host::log_place());
+        }
+        let mut two = Two::of([owner, copy]);
+        two.a.send_to(two.b.machine()).unwrap();
+        two.b.carry_in(Carry::All);
+        let asks = two.answers();
+        (two, asks)
+    }
+
+    #[test]
+    fn iroh_wireup_arrived_takes_eight_mib_through_the_shared_path() {
+        let machine = proofs_host::Machine::new();
+        let wire = Wire::default();
+        let mut host = wire.host(&machine);
+        let from = MachineId::of(&[b"sender"]);
+        wire.lanes()
+            .arrivals
+            .push((from, frame::commit(frame::AT, 17)));
+        let (runs, _) = host.arrived(Carry::All);
+        assert_eq!((runs[0].from, runs[0].at), (from, Some(17)));
+    }
+
+    #[test]
+    fn iroh_wireup_skips_an_in_flight_ask_and_accepts_a_duplicate_at_send() {
+        let (mut two, asks) = asking_for_files();
+        let (peer, message) = &asks[0];
+        let ask = frame::ask_of(message).unwrap();
+        let key = core_base::fingerprint::file_hash(ask);
+        let wire = Wire::default();
+        let host = &mut two.a;
+        host.path = SharedPath::new(wire.clone());
+        let at = host.gate.seq();
+        host.handed.entry(*peer).or_default().applied = Some(at);
+        wire.lanes().in_flight = Some((*peer, key));
+        give(host, vec![asks[0].clone()]);
+        assert!(host.owed.is_empty());
+        assert!(host.carry_out(Carry::All, &mut Vec::new()).is_empty());
+        assert!(wire.lanes().bulk.is_empty());
+
+        // The same valid ask needs a piece once the writer finishes. Another writer wins
+        // between preparing that piece and queuing it on the path.
+        wire.lanes().in_flight = None;
+        give(host, vec![asks[0].clone()]);
+        assert!(frame::answers(&host.owed[peer][0], ask));
+        wire.lanes().in_flight = Some((*peer, key));
+        assert_eq!(
+            host.carry_out(Carry::All, &mut Vec::new()),
+            [(*peer, Ok(0))]
+        );
+        assert_eq!(wire.lanes().bulk[0].0, key);
+        assert!(host.owed.is_empty());
+        assert_eq!(host.handed[peer].retry_at, 0);
+    }
+
+    #[test]
+    fn iroh_wireup_full_bulk_keeps_pieces_but_sends_interactive_frames() {
+        let machine = proofs_host::Machine::new();
+        let wire = Wire::default();
+        let mut host = wire.host(&machine);
+        let peer = MachineId::of(&[b"peer"]);
+        host.meet(peer);
+        host.handed.entry(peer).or_default().applied = Some(host.gate.seq());
+        let pieces = [frame::piece(b"one", b"a"), frame::piece(b"two", b"b")];
+        let words = [
+            word(1, 1, true),
+            word(2, 3, false),
+            frame::commit(frame::AT, 3),
+            frame::of(frame::PART, b"part"),
+            frame::of(frame::ASK, b"ask"),
+        ];
+        host.owed
+            .insert(peer, [pieces.to_vec(), words.to_vec()].concat());
+        wire.lanes().full = true;
+        assert_eq!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false),
+            [(peer, Ok(0))]
+        );
+        assert_eq!(wire.lanes().interactive, words.map(|f| (peer, f)));
+        assert_eq!(host.owed[&peer], pieces);
+        assert_eq!(host.handed[&peer].pause_ms, 0);
+        wire.lanes().full = false;
+        assert_eq!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false),
+            [(peer, Ok(0))]
+        );
+        let [one, two] = pieces;
+        assert_eq!(
+            wire.lanes().bulk,
+            [(bulk_piece_key(b"one"), one), (bulk_piece_key(b"two"), two)]
+        );
+        assert!(host.owed.is_empty());
+    }
+
+    #[test]
+    fn iroh_wireup_refusal_keeps_only_unsent_frames_and_backs_off_only_a_failed_peer() {
+        let machine = proofs_host::Machine::new();
+        let wire = Wire::default();
+        let mut host = wire.host(&machine);
+        let peer = MachineId::of(&[b"peer"]);
+        host.meet(peer);
+        host.handed.entry(peer).or_default().applied = Some(host.gate.seq());
+        let owed = vec![
+            word(1, 1, true),
+            frame::piece(b"a", b"1"),
+            frame::piece(b"b", b"2"),
+            frame::piece(b"c", b"3"),
+        ];
+        host.owed.insert(peer, owed.clone());
+        host.path = SharedPath::new(NoPath);
+        assert!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false)[0]
+                .1
+                .is_err()
+        );
+        assert_eq!(host.owed[&peer], owed);
+        assert!(host.handed[&peer].pause_ms > 0);
+        machine.later(host.carriage.first_pause_ms);
+        host.path = SharedPath::new(wire.clone());
+        wire.lanes().refuse_after = Some(1);
+        assert_eq!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false),
+            [(peer, Ok(0))]
+        );
+        assert_eq!(host.owed[&peer], owed[2..]);
+        assert_eq!(host.handed[&peer].pause_ms, 0);
+        assert!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false)[0]
+                .1
+                .is_err()
+        );
+        assert_eq!(host.owed[&peer], owed[2..]);
+        assert!(host.handed[&peer].pause_ms > 0);
+    }
+
+    #[test]
+    fn iroh_wireup_a_streaming_piece_stays_asked_until_progress_stalls() {
+        let (mut two, asks) = asking_for_files();
+        let (from, peer) = (two.a.machine(), two.b.machine());
+        give(&mut two.a, asks.clone());
+        let mut pieces = two.a.owed.remove(&peer).unwrap();
+        let wire = Wire::default();
+        two.b.path = SharedPath::new(wire.clone());
+        let late = Instant::now() - ASK_IN_FLIGHT_TIMEOUT - Duration::from_secs(1);
+        for sent in two.b.asks_in_flight.get_mut(&from).unwrap().values_mut() {
+            *sent = late;
+        }
+        wire.lanes().received.insert(from, 10);
+        assert!(give(&mut two.b, Frames::new()).is_empty());
+        two.b.peer_bulk_progress.get_mut(&from).unwrap().1 = late;
+        wire.lanes().received.insert(from, 20);
+        assert!(give(&mut two.b, Frames::new()).is_empty());
+
+        // Yield before retrying the waiting run. The first answer must still trigger
+        // receive_run next turn while the other piece is streaming.
+        let other = MachineId::of(&[b"other"]);
+        wire.lanes().arrivals = vec![
+            (other, frame::commit(frame::AT, 1)),
+            (from, pieces.remove(0)),
+        ];
+        let first = two.b.0.carry_in(Carry::All, &line_waits);
+        assert!(first.len() == 1 && first[0].0 == other);
+        assert!(two.b.waiting.contains_key(&from));
+        assert_eq!(give(&mut two.b, Frames::new())[0].1.waiting, 1);
+        assert_eq!(two.b.asks_in_flight[&from].len(), 1);
+        assert!(two.b.owed.is_empty());
+        two.b.peer_bulk_progress.get_mut(&from).unwrap().1 -= ASK_IN_FLIGHT_TIMEOUT;
+        give(&mut two.b, Frames::new());
+        two.b.path = two.wire.clone();
+        assert_eq!(two.answers(), asks[1..]);
+        give(&mut two.b, vec![(from, pieces.remove(0))]);
+        assert!(two.b.peer_bulk_progress.is_empty());
+    }
+
+    // Called between work items: the budget is spent before this returns, independent of
+    // how fast the Gate was. No assumption about an upper bound on scheduling latency.
+    fn line_waits() -> bool {
+        std::thread::sleep(HANDOVER_SLICE);
+        true
+    }
+
+    #[test]
+    fn iroh_wireup_carry_out_resumes_at_the_next_peer_after_a_slice() {
+        let machine = proofs_host::Machine::new();
+        let wire = Wire::default();
+        let mut host = wire.host(&machine);
+        let mut peers = [MachineId::of(&[b"a"]), MachineId::of(&[b"b"])];
+        peers.sort();
+        for peer in peers {
+            host.meet(peer);
+            host.handed.entry(peer).or_default().applied = Some(host.gate.seq());
+            host.owed.insert(peer, vec![word(1, 1, true)]);
+        }
+        let mut passes = Vec::new();
+        assert_eq!(
+            host.carry_out(Carry::All, &mut passes, &line_waits),
+            [(peers[0], Ok(0))]
+        );
+        assert_eq!(host.next, 1);
+        host.owed.insert(peers[0], vec![word(2, 1, true)]);
+        assert_eq!(
+            host.carry_out(Carry::Few, &mut passes, &line_waits),
+            [(peers[1], Ok(0))]
+        );
+        assert!(host.owed.contains_key(&peers[0]));
+    }
+
+    #[test]
+    fn iroh_wireup_carry_in_preserves_order_across_slices_and_direct_receives() {
+        let machine = proofs_host::Machine::new();
+        let wire = Wire::default();
+        let mut host = wire.host(&machine);
+        let [a, b, c, d] = [1, 2, 3, 4].map(|n| MachineId::of(&[&[n]]));
+        let frames = [a, b, c].map(|from| (from, frame::commit(frame::AT, 1)));
+        wire.lanes().arrivals.extend(frames.clone());
+        let first = host.carry_in(Carry::All, &line_waits);
+        assert!(first.len() == 1 && first[0].0 == a);
+        assert!(host.pending_runs.iter().map(|r| r.from).eq([b, c]));
+        wire.lanes().arrivals.push((d, frame::commit(frame::AT, 2)));
+        let second = host.carry_in(Carry::Few, &line_waits);
+        assert!(second.len() == 1 && second[0].0 == b);
+        assert!(host.receive().iter().map(|r| r.0).eq([c, d]));
+        wire.lanes().arrivals.extend(frames);
+        host.carry_in(Carry::All, &line_waits);
+        let rest = host.receive_asking(&mut |_, _| unreachable!());
+        assert!(rest.iter().map(|r| r.0).eq([b, c]));
+        assert!(host.pending_runs.is_empty());
     }
 
     /// Each lot is in the vault of `b` before the next one leaves `a`, no third leaves while the word for one of two is
