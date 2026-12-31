@@ -2,13 +2,16 @@
 //! invocation, streaming CGI header parsing, and zombie-free child process
 //! management.
 
-use crate::git_organ::GitOrganError;
 use crate::git_organ::admission::AdmittedUpload;
+use crate::git_organ::{GitOrganError, PrivateTempDir};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -95,8 +98,9 @@ pub fn validate_repo_name(raw: &str) -> Result<String, GitOrganError> {
 pub enum BackendMode<'a> {
     /// Base read-only configuration.
     ReadOnly,
-    /// Caller-scoped `git-upload-pack` (`info/refs` or `POST`), in Git match order.
-    UploadPack { hide_refs: &'a [String] },
+    /// Caller-scoped `git-upload-pack` (`info/refs` or `POST`): the config file that holds
+    /// the caller's `transfer.hideRefs` rules in Git match order.
+    UploadPack { hide_refs_config: &'a Path },
     /// `GET /info/refs?service=git-receive-pack` advertisement on a writable repo.
     ReceivePackAdvertisement,
     /// `POST /git-receive-pack` on a writable repo behind the per-exchange door hook.
@@ -124,7 +128,7 @@ pub struct BackendRequest<'a> {
 
 /// Builds the exact pinned-off `git` arguments preceding `http-backend`.
 pub fn build_backend_args(mode: &BackendMode<'_>) -> Vec<OsString> {
-    let mut args = Vec::with_capacity(PINNED_GIT_CONFIG_ARGS.len() * 2 + 7);
+    let mut args = Vec::with_capacity(PINNED_GIT_CONFIG_ARGS.len() * 2 + 9);
     for setting in PINNED_GIT_CONFIG_ARGS {
         args.push(OsString::from("-c"));
         args.push(OsString::from(setting));
@@ -155,14 +159,83 @@ pub fn build_backend_args(mode: &BackendMode<'_>) -> Vec<OsString> {
             args.push(kv);
         }
     }
-    if let BackendMode::UploadPack { hide_refs } = mode {
-        for rule in *hide_refs {
-            args.push(OsString::from("-c"));
-            args.push(OsString::from(format!("transfer.hideRefs={rule}")));
-        }
+    if let BackendMode::UploadPack { hide_refs_config } = mode {
+        // One argument for all rules: Git puts every `-c` into one environment string
+        // (`GIT_CONFIG_PARAMETERS`), which a rule per ref overflows (`E2BIG`) at a few
+        // thousand refs. An include named by `-c` is read after the repository's config.
+        args.push(OsString::from("-c"));
+        let mut kv = OsString::from("include.path=");
+        kv.push(hide_refs_config.as_os_str());
+        args.push(kv);
     }
     args.push(OsString::from("http-backend"));
     args
+}
+
+/// File name of an exchange's `transfer.hideRefs` config inside its private directory.
+const HIDE_REFS_CONFIG_NAME: &str = "hiderefs.cfg";
+
+/// One exchange's `transfer.hideRefs` rules as a `0600` Git config file in a `0700`
+/// directory of its own. Dropping it removes the file and the directory, and Git silently
+/// ignores an include that is missing: it must outlive the `git` child that is given its path.
+pub(super) struct HideRefsConfigFile {
+    _dir: PrivateTempDir,
+    path: PathBuf,
+}
+
+impl HideRefsConfigFile {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Writes `rules` under `[transfer]` in the order given, which is Git's match order.
+///
+/// Fails closed on an empty rule and on a rule with an ASCII control byte (NUL, CR and LF
+/// among them): neither can stand as one quoted config value.
+pub(super) fn write_hide_refs_config(
+    rules: &[String],
+) -> Result<HideRefsConfigFile, GitOrganError> {
+    let mut text = String::from("[transfer]\n");
+    for rule in rules {
+        if rule.is_empty() || rule.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(GitOrganError::InvalidConfig(
+                "transfer.hideRefs rule is empty or contains a control character".to_string(),
+            ));
+        }
+        text.push_str("\thideRefs = \"");
+        for ch in rule.chars() {
+            if matches!(ch, '\\' | '"') {
+                text.push('\\');
+            }
+            text.push(ch);
+        }
+        text.push_str("\"\n");
+    }
+
+    let dir = PrivateTempDir::create("og-cfg")?;
+    // Git takes an include named by `-c` only as an absolute path, and expands a leading `~`.
+    let dir_bytes = dir.path().as_os_str().as_bytes();
+    if !dir.path().is_absolute()
+        || dir_bytes.starts_with(b"~")
+        || dir_bytes.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n'))
+    {
+        return Err(GitOrganError::InvalidConfig(
+            "transfer.hideRefs config directory is not a plain absolute path".to_string(),
+        ));
+    }
+    let path = dir.path().join(HIDE_REFS_CONFIG_NAME);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())?;
+    file.flush()?;
+    // Closed before any `git` runs; the file stays on disk until the guard drops.
+    drop(file);
+    Ok(HideRefsConfigFile { _dir: dir, path })
 }
 
 /// Builds the exact allowlisted closed environment for `git http-backend`.

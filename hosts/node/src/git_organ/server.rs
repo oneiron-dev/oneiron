@@ -681,13 +681,28 @@ fn serve_upload_pack(
         mode: scope.mode(),
     };
     state.spawn_count.fetch_add(1, Ordering::AcqRel);
-    let _ = run_http_backend_streaming(
+    let mut wrote_head = false;
+    let streamed = run_http_backend_streaming(
         &backend_req,
         upload,
         state.backend_timeout,
         writer,
-        |w, cgi_head| write_cgi_http_head(w, cgi_head, None),
+        |w, cgi_head| {
+            wrote_head = true;
+            write_cgi_http_head(w, cgi_head, None)
+        },
     );
+    // A backend that failed before its CGI head has sent the client nothing yet: say so,
+    // instead of closing on an empty response. Past the head, the status line is gone.
+    if let Err(err) = streamed
+        && !wrote_head
+    {
+        let (code, body) = match err {
+            GitOrganError::Timeout(_) => (504, "git backend timed out\n"),
+            _ => (502, "git backend error\n"),
+        };
+        let _ = write_simple_response(writer, code, default_status_reason(code), &[], body);
+    }
 }
 
 fn serve_info_refs(

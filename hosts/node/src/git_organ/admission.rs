@@ -3,7 +3,8 @@
 //! verification.
 
 use crate::git_organ::backend::{
-    BackendMode, ChildGuard, PINNED_GIT_CONFIG_ARGS, host_path_env, validate_repo_name,
+    BackendMode, ChildGuard, HideRefsConfigFile, PINNED_GIT_CONFIG_ARGS, host_path_env,
+    validate_repo_name, write_hide_refs_config,
 };
 use crate::git_organ::{GitOrganError, PrivateTempDir, random_hex};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -440,8 +441,11 @@ pub fn validate_ref_name(ref_name: &str) -> Result<(), GitOrganError> {
 }
 
 /// One snapshot drives both Git's ordered visibility rules and POST admission.
+///
+/// The rules are a file that the scope owns: it must stay alive until the backend that
+/// was given `mode()` has ended and is reaped.
 pub(super) struct UploadPackScope {
-    hide_refs: Vec<String>,
+    hide_refs_config: HideRefsConfigFile,
     permitted_oids: BTreeSet<String>,
 }
 
@@ -514,7 +518,7 @@ impl UploadPackScope {
             }
         }
 
-        let mut hide_refs = match allowed {
+        let mut hide_refs: Vec<String> = match allowed {
             RefFilter::All => vec!["refs/replace/".into()],
             RefFilter::None => vec!["refs/".into()],
             RefFilter::AllowList { .. } => {
@@ -527,15 +531,16 @@ impl UploadPackScope {
         if !head_permitted {
             hide_refs.push("HEAD".into());
         }
+        let hide_refs_config = write_hide_refs_config(&hide_refs)?;
         Ok(Self {
-            hide_refs,
+            hide_refs_config,
             permitted_oids,
         })
     }
 
     pub(super) fn mode(&self) -> BackendMode<'_> {
         BackendMode::UploadPack {
-            hide_refs: &self.hide_refs,
+            hide_refs_config: self.hide_refs_config.path(),
         }
     }
 

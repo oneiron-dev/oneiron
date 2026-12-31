@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// Runs stock `git` in a deterministic test environment without user/system config prompts.
@@ -1495,6 +1496,242 @@ fn c3_git_organ_upload_pack_enforces_allowed_refs_and_blocks_replace_refs() {
     let _ = post("all_refs", "", &secret_want);
     assert_eq!(server.spawn_count(), before + 1);
     rejected("public_only", "", &secret_want, forbidden);
+}
+
+/// A stateless upload-pack request that wants one object and has none.
+fn want_request(oid: &str) -> Vec<u8> {
+    let line = format!("want {oid}\n");
+    format!("{:04x}{line}00000009done\n", line.len() + 4).into_bytes()
+}
+
+/// The raw response to `POST /<repo>.git/git-upload-pack` with `body`, as the bearer of `token`.
+fn post_upload_pack(addr: SocketAddr, repo: &str, token: &str, body: &[u8]) -> Vec<u8> {
+    let auth = bearer_auth_header(token);
+    let head = format!(
+        "POST /{repo}.git/git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{auth}\r\n\
+         Content-Type: application/x-git-upload-pack-request\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    raw_http_bytes(addr, &[head.as_bytes(), body].concat())
+}
+
+/// A read-only `repo` at `bare` whose one caller, the bearer of `token`, reads within `allowed_refs`.
+fn read_only_config(
+    bare: &Path,
+    repo: &str,
+    token: &str,
+    allowed_refs: RefFilter,
+) -> GitOrganConfig {
+    let mut config = GitOrganConfig::default();
+    config
+        .policy
+        .add_grant(
+            repo,
+            token,
+            GitCaller {
+                principal: token.into(),
+                can_read: true,
+                can_push: false,
+                can_force_push: false,
+                allowed_refs,
+            },
+        )
+        .unwrap();
+    config
+        .register_repo(repo, RepoRegistration::read_only(bare))
+        .unwrap();
+    config
+}
+
+#[test]
+fn upload_pack_scales_past_max_arg_strlen_with_include_file_and_overrides_repo_config() {
+    let machine = proofs_host::Machine::new();
+    let root = machine.folder();
+    let (bare, head) = create_seeded_bare_repo(root, "scale.git", "main");
+    let git = |args: &[&str]| git_stdout(Some(&bare), args);
+    // Parentless commits: neither is reachable from the other, nor from `main`.
+    let tree = git(&["mktree"]);
+    let allowed = git(&["commit-tree", &tree, "-m", "allowed"]);
+    let secret = git(&["commit-tree", &tree, "-m", "secret"]);
+    let branches: String = (0..3500)
+        .map(|n| format!("create refs/heads/allowed/b-{n:04} {allowed}\n"))
+        .collect();
+    assert_git_ok(
+        &proofs_host::program::fed(
+            Command::new("git")
+                .env_clear()
+                .env("PATH", backend::host_path_env())
+                .current_dir(&bare)
+                .args(["update-ref", "--stdin"]),
+            branches.as_bytes(),
+        ),
+        "create 3,500 allowed branches",
+    );
+    git(&["update-ref", "refs/heads/secret/top", &secret]);
+    // What the repository's own config would say to show the secret, were it obeyed.
+    git(&["config", "transfer.hideRefs", "!refs/heads/secret/top"]);
+    git(&["config", "uploadpack.allowTipSHA1InWant", "true"]);
+
+    let filter = RefFilter::prefixes(["refs/heads/allowed/"]);
+    let server = GitOrganServer::bind(
+        "127.0.0.1:0",
+        read_only_config(&bare, "scale", "allowed_only", filter.clone()),
+    )
+    .unwrap();
+
+    let scope = admission::UploadPackScope::resolve(&bare, &filter).unwrap();
+    let BackendMode::UploadPack { hide_refs_config } = scope.mode() else {
+        panic!("an upload-pack scope runs the backend in upload-pack mode");
+    };
+    let rules_file = hide_refs_config.to_path_buf();
+    let rules_dir = rules_file.parent().expect("its directory").to_path_buf();
+    let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode_of(&rules_file), 0o600);
+    assert_eq!(mode_of(&rules_dir), 0o700);
+    // More rules than Linux takes in one argument or environment string (128 KiB).
+    assert!(fs::metadata(&rules_file).unwrap().len() > 128 * 1024);
+
+    let mut args = build_backend_args(&scope.mode());
+    assert_eq!(args.pop().as_deref(), Some(OsStr::new("http-backend")));
+    let named = |start: &str| {
+        args.iter()
+            .filter(|arg| arg.to_string_lossy().starts_with(start))
+            .count()
+    };
+    assert_eq!(named("include.path="), 1);
+    assert_eq!(named("transfer.hideRefs="), 0);
+
+    let auth = bearer_auth_header("allowed_only");
+    let advertised = send_raw_http(
+        server.local_addr(),
+        format!(
+            "GET /scale.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{auth}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(
+        advertised.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{:?}",
+        advertised.lines().next()
+    );
+    for shown in ["refs/heads/allowed/b-0000", "refs/heads/allowed/b-3499"] {
+        assert!(advertised.contains(shown), "{shown} is not advertised");
+    }
+    for hidden in [
+        "refs/heads/secret/top",
+        secret.as_str(),
+        " HEAD",
+        head.as_str(),
+    ] {
+        assert!(!advertised.contains(hidden), "{hidden} is advertised");
+    }
+
+    let addr = server.local_addr();
+    let served = post_upload_pack(addr, "scale", "allowed_only", &want_request(&allowed));
+    assert!(served.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    let pack = served
+        .windows(4)
+        .position(|w| w == b"PACK")
+        .expect("a packfile");
+    let received = root.join("received.git");
+    git_stdout(None, &["init", "--bare", "-q", received.to_str().unwrap()]);
+    assert_git_ok(
+        &proofs_host::program::fed(
+            Command::new("git")
+                .env_clear()
+                .env("PATH", backend::host_path_env())
+                .current_dir(&received)
+                .args(["index-pack", "--strict", "--stdin"]),
+            &served[pack..],
+        ),
+        "index the served pack",
+    );
+    assert_eq!(
+        git_stdout(Some(&received), &["cat-file", "-t", &allowed]),
+        "commit"
+    );
+    let denied = post_upload_pack(addr, "scale", "allowed_only", &want_request(&secret));
+    assert!(denied.starts_with(b"HTTP/1.1 403 Forbidden\r\n"));
+
+    // Layer A alone: stock upload-pack under the scope's arguments, with no admission before it.
+    let unadmitted = |request: &[u8]| {
+        proofs_host::program::fed(
+            Command::new("git")
+                .env_clear()
+                .env("PATH", backend::host_path_env())
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .current_dir(&bare)
+                .args(&args)
+                .args(["upload-pack", "--stateless-rpc", "."]),
+            request,
+        )
+    };
+    let refused = unadmitted(&want_request(&secret));
+    assert!(!refused.status.success());
+    assert!(!refused.stdout.windows(4).any(|w| w == b"PACK"));
+    let given = unadmitted(&want_request(&allowed));
+    assert!(given.stdout.windows(4).any(|w| w == b"PACK"));
+
+    drop(scope);
+    assert!(!rules_file.exists());
+    assert!(!rules_dir.exists());
+}
+
+#[test]
+fn hide_refs_config_keeps_each_rule_whole_and_in_order_and_refuses_what_it_cannot_quote() {
+    let rules = [
+        "refs/",
+        r#"!refs/heads/q"uo\te ;# x"#,
+        "refs/replace/",
+        "HEAD",
+    ]
+    .map(String::from);
+    let written = backend::write_hide_refs_config(&rules).unwrap();
+    // As Git itself reads the file.
+    let read = git_stdout(
+        None,
+        &[
+            "config",
+            "--file",
+            written.path().to_str().unwrap(),
+            "--get-all",
+            "transfer.hideRefs",
+        ],
+    );
+    assert_eq!(read, rules.join("\n"));
+
+    for bad in [
+        "",
+        "refs/\0",
+        "refs/\r",
+        "refs/\n",
+        "refs/\t",
+        "refs/\x1f",
+        "refs/\x7f",
+    ] {
+        let refused = backend::write_hide_refs_config(&[rules[0].clone(), bad.to_string()]);
+        assert!(
+            matches!(refused, Err(GitOrganError::InvalidConfig(_))),
+            "the rule {bad:?} is written"
+        );
+    }
+}
+
+#[test]
+fn upload_pack_post_answers_gateway_timeout_when_the_backend_fails_before_its_cgi_head() {
+    let machine = proofs_host::Machine::new();
+    let (bare, head) = create_seeded_bare_repo(machine.folder(), "late.git", "main");
+    let mut config = read_only_config(&bare, "late", "reader", RefFilter::All);
+    // No time at all: the backend is started, and fails before a CGI header of its is read.
+    config.backend_timeout = Duration::ZERO;
+    let server = GitOrganServer::bind("127.0.0.1:0", config).unwrap();
+    let response = post_upload_pack(server.local_addr(), "late", "reader", &want_request(&head));
+    assert_eq!(server.spawn_count(), 1);
+    assert!(
+        response.starts_with(b"HTTP/1.1 504 Gateway Timeout\r\n"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
 }
 
 #[test]

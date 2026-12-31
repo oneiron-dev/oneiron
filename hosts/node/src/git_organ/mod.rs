@@ -160,10 +160,11 @@ impl Drop for PrivateTempDir {
     }
 }
 
-/// Picks a base temp directory whose path stays short enough for Unix domain socket `sun_path`.
+/// Picks an absolute base temp directory whose path stays short enough for Unix domain socket
+/// `sun_path`. A relative `TMPDIR` is passed over: `git` runs in another working directory.
 fn short_temp_base() -> PathBuf {
     let env_tmp = std::env::temp_dir();
-    if env_tmp.as_os_str().len() <= 56 && env_tmp.is_dir() {
+    if env_tmp.is_absolute() && env_tmp.as_os_str().len() <= 56 && env_tmp.is_dir() {
         env_tmp
     } else {
         PathBuf::from("/tmp")
