@@ -15,10 +15,15 @@
    `Undone::kept_edited: Vec<Id>` (at the END of `Undone`, always written: answers are positional). A refusal of the
    put now refuses the undo; nothing is passed over silently. Test:
    undoing_a_grow_leaves_a_document_a_person_edited_since_and_says_so (seen red first: the edit was replaced).
-3. LEFT for a next run (the reading's LOW lines, unchanged): the found-call rows past the cut stay after an undo of a
-   grow; the undo of a grow cuts and archives nothing of the grown turns (gate sentence 7: a grow batch is CUT, not
-   archived; the cut turns come back by importing the source again); `typed_command` in read.rs still judges every
-   owner turn's text and shares its name with the Claude Code decoder's parser.
+3. THE FOUND-CALL ROWS PAST THE CUT are now pruned on undo of a grow (LEFT by this run, mended after it): `shrink`
+   deletes every `import.found_call` row of the document with `turn >= before.turns` (a turn the version it goes back to
+   does not hold), in the undo's own commit. The rows of the turns that stay are not touched, and a document a person
+   edited since keeps all of its rows. Tests: prune_cut_found_calls_undo_of_grow_deletes_only_found_calls_past_the_cut,
+   prune_cut_found_calls_edited_grown_document_keeps_its_found_calls_on_undo.
+   LEFT for a next run (the reading's LOW lines, unchanged): the undo of a grow cuts and archives nothing of the grown
+   turns (gate sentence 7: a grow batch is CUT, not archived; the cut turns come back by importing the source again);
+   `typed_command` in read.rs still judges every owner turn's text and shares its name with the Claude Code decoder's
+   parser.
 
 # pack-source-import: notes after the run that keeps a growing history one document (core wave, run w2)
 

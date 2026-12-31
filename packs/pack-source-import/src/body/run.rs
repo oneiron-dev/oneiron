@@ -460,7 +460,8 @@ fn as_landed(act: &Act, document: Id, landed: &LandedRow) -> bool {
             .is_some_and(|text| ContentHash::of(text.as_bytes()) == landed.hash)
 }
 
-/// The undo of a batch that grew a document: it goes back to the version before, its turns cut to that version's.
+/// The undo of a batch that grew a document: it goes back to the version before, its turns cut to that version's, and
+/// the tool calls found in the turns cut go with them. A call of a turn that stays keeps its row.
 /// `None` when a person changed the document after the grow: it is left as he left it, as `grows` leaves it.
 fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>, Refusal> {
     let Some(landed) = act
@@ -506,9 +507,14 @@ fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>
         })
         .collect();
     let given = adapters::given_turns(String::new(), 0, body.label, &turns);
-    Ok(Some(
-        put_document(act, source, item, origin, &given, &[], versions)?.1,
-    ))
+    let (_, put) = put_document(act, source, item, origin, &given, &[], versions)?;
+    let under = [document.to_stored().as_slice(), super::FOUND_UNDER].concat();
+    let past_the_cut = act
+        .own_under::<super::FoundRow>(&kinds::FOUND_CALL, &under)
+        .into_iter()
+        .filter(|(_, call)| call.turn as usize >= needed)
+        .map(|(n, _)| RowKey::new(kinds::FOUND_CALL, [under.as_slice(), n.as_slice()].concat()));
+    Ok(Some(past_the_cut.fold(put, Batch::delete)))
 }
 
 /// The landed row of a document whose words stand as the source gives them, put again when the source now states
