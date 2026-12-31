@@ -18,9 +18,9 @@ use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
 };
 use crate::{
-    FIELD_FACE, FIELD_GOAL_SPEC, FIELD_STATUS, FIELD_SYMBOL, Face, GoalSpecDraft, GoalSpecSeen,
-    KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, ProjectStatus,
-    Seats, TABLE_CARD, normalized, powers, project_kind, words,
+    FIELD_FACE, FIELD_GOAL_SPEC, FIELD_ROLE, FIELD_STATUS, FIELD_SYMBOL, Face, GoalSpecDraft,
+    GoalSpecSeen, KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId,
+    ProjectRole, ProjectStatus, Seats, TABLE_CARD, normalized, powers, project_kind, words,
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
@@ -592,6 +592,33 @@ pub fn set_goal_spec(
         &[],
     )?;
     Ok((seen, batch))
+}
+
+/// The board sets the role on the existing entity, without revising the seats or goal.
+/// As with status, even a no-op requires standing at the current head.
+pub fn set_project_role(
+    view: &dyn View,
+    project: ProjectId,
+    role: ProjectRole,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<Batch, Refusal> {
+    let (row, mut entity, cx) =
+        project_entity_for_edit(view, project, ProjectMove::SetProjectRole, by, handed, at)?;
+    if ProjectRole::from_fields(&entity.fields) == role {
+        return Ok(Batch::new());
+    }
+    entity.fields.insert(FIELD_ROLE.into(), role.as_str().into());
+    core_memory::put_entity(
+        view,
+        &project_kind(),
+        &cx,
+        EntityId(project.0),
+        row.place,
+        &entity,
+        &[],
+    )
 }
 
 /// Sets the status of `project` on its entity (`memory.entity`, under `EntityId(project.0)`),

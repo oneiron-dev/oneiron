@@ -49,7 +49,8 @@ pub use fold::{Fork, Handed, InForce, MayRevise, Owners, Rank, WHO_MAY_REVISE, W
 pub use goal_spec::{GoalAxisKind, GoalAxisSpec, GoalPreference, GoalSpecDraft, GoalSpecSeen};
 pub use life::{INVARIANTS, PROJECT_LIFE, ProjectMove, ProjectState};
 pub use read::{
-    ProjectSeen, parent_chain, read_goal_spec, read_in_force, read_project, read_seats, roster,
+    ProjectSeen, parent_chain, read_goal_spec, read_in_force, read_project, read_project_role,
+    read_seats, roster,
 };
 pub use revision::{CardId, GoalRecord, Proof, Revision, RevisionId, RevisionKind, SignedRevision, Slice};
 
@@ -109,6 +110,34 @@ impl ProjectStatus {
         match fields.get(FIELD_STATUS).map(String::as_str) {
             Some(Self::ARCHIVED_VALUE) => Self::Archived,
             _ => Self::Active,
+        }
+    }
+}
+
+/// The role is an entity field, not part of the positional `ProjectSeen` or signed seats.
+pub const FIELD_ROLE: &str = "role";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectRole {
+    #[default]
+    Workspace,
+    Corpus,
+}
+
+impl ProjectRole {
+    /// Only an explicit corpus mark changes a workspace's role.
+    pub fn from_fields(fields: &std::collections::BTreeMap<String, String>) -> Self {
+        match fields.get(FIELD_ROLE).map(String::as_str) {
+            Some("corpus") => Self::Corpus,
+            _ => Self::Workspace,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Corpus => "corpus",
         }
     }
 }

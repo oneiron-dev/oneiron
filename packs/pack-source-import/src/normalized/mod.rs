@@ -11,6 +11,7 @@ mod antigravity;
 mod docs_export;
 mod exports;
 mod file_drop_transcript;
+pub mod lean_corpus;
 mod parsed;
 mod provider;
 mod transcripts;
@@ -27,6 +28,10 @@ pub use exports::{ExportLayout, ExportSource};
 pub use file_drop_transcript::{
     FILE_DROP_TRANSCRIPT_SOURCE_ID, FileDropTranscriptSource, ParsedTranscript, ParsedTranscriptTurn, TranscriptParse,
     parse_file_drop_transcript,
+};
+pub use lean_corpus::{
+    LeanCorpusBatch, LeanDeclPart, NormalizedDocument, SourceSegment, cut_lean_module,
+    normalize_lean_corpus_tree,
 };
 pub use parsed::{ParsedImport, ParsedMessage};
 pub use provider::{ProviderSource, ProviderWire};

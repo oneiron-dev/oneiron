@@ -11,12 +11,13 @@ use crate::graph::{Link, Links, ancestors, chain_from_links};
 use crate::revision::{GoalRecord, RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{
     FIELD_FACE, FIELD_GOAL_SPEC, FIELD_SYMBOL, Face, FaceSeen, GoalSpecSeen, KIND_PROJECT,
-    ProjectId, ProjectStatus, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words,
+    ProjectId, ProjectRole, ProjectStatus, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles,
+    words,
 };
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Refusal;
-use core_rows::memory::{EntityId, read_entity};
+use core_rows::memory::{EntityBody, EntityId, read_entity};
 use core_rows::scope::Window;
 use core_scope::{Member, ParentChain, Roster};
 use core_rows::store::{RowKey, View};
@@ -157,13 +158,21 @@ fn number_only(face: Face) -> Option<FaceSeen> {
     }
 }
 
-/// A missing, unreadable or misplaced goal tells the reader nothing.
-pub fn read_goal_spec(view: &dyn View, project: ProjectId) -> Option<GoalSpecSeen> {
+fn project_entity(view: &dyn View, project: ProjectId) -> Option<EntityBody> {
     read_in_force(view, project)?;
     let (row, body) = read_entity(view, &EntityId(project.0))?;
-    if row.kind != KIND_PROJECT || body.kind != KIND_PROJECT {
-        return None;
-    }
+    (row.kind == KIND_PROJECT && body.kind == KIND_PROJECT).then_some(body)
+}
+
+/// A visible project without a role field is a workspace, not a missing project.
+pub fn read_project_role(view: &dyn View, project: ProjectId) -> Option<ProjectRole> {
+    let body = project_entity(view, project)?;
+    Some(ProjectRole::from_fields(&body.fields))
+}
+
+/// A missing, unreadable or misplaced goal tells the reader nothing.
+pub fn read_goal_spec(view: &dyn View, project: ProjectId) -> Option<GoalSpecSeen> {
+    let body = project_entity(view, project)?;
     let seen = GoalSpecSeen::from_field(body.fields.get(FIELD_GOAL_SPEC)?).ok()?;
     (seen.project == project).then_some(seen)
 }

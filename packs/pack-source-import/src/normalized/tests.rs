@@ -81,3 +81,220 @@ fn file_drop_transcript_preserves_non_timestamp_bracket_prefix() {
     assert_eq!(parsed.turns[0].claimed_start_ms, None);
     assert_eq!(parsed.turns[1].claimed_start_ms, Some(1000));
 }
+
+#[test]
+fn lean_declarations_keep_exact_names_and_source_ranges() {
+    let source = r#"import Mathlib
+namespace Foo.Bar
+section Baz
+section
+/-- The real value. -/
+@[simp]
+private noncomputable def value₁ (α : ℝ) : ℝ := α
+
+protected theorem ok (n : ℕ) : n ≤ n := by
+  exact le_rfl
+lemma same (α : Type) (x : α) : x = x := rfl
+structure Pair where
+  left : ℕ
+  right : ℕ
+inductive Choice where
+  | yes | no
+class Mark (α : Type) where
+  test : α → Bool
+scoped instance natMark : Mark ℕ := ⟨fun _ => true⟩
+axiom β : ℝ
+end
+end Baz
+abbrev Answer := ℕ
+opaque result : Answer
+end Foo.Bar
+example : True := trivial
+"#;
+    let parts = cut_lean_module("library", "Foo/Bar.lean", source).unwrap();
+    let expected = [
+        ("def", "Foo.Bar.value₁", 5, 7),
+        ("theorem", "Foo.Bar.ok", 9, 10),
+        ("lemma", "Foo.Bar.same", 11, 11),
+        ("structure", "Foo.Bar.Pair", 12, 14),
+        ("inductive", "Foo.Bar.Choice", 15, 16),
+        ("class", "Foo.Bar.Mark", 17, 18),
+        ("instance", "Foo.Bar.natMark", 19, 19),
+        ("axiom", "Foo.Bar.β", 20, 20),
+        ("abbrev", "Foo.Bar.Answer", 23, 23),
+        ("opaque", "Foo.Bar.result", 24, 24),
+        ("example", "example#1", 26, 26),
+    ];
+    assert_eq!(parts.len(), expected.len());
+    assert_eq!(parts[0].doc_comment.as_deref(), Some("The real value."));
+    assert!(parts[1].doc_comment.is_none());
+    let lines: Vec<_> = source.split_inclusive('\n').collect();
+    for (part, (kind, name, first, last)) in parts.iter().zip(expected) {
+        assert_eq!((part.kind, part.qualified_name.as_str()), (kind, name));
+        assert_eq!((part.line_start, part.line_end), (first, last));
+        let start = lines[..first - 1].concat().len();
+        let end = lines[..last].concat().len() - 1;
+        assert_eq!((part.byte_start, part.byte_end), (start, end));
+        assert_eq!(part.source_slice, &source[start..end]);
+        let bytes = &source.as_bytes()[start..end];
+        assert_eq!(part.content_hash, core_pack_api::ContentHash::of(bytes));
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn lean_comments_and_quoted_text_cannot_end_or_split_a_declaration(
+        payload in proptest::prelude::any::<String>()
+    ) {
+        let payload = payload.replace('\\', "\\\\").replace('"', "\\\"");
+        let source = format!(r#"namespace A
+-- def notHere
+/- outer
+/- theorem hidden -/
+end A
+lemma notHere : False
+-/
+@[test ["def", "]"]]
+def text := "{payload}\" -- /-
+theorem hidden
+end A
+def hidden := 1"
+/- ignored -/ lemma real : True := trivial
+end A"#);
+        let parts = cut_lean_module("library", "A.lean", &source).unwrap();
+        proptest::prop_assert_eq!(parts.len(), 2);
+        proptest::prop_assert_eq!(&parts[0].qualified_name, "A.text");
+        proptest::prop_assert!(parts[0].source_slice.ends_with("def hidden := 1\""));
+        proptest::prop_assert_eq!(&parts[1].qualified_name, "A.real");
+    }
+}
+
+#[test]
+fn lean_mutual_blocks_do_not_close_the_enclosing_namespace() {
+    let source = r#"namespace A
+namespace B
+mutual
+  partial def even (n : Nat) := odd n
+  partial def odd (n : Nat) := even n
+end
+mutual
+  inductive Tree where
+    | node : Forest → Tree
+  inductive Forest where
+    | leaf : Tree → Forest
+end
+unsafe def next := 3
+end A.B
+def outside := 4"#;
+    let parts = cut_lean_module("math", "Mutual.lean", source).unwrap();
+    let names: Vec<_> = parts.iter().map(|p| p.qualified_name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "A.B.even",
+            "A.B.odd",
+            "A.B.Tree",
+            "A.B.Forest",
+            "A.B.next",
+            "outside"
+        ]
+    );
+    assert_eq!(parts[1].source_slice, "partial def odd (n : Nat) := even n");
+}
+
+#[test]
+fn lean_anonymous_instance_ordinals_are_local_to_a_module_and_namespace() {
+    let source = r#"namespace A
+local instance : Inhabited Nat := ⟨0⟩
+instance (priority := low) named : Inhabited Nat := ⟨1⟩
+end A
+namespace B
+instance (priority := high) : Inhabited Nat := ⟨2⟩
+end B
+namespace A
+instance {α : Type} : Inhabited (Option α) := ⟨none⟩
+end A"#;
+    for path in ["One.lean", "Two.lean"] {
+        let parts = cut_lean_module("math", path, source).unwrap();
+        let names: Vec<_> = parts.iter().map(|p| p.qualified_name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["A.instance#1", "A.named", "B.instance#1", "A.instance#2"]
+        );
+    }
+}
+
+#[test]
+fn lean_tree_order_and_declaration_ids_depend_on_their_own_inputs() {
+    let mut files = [
+        ("Z.lean".into(), "def z := 2".into()),
+        ("A.lean".into(), "def α := 3\ndef b := 4".into()),
+    ];
+    let project = "ab".repeat(16);
+    let normalize =
+        |files: &[(String, String)]| normalize_lean_corpus_tree("math", &project, files).unwrap();
+    let original = normalize(&files);
+    files.reverse();
+    assert_eq!(original, normalize(&files));
+    let docs = &original.documents;
+    assert_eq!(docs[0].module_path, "A.lean");
+    let mut framed = Vec::new();
+    for field in ["lean-decl:v1", "math", "A.lean", "α", "def α := 3"] {
+        framed.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        framed.extend_from_slice(field.as_bytes());
+    }
+    let id = &docs[0].segments[0].decl_id;
+    assert_eq!(id, &proofs_host::kit::sha256(&framed));
+    files[0].1 = "def α := 5\ndef b := 4".into();
+    let changed = normalize(&files).documents;
+    assert_ne!(id, &changed[0].segments[0].decl_id);
+    assert_eq!(docs[0].segments[1].decl_id, changed[0].segments[1].decl_id);
+    assert_eq!(docs[1], changed[1]);
+}
+
+#[test]
+fn lean_tree_counts_documents_and_converts_each_declaration_to_an_ingest_record() {
+    let project = "ba".repeat(16);
+    let files = [
+        ("Blank.lean".into(), String::new()),
+        ("Comment.lean".into(), "-- theorem\n/- def -/".into()),
+        ("README.md".into(), "def notLean := 1".into()),
+        ("One.lean".into(), "def a := 1\r\ndef b := 2\r\n".into()),
+        ("Two.lean".into(), "axiom x : Nat".into()),
+    ];
+    let batch = normalize_lean_corpus_tree("math", &project, &files).unwrap();
+    assert_eq!(batch.total_modules, 2);
+    assert_eq!(batch.total_declarations, 3);
+    assert_eq!(batch.skipped_files, 3);
+    let one = &batch.documents[0];
+    assert_eq!(one.project_id, project);
+    assert_eq!(one.text, files[3].1);
+    let id = one.segments[1].decl_id.clone();
+    let normalized = NormalizedIngestBatch::from(batch);
+    assert_eq!(normalized.records.len(), 3);
+    assert_eq!(normalized.records[1].source_record_id, id);
+    assert_eq!(normalized.records[1].text, "def b := 2");
+    assert_eq!(normalized.records[1].thread_id.as_deref(), Some("One.lean"));
+    assert_eq!(normalized.entities.len(), 5);
+    assert!(normalized.claims.is_empty());
+}
+
+#[test]
+fn lean_tree_refuses_invalid_identity_even_without_declarations() {
+    let project = "ab".repeat(16);
+    for (corpus, id, field) in [
+        (" ", project.as_str(), "corpus_id"),
+        ("math", "", "project_id"),
+        ("math", "not-hex", "project_id"),
+    ] {
+        assert!(matches!(
+            normalize_lean_corpus_tree(corpus, id, &[]),
+            Err(IngestError::InvalidDocumentField { path, .. }) if path == field
+        ));
+    }
+    let file: (String, String) = ("A.lean".into(), "def x := 0".into());
+    assert!(matches!(
+        normalize_lean_corpus_tree("math", &project, &[file.clone(), file]),
+        Err(IngestError::DuplicateId { .. })
+    ));
+}

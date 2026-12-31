@@ -1692,3 +1692,106 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn default_workspace_and_corpus_role_have_identical_project_seen_bytes() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let p = rooted(&v, &mut [&mut m]);
+    let bytes = |m: &Machine| postcard::to_allocvec(&read_project(&m.view(), p).unwrap()).unwrap();
+    let before = bytes(&m);
+    let signed = history(&m.view(), p);
+    assert_eq!(
+        read_project_role(&m.view(), p),
+        Some(ProjectRole::Workspace)
+    );
+    m.apply(
+        set_project_role(
+            &m.view(),
+            p,
+            ProjectRole::Corpus,
+            person("ann"),
+            &v.handed(),
+            Moment(3),
+        )
+        .unwrap(),
+    );
+    assert_eq!(read_project_role(&m.view(), p), Some(ProjectRole::Corpus));
+    assert_eq!(bytes(&m), before);
+    assert_eq!(history(&m.view(), p), signed);
+}
+
+#[test]
+fn board_role_round_trip_keeps_each_snapshot() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let p = start(
+        &v,
+        &mut [&mut m],
+        plan("Math", &[root], None, &["bob"], &[]),
+    );
+    let set = |view: &Snapshot, role, at| {
+        set_project_role(view, p, role, person("bob"), &v.handed(), Moment(at)).unwrap()
+    };
+    let first = m.view();
+    m.apply(set(&first, ProjectRole::Corpus, 5));
+    let corpus = m.view();
+    assert!(set(&corpus, ProjectRole::Corpus, 6).is_empty());
+    m.apply(set(&corpus, ProjectRole::Workspace, 7));
+    assert_eq!(read_project_role(&first, p), Some(ProjectRole::Workspace));
+    assert_eq!(read_project_role(&corpus, p), Some(ProjectRole::Corpus));
+    assert_eq!(
+        read_project_role(&m.view(), p),
+        Some(ProjectRole::Workspace)
+    );
+}
+
+#[test]
+fn role_edit_refuses_non_board_and_missing_project_without_writes() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let card = plan("Math", &[root], Some("bob"), &["cat"], &["mia"]);
+    let p = start(&v, &mut [&mut m], card);
+    let missing = ProjectId::of(&[b"missing"]);
+    let set = |project, by, role| {
+        set_project_role(&m.view(), project, role, person(by), &v.handed(), Moment(5))
+    };
+    let body = || {
+        core_rows::memory::read_entity(&m.view(), &EntityId(p.0))
+            .unwrap()
+            .1
+    };
+    let before = body();
+    for by in ["bob", "mia", "eve"] {
+        assert!(set(p, by, ProjectRole::Corpus).is_err());
+        assert!(set(p, by, ProjectRole::Workspace).is_err());
+    }
+    let err = set(missing, "ann", ProjectRole::Corpus).unwrap_err();
+    assert_eq!(err.word, words::UNKNOWN_PROJECT);
+    assert_eq!(read_project_role(&m.view(), missing), None);
+    assert_eq!(body(), before);
+}
+
+#[test]
+fn corpus_role_survives_archive_and_restore() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let p = rooted(&v, &mut [&mut m]);
+    let by = person("ann");
+    let h = v.handed();
+    m.apply(set_project_role(&m.view(), p, ProjectRole::Corpus, by, &h, Moment(3)).unwrap());
+    m.apply(archive(&m.view(), p, by, &h, Moment(4)).unwrap());
+    assert_eq!(
+        read_project(&m.view(), p).unwrap().status,
+        ProjectStatus::Archived
+    );
+    assert_eq!(read_project_role(&m.view(), p), Some(ProjectRole::Corpus));
+    m.apply(restore(&m.view(), p, by, &h, Moment(5)).unwrap());
+    assert_eq!(
+        read_project(&m.view(), p).unwrap().status,
+        ProjectStatus::Active
+    );
+    assert_eq!(read_project_role(&m.view(), p), Some(ProjectRole::Corpus));
+}
