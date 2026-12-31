@@ -1054,6 +1054,19 @@ pub(in crate::door) mod tests {
         (client, sink, handle)
     }
 
+    /// Runs `turn` until no subscription is dirty, and tells how many turns that took. A timer turn
+    /// yields once its budget is spent, on a loaded host after every single subscription: so this
+    /// allows one turn for each subscription and one more, and never spins.
+    fn drain_turns(subs: &mut SubBook, mut turn: impl FnMut(&mut SubBook)) -> usize {
+        let most = subs.active.len() + 1;
+        let mut turns = 0;
+        while subs.has_dirty() && turns < most {
+            turn(subs);
+            turns += 1;
+        }
+        turns
+    }
+
     #[test]
     fn plain_sub_open_without_batch_opt_in_sends_sub_data_not_sub_batch() {
         let mut bench = Bench::open();
@@ -1215,12 +1228,15 @@ pub(in crate::door) mod tests {
         assert!(subs.has_dirty());
 
         // Advance past debounce window -> single evaluation & single flush!
-        bench.host.flush_due_subscriptions_at(
-            &mut subs,
-            &mut subs_seq,
-            &commit_seq,
-            t0 + Duration::from_millis(40),
-        );
+        // One turn may spend its budget on the first sub and leave the second for the next turn.
+        drain_turns(&mut subs, |subs| {
+            bench.host.flush_due_subscriptions_at(
+                subs,
+                &mut subs_seq,
+                &commit_seq,
+                t0 + Duration::from_millis(40),
+            );
+        });
         assert!(!subs.has_dirty());
         assert_eq!(
             subs.stats().evaluations,
@@ -1268,6 +1284,14 @@ pub(in crate::door) mod tests {
                     "max_wait cap must flush at 50ms"
                 );
                 flushed_before_cap = true;
+                // This flush has no turn budget today. Should it ever yield between the two due
+                // subs, the rest leaves here, before step 6 marks them again.
+                drain_turns(&mut subs, |subs| {
+                    bench
+                        .host
+                        .flush_due_subscriptions_at(subs, &mut subs_seq, &commit_seq, now);
+                });
+                assert!(!subs.has_dirty());
             }
         }
         assert!(flushed_before_cap);
@@ -1352,6 +1376,61 @@ pub(in crate::door) mod tests {
             omit_raw: false,
             sink: sink.clone(),
         }
+    }
+
+    /// Both drains of `burst_coalesces_into_one_eval_and_respects_max_wait_and_batch_frame`, on a
+    /// host so loaded that every turn yields after one subscription.
+    #[test]
+    fn burst_drains_identically_when_every_turn_yields_after_one_subscription() {
+        let mut bench = Bench::open();
+        let (_, _, key) = bench.subscriber();
+        let (mut client, sink, server) = spawn_sink_pump();
+        let mut subs = SubBook::default();
+        let mut seq = bench.host.gate.seq();
+        let commit = AtomicU64::new(seq);
+        for (id, verb) in [(1, READ_INVITATIONS), (2, PEOPLE_READ)] {
+            let mut open = invitations(1, id, &key, &sink);
+            open.verb = verb;
+            bench.host.register_sub_for_batch(open, &mut subs, &commit);
+        }
+        let t0 = Instant::now();
+        let mut invited = 0;
+        // Round, commits, ms between them, ms to the drain: after the debounce, then at max_wait.
+        for (round, commits, gap, due) in [(1, 10, 2, 40), (2, 6, 10, 50)] {
+            let start = t0 + Duration::from_millis(round * 100);
+            for i in 0..commits {
+                bench.invite_agent(&format!("Agent-{round}-{i}"));
+                let now = start + Duration::from_millis(i * gap);
+                bench
+                    .host
+                    .capture_dirty_commits(&mut subs, &mut seq, &commit, now);
+            }
+            let turns = drain_turns(&mut subs, |subs| {
+                bench.host.flush_due_subscriptions_at_with_budget(
+                    subs,
+                    &mut seq,
+                    &commit,
+                    start + Duration::from_millis(due),
+                    Duration::ZERO,
+                );
+            });
+            assert_eq!(turns, 2, "one turn for each due subscription");
+            assert!(!subs.has_dirty());
+            assert_eq!(subs.stats().evaluations, round * 2);
+            assert_eq!(subs.stats().pushes_sent, round);
+            assert_eq!(subs.stats().dedup_skips, round);
+            let Message::Binary(raw) = client.read().unwrap() else {
+                panic!("coalesced push");
+            };
+            let frame = ClientFrame::decode(&raw).unwrap();
+            assert_eq!((frame.kind.as_str(), frame.id), ("sub.data", 1));
+            let body: Value = serde_json::from_slice(&frame.payload).unwrap();
+            let listed = body["result"]["output"]["invitations"].as_array().unwrap();
+            invited += commits;
+            assert_eq!(listed.len() as u64, invited);
+        }
+        client.close(None).unwrap();
+        server.join().unwrap();
     }
 
     #[test]
