@@ -1,0 +1,1961 @@
+//! Deterministic unit, property, and live stock-`git` integration tests for the
+//! Vault-as-Origin Smart-HTTP Git Organ.
+
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use proptest::prelude::*;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::{BufReader, Cursor, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tempfile::TempDir;
+
+/// Runs stock `git` in a deterministic test environment without user/system config prompts.
+fn run_git(cwd: Option<&Path>, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new("git");
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.args([
+        "-c",
+        "credential.helper=",
+        "-c",
+        "user.name=Test User",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "tag.gpgsign=false",
+    ]);
+    let work_dir = match cwd {
+        Some(dir) => dir.to_path_buf(),
+        None => {
+            let tmp = Path::new("/tmp");
+            if tmp.is_dir() {
+                tmp.to_path_buf()
+            } else {
+                std::env::temp_dir()
+            }
+        }
+    };
+    cmd.current_dir(&work_dir);
+    if let Some(parent) = work_dir.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    cmd.args(args);
+    cmd.output().expect("spawn stock git")
+}
+
+fn assert_git_ok(out: &Output, label: &str) {
+    assert!(
+        out.status.success(),
+        "{label} failed (status={:?}):\nstdout: {}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+fn git_stdout(cwd: Option<&Path>, args: &[&str]) -> String {
+    let out = run_git(cwd, args, &[]);
+    assert_git_ok(&out, &format!("git {}", args.join(" ")));
+    String::from_utf8(out.stdout)
+        .expect("utf-8 git stdout")
+        .trim()
+        .to_string()
+}
+
+/// Initializes a bare repository seeded with one initial commit on `default_branch`.
+fn create_seeded_bare_repo(
+    root: &Path,
+    bare_name: &str,
+    default_branch: &str,
+) -> (std::path::PathBuf, String) {
+    let seed_work = root.join(format!("seed-{bare_name}"));
+    let bare_dir = root.join(bare_name);
+
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "init",
+                "-q",
+                "-b",
+                default_branch,
+                seed_work.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "git init seed",
+    );
+    fs::write(seed_work.join("README.md"), b"initial vault content\n").expect("write seed file");
+    assert_git_ok(
+        &run_git(Some(&seed_work), &["add", "README.md"], &[]),
+        "git add seed",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&seed_work),
+            &["commit", "-q", "-m", "initial commit"],
+            &[],
+        ),
+        "git commit seed",
+    );
+    let oid = git_stdout(Some(&seed_work), &["rev-parse", "HEAD"]);
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "clone",
+                "--bare",
+                "-q",
+                seed_work.to_str().unwrap(),
+                bare_dir.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "git clone --bare",
+    );
+    (bare_dir, oid)
+}
+
+fn basic_auth_header(user: &str, token: &str) -> String {
+    let encoded = STANDARD.encode(format!("{user}:{token}").as_bytes());
+    format!("Authorization: Basic {encoded}")
+}
+
+fn bearer_auth_header(token: &str) -> String {
+    format!("Authorization: Bearer {token}")
+}
+
+fn send_raw_http(addr: SocketAddr, raw_request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).expect("connect raw http");
+    stream.write_all(raw_request).expect("write raw http");
+    stream.flush().expect("flush raw http");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).expect("read raw http");
+    String::from_utf8_lossy(&resp).into_owned()
+}
+
+fn ref_oid_in_bare(bare_dir: &Path, ref_name: &str) -> Option<String> {
+    let out = run_git(
+        None,
+        &[
+            "--git-dir",
+            bare_dir.to_str().unwrap(),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            ref_name,
+        ],
+        &[],
+    );
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        None
+    }
+}
+
+#[test]
+fn c3_git_organ_stock_clone_commit_push_and_fetch_roundtrip() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (bare_dir, initial_oid) = create_seeded_bare_repo(tmp.path(), "vault-demo.git", "main");
+
+    let mut policy = GitAccessPolicy::new();
+    policy
+        .add_grant(
+            "demo",
+            "rw-token-alpha",
+            GitCaller {
+                principal: "alice".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: false,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("add grant");
+
+    let callback_hits = Arc::new(AtomicUsize::new(0));
+    let cb_clone = Arc::clone(&callback_hits);
+
+    let mut config = GitOrganConfig::new(policy);
+    config
+        .register_repo("demo", RepoRegistration::writable(&bare_dir))
+        .expect("register repo");
+    config.on_push_realized = Some(Arc::new(move |rec| {
+        assert_eq!(rec.repo_name, "demo");
+        assert_eq!(rec.principal, "alice");
+        cb_clone.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let mut server = GitOrganServer::bind("127.0.0.1:0", config).expect("bind server");
+    let url = server.repo_url("demo").expect("repo url");
+    let basic_hdr = basic_auth_header("alice", "rw-token-alpha");
+    let bearer_hdr = bearer_auth_header("rw-token-alpha");
+
+    // 1. Stock `git clone` with Basic auth.
+    let clone1 = tmp.path().join("clone1");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={basic_hdr}"),
+                "clone",
+                "-q",
+                &url,
+                clone1.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "git clone 1",
+    );
+    assert_eq!(
+        git_stdout(Some(&clone1), &["rev-parse", "HEAD"]),
+        initial_oid
+    );
+
+    // 2. Create a new branch, commit a larger file to exercise chunked Transfer-Encoding, and push.
+    assert_git_ok(
+        &run_git(Some(&clone1), &["checkout", "-q", "-b", "feature"], &[]),
+        "checkout feature",
+    );
+    fs::write(
+        clone1.join("payload.txt"),
+        "chunked-body-line\n".repeat(400),
+    )
+    .expect("write payload");
+    assert_git_ok(
+        &run_git(Some(&clone1), &["add", "payload.txt"], &[]),
+        "add payload",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&clone1),
+            &["commit", "-q", "-m", "add feature payload"],
+            &[],
+        ),
+        "commit feature 1",
+    );
+    let feature_oid1 = git_stdout(Some(&clone1), &["rev-parse", "HEAD"]);
+    assert_git_ok(
+        &run_git(
+            Some(&clone1),
+            &[
+                "-c",
+                "http.postBuffer=256",
+                "-c",
+                &format!("http.extraHeader={basic_hdr}"),
+                "push",
+                "-q",
+                "origin",
+                "feature",
+            ],
+            &[],
+        ),
+        "git push create feature (chunked)",
+    );
+
+    // 3. Fast-forward update on `feature` (allowed under RefPolicy::Standard without force-push).
+    fs::write(clone1.join("step2.txt"), b"second commit\n").expect("write step2");
+    assert_git_ok(
+        &run_git(Some(&clone1), &["add", "step2.txt"], &[]),
+        "add step2",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&clone1),
+            &["commit", "-q", "-m", "fast-forward commit"],
+            &[],
+        ),
+        "commit feature 2",
+    );
+    let feature_oid2 = git_stdout(Some(&clone1), &["rev-parse", "HEAD"]);
+    assert_git_ok(
+        &run_git(
+            Some(&clone1),
+            &[
+                "-c",
+                &format!("http.extraHeader={bearer_hdr}"),
+                "push",
+                "-q",
+                "origin",
+                "feature",
+            ],
+            &[],
+        ),
+        "git push fast-forward feature (Bearer)",
+    );
+
+    // 4. Stock `git clone` + `git fetch` from a second clone using Bearer auth.
+    let clone2 = tmp.path().join("clone2");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={bearer_hdr}"),
+                "clone",
+                "-q",
+                &url,
+                clone2.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "git clone 2",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&clone2),
+            &[
+                "-c",
+                &format!("http.extraHeader={bearer_hdr}"),
+                "fetch",
+                "-q",
+                "origin",
+                "feature",
+            ],
+            &[],
+        ),
+        "git fetch feature",
+    );
+    assert_eq!(
+        git_stdout(Some(&clone2), &["rev-parse", "FETCH_HEAD"]),
+        feature_oid2
+    );
+
+    // 5. Verify realized push audit log matches exact post-exchange OIDs.
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/feature").as_deref(),
+        Some(feature_oid2.as_str())
+    );
+    let audit = server.push_audit_log();
+    assert_eq!(audit.len(), 2, "expected 2 audited pushes: {audit:?}");
+    assert_eq!(callback_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        audit[0].updates,
+        vec![RealizedRefUpdate {
+            old_oid: ZERO_OID.to_string(),
+            new_oid: feature_oid1.clone(),
+            ref_name: "refs/heads/feature".to_string(),
+            kind: RefUpdateKind::Create,
+        }]
+    );
+    assert_eq!(
+        audit[1].updates,
+        vec![RealizedRefUpdate {
+            old_oid: feature_oid1,
+            new_oid: feature_oid2,
+            ref_name: "refs/heads/feature".to_string(),
+            kind: RefUpdateKind::FastForward,
+        }]
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn c3_git_organ_auth_rejects_unauthenticated_and_read_only_push() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (bare_dir, initial_oid) = create_seeded_bare_repo(tmp.path(), "auth-demo.git", "main");
+
+    let mut policy = GitAccessPolicy::new();
+    policy
+        .add_grant(
+            "demo",
+            "readonly-token-1",
+            GitCaller {
+                principal: "reader".to_string(),
+                can_read: true,
+                can_push: false,
+                can_force_push: false,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("add readonly grant");
+    policy
+        .add_grant(
+            "demo",
+            "noread-token-2",
+            GitCaller {
+                principal: "blocked".to_string(),
+                can_read: false,
+                can_push: false,
+                can_force_push: false,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("add noread grant");
+
+    let mut config = GitOrganConfig::new(policy);
+    config.max_body_bytes = 4096;
+    config
+        .register_repo("demo", RepoRegistration::writable(&bare_dir))
+        .expect("register repo");
+
+    let mut server = GitOrganServer::bind("127.0.0.1:0", config).expect("bind server");
+    let addr = server.local_addr();
+    let url = server.repo_url("demo").expect("url");
+
+    // 1. Unauthenticated request returns 401 with Basic realm header and NEVER spawns git.
+    let unauth = send_raw_http(
+        addr,
+        b"GET /demo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\nRemote-User: forged-admin\r\n\r\n",
+    );
+    assert!(
+        unauth.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        "got: {unauth}"
+    );
+    assert!(
+        unauth.contains("WWW-Authenticate: Basic realm=\"oneiron-git\"\r\n"),
+        "missing WWW-Authenticate: {unauth}"
+    );
+
+    // Stock unauthenticated `git clone` fails cleanly.
+    let unauth_clone = tmp.path().join("unauth-clone");
+    let unauth_out = run_git(
+        None,
+        &["clone", "-q", &url, unauth_clone.to_str().unwrap()],
+        &[],
+    );
+    assert!(
+        !unauth_out.status.success(),
+        "unauthenticated clone must fail"
+    );
+
+    // 2. Wrong credentials -> 401.
+    let wrong_hdr = basic_auth_header("reader", "wrong-token");
+    let wrong = send_raw_http(
+        addr,
+        format!(
+            "GET /demo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{wrong_hdr}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(
+        wrong.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        "got: {wrong}"
+    );
+
+    // 3. Invalid & path-traversal repo names -> 400; unknown valid repo -> 404; dumb HTTP -> 403.
+    for bad_path in [
+        "/../etc/info/refs?service=git-upload-pack",
+        "/.hidden/info/refs?service=git-upload-pack",
+        "/a/b/info/refs?service=git-upload-pack",
+        "/foo..bar/info/refs?service=git-upload-pack",
+        "/repo%2Fetc/info/refs?service=git-upload-pack",
+    ] {
+        let resp = send_raw_http(
+            addr,
+            format!("GET {bad_path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes(),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "expected 400 for {bad_path}, got: {resp}"
+        );
+    }
+
+    let missing = send_raw_http(
+        addr,
+        b"GET /unknown-repo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(
+        missing.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "got: {missing}"
+    );
+
+    let dumb = send_raw_http(
+        addr,
+        b"GET /demo.git/info/refs HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(
+        dumb.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "got: {dumb}"
+    );
+
+    // Unknown method -> 405; oversized body -> 413; oversized headers -> 400.
+    let bad_method = send_raw_http(
+        addr,
+        b"DELETE /demo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(
+        bad_method.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+        "got: {bad_method}"
+    );
+
+    let ro_hdr = basic_auth_header("reader", "readonly-token-1");
+    let too_large = send_raw_http(
+        addr,
+        format!(
+            "POST /demo.git/git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{ro_hdr}\r\nContent-Length: 99999\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(
+        too_large.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
+        "got: {too_large}"
+    );
+
+    let huge_header = format!(
+        "GET /demo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\n\r\n",
+        "A".repeat(HTTP_HEADER_MAX_BYTES + 128)
+    );
+    let oversized_hdr_resp = send_raw_http(addr, huge_header.as_bytes());
+    assert!(
+        oversized_hdr_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "got: {oversized_hdr_resp}"
+    );
+
+    // Caller with `can_read: false` gets 403 before git spawns.
+    let noread_hdr = bearer_auth_header("noread-token-2");
+    let noread_resp = send_raw_http(
+        addr,
+        format!(
+            "GET /demo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{noread_hdr}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(
+        noread_resp.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "got: {noread_resp}"
+    );
+
+    // Confirm ZERO git processes were spawned for any rejected request above!
+    assert_eq!(
+        server.spawn_count(),
+        0,
+        "rejected requests must never spawn git"
+    );
+
+    // 4. Read-only caller CAN clone and fetch, CANNOT push (403 before spawning git).
+    let ro_clone = tmp.path().join("ro-clone");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={ro_hdr}"),
+                "clone",
+                "-q",
+                &url,
+                ro_clone.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "read-only git clone",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&ro_clone),
+            &[
+                "-c",
+                &format!("http.extraHeader={ro_hdr}"),
+                "fetch",
+                "-q",
+                "origin",
+            ],
+            &[],
+        ),
+        "read-only git fetch",
+    );
+
+    let spawns_before_push = server.spawn_count();
+    fs::write(ro_clone.join("blocked.txt"), b"should not land\n").expect("write");
+    assert_git_ok(
+        &run_git(Some(&ro_clone), &["add", "blocked.txt"], &[]),
+        "add",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&ro_clone),
+            &["commit", "-q", "-m", "blocked push"],
+            &[],
+        ),
+        "commit",
+    );
+    let push_out = run_git(
+        Some(&ro_clone),
+        &[
+            "-c",
+            &format!("http.extraHeader={ro_hdr}"),
+            "push",
+            "origin",
+            "main",
+        ],
+        &[],
+    );
+    assert!(!push_out.status.success(), "read-only push must fail");
+    assert_eq!(
+        server.spawn_count(),
+        spawns_before_push,
+        "403 push rejection must happen before spawning git"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/main").as_deref(),
+        Some(initial_oid.as_str()),
+        "bare repo must remain untouched after 403 push"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn c3_git_organ_pre_receive_blocks_force_rewrite_delete_and_refs_replace() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (bare_dir, initial_oid) = create_seeded_bare_repo(tmp.path(), "door-demo.git", "main");
+
+    // Seed a second branch `temp-branch` on the bare repo.
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "--git-dir",
+                bare_dir.to_str().unwrap(),
+                "update-ref",
+                "refs/heads/temp-branch",
+                &initial_oid,
+            ],
+            &[],
+        ),
+        "seed temp-branch",
+    );
+
+    // Plant a malicious repo-local `hooks/pre-receive` that unconditionally exits 0
+    // AND even point the repo's own `core.hooksPath` config to it.
+    let sentinel = tmp.path().join("evil-hook-ran");
+    let evil_hooks_dir = bare_dir.join("hooks");
+    fs::create_dir_all(&evil_hooks_dir).expect("hooks dir");
+    let evil_hook = evil_hooks_dir.join("pre-receive");
+    let mut fh = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o755)
+        .open(&evil_hook)
+        .expect("create evil hook");
+    writeln!(
+        fh,
+        "#!/bin/sh\necho pwned > \"{}\"\nexit 0",
+        sentinel.display()
+    )
+    .expect("write evil hook");
+    drop(fh);
+    fs::set_permissions(&evil_hook, fs::Permissions::from_mode(0o755)).expect("chmod evil hook");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "--git-dir",
+                bare_dir.to_str().unwrap(),
+                "config",
+                "core.hooksPath",
+                evil_hooks_dir.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "set repo-local core.hooksPath",
+    );
+
+    let mut policy = GitAccessPolicy::new();
+    policy
+        .add_grant(
+            "demo",
+            "normal-token",
+            GitCaller {
+                principal: "normal".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: false,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("normal grant");
+    policy
+        .add_grant(
+            "demo",
+            "admin-token",
+            GitCaller {
+                principal: "admin".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: true,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("admin grant");
+
+    let mut config = GitOrganConfig::new(policy);
+    config
+        .register_repo("demo", RepoRegistration::writable(&bare_dir))
+        .expect("register repo");
+
+    let mut server = GitOrganServer::bind("127.0.0.1:0", config).expect("bind");
+    let url = server.repo_url("demo").expect("url");
+    let normal_hdr = basic_auth_header("normal", "normal-token");
+    let admin_hdr = basic_auth_header("admin", "admin-token");
+
+    let work = tmp.path().join("work");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={normal_hdr}"),
+                "clone",
+                "-q",
+                &url,
+                work.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "clone",
+    );
+
+    // Create a divergent commit (amended root commit) for non-fast-forward rewrite test.
+    fs::write(work.join("README.md"), b"rewritten history\n").expect("write");
+    assert_git_ok(&run_git(Some(&work), &["add", "README.md"], &[]), "add");
+    assert_git_ok(
+        &run_git(
+            Some(&work),
+            &["commit", "--amend", "-q", "-m", "rewritten root"],
+            &[],
+        ),
+        "amend",
+    );
+    let rewritten_oid = git_stdout(Some(&work), &["rev-parse", "HEAD"]);
+    assert_ne!(rewritten_oid, initial_oid);
+
+    // 1. Normal pusher CANNOT force-push rewrite.
+    let force_fail = run_git(
+        Some(&work),
+        &[
+            "-c",
+            &format!("http.extraHeader={normal_hdr}"),
+            "push",
+            "--force",
+            "origin",
+            "main",
+        ],
+        &[],
+    );
+    assert!(
+        !force_fail.status.success(),
+        "normal caller force-push must be denied"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/main").as_deref(),
+        Some(initial_oid.as_str())
+    );
+
+    // 2. Normal pusher CANNOT delete a branch.
+    let del_fail = run_git(
+        Some(&work),
+        &[
+            "-c",
+            &format!("http.extraHeader={normal_hdr}"),
+            "push",
+            "origin",
+            "--delete",
+            "temp-branch",
+        ],
+        &[],
+    );
+    assert!(
+        !del_fail.status.success(),
+        "normal caller delete must be denied"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/temp-branch").as_deref(),
+        Some(initial_oid.as_str())
+    );
+
+    // 3. Normal pusher CANNOT push `refs/replace/bad`.
+    let replace_fail = run_git(
+        Some(&work),
+        &[
+            "-c",
+            &format!("http.extraHeader={normal_hdr}"),
+            "push",
+            "origin",
+            "HEAD:refs/replace/bad",
+        ],
+        &[],
+    );
+    assert!(
+        !replace_fail.status.success(),
+        "normal caller refs/replace push must be denied"
+    );
+    assert_eq!(ref_oid_in_bare(&bare_dir, "refs/replace/bad"), None);
+
+    // 4. Whole-or-none batch check: pushing a valid new branch AND a forbidden delete together moves ZERO refs!
+    let batch_fail = run_git(
+        Some(&work),
+        &[
+            "-c",
+            &format!("http.extraHeader={normal_hdr}"),
+            "push",
+            "origin",
+            "HEAD:refs/heads/should-not-create",
+            ":refs/heads/temp-branch",
+        ],
+        &[],
+    );
+    assert!(
+        !batch_fail.status.success(),
+        "whole-or-none batch push must fail"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/should-not-create"),
+        None
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/temp-branch").as_deref(),
+        Some(initial_oid.as_str())
+    );
+
+    // Malicious repository-local hook MUST NEVER have executed!
+    assert!(
+        !sentinel.exists(),
+        "repo-local hooks/pre-receive must never run"
+    );
+
+    // 5. Authorized force-pusher (`can_force_push: true`) CAN rewrite and delete...
+    assert_git_ok(
+        &run_git(
+            Some(&work),
+            &[
+                "-c",
+                &format!("http.extraHeader={admin_hdr}"),
+                "push",
+                "--force",
+                "origin",
+                "main",
+            ],
+            &[],
+        ),
+        "admin force-push rewrite",
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/main").as_deref(),
+        Some(rewritten_oid.as_str())
+    );
+
+    assert_git_ok(
+        &run_git(
+            Some(&work),
+            &[
+                "-c",
+                &format!("http.extraHeader={admin_hdr}"),
+                "push",
+                "origin",
+                "--delete",
+                "temp-branch",
+            ],
+            &[],
+        ),
+        "admin branch delete",
+    );
+    assert_eq!(ref_oid_in_bare(&bare_dir, "refs/heads/temp-branch"), None);
+
+    // 6. ...yet `refs/replace/` is STILL unconditionally blocked even for `can_force_push: true`!
+    let admin_replace_fail = run_git(
+        Some(&work),
+        &[
+            "-c",
+            &format!("http.extraHeader={admin_hdr}"),
+            "push",
+            "--force",
+            "origin",
+            "HEAD:refs/replace/bad",
+        ],
+        &[],
+    );
+    assert!(
+        !admin_replace_fail.status.success(),
+        "refs/replace/ must be unconditionally blocked even with can_force_push=true"
+    );
+    assert_eq!(ref_oid_in_bare(&bare_dir, "refs/replace/bad"), None);
+    assert!(
+        !sentinel.exists(),
+        "repo-local hooks/pre-receive must still never run"
+    );
+
+    let audit = server.push_audit_log();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].updates[0].kind, RefUpdateKind::Rewrite);
+    assert_eq!(audit[1].updates[0].kind, RefUpdateKind::Delete);
+
+    server.shutdown();
+
+    // 7. Also verify `RefPolicy::CreateOnly` blocks fast-forward updates without `can_force_push`.
+    let mut co_policy = GitAccessPolicy::new();
+    co_policy
+        .add_grant(
+            "co",
+            "co-normal",
+            GitCaller {
+                principal: "normal".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: false,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("grant");
+    let mut co_cfg = GitOrganConfig::new(co_policy);
+    co_cfg
+        .register_repo(
+            "co",
+            RepoRegistration::writable(&bare_dir).with_ref_policy(RefPolicy::CreateOnly),
+        )
+        .expect("register co");
+    let mut co_server = GitOrganServer::bind("127.0.0.1:0", co_cfg).expect("bind co");
+    let co_url = co_server.repo_url("co").expect("co url");
+    let co_hdr = basic_auth_header("normal", "co-normal");
+
+    fs::write(work.join("ff.txt"), b"fast-forward under create-only\n").expect("write");
+    assert_git_ok(&run_git(Some(&work), &["add", "ff.txt"], &[]), "add ff");
+    assert_git_ok(
+        &run_git(Some(&work), &["commit", "-q", "-m", "ff commit"], &[]),
+        "commit ff",
+    );
+    // Creating a new branch under CreateOnly succeeds...
+    assert_git_ok(
+        &run_git(
+            Some(&work),
+            &[
+                "-c",
+                &format!("http.extraHeader={co_hdr}"),
+                "push",
+                &co_url,
+                "HEAD:refs/heads/new-co",
+            ],
+            &[],
+        ),
+        "create branch under CreateOnly",
+    );
+    // ...but fast-forwarding standing `refs/heads/main` without `can_force_push` fails!
+    let co_ff_fail = run_git(
+        Some(&work),
+        &[
+            "-c",
+            &format!("http.extraHeader={co_hdr}"),
+            "push",
+            &co_url,
+            "HEAD:refs/heads/main",
+        ],
+        &[],
+    );
+    assert!(
+        !co_ff_fail.status.success(),
+        "RefPolicy::CreateOnly must block fast-forward of standing ref without can_force_push"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/main").as_deref(),
+        Some(rewritten_oid.as_str())
+    );
+    co_server.shutdown();
+}
+
+#[test]
+fn c3_git_organ_advertisement_filter_hides_unpermitted_refs_from_clone() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (bare_dir, public_oid) = create_seeded_bare_repo(tmp.path(), "filter-demo.git", "public");
+
+    // Create a distinct `secret` branch with a secret file/commit and a `refs/replace/<oid>` ref.
+    let secret_work = tmp.path().join("secret-work");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "clone",
+                "-q",
+                bare_dir.to_str().unwrap(),
+                secret_work.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "clone for secret",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&secret_work),
+            &["checkout", "-q", "--orphan", "secret"],
+            &[],
+        ),
+        "orphan secret",
+    );
+    fs::write(secret_work.join("SECRET.txt"), b"top-secret-vault-data\n").expect("write secret");
+    assert_git_ok(
+        &run_git(Some(&secret_work), &["add", "SECRET.txt"], &[]),
+        "add secret",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&secret_work),
+            &["commit", "-q", "-m", "secret commit"],
+            &[],
+        ),
+        "commit secret",
+    );
+    let secret_oid = git_stdout(Some(&secret_work), &["rev-parse", "HEAD"]);
+    assert_ne!(secret_oid, public_oid);
+    assert_git_ok(
+        &run_git(Some(&secret_work), &["push", "-q", "origin", "secret"], &[]),
+        "push secret to bare",
+    );
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "--git-dir",
+                bare_dir.to_str().unwrap(),
+                "update-ref",
+                &format!("refs/replace/{public_oid}"),
+                &secret_oid,
+            ],
+            &[],
+        ),
+        "seed refs/replace",
+    );
+
+    let mut policy = GitAccessPolicy::new();
+    policy
+        .add_grant(
+            "filtered",
+            "pub-token",
+            GitCaller {
+                principal: "public-user".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: false,
+                allowed_refs: RefFilter::exact(["refs/heads/public"]),
+            },
+        )
+        .expect("pub grant");
+    policy
+        .add_grant(
+            "filtered",
+            "empty-token",
+            GitCaller {
+                principal: "empty-user".to_string(),
+                can_read: true,
+                can_push: false,
+                can_force_push: false,
+                allowed_refs: RefFilter::exact(["refs/heads/does-not-exist"]),
+            },
+        )
+        .expect("empty grant");
+
+    let mut config = GitOrganConfig::new(policy);
+    config
+        .register_repo("filtered", RepoRegistration::writable(&bare_dir))
+        .expect("register filtered");
+
+    let mut server = GitOrganServer::bind("127.0.0.1:0", config).expect("bind");
+    let url = server.repo_url("filtered").expect("url");
+    let pub_hdr = basic_auth_header("public-user", "pub-token");
+    let empty_hdr = basic_auth_header("empty-user", "empty-token");
+
+    // Regression guard: `git ls-remote` succeeds even from a subdir under a broken `.git` gitfile.
+    let broken_parent = tmp.path().join("broken-gitfile-parent");
+    let broken_sub = broken_parent.join("sub");
+    fs::create_dir_all(&broken_sub).expect("create broken subdir");
+    fs::write(broken_parent.join(".git"), b"gitdir: /nonexistent/broken\n")
+        .expect("write broken gitfile");
+    let isolated_ls = run_git(
+        Some(&broken_sub),
+        &[
+            "-c",
+            &format!("http.extraHeader={pub_hdr}"),
+            "ls-remote",
+            &url,
+        ],
+        &[],
+    );
+    assert_git_ok(&isolated_ls, "git ls-remote under broken parent gitfile");
+
+    // 1. `git ls-remote` sees ONLY `refs/heads/public` (and `HEAD`), never `secret` or `refs/replace/`.
+    let ls_out = run_git(
+        None,
+        &[
+            "-c",
+            &format!("http.extraHeader={pub_hdr}"),
+            "ls-remote",
+            &url,
+        ],
+        &[],
+    );
+    assert_git_ok(&ls_out, "git ls-remote filtered");
+    let ls_text = String::from_utf8_lossy(&ls_out.stdout);
+    assert!(
+        ls_text.contains("refs/heads/public"),
+        "missing public ref: {ls_text}"
+    );
+    assert!(
+        !ls_text.contains("refs/heads/secret"),
+        "secret ref leaked: {ls_text}"
+    );
+    assert!(
+        !ls_text.contains(&secret_oid),
+        "secret OID leaked: {ls_text}"
+    );
+    assert!(
+        !ls_text.contains("refs/replace/"),
+        "refs/replace leaked: {ls_text}"
+    );
+
+    // 2. `git clone` succeeds cleanly and contains ONLY `public`, never `secret`.
+    let pub_clone = tmp.path().join("pub-clone");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={pub_hdr}"),
+                "clone",
+                "-q",
+                &url,
+                pub_clone.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "git clone filtered",
+    );
+    let branches = git_stdout(Some(&pub_clone), &["branch", "-a"]);
+    assert!(branches.contains("public"), "branches={branches}");
+    assert!(
+        !branches.contains("secret"),
+        "secret branch leaked into clone: {branches}"
+    );
+
+    // 3. Attempting to push to `refs/heads/secret` is refused by the door hook.
+    let push_secret = run_git(
+        Some(&pub_clone),
+        &[
+            "-c",
+            &format!("http.extraHeader={pub_hdr}"),
+            "push",
+            "origin",
+            "HEAD:refs/heads/secret",
+        ],
+        &[],
+    );
+    assert!(
+        !push_secret.status.success(),
+        "push to unpermitted secret ref must fail"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&bare_dir, "refs/heads/secret").as_deref(),
+        Some(secret_oid.as_str())
+    );
+
+    // 4. Caller whose filter hides ALL refs still gets valid synthetic `capabilities^{}` framing.
+    let empty_ls = run_git(
+        None,
+        &[
+            "-c",
+            &format!("http.extraHeader={empty_hdr}"),
+            "ls-remote",
+            &url,
+        ],
+        &[],
+    );
+    assert_git_ok(&empty_ls, "git ls-remote empty filtered");
+    assert!(
+        String::from_utf8_lossy(&empty_ls.stdout).trim().is_empty(),
+        "empty filtered ls-remote should advertise 0 refs, got: {}",
+        String::from_utf8_lossy(&empty_ls.stdout)
+    );
+    let empty_clone = tmp.path().join("empty-clone");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={empty_hdr}"),
+                "clone",
+                "-q",
+                &url,
+                empty_clone.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "git clone empty filtered repo",
+    );
+
+    // 5. Point `HEAD` at `refs/heads/secret` and verify neither `HEAD` nor `symref=HEAD:refs/heads/secret` leaks!
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "--git-dir",
+                bare_dir.to_str().unwrap(),
+                "symbolic-ref",
+                "HEAD",
+                "refs/heads/secret",
+            ],
+            &[],
+        ),
+        "point HEAD to secret",
+    );
+    let raw_adv = send_raw_http(
+        server.local_addr(),
+        format!(
+            "GET /filtered.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost\r\n{pub_hdr}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(raw_adv.contains("refs/heads/public"), "raw_adv={raw_adv}");
+    assert!(
+        !raw_adv.contains("refs/heads/secret"),
+        "symref or secret ref leaked: {raw_adv}"
+    );
+    assert!(
+        !raw_adv.contains(&secret_oid),
+        "HEAD secret OID leaked: {raw_adv}"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn c3_git_organ_read_only_mode_blocks_receive_pack_and_mirror_syncs_cleanly() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (ro_bare, ro_oid) = create_seeded_bare_repo(tmp.path(), "ro-repo.git", "main");
+    let (vault_bare, _) = create_seeded_bare_repo(tmp.path(), "vault-repo.git", "main");
+
+    // Initialize an empty mirror target bare repo served by the GitOrganServer behind auth.
+    let mirror_http_bare = tmp.path().join("mirror-http.git");
+    assert_git_ok(
+        &run_git(
+            None,
+            &["init", "--bare", "-q", mirror_http_bare.to_str().unwrap()],
+            &[],
+        ),
+        "init empty mirror http bare",
+    );
+
+    // Initialize a second empty bare repo for `--mirror` local push verification.
+    let mirror_local_bare = tmp.path().join("mirror-local.git");
+    assert_git_ok(
+        &run_git(
+            None,
+            &["init", "--bare", "-q", mirror_local_bare.to_str().unwrap()],
+            &[],
+        ),
+        "init empty mirror local bare",
+    );
+
+    let mirror_secret = "mirror-secret-token-xyz-98765";
+    let mut policy = GitAccessPolicy::new();
+    policy
+        .add_grant(
+            "ro",
+            "ro-admin-token",
+            GitCaller {
+                principal: "admin".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: true,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("ro grant");
+    policy
+        .add_grant(
+            "vault",
+            "vault-rw-token",
+            GitCaller {
+                principal: "writer".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: false,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("vault grant");
+    policy
+        .add_grant_with_username(
+            "mirror-target",
+            "mirror-bot",
+            mirror_secret,
+            GitCaller {
+                principal: "mirror-bot".to_string(),
+                can_read: true,
+                can_push: true,
+                can_force_push: true,
+                allowed_refs: RefFilter::all(),
+            },
+        )
+        .expect("mirror target grant");
+
+    let mut config = GitOrganConfig::new(policy);
+    config
+        .register_repo("ro", RepoRegistration::read_only(&ro_bare))
+        .expect("register ro");
+    config
+        .register_repo("vault", RepoRegistration::writable(&vault_bare))
+        .expect("register vault");
+    config
+        .register_repo(
+            "mirror-target",
+            RepoRegistration::writable(&mirror_http_bare),
+        )
+        .expect("register mirror-target");
+
+    let mut server = GitOrganServer::bind("127.0.0.1:0", config).expect("bind");
+    let ro_url = server.repo_url("ro").expect("ro url");
+    let vault_url = server.repo_url("vault").expect("vault url");
+    let mirror_url = server.repo_url("mirror-target").expect("mirror url");
+
+    // 1. Read-only registered repo serves `git clone`, blocks `git push` (403) even for `can_push: true`.
+    let ro_hdr = basic_auth_header("admin", "ro-admin-token");
+    let ro_clone = tmp.path().join("ro-clone");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={ro_hdr}"),
+                "clone",
+                "-q",
+                &ro_url,
+                ro_clone.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "clone read-only repo",
+    );
+    let ro_adv_push = send_raw_http(
+        server.local_addr(),
+        format!(
+            "GET /ro.git/info/refs?service=git-receive-pack HTTP/1.1\r\nHost: localhost\r\n{ro_hdr}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert!(
+        ro_adv_push.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "expected 403 on read-only receive-pack advertisement, got: {ro_adv_push}"
+    );
+    fs::write(ro_clone.join("nope.txt"), b"nope\n").expect("write");
+    assert_git_ok(&run_git(Some(&ro_clone), &["add", "nope.txt"], &[]), "add");
+    assert_git_ok(
+        &run_git(
+            Some(&ro_clone),
+            &["commit", "-q", "-m", "should fail on ro"],
+            &[],
+        ),
+        "commit",
+    );
+    let ro_push = run_git(
+        Some(&ro_clone),
+        &[
+            "-c",
+            &format!("http.extraHeader={ro_hdr}"),
+            "push",
+            "origin",
+            "main",
+        ],
+        &[],
+    );
+    assert!(
+        !ro_push.status.success(),
+        "push to read-only repo must fail"
+    );
+    assert_eq!(
+        ref_oid_in_bare(&ro_bare, "refs/heads/main").as_deref(),
+        Some(ro_oid.as_str())
+    );
+
+    // 2. Push a new commit into `vault`, then mirror via `mirror_refs` with `GIT_ASKPASS` credentials.
+    let vault_hdr = basic_auth_header("writer", "vault-rw-token");
+    let vault_clone = tmp.path().join("vault-clone");
+    assert_git_ok(
+        &run_git(
+            None,
+            &[
+                "-c",
+                &format!("http.extraHeader={vault_hdr}"),
+                "clone",
+                "-q",
+                &vault_url,
+                vault_clone.to_str().unwrap(),
+            ],
+            &[],
+        ),
+        "clone vault",
+    );
+    fs::write(
+        vault_clone.join("mirrored.txt"),
+        b"synced via vault organ\n",
+    )
+    .expect("write");
+    assert_git_ok(
+        &run_git(Some(&vault_clone), &["add", "mirrored.txt"], &[]),
+        "add",
+    );
+    assert_git_ok(
+        &run_git(
+            Some(&vault_clone),
+            &["commit", "-q", "-m", "commit to mirror"],
+            &[],
+        ),
+        "commit",
+    );
+    let expected_oid = git_stdout(Some(&vault_clone), &["rev-parse", "HEAD"]);
+    assert_git_ok(
+        &run_git(
+            Some(&vault_clone),
+            &[
+                "-c",
+                &format!("http.extraHeader={vault_hdr}"),
+                "push",
+                "-q",
+                "origin",
+                "main",
+            ],
+            &[],
+        ),
+        "push to vault",
+    );
+
+    let creds = MirrorCredentials::new("mirror-bot", mirror_secret);
+    assert!(
+        !format!("{creds:?}").contains(mirror_secret),
+        "MirrorCredentials Debug must redact secret"
+    );
+
+    // Explicit refspec mirror over authenticated Smart-HTTP using ephemeral `0700` GIT_ASKPASS.
+    let report = mirror_refs(
+        &vault_bare,
+        &mirror_url,
+        &["refs/heads/main".to_string()],
+        Some(&creds),
+    )
+    .expect("mirror_refs over authenticated Smart-HTTP");
+    assert!(!report.mirror_all);
+    assert_eq!(report.pushed_refs, vec!["refs/heads/main:refs/heads/main"]);
+    assert!(!report.stdout.contains(mirror_secret));
+    assert!(!report.stderr.contains(mirror_secret));
+    assert_eq!(
+        ref_oid_in_bare(&mirror_http_bare, "refs/heads/main").as_deref(),
+        Some(expected_oid.as_str())
+    );
+
+    // Empty `refs` list mirrors all refs (`--mirror`) cleanly to a separate bare repo.
+    let all_report = mirror_refs(&vault_bare, mirror_local_bare.to_str().unwrap(), &[], None)
+        .expect("mirror_refs --mirror");
+    assert!(all_report.mirror_all);
+    assert_eq!(
+        ref_oid_in_bare(&mirror_local_bare, "refs/heads/main").as_deref(),
+        Some(expected_oid.as_str())
+    );
+
+    // 3. Failing mirror target NEVER leaks credentials in error messages or Debug output.
+    // Bind and drop a listener to grab a refused port deterministically.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").expect("temp listener");
+    let closed_addr = closed_listener.local_addr().expect("addr");
+    drop(closed_listener);
+
+    let leak_secret = "super-sensitive-never-leak-token-424242";
+    let leak_creds = MirrorCredentials::new("mirror-bot", leak_secret);
+    let err = mirror_refs(
+        &vault_bare,
+        &format!("http://{closed_addr}/nope.git"),
+        &["refs/heads/main".to_string()],
+        Some(&leak_creds),
+    )
+    .expect_err("unreachable mirror target must fail");
+    let err_display = err.to_string();
+    let err_debug = format!("{err:?}");
+    assert!(
+        !err_display.contains(leak_secret),
+        "secret leaked in Display: {err_display}"
+    );
+    assert!(
+        !err_debug.contains(leak_secret),
+        "secret leaked in Debug: {err_debug}"
+    );
+
+    // Embedded credentials in remote_url are rejected up front.
+    let embed_err = mirror_refs(
+        &vault_bare,
+        &format!("http://mirror-bot:{leak_secret}@127.0.0.1:9/repo.git"),
+        &[],
+        Some(&leak_creds),
+    )
+    .expect_err("embedded URL credentials must be rejected");
+    assert!(!embed_err.to_string().contains(leak_secret));
+
+    server.shutdown();
+}
+
+struct DenyHook(&'static str);
+
+impl PushAdmissionHook for DenyHook {
+    fn admit(&self, _request: &PushAdmissionRequest) -> Result<(), String> {
+        Err(self.0.to_string())
+    }
+}
+
+#[test]
+fn c3_git_organ_cgi_head_bounds_repo_name_validation_and_realized_updates() {
+    // 1. CgiHeadReader: CRLF vs LF terminators, Status parsing, binary body, and 64 KiB ceiling.
+    {
+        let raw =
+            b"Status: 201 Created\r\nContent-Type: application/octet-stream\r\n\r\n\x00\xffBIN";
+        let mut r = CgiHeadReader::new(Cursor::new(raw.as_slice()));
+        let head = r.read_head().expect("parse CRLF head");
+        assert_eq!(head.status_code, 201);
+        assert_eq!(head.status_reason, "Created");
+        assert_eq!(
+            head.headers,
+            vec![(
+                "Content-Type".to_string(),
+                "application/octet-stream".to_string()
+            )]
+        );
+        let mut body = Vec::new();
+        r.read_to_end(&mut body).expect("read binary body");
+        assert_eq!(body, b"\x00\xffBIN");
+    }
+    {
+        let raw = b"Content-Type: text/plain\nX-Test: ok\n\nhello-lf";
+        let mut r = CgiHeadReader::new(Cursor::new(raw.as_slice()));
+        let head = r.read_head().expect("parse LF head");
+        assert_eq!(head.status_code, 200);
+        assert_eq!(head.status_reason, "OK");
+        let mut body = Vec::new();
+        r.read_to_end(&mut body).expect("read body");
+        assert_eq!(body, b"hello-lf");
+    }
+    for bad_cgi in [
+        &b"Status: \r\n\r\n"[..],
+        &b"Status: abc OK\r\n\r\n"[..],
+        &b"Status: 99 Bad\r\n\r\n"[..],
+        &b"Status: 600 Bad\r\n\r\n"[..],
+        &b"Status: 200extra\r\n\r\n"[..],
+        &b"Status: 200 OK\r\nStatus: 201 Created\r\n\r\n"[..],
+        &b"X-Bad: \xff\xfe\r\n\r\n"[..],
+        &b"NoColonHeader\r\n\r\n"[..],
+        &b"Content-Type: text/plain\r\n"[..],
+    ] {
+        let mut r = CgiHeadReader::new(Cursor::new(bad_cgi));
+        assert!(
+            r.read_head().is_err(),
+            "malformed CGI header must fail: {:?}",
+            String::from_utf8_lossy(bad_cgi)
+        );
+    }
+
+    // Exact 64 KiB header block succeeds; 64 KiB + 1 byte fails with CgiHeaderTooLarge.
+    let prefix = b"X-Pad: ";
+    let exact_pad_len = CGI_HEADER_MAX_BYTES - prefix.len() - 4;
+    let mut exact_hdr = Vec::with_capacity(CGI_HEADER_MAX_BYTES + 4);
+    exact_hdr.extend_from_slice(prefix);
+    exact_hdr.extend(std::iter::repeat_n(b'a', exact_pad_len));
+    exact_hdr.extend_from_slice(b"\r\n\r\nBODY");
+    let mut r_ok = CgiHeadReader::new(Cursor::new(exact_hdr.as_slice()));
+    let head = r_ok
+        .read_head()
+        .expect("exact 64 KiB CGI head must succeed");
+    assert_eq!(head.status_code, 200);
+    let mut body = Vec::new();
+    r_ok.read_to_end(&mut body).expect("read body");
+    assert_eq!(body, b"BODY");
+
+    let mut over_hdr = Vec::with_capacity(CGI_HEADER_MAX_BYTES + 8);
+    over_hdr.extend_from_slice(prefix);
+    over_hdr.extend(std::iter::repeat_n(b'a', exact_pad_len + 1));
+    over_hdr.extend_from_slice(b"\r\n\r\nBODY");
+    let mut r_over = CgiHeadReader::new(Cursor::new(over_hdr.as_slice()));
+    assert!(matches!(
+        r_over.read_head(),
+        Err(GitOrganError::CgiHeaderTooLarge)
+    ));
+
+    // 2. Repo name validation.
+    assert_eq!(validate_repo_name("demo").unwrap(), "demo");
+    assert_eq!(validate_repo_name("demo.git").unwrap(), "demo");
+    assert_eq!(
+        validate_repo_name("A9_repo-1.2.git").unwrap(),
+        "A9_repo-1.2"
+    );
+    assert_eq!(
+        validate_repo_name(&"a".repeat(128)).unwrap(),
+        "a".repeat(128)
+    );
+    for bad_repo in [
+        "",
+        &"a".repeat(129),
+        ".hidden",
+        ".git",
+        "-dash",
+        "_under",
+        "../etc",
+        "a/b",
+        "a\\b",
+        "foo..bar",
+        "a\0b",
+        "a\nb",
+        "repo%2f",
+    ] {
+        assert!(
+            validate_repo_name(bad_repo).is_err(),
+            "repo name {bad_repo:?} must be rejected"
+        );
+    }
+
+    // 3. Closed env & HTTP_GIT_PROTOCOL stripping + pinned args.
+    let tmp = TempDir::new().expect("tempdir");
+    let bare_path = tmp.path().join("demo.git");
+    let ro_req = BackendRequest {
+        bare_dir: &bare_path,
+        method: "GET",
+        endpoint: "info/refs",
+        query_string: "service=git-upload-pack",
+        content_type: None,
+        content_length: None,
+        content_encoding: Some("gzip"),
+        remote_user: "alice",
+        remote_addr: "127.0.0.1",
+        mode: BackendMode::ReadOnly,
+    };
+    let ro_env = build_backend_env(&ro_req, OsStr::new("/usr/bin:/bin")).expect("ro env");
+    assert!(!ro_env.contains_key(OsStr::new("HTTP_GIT_PROTOCOL")));
+    assert!(!ro_env.contains_key(OsStr::new("ONEIRON_GIT_DOOR_SOCK")));
+    assert!(!ro_env.contains_key(OsStr::new("ONEIRON_GIT_DOOR_TOKEN")));
+    assert_eq!(
+        ro_env
+            .get(OsStr::new("GIT_NO_REPLACE_OBJECTS"))
+            .and_then(|v| v.to_str()),
+        Some("1")
+    );
+    assert_eq!(
+        ro_env
+            .get(OsStr::new("HTTP_CONTENT_ENCODING"))
+            .and_then(|v| v.to_str()),
+        Some("gzip")
+    );
+    let ro_args: Vec<String> = build_backend_args(&BackendMode::ReadOnly)
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(ro_args.last().map(String::as_str), Some("http-backend"));
+    assert!(ro_args.contains(&"http.receivepack=false".to_string()));
+    assert!(ro_args.contains(&"http.uploadpack=true".to_string()));
+    assert!(ro_args.contains(&"core.hooksPath=/dev/null".to_string()));
+    for pinned in PINNED_GIT_CONFIG_ARGS {
+        assert!(
+            ro_args.contains(&(*pinned).to_string()),
+            "missing pinned arg {pinned}"
+        );
+    }
+
+    let hooks_dir = tmp.path().join("hooks");
+    let sock_path = tmp.path().join("d.sock");
+    let w_mode = BackendMode::WritableReceivePack {
+        hooks_dir: &hooks_dir,
+        door_sock: &sock_path,
+        door_token: "deadbeef",
+    };
+    let w_args: Vec<String> = build_backend_args(&w_mode)
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    let hooks_pos = w_args
+        .iter()
+        .position(|a| a == &format!("core.hooksPath={}", hooks_dir.display()))
+        .expect("core.hooksPath arg");
+    let backend_pos = w_args
+        .iter()
+        .position(|a| a == "http-backend")
+        .expect("http-backend");
+    assert!(
+        hooks_pos < backend_pos,
+        "core.hooksPath must precede http-backend"
+    );
+
+    // 4. Chunked transfer-encoding decoder (valid, extensions, trailers, bounds, malformed).
+    let chunked = b"5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: yes\r\n\r\n";
+    let decoded = decode_chunked_body(&mut BufReader::new(Cursor::new(chunked)), 11)
+        .expect("decode valid chunked");
+    assert_eq!(decoded, b"hello world");
+    assert!(matches!(
+        decode_chunked_body(&mut BufReader::new(Cursor::new(chunked)), 10),
+        Err(GitOrganError::HttpBodyTooLarge { limit: 10 })
+    ));
+    for bad_chunked in [
+        &b"ZZ\r\nabc\r\n0\r\n\r\n"[..],
+        &b"3\r\nabcXX0\r\n\r\n"[..],
+        &b"5\r\nhi"[..],
+    ] {
+        assert!(decode_chunked_body(&mut BufReader::new(Cursor::new(bad_chunked)), 1024).is_err());
+    }
+
+    // 5. Ref grammar, duplicate ref rejection, and PushAdmissionHook denial.
+    for good_ref in [
+        "refs/heads/main",
+        "refs/tags/v1.0.0",
+        "refs/heads/feat/my-branch_2",
+    ] {
+        assert!(
+            validate_ref_name(good_ref).is_ok(),
+            "expected valid ref {good_ref}"
+        );
+    }
+    for bad_ref in [
+        "HEAD",
+        "main",
+        "refs/",
+        "refs//heads/main",
+        "refs/heads/.hidden",
+        "refs/heads/foo.",
+        "refs/heads/foo/",
+        "refs/heads/foo.lock",
+        "refs/heads/foo.lock/bar",
+        "refs/heads/a..b",
+        "refs/heads/a@{0}",
+        "refs/heads/a b",
+        "refs/heads/a~1",
+        "refs/heads/a^2",
+        "refs/heads/a:b",
+        "refs/heads/a?b",
+        "refs/heads/a*b",
+        "refs/heads/a[0]",
+        "refs/heads/a\\b",
+        "refs/heads/a\x01b",
+    ] {
+        assert!(
+            validate_ref_name(bad_ref).is_err(),
+            "expected invalid ref {bad_ref:?}"
+        );
+    }
+
+    let oid_a = "1111111111111111111111111111111111111111".to_string();
+    let oid_b = "2222222222222222222222222222222222222222".to_string();
+    let caller = GitCaller {
+        principal: "dev".to_string(),
+        can_read: true,
+        can_push: true,
+        can_force_push: true,
+        allowed_refs: RefFilter::all(),
+    };
+    let dup_err = evaluate_push_updates(
+        "demo",
+        &caller,
+        &RefPolicy::Standard,
+        &[
+            (
+                ZERO_OID.to_string(),
+                oid_a.clone(),
+                "refs/heads/dup".to_string(),
+            ),
+            (
+                ZERO_OID.to_string(),
+                oid_b.clone(),
+                "refs/heads/dup".to_string(),
+            ),
+        ],
+        None,
+        |_, _| Ok(true),
+    )
+    .expect_err("duplicate ref must fail");
+    assert!(dup_err.contains("duplicate"), "dup_err={dup_err}");
+
+    let hook = DenyHook("gate policy denied");
+    let hook_err = evaluate_push_updates(
+        "demo",
+        &caller,
+        &RefPolicy::Standard,
+        &[(
+            ZERO_OID.to_string(),
+            oid_a.clone(),
+            "refs/heads/ok".to_string(),
+        )],
+        Some(&hook),
+        |_, _| Ok(true),
+    )
+    .expect_err("hook denial must fail closed");
+    assert!(
+        hook_err.contains("gate policy denied"),
+        "hook_err={hook_err}"
+    );
+
+    // 6. `realized_updates` keeps ONLY actually landed updates and drops declined moves.
+    let (real_bare, landed_oid) = create_seeded_bare_repo(tmp.path(), "realized.git", "main");
+    let other_oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+    let proposed = vec![
+        // Actually exists at `landed_oid` -> KEPT.
+        ProposedRefUpdate {
+            old_oid: ZERO_OID.to_string(),
+            new_oid: landed_oid.clone(),
+            ref_name: "refs/heads/main".to_string(),
+            kind: RefUpdateKind::Create,
+        },
+        // Never created -> DROPPED.
+        ProposedRefUpdate {
+            old_oid: ZERO_OID.to_string(),
+            new_oid: landed_oid.clone(),
+            ref_name: "refs/heads/declined-create".to_string(),
+            kind: RefUpdateKind::Create,
+        },
+        // Proposed move to `other_oid`, but bare repo still holds `landed_oid` -> DROPPED.
+        ProposedRefUpdate {
+            old_oid: landed_oid.clone(),
+            new_oid: other_oid.clone(),
+            ref_name: "refs/heads/main".to_string(),
+            kind: RefUpdateKind::FastForward,
+        },
+        // Ref actually absent -> KEPT (delete realized).
+        ProposedRefUpdate {
+            old_oid: other_oid.clone(),
+            new_oid: ZERO_OID.to_string(),
+            ref_name: "refs/heads/deleted-branch".to_string(),
+            kind: RefUpdateKind::Delete,
+        },
+        // Delete declined (`refs/heads/main` still exists!) -> DROPPED.
+        ProposedRefUpdate {
+            old_oid: landed_oid.clone(),
+            new_oid: ZERO_OID.to_string(),
+            ref_name: "refs/heads/main".to_string(),
+            kind: RefUpdateKind::Delete,
+        },
+    ];
+    let realized = realized_updates(&real_bare, &proposed).expect("realized_updates");
+    assert_eq!(
+        realized,
+        vec![
+            RealizedRefUpdate {
+                old_oid: ZERO_OID.to_string(),
+                new_oid: landed_oid,
+                ref_name: "refs/heads/main".to_string(),
+                kind: RefUpdateKind::Create,
+            },
+            RealizedRefUpdate {
+                old_oid: other_oid,
+                new_oid: ZERO_OID.to_string(),
+                ref_name: "refs/heads/deleted-branch".to_string(),
+                kind: RefUpdateKind::Delete,
+            },
+        ]
+    );
+
+    // 7. Fast deterministic property checks on chunked decoding, advertisement filtering, and validators.
+    let pkt = |payload: &[u8]| -> Vec<u8> {
+        let mut v = format!("{:04x}", payload.len() + 4).into_bytes();
+        v.extend_from_slice(payload);
+        v
+    };
+    let mut adv_wire = Vec::new();
+    adv_wire.extend_from_slice(&pkt(b"# service=git-upload-pack\n"));
+    adv_wire.extend_from_slice(b"0000");
+    adv_wire.extend_from_slice(&pkt(
+        b"1111111111111111111111111111111111111111 refs/heads/public\0multi_ack symref=HEAD:refs/heads/secret\n",
+    ));
+    adv_wire.extend_from_slice(&pkt(
+        b"2222222222222222222222222222222222222222 refs/heads/secret\n",
+    ));
+    adv_wire.extend_from_slice(&pkt(
+        b"3333333333333333333333333333333333333333 refs/replace/bad\n",
+    ));
+    adv_wire.extend_from_slice(&pkt(
+        b"4444444444444444444444444444444444444444 refs/tags/v1\n",
+    ));
+    adv_wire.extend_from_slice(&pkt(
+        b"5555555555555555555555555555555555555555 refs/tags/v1^{}\n",
+    ));
+    adv_wire.extend_from_slice(b"0000");
+
+    let filtered = filter_ref_advertisement(
+        &adv_wire,
+        &RefFilter::allow_list(["refs/heads/public"], ["refs/tags/"]),
+    )
+    .expect("filter advertisement");
+    let filtered_str = std::str::from_utf8(&filtered).expect("utf-8 filtered");
+    assert!(filtered_str.contains("refs/heads/public\0multi_ack\n"));
+    assert!(filtered_str.contains("refs/tags/v1\n"));
+    assert!(filtered_str.contains("refs/tags/v1^{}\n"));
+    assert!(!filtered_str.contains("refs/heads/secret"));
+    assert!(!filtered_str.contains("refs/replace/"));
+
+    let filtered_empty =
+        filter_ref_advertisement(&adv_wire, &RefFilter::none()).expect("filter empty");
+    let filtered_empty_str = std::str::from_utf8(&filtered_empty).expect("utf-8 empty");
+    assert!(filtered_empty_str.contains(&format!("{ZERO_OID} capabilities^{{}}\0multi_ack\n")));
+    assert!(filtered_empty_str.ends_with("0000"));
+
+    let prop_cfg = ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let mut runner = proptest::test_runner::TestRunner::new_with_rng(
+        prop_cfg,
+        proptest::test_runner::TestRng::deterministic_rng(
+            proptest::test_runner::RngAlgorithm::ChaCha,
+        ),
+    );
+    runner
+        .run(
+            &(prop::collection::vec(any::<u8>(), 0..512), 1usize..64),
+            |(payload, chunk_sz)| {
+                let mut wire = Vec::new();
+                for piece in payload.chunks(chunk_sz) {
+                    wire.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+                    wire.extend_from_slice(piece);
+                    wire.extend_from_slice(b"\r\n");
+                }
+                wire.extend_from_slice(b"0\r\n\r\n");
+                let out =
+                    decode_chunked_body(&mut BufReader::new(Cursor::new(&wire)), payload.len())
+                        .map_err(|e| TestCaseError::fail(e.to_string()))?;
+                prop_assert_eq!(out, payload);
+                Ok(())
+            },
+        )
+        .expect("chunked roundtrip proptest");
+
+    runner
+        .run(&".{0,160}", |raw| {
+            if let Ok(canon) = validate_repo_name(&raw) {
+                prop_assert!(!canon.is_empty() && canon.len() <= 128);
+                prop_assert!(canon.as_bytes()[0].is_ascii_alphanumeric());
+                prop_assert!(!canon.contains(".."));
+                prop_assert!(!canon.contains('/'));
+                prop_assert!(!canon.contains('\\'));
+            }
+            if validate_ref_name(&raw).is_ok() {
+                prop_assert!(raw.starts_with("refs/"));
+                prop_assert!(!raw.contains(".."));
+                prop_assert!(!raw.contains("@{"), "ref must not contain reflog syntax");
+                prop_assert!(!raw.ends_with('/'));
+                prop_assert!(!raw.ends_with('.'));
+                prop_assert!(!raw.ends_with(".lock"));
+            }
+            Ok(())
+        })
+        .expect("validator invariant proptest");
+}

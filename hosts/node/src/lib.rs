@@ -33,6 +33,7 @@ pub mod door;
 pub mod fenced_code;
 pub mod fenced_js;
 pub mod forms;
+pub mod git_organ;
 mod handover;
 pub mod heap;
 pub mod hook;
