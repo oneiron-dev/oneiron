@@ -57,6 +57,9 @@ pub(super) fn installed(p: &Profile) -> ClockResult<()> {
 
 /// The same for every model of `list`: a bound definition names its own.
 pub(super) fn attached(p: &Profile, list: &[ModelEntry]) -> ClockResult<()> {
+    if !p.uses_box() {
+        return Ok(());
+    }
     let turn = p.turn(&fresh_name(), "installed", None);
     for entry in list {
         let kit = kit(&turn, &entry.args[1], &[]).ok_or(InvalidProfile)?;

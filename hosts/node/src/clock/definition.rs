@@ -6,8 +6,8 @@
 
 use super::record::{Source, StartEntry};
 use super::{
-    ClockResult, HarnessProtocol, InvalidProfile, ModelEntry, Profile, Reply, ResolvedEntry, TAKE,
-    Unavailable, boxed_turn, open_key, resolve_entry, valid, validate_entries,
+    ClockResult, InvalidProfile, ModelEntry, Profile, Reply, ResolvedEntry, TAKE, Unavailable,
+    boxed_turn, open_key, resolve_entry, valid, validate_entries,
 };
 use core_gate::types::CallId;
 use host_door_client::{
@@ -165,7 +165,7 @@ impl Profile {
         if !entries.is_empty() {
             validate_entries(&entries).ok()?;
         }
-        if self.harness_protocol == HarnessProtocol::Antigravity {
+        if self.uses_box() {
             boxed_turn::attached(self, &entries).ok()?;
         }
         Some(Sampled {
@@ -181,11 +181,12 @@ mod tests {
     use super::super::entry_tests::write_private;
     use super::super::hold_defect_tests::Seat;
     use super::super::record::{Decision, Store, create_dir};
-    use super::super::{READ, read_profile, time};
+    use super::super::{HarnessHold, HarnessProtocol, LaneOf, READ, read_profile, time};
     use super::*;
     use core_base::hex;
     use core_base::register::Name;
     use core_base::{Id, Purpose};
+    use core_rows::scope::{Axis, Place};
     use core_vault::ActBody;
     use proofs_host::native::{StandInDoor, any_challenge};
     use proofs_host::program::in_a_home_of_its_own;
@@ -558,6 +559,125 @@ mod tests {
         assert_eq!(ready.map(|own| own.version), Some(1));
         bound.begin(FIRST.after(Act::Save), Vec::new(), 0);
         assert_eq!(boxed.lead_ready(), Err(InvalidProfile));
+    }
+
+    /// An `antigravity` + `house` lead (`uses_box() == false`) with a bound definition skips the
+    /// boxed kit's attachment check both at the world place and on a secondary room lane whose
+    /// place is inside the world, while `antigravity` + `boxed` (`uses_box() == true`) still
+    /// enforces it and rejects unattached models.
+    #[test]
+    fn antigravity_house_with_bound_definition_and_secondary_room_skips_boxed_attached() {
+        let bound = Bound::new();
+        let definition = id("definition");
+        let models = [entry("plan", "fixture-1")];
+
+        // (a) Single-room antigravity + house with a bound definition and no boxed kit/plugin.
+        let house = Profile {
+            harness_protocol: HarnessProtocol::Antigravity,
+            harness_hold: HarnessHold::House,
+            ..bound.profile.clone()
+        };
+        assert!(!house.uses_box());
+        assert!(
+            !house
+                .lead_key
+                .with_file_name("attach-P.antigravity.txt")
+                .exists()
+        );
+        assert_eq!(boxed_turn::attached(&house, &models), Ok(()));
+        let house_call = json!({"verb": GET, "call": "read-house", "place": house.place});
+        let house_reply = bound.vault.lock().unwrap().call(&house_call);
+        let house_sampled = house
+            .sampled(&definition, "read-house", &house_reply)
+            .expect("single-room antigravity+house sampled()");
+        assert_eq!(house_sampled.version, 1);
+        assert_eq!(house_sampled.entries.len(), 1);
+        assert_eq!(house.lead_ready().unwrap(), Some(house_sampled.clone()));
+
+        // (b) Secondary room lane under `rooms`: lane place is an inner place while
+        // `lead-P.made` records the world place.
+        let inner_place = Place {
+            project: Axis::One(Id::of(
+                Purpose::new("clock.definition.test"),
+                &[b"secondary-project"],
+            )),
+            ..house.place
+        };
+        assert!(inner_place != house.place && inner_place.is_inside(&house.place));
+        let secondary = Profile {
+            room: id("secondary-room"),
+            place: inner_place,
+            lane_of: Some(LaneOf {
+                room: house.room.clone(),
+                new: house.new.clone(),
+                place: house.place,
+            }),
+            ..house.clone()
+        };
+        assert!(!secondary.uses_box());
+        assert_eq!(boxed_turn::attached(&secondary, &models), Ok(()));
+        let secondary_call =
+            json!({"verb": GET, "call": "read-secondary", "place": secondary.place});
+        let secondary_reply = bound.vault.lock().unwrap().call(&secondary_call);
+        let secondary_sampled = secondary
+            .sampled(&definition, "read-secondary", &secondary_reply)
+            .expect("secondary-room antigravity+house sampled()");
+        assert_eq!(secondary_sampled.version, 1);
+        assert_eq!(secondary_sampled.entries.len(), 1);
+        assert_eq!(
+            secondary.lead_ready().unwrap(),
+            Some(secondary_sampled.clone())
+        );
+        let (Reply::Done(wake, _), taken_sampled) = secondary
+            .take_with_definition(&definition, "take-secondary", Some("plan"))
+            .unwrap()
+        else {
+            panic!("secondary-room wake should be taken");
+        };
+        assert!(wake.taken);
+        assert_eq!(taken_sampled, Some(secondary_sampled));
+
+        // (c) Contrast: antigravity + boxed (`uses_box() == true`) still enforces
+        // `boxed_turn::attached()` and rejects both missing kits and unattached models.
+        let boxed_unattached = Profile {
+            harness_protocol: HarnessProtocol::Antigravity,
+            harness_hold: HarnessHold::Boxed,
+            ..bound.profile.clone()
+        };
+        assert!(boxed_unattached.uses_box());
+        assert_eq!(
+            boxed_turn::attached(&boxed_unattached, &models),
+            Err(InvalidProfile)
+        );
+        assert_eq!(
+            boxed_unattached.sampled(&definition, "read-house", &house_reply),
+            None
+        );
+
+        let boxed = bound.boxed("fixture-1");
+        assert!(boxed.uses_box());
+        assert_eq!(boxed_turn::attached(&boxed, &models), Ok(()));
+        assert_eq!(
+            boxed.sampled(&definition, "read-house", &house_reply),
+            Some(house_sampled)
+        );
+        assert_eq!(
+            boxed_turn::attached(&boxed, &[entry("plan", "fixture-2")]),
+            Err(InvalidProfile)
+        );
+        bound.begin(FIRST.after(Act::Save), Vec::new(), 0);
+        let v2_call = json!({"verb": GET, "call": "read-v2", "place": boxed.place});
+        let v2_reply = bound.vault.lock().unwrap().call(&v2_call);
+        assert_eq!(boxed.sampled(&definition, "read-v2", &v2_reply), None);
+        assert_eq!(boxed.lead_ready(), Err(InvalidProfile));
+        assert_eq!(
+            boxed_turn::attached(&secondary, &[entry("plan", "fixture-2")]),
+            Ok(())
+        );
+        assert_eq!(
+            secondary.lead_ready().unwrap().map(|own| own.version),
+            Some(2)
+        );
     }
 
     /// Only the lead's own read of this definition at this place counts, and only its newest list.

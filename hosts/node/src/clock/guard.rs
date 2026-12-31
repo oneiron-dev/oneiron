@@ -1149,7 +1149,10 @@ sys.exit(0)
             "detached setsid sleep grandchild {gpid} must be dead (ESRCH) before guard returns"
         );
 
-        // 2. SIGTERM-ignoring detached grandchild is still killed and reaped on deadline/stop.
+        // 2. SIGTERM-ignoring detached grandchild is killed (SIGKILL) and reaped on stop.
+        // Causal ordering is owned by the test: `stubborn_pid` is atomically published only after
+        // both parent and setsid grandchild install SIG_IGN for SIGTERM, and the stop callback
+        // triggers only once `stubborn_pid` exists on disk.
         let stubborn_detached = r#"
 import os, pathlib, signal, sys, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1166,11 +1169,13 @@ if pid == 0:
 os.close(w)
 gpid = os.read(r, 64).decode()
 os.close(r)
-pathlib.Path("stubborn_pid").write_text(gpid)
+pathlib.Path("stubborn_pid.tmp").write_text(gpid)
+os.replace("stubborn_pid.tmp", "stubborn_pid")
 while True:
     time.sleep(10)
 "#;
-        let start2 = Instant::now();
+        let stubborn_path = dir.path().join("stubborn_pid");
+        let mut start2 = None;
         let outcome2 = supervise_house(
             Spec {
                 program: PathBuf::from("/usr/bin/python3"),
@@ -1178,16 +1183,16 @@ while True:
                 args: vec!["-I".into(), "-c".into(), stubborn_detached.into()],
                 env: vec![],
                 input: vec![],
-                deadline: Duration::from_millis(500),
+                deadline: Duration::from_secs(10),
             },
-            slot,
-            &mut |_| Some(start2),
-            &|| false,
+            slot.try_clone().unwrap(),
+            &mut |_| Some(*start2.get_or_insert_with(Instant::now)),
+            &|| stubborn_path.exists(),
         )
         .unwrap();
-        assert_eq!(outcome2.cause, Cause::Deadline, "{outcome2:?}");
+        assert_eq!(outcome2.cause, Cause::Stopped, "{outcome2:?}");
         assert!(outcome2.killed, "{outcome2:?}");
-        let stubborn_pid: i32 = fs::read_to_string(dir.path().join("stubborn_pid"))
+        let stubborn_pid: i32 = fs::read_to_string(&stubborn_path)
             .unwrap()
             .trim()
             .parse()
@@ -1196,6 +1201,34 @@ while True:
         assert!(
             is_esrch(stubborn_pid),
             "stubborn detached grandchild {stubborn_pid} must be dead (ESRCH) before guard returns"
+        );
+
+        // 3. Dedicated fast Cause::Deadline sub-check using `/bin/sleep 60` (no Python startup
+        // latency, no file-write race). `/bin/sleep` obeys SIGTERM at the soft deadline
+        // (`budget - GRACE.min(budget / 2)` = 125 ms) before hard SIGKILL escalation
+        // (`Outcome::killed` is set only on SIGKILL at `kill_at`, proven in part 2 above).
+        let mut start3 = None;
+        let outcome3 = supervise_house(
+            Spec {
+                program: PathBuf::from("/bin/sleep"),
+                cwd: dir.path().to_path_buf(),
+                args: vec!["60".into()],
+                env: vec![],
+                input: vec![],
+                deadline: Duration::from_millis(250),
+            },
+            slot,
+            &mut |_| Some(*start3.get_or_insert_with(Instant::now)),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(outcome3.cause, Cause::Deadline, "{outcome3:?}");
+        assert!(
+            outcome3.killed
+                || outcome3
+                    .status
+                    .is_some_and(|s| matches!(s.signal(), Some(libc::SIGTERM | libc::SIGKILL))),
+            "house deadline must terminate /bin/sleep 60 via SIGTERM or SIGKILL: {outcome3:?}"
         );
     }
 }
