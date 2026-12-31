@@ -858,6 +858,112 @@ fn two_machines_that_dial_each_other_at_once_keep_one_connection_and_say_which_t
 }
 
 #[test]
+fn stalled_interactive_writes_refuse_a_mixed_send_then_accept_a_maximum_frame() {
+    let max = 65 << 20;
+    let config = MeshConfig {
+        largest_frame: max,
+        largest_batch: max,
+        ..loopback()
+    };
+    let (mut a, mut b) = (Node::start(config.clone(), true), Node::start(config, true));
+    let (ma, mb) = pair(&mut a, &mut b);
+    turn_until("connected", &mut [&mut a, &mut b], |n| {
+        n[0].mesh.is_connected(mb)
+    });
+
+    // One compressed multi-block send crosses the watermark. Leave it unread at B.
+    let blocks = (0..8)
+        .map(|_| (Lane::Interactive, vec![0; 8 << 20]))
+        .collect();
+    a.mesh.send(mb, blocks).unwrap();
+    turn_until("whole batch", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.counts().interactive_frames_in == 8
+    });
+    let plain = a.mesh.counts().interactive_plain_bytes_out;
+    // A PNG signature skips compression. The writer cannot fit this in B's one-MiB window.
+    let mut blocked = vec![0; 2 << 20];
+    blocked[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    a.mesh.send(mb, vec![(Lane::Interactive, blocked)]).unwrap();
+    turn_until("writer took the batch", &mut [&mut a, &mut b], |n| {
+        n[0].mesh.counts().interactive_plain_bytes_out > plain
+    });
+    let refused = a
+        .mesh
+        .send(
+            mb,
+            vec![
+                (Lane::Interactive, vec![0; 63 << 20]),
+                (Lane::Bulk, vec![1]),
+            ],
+        )
+        .unwrap_err();
+    assert_eq!(refused.word, core_replica::words::PEER_UNREACHABLE);
+    assert_eq!(b.mesh.take().len(), 8);
+    let next = take_until("stalled batch", &mut b, &mut a, 1);
+    assert_eq!(next[0].1.len(), 2 << 20);
+    a.mesh
+        .send(mb, vec![(Lane::Interactive, vec![0; max])])
+        .unwrap();
+    let last = take_until("full-size frame", &mut b, &mut a, 1);
+    assert_eq!(last[0].0, ma);
+    assert_eq!(last[0].1.len(), max);
+    assert_eq!(a.mesh.counts().bulk_frames_out, 0);
+}
+
+#[test]
+fn bulk_byte_pressure_is_atomic_and_revoking_an_oversized_read_frees_other_peers() {
+    let (mut a, mut b) = (Node::start(loopback(), true), Node::start(loopback(), true));
+    let mut c = Node::start(loopback(), true);
+    let (ma, mb) = pair(&mut a, &mut b);
+    let (mc, _) = pair(&mut c, &mut b);
+    turn_until("both links", &mut [&mut a, &mut b, &mut c], |n| {
+        n[0].mesh.is_connected(mb) && n[2].mesh.is_connected(mb)
+    });
+    b.mesh.hold_bulk_receive(true);
+    a.mesh
+        .send(mb, vec![(Lane::Bulk, vec![0; 2 << 20])])
+        .unwrap();
+    turn_until("bulk prefix", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.counts().bulk_bytes_in > 0
+    });
+    let refused = a
+        .mesh
+        .send(
+            mb,
+            vec![
+                (Lane::Interactive, vec![1]),
+                (Lane::Bulk, vec![0; 63 << 20]),
+            ],
+        )
+        .unwrap_err();
+    assert_eq!(refused.word, core_replica::words::PEER_UNREACHABLE);
+    assert_eq!(a.mesh.counts().interactive_frames_out, 0);
+    b.mesh.hold_bulk_receive(false);
+    let first = take_until("bulk drained", &mut b, &mut a, 1);
+    assert_eq!(first[0].1.len(), 2 << 20);
+
+    b.mesh.hold_bulk_receive(true);
+    a.mesh
+        .send(mb, vec![(Lane::Bulk, vec![0; 65 << 20])])
+        .unwrap();
+    turn_until("oversize bulk prefix", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.counts().bulk_bytes_in > 2 << 20
+    });
+    c.mesh.send(mb, vec![(Lane::Interactive, vec![3])]).unwrap();
+    turn_until("other writer", &mut [&mut b, &mut c], |n| {
+        n[1].mesh.counts().interactive_plain_bytes_out > 0
+    });
+    assert!(b.mesh.take().is_empty());
+    b.admits.remove(&ma);
+    assert_eq!(b.follow(), vec![ma]);
+    assert_eq!(
+        take_until("other peer after revocation", &mut b, &mut c, 1),
+        vec![(mc, vec![3])]
+    );
+    assert_eq!(b.mesh.counts().bulk_frames_in, 1);
+}
+
+#[test]
 fn a_send_larger_than_a_block_arrives_whole_as_one_batch() {
     let (mut a, mut b) = (Node::start(loopback(), true), Node::start(loopback(), true));
     let (ma, mb) = pair(&mut a, &mut b);

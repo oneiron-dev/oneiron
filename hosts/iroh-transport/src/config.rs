@@ -46,6 +46,7 @@ pub struct MeshConfig {
     pub largest_frame: usize,
     /// The largest batch (the frames of one send, held until its last block is read) taken from a peer; a peer that
     /// sends a larger one is cut, and a send larger than it is refused here before a byte leaves.
+    /// A lone frame may always carry its four-byte length in addition to its payload.
     pub largest_batch: usize,
     /// How many path receipts are kept.
     pub receipts_kept: usize,
@@ -62,7 +63,7 @@ impl Default for MeshConfig {
             stream_window: 1 << 20,
             connection_window: 64 << 20,
             largest_frame: 512 << 20,
-            largest_batch: usize::try_from(4u64 << 30).unwrap_or(usize::MAX),
+            largest_batch: 512 << 20,
             receipts_kept: 512,
         }
     }
@@ -145,4 +146,12 @@ impl MeshConfig {
         }
         Ok(())
     }
+}
+
+#[test]
+fn default_batch_fits_one_maximum_frame_on_a_release_build() {
+    let config = MeshConfig::default();
+    assert!(config.check_for_build(false, false).is_ok());
+    assert_eq!(config.largest_batch, 512 << 20);
+    assert_eq!(config.largest_frame, config.largest_batch);
 }

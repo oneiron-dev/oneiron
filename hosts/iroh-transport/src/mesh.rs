@@ -53,11 +53,13 @@ const MAX_CONCURRENT_BULK_STREAMS: u32 = 16;
 const MAX_BULK_QUEUED: usize = 256;
 /// Bounded interactive batch queue per live connection before `send` applies backpressure.
 const INTERACTIVE_QUEUE_BATCHES: usize = 256;
+/// Per link, including writes in progress. An empty lane can carry one larger batch or bulk frame.
+const MAX_INTERACTIVE_OUTBOUND_BYTES: usize = 64 << 20;
+const MAX_BULK_OUTBOUND_BYTES: usize = 64 << 20;
 /// Maximum concurrent inbound `alpn::BIND` presentations across the endpoint.
 const MAX_CONCURRENT_BINDS: usize = 32;
-/// Backpressure watermark on the unread inbound queue (bytes); readers pause once reached so QUIC flow control
-/// throttles peers instead of exhausting memory.
-const INBOUND_BACKPRESSURE_BYTES: usize = 256 << 20;
+/// Shared by unread frames and all streams currently reading a batch or bulk frame.
+const INBOUND_BACKPRESSURE_BYTES: usize = 64 << 20;
 /// Per-frame inbound queue slot overhead accounted toward [`INBOUND_BACKPRESSURE_BYTES`] so empty frames cannot
 /// bypass inbound backpressure.
 const INBOUND_FRAME_OVERHEAD: usize = std::mem::size_of::<(MachineId, Vec<u8>)>();
@@ -134,9 +136,8 @@ impl From<TicketFault> for MeshFault {
 struct Link {
     id: u64,
     conn: Connection,
-    interactive: mpsc::Sender<Vec<Vec<u8>>>,
+    outbound: Arc<Outbound>,
     bulk_slots: Arc<Semaphore>,
-    bulk_queued: Arc<AtomicUsize>,
     side: Side,
 }
 
@@ -144,6 +145,9 @@ struct Link {
 struct InboundQueue {
     frames: VecDeque<(MachineId, Vec<u8>)>,
     bytes: usize,
+    in_flight_bytes: usize,
+    /// Two unfinished batches must not each hold the room the other needs for its next block.
+    multi_block_active: bool,
 }
 
 impl InboundQueue {
@@ -157,9 +161,24 @@ impl InboundQueue {
     }
 
     fn take_all(&mut self) -> Vec<(MachineId, Vec<u8>)> {
-        let taken: Vec<(MachineId, Vec<u8>)> = self.frames.drain(..).collect();
-        for (_, frame) in &taken {
-            self.bytes = self.bytes.saturating_sub(inbound_frame_cost(frame.len()));
+        self.bytes = 0;
+        self.frames.drain(..).collect()
+    }
+
+    fn take_up_to(&mut self, max_bytes: usize) -> Vec<(MachineId, Vec<u8>)> {
+        if self.bytes <= max_bytes {
+            return self.take_all();
+        }
+        let mut taken = Vec::new();
+        let mut left = max_bytes;
+        while let Some((_, frame)) = self.frames.front() {
+            let cost = inbound_frame_cost(frame.len());
+            if !taken.is_empty() && cost > left {
+                break;
+            }
+            taken.push(self.frames.pop_front().unwrap());
+            left = left.saturating_sub(cost);
+            self.bytes = self.bytes.saturating_sub(cost);
         }
         if self.frames.is_empty() {
             self.bytes = 0;
@@ -174,9 +193,94 @@ impl InboundQueue {
         });
     }
 
+    fn buffered_bytes(&self) -> usize {
+        self.bytes.saturating_add(self.in_flight_bytes)
+    }
+
     fn is_backpressured(&self) -> bool {
-        !self.frames.is_empty()
-            && (self.bytes >= INBOUND_BACKPRESSURE_BYTES || self.frames.len() >= MAX_INBOUND_FRAMES)
+        (!self.frames.is_empty() || self.in_flight_bytes != 0)
+            && (self.buffered_bytes() >= INBOUND_BACKPRESSURE_BYTES
+                || self.frames.len() >= MAX_INBOUND_FRAMES)
+    }
+}
+
+/// Owns the bytes of a bulk frame or all the blocks of one interactive batch until delivery.
+struct InboundReservation<'a> {
+    shared: &'a Shared,
+    bytes: usize,
+    multi_block: bool,
+}
+
+impl<'a> InboundReservation<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        Self {
+            shared,
+            bytes: 0,
+            multi_block: false,
+        }
+    }
+
+    async fn reserve(&mut self, closed: impl Future, bytes: usize, more: bool) -> bool {
+        self.shared
+            .wait_for_inbound(closed, |queue| {
+                if more && !self.multi_block && queue.multi_block_active {
+                    return false;
+                }
+                // A lone reader can grow past the watermark, even across blocks.
+                let alone = queue.frames.is_empty() && queue.in_flight_bytes == self.bytes;
+                if !alone
+                    && (queue.frames.len() >= MAX_INBOUND_FRAMES
+                        || queue.buffered_bytes().saturating_add(bytes)
+                            > INBOUND_BACKPRESSURE_BYTES)
+                {
+                    return false;
+                }
+                if more {
+                    queue.multi_block_active = true;
+                    self.multi_block = true;
+                }
+                queue.in_flight_bytes += bytes;
+                self.bytes += bytes;
+                true
+            })
+            .await
+    }
+
+    fn release(&mut self, queue: &mut InboundQueue) {
+        queue.in_flight_bytes -= std::mem::take(&mut self.bytes);
+        if self.multi_block {
+            queue.multi_block_active = false;
+        }
+    }
+
+    /// Transfer the reservation to unread frames under one lock, only while still admitted.
+    fn deliver(mut self, machine: MachineId, frames: Vec<Vec<u8>>) -> bool {
+        let shared = self.shared;
+        {
+            let mut inbound = lock(&shared.inbound);
+            if shared.stopping.load(Ordering::Acquire)
+                || shared.desk.admits_machine(machine, alpn::REPLICA).is_err()
+            {
+                return false;
+            }
+            self.release(&mut inbound);
+            inbound.push_batch(machine, frames);
+        }
+        if self.multi_block {
+            shared.inbound_drained.notify_waiters();
+        }
+        shared.wake_host();
+        true
+    }
+}
+
+impl Drop for InboundReservation<'_> {
+    fn drop(&mut self) {
+        if self.bytes != 0 {
+            let shared = self.shared;
+            self.release(&mut lock(&shared.inbound));
+            shared.inbound_drained.notify_waiters();
+        }
     }
 }
 
@@ -332,59 +436,126 @@ impl Drop for DialGuard {
     }
 }
 
-/// RAII guard for one queued outbound bulk frame slot.
-struct BulkQueuedGuard(Arc<AtomicUsize>);
+/// A share of one link's count or byte budget. It moves into the writer, not just up to dequeue.
+struct Queued {
+    counter: Arc<AtomicUsize>,
+    amount: usize,
+}
 
-impl Drop for BulkQueuedGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+impl Queued {
+    fn reserve(counter: &Arc<AtomicUsize>, amount: usize, limit: usize) -> Option<Self> {
+        counter
+            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |used| {
+                used.checked_add(amount).filter(|&total| total <= limit)
+            })
+            .ok()?;
+        Some(Self {
+            counter: counter.clone(),
+            amount,
+        })
+    }
+
+    fn split(&mut self, amount: usize) -> Self {
+        self.amount -= amount;
+        Self {
+            counter: self.counter.clone(),
+            amount,
+        }
     }
 }
 
-/// Reserves `count` bulk queue slots atomically, rolling back if dropped before [`PendingBulk::into_guards`].
+impl Drop for Queued {
+    fn drop(&mut self) {
+        if self.amount != 0 {
+            self.counter.fetch_sub(self.amount, Ordering::Relaxed);
+        }
+    }
+}
+
+struct InteractiveBatch {
+    frames: Vec<Vec<u8>>,
+    _bytes: Queued,
+}
+
+struct Outbound {
+    interactive: mpsc::Sender<InteractiveBatch>,
+    interactive_bytes: Arc<AtomicUsize>,
+    bulk_queued: Arc<AtomicUsize>,
+    bulk_bytes: Arc<AtomicUsize>,
+}
+
+impl Outbound {
+    fn new() -> (Self, mpsc::Receiver<InteractiveBatch>) {
+        let (interactive, rx) = mpsc::channel(INTERACTIVE_QUEUE_BATCHES);
+        let queues = Self {
+            interactive,
+            interactive_bytes: Arc::default(),
+            bulk_queued: Arc::default(),
+            bulk_bytes: Arc::default(),
+        };
+        (queues, rx)
+    }
+
+    /// Reserve both lanes first. Even a failed try_send drops both reservations.
+    fn enqueue(
+        &self,
+        to: MachineId,
+        batch: Vec<Vec<u8>>,
+        plain: usize,
+        bulk: &[Vec<u8>],
+    ) -> Result<Option<PendingBulk>, String> {
+        let pending = if bulk.is_empty() {
+            None
+        } else {
+            let reserved = PendingBulk::reserve(self, bulk)
+                .ok_or_else(|| format!("the bulk send queue to the machine {to} is full"))?;
+            Some(reserved)
+        };
+        if !batch.is_empty() {
+            let full = || format!("the interactive queue to the machine {to} is full");
+            // Raising the limit to this batch's own size admits it only on an empty lane.
+            let limit = MAX_INTERACTIVE_OUTBOUND_BYTES.max(plain);
+            let bytes = Queued::reserve(&self.interactive_bytes, plain, limit).ok_or_else(full)?;
+            let queued = InteractiveBatch {
+                frames: batch,
+                _bytes: bytes,
+            };
+            self.interactive.try_send(queued).map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => full(),
+                mpsc::error::TrySendError::Closed(_) => {
+                    format!("the connection to the machine {to} closed")
+                }
+            })?;
+        }
+        Ok(pending)
+    }
+}
+
+/// One reservation for the entire send, split between the bulk tasks only after both lanes commit.
 struct PendingBulk {
-    queued: Arc<AtomicUsize>,
-    count: usize,
+    slots: Queued,
+    bytes: Queued,
 }
 
 impl PendingBulk {
-    fn reserve(queued: &Arc<AtomicUsize>, count: usize) -> Option<PendingBulk> {
-        if count == 0 {
-            return Some(PendingBulk {
-                queued: queued.clone(),
-                count: 0,
-            });
-        }
-        let mut cur = queued.load(Ordering::Relaxed);
-        loop {
-            let next = cur.checked_add(count)?;
-            if next > MAX_BULK_QUEUED {
-                return None;
-            }
-            match queued.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Relaxed) {
-                Ok(_) => {
-                    return Some(PendingBulk {
-                        queued: queued.clone(),
-                        count,
-                    });
-                }
-                Err(actual) => cur = actual,
-            }
-        }
+    fn reserve(outbound: &Outbound, frames: &[Vec<u8>]) -> Option<Self> {
+        let slots = Queued::reserve(&outbound.bulk_queued, frames.len(), MAX_BULK_QUEUED)?;
+        let total = frames
+            .iter()
+            .try_fold(0usize, |n, f| n.checked_add(f.len()))?;
+        let limit = if frames.len() == 1 {
+            MAX_BULK_OUTBOUND_BYTES.max(total)
+        } else {
+            MAX_BULK_OUTBOUND_BYTES
+        };
+        let bytes = Queued::reserve(&outbound.bulk_bytes, total, limit)?;
+        Some(Self { slots, bytes })
     }
-    fn into_guards(mut self) -> Vec<BulkQueuedGuard> {
-        let count = self.count;
-        self.count = 0;
-        (0..count)
-            .map(|_| BulkQueuedGuard(self.queued.clone()))
-            .collect()
-    }
-}
 
-impl Drop for PendingBulk {
-    fn drop(&mut self) {
-        if self.count > 0 {
-            self.queued.fetch_sub(self.count, Ordering::Relaxed);
+    fn take_frame(&mut self, len: usize) -> Self {
+        Self {
+            slots: self.slots.split(1),
+            bytes: self.bytes.split(len),
         }
     }
 }
@@ -456,9 +627,8 @@ impl Shared {
             return;
         }
         let id = self.next_link.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel(INTERACTIVE_QUEUE_BATCHES);
+        let (outbound, rx) = Outbound::new();
         let bulk_slots = Arc::new(Semaphore::new(self.max_bulk_streams));
-        let bulk_queued = Arc::new(AtomicUsize::new(0));
         // Defer all `self.note(...)` calls until after `links` lock is dropped to maintain strict lock ordering.
         let displaced_note: Option<(Side, String, Outcome)>;
         {
@@ -523,9 +693,8 @@ impl Shared {
                 Link {
                     id,
                     conn: conn.clone(),
-                    interactive: tx,
+                    outbound: Arc::new(outbound),
                     bulk_slots,
-                    bulk_queued,
                     side,
                 },
             );
@@ -556,24 +725,6 @@ impl Shared {
         tokio::spawn(watch_close(self.clone(), conn, machine, id, side));
         self.wake_host();
     }
-    /// Keeps frames that arrived from `machine`, while it is admitted: what comes after its revocation is dropped.
-    /// Returns `true` when the frames were accepted into the inbound queue.
-    fn deliver(&self, machine: MachineId, frames: Vec<Vec<u8>>) -> bool {
-        if self.stopping.load(Ordering::Acquire) {
-            return false;
-        }
-        {
-            let mut inbound = lock(&self.inbound);
-            if self.stopping.load(Ordering::Acquire)
-                || self.desk.admits_machine(machine, alpn::REPLICA).is_err()
-            {
-                return false;
-            }
-            inbound.push_batch(machine, frames);
-        }
-        self.wake_host();
-        true
-    }
     /// Pauses stream readers when unread inbound bytes reach [`INBOUND_BACKPRESSURE_BYTES`] or queued frames reach
     /// [`MAX_INBOUND_FRAMES`] so QUIC flow control slows the peer instead of exhausting RAM. Returns `false` if
     /// `conn` closed while waiting.
@@ -584,17 +735,22 @@ impl Shared {
         .await
     }
     async fn wait_inbound_room_until<F: Future<Output = ()>>(&self, closed: F) -> bool {
+        self.wait_for_inbound(closed, |queue| !queue.is_backpressured())
+            .await
+    }
+    async fn wait_for_inbound(
+        &self,
+        closed: impl Future,
+        mut ready: impl FnMut(&mut InboundQueue) -> bool,
+    ) -> bool {
         tokio::pin!(closed);
         loop {
             let notified = self.inbound_drained.notified();
             tokio::pin!(notified);
             // Register in the waitlist before inspecting `inbound` so a concurrent `take()` cannot lose our wakeup.
             notified.as_mut().enable();
-            {
-                let inbound = lock(&self.inbound);
-                if !inbound.is_backpressured() {
-                    return true;
-                }
+            if ready(&mut lock(&self.inbound)) {
+                return true;
             }
             tokio::select! {
                 _ = &mut closed => return false,
@@ -870,7 +1026,7 @@ async fn keep_connected(shared: Arc<Shared>) {
 async fn write_interactive(
     shared: Arc<Shared>,
     conn: Connection,
-    mut batches: mpsc::Receiver<Vec<Vec<u8>>>,
+    mut batches: mpsc::Receiver<InteractiveBatch>,
 ) {
     let Ok(mut send) = conn.open_uni().await else {
         return;
@@ -889,7 +1045,7 @@ async fn write_interactive(
                 None => break,
             },
         };
-        let parts = wire::split_batch(&batch, block_budget);
+        let parts = wire::split_batch(&batch.frames, block_budget);
         for (index, part) in parts.iter().enumerate() {
             let (encoded, plain_len, stored_len) = encoder.encode(part, index + 1 < parts.len());
             add(&shared.counters.interactive_plain_bytes_out, plain_len);
@@ -913,7 +1069,7 @@ async fn write_bulk(
     shared: Arc<Shared>,
     conn: Connection,
     bulk_slots: Arc<Semaphore>,
-    _queued: BulkQueuedGuard,
+    _queued: PendingBulk,
     frame: Vec<u8>,
 ) {
     let _permit = tokio::select! {
@@ -996,6 +1152,62 @@ async fn read_exact_bounded(recv: &mut RecvStream, len: usize, buf: &mut Vec<u8>
     true
 }
 
+async fn read_interactive(
+    shared: &Shared,
+    conn: &Connection,
+    machine: MachineId,
+    mut recv: RecvStream,
+) {
+    let largest_frame = shared.config.largest_frame;
+    let largest_block = largest_frame.saturating_add(4);
+    let mut decoder = wire::BlockDecoder::new();
+    let mut stored_buf = Vec::new();
+    let mut batch = Vec::new();
+    let mut reservation = InboundReservation::new(shared);
+    loop {
+        let mut header = [0u8; wire::BLOCK_HEADER];
+        if recv.read_exact(&mut header).await.is_err() {
+            return;
+        }
+        let Some((codec, more, stored, plain)) = wire::read_header(&header, largest_block) else {
+            return framing_broken(conn);
+        };
+        let Some(batch_bytes) = reservation.bytes.checked_add(plain) else {
+            return framing_broken(conn);
+        };
+        // With equal frame and batch limits only a lone frame's length prefix may cross the limit.
+        let needs_prefix = batch_bytes > shared.config.largest_batch;
+        if needs_prefix && (more || !batch.is_empty()) {
+            return framing_broken(conn);
+        }
+        if !reservation.reserve(conn.closed(), plain, more).await
+            || !read_exact_bounded(&mut recv, stored, &mut stored_buf).await
+        {
+            return;
+        }
+        let Some(frames) = decoder.decode(codec, &stored_buf, plain, largest_frame) else {
+            return framing_broken(conn);
+        };
+        if stored_buf.capacity() > wire::SCRATCH_RETAIN_MAX {
+            stored_buf.clear();
+            stored_buf.shrink_to(wire::SCRATCH_RETAIN_MAX);
+        }
+        if (needs_prefix && frames.len() != 1)
+            || batch.len().saturating_add(frames.len()) > wire::MAX_FRAMES_PER_BATCH
+        {
+            return framing_broken(conn);
+        }
+        batch.extend(frames);
+        if !more {
+            let count = batch.len();
+            if reservation.deliver(machine, std::mem::take(&mut batch)) {
+                add(&shared.counters.interactive_frames_in, count);
+            }
+            reservation = InboundReservation::new(shared);
+        }
+    }
+}
+
 async fn read_stream(
     shared: Arc<Shared>,
     conn: Connection,
@@ -1005,8 +1217,6 @@ async fn read_stream(
     bulk_in_slots: Arc<Semaphore>,
 ) {
     let largest_frame = shared.config.largest_frame;
-    // A single frame of size `largest_frame` adds a 4-byte length prefix inside its interactive block.
-    let largest_block = largest_frame.saturating_add(4);
     let mut lane = [0u8; 1];
     if recv.read_exact(&mut lane).await.is_err() {
         return;
@@ -1016,47 +1226,7 @@ async fn read_stream(
             if interactive_seen.swap(true, Ordering::AcqRel) {
                 return framing_broken(&conn);
             }
-            let mut decoder = wire::BlockDecoder::new();
-            let mut stored_buf = Vec::new();
-            let (mut batch, mut batch_bytes) = (Vec::new(), 0usize);
-            loop {
-                if batch.is_empty() && !shared.wait_inbound_room(&conn).await {
-                    return;
-                }
-                let mut header = [0u8; wire::BLOCK_HEADER];
-                if recv.read_exact(&mut header).await.is_err() {
-                    return;
-                }
-                let Some((codec, more, stored, plain)) = wire::read_header(&header, largest_block)
-                else {
-                    return framing_broken(&conn);
-                };
-                batch_bytes = batch_bytes.saturating_add(plain);
-                if batch_bytes > shared.config.largest_batch {
-                    return framing_broken(&conn);
-                }
-                if !read_exact_bounded(&mut recv, stored, &mut stored_buf).await {
-                    return;
-                }
-                let Some(frames) = decoder.decode(codec, &stored_buf, plain, largest_frame) else {
-                    return framing_broken(&conn);
-                };
-                if stored_buf.capacity() > wire::SCRATCH_RETAIN_MAX {
-                    stored_buf.clear();
-                    stored_buf.shrink_to(wire::SCRATCH_RETAIN_MAX);
-                }
-                if batch.len().saturating_add(frames.len()) > wire::MAX_FRAMES_PER_BATCH {
-                    return framing_broken(&conn);
-                }
-                batch.extend(frames);
-                if !more {
-                    let count = batch.len();
-                    if shared.deliver(machine, std::mem::take(&mut batch)) {
-                        add(&shared.counters.interactive_frames_in, count);
-                    }
-                    batch_bytes = 0;
-                }
-            }
+            read_interactive(&shared, &conn, machine, recv).await;
         }
         wire::LANE_BULK => {
             let _permit = tokio::select! {
@@ -1078,6 +1248,13 @@ async fn read_stream(
                 return framing_broken(&conn);
             }
             let length = length as usize;
+            let mut reservation = InboundReservation::new(&shared);
+            if !reservation
+                .reserve(conn.closed(), inbound_frame_cost(length), false)
+                .await
+            {
+                return;
+            }
             let mut frame = Vec::new();
             let mut filled = 0usize;
             let mut hold = shared.bulk_hold.subscribe();
@@ -1107,7 +1284,7 @@ async fn read_stream(
                 }
             }
             frame.truncate(length);
-            if shared.deliver(machine, vec![frame]) {
+            if reservation.deliver(machine, vec![frame]) {
                 add(&shared.counters.bulk_frames_in, 1);
             }
         }
@@ -1692,16 +1869,9 @@ impl Mesh {
         }
         let link = lock(&self.shared.links)
             .get(&to)
-            .filter(|l| l.conn.close_reason().is_none() && !l.interactive.is_closed())
-            .map(|l| {
-                (
-                    l.conn.clone(),
-                    l.interactive.clone(),
-                    l.bulk_slots.clone(),
-                    l.bulk_queued.clone(),
-                )
-            });
-        let Some((conn, interactive, bulk_slots, bulk_queued)) = link else {
+            .filter(|l| l.conn.close_reason().is_none() && !l.outbound.interactive.is_closed())
+            .map(|l| (l.conn.clone(), l.outbound.clone(), l.bulk_slots.clone()));
+        let Some((conn, outbound, bulk_slots)) = link else {
             self.shared.start_dial_if_due(&self.handle, to);
             return Err(unreachable(format!(
                 "the machine {to} has no live connection; it is being dialed"
@@ -1718,47 +1888,37 @@ impl Mesh {
         let batch_bytes = batch
             .iter()
             .try_fold(0usize, |acc, f| acc.checked_add(f.len().checked_add(4)?));
-        let over_bounds = batch_bytes.is_none_or(|b| b > self.shared.config.largest_batch)
-            || batch.len() > wire::MAX_FRAMES_PER_BATCH
-            || batch
-                .iter()
-                .chain(&bulk)
-                .any(|f| f.len() > self.shared.config.largest_frame);
-        if over_bounds {
+        let count = batch.len();
+        let Some(plain) = batch_bytes.filter(|&bytes| {
+            (count == 1 || bytes <= self.shared.config.largest_batch)
+                && count <= wire::MAX_FRAMES_PER_BATCH
+                && batch
+                    .iter()
+                    .chain(&bulk)
+                    .all(|f| f.len() <= self.shared.config.largest_frame)
+        }) else {
             let shown = batch_bytes.unwrap_or(usize::MAX);
             return Err(unreachable(format!(
                 "a send of {shown} bytes to the machine {to} is over the mesh's bounds of a batch or a frame"
             )));
-        }
-        let Some(pending_bulk) = PendingBulk::reserve(&bulk_queued, bulk.len()) else {
-            return Err(unreachable(format!(
-                "the bulk send queue to the machine {to} is full"
-            )));
         };
-        if !batch.is_empty() {
-            let count = batch.len();
-            // One send is one batch: encoded and compressed off the host thread on the link's interactive writer.
-            if let Err(err) = interactive.try_send(batch) {
-                let why = match err {
-                    mpsc::error::TrySendError::Full(_) => {
-                        format!("the interactive queue to the machine {to} is full")
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {
-                        format!("the connection to the machine {to} closed")
-                    }
-                };
-                return Err(unreachable(why));
-            }
+        let pending = outbound
+            .enqueue(to, batch, plain, &bulk)
+            .map_err(unreachable)?;
+        if count != 0 {
             add(&self.shared.counters.interactive_frames_out, count);
         }
-        for (frame, guard) in bulk.into_iter().zip(pending_bulk.into_guards()) {
-            self.handle.spawn(write_bulk(
-                self.shared.clone(),
-                conn.clone(),
-                bulk_slots.clone(),
-                guard,
-                frame,
-            ));
+        if let Some(mut pending) = pending {
+            for frame in bulk {
+                let guard = pending.take_frame(frame.len());
+                self.handle.spawn(write_bulk(
+                    self.shared.clone(),
+                    conn.clone(),
+                    bulk_slots.clone(),
+                    guard,
+                    frame,
+                ));
+            }
         }
         Ok(())
     }
@@ -1788,9 +1948,24 @@ impl Mesh {
     }
     /// Every frame that arrived from an admitted machine, in the order each stream gave it.
     pub fn take(&self) -> Vec<(MachineId, Vec<u8>)> {
-        let taken = lock(&self.shared.inbound).take_all();
-        self.shared.inbound_drained.notify_waiters();
+        self.take_up_to(usize::MAX)
+    }
+
+    /// Drain complete frames in arrival order, counting payload and queue slot bytes. A nonempty
+    /// queue always yields at least one frame, even if it alone exceeds `max_bytes`.
+    pub fn take_up_to(&self, max_bytes: usize) -> Vec<(MachineId, Vec<u8>)> {
+        let mut inbound = lock(&self.shared.inbound);
+        let taken = inbound.take_up_to(max_bytes);
+        if !taken.is_empty() && !inbound.is_backpressured() {
+            drop(inbound);
+            self.shared.inbound_drained.notify_waiters();
+        }
         taken
+    }
+
+    /// Bytes still to be taken, including queue slots but not reads in progress.
+    pub fn inbound_queued_bytes(&self) -> usize {
+        lock(&self.shared.inbound).bytes
     }
 
     pub fn is_connected(&self, machine: MachineId) -> bool {
@@ -1930,6 +2105,13 @@ mod tests {
         );
     }
 
+    impl Shared {
+        // Inject a complete batch without a stream reader.
+        fn deliver(&self, machine: MachineId, frames: Vec<Vec<u8>>) -> bool {
+            InboundReservation::new(self).deliver(machine, frames)
+        }
+    }
+
     fn fresh_identity() -> TransportIdentity {
         let mut ks = core_secret::Keystore::in_memory();
         let handle = ks.generate();
@@ -1981,6 +2163,136 @@ mod tests {
                 Side::Accepted
             ));
         }
+    }
+
+    #[test]
+    fn full_interactive_channel_rolls_back_both_lanes_and_close_releases_the_rest() {
+        let (queues, rx) = Outbound::new();
+        let to = fresh_identity().machine();
+        for _ in 0..INTERACTIVE_QUEUE_BATCHES {
+            assert!(queues.enqueue(to, vec![Vec::new()], 4, &[]).is_ok());
+        }
+        assert!(queues.enqueue(to, vec![vec![1]], 5, &[vec![2]]).is_err());
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 0);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            queues.interactive_bytes.load(Ordering::Relaxed),
+            4 * INTERACTIVE_QUEUE_BATCHES
+        );
+        drop(rx);
+        assert_eq!(queues.interactive_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn bulk_writers_release_their_own_share_of_a_mixed_size_send() {
+        let (queues, _rx) = Outbound::new();
+        let small = 1 << 20;
+        let large = MAX_BULK_OUTBOUND_BYTES - small;
+        let frames = [vec![0; small], vec![0; large]];
+        let mut pending = PendingBulk::reserve(&queues, &frames).unwrap();
+        let first = pending.take_frame(small);
+        let second = pending.take_frame(large);
+        drop(pending);
+        assert!(PendingBulk::reserve(&queues, &[vec![1]]).is_none());
+        drop(first);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), large);
+        assert!(PendingBulk::reserve(&queues, &frames[..1]).is_some());
+        drop(second);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn partial_drains_keep_readers_asleep_until_the_watermark_clears() {
+        use std::task::{Context, Poll, Waker};
+
+        let mesh = Mesh::start(&fresh_identity(), MeshConfig::default(), true).unwrap();
+        let peer = fresh_identity().machine();
+        let large = INBOUND_BACKPRESSURE_BYTES + (1 << 20);
+        lock(&mesh.shared.inbound).push_batch(
+            peer,
+            vec![vec![1], vec![2], vec![], vec![0; large], vec![3]],
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut wait = std::pin::pin!(mesh.shared.wait_inbound_room_until(std::future::pending()));
+        let mut drained = std::pin::pin!(mesh.shared.inbound_drained.notified());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        assert!(drained.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            mesh.take_up_to(2 * inbound_frame_cost(1)),
+            vec![(peer, vec![1]), (peer, vec![2])]
+        );
+        assert_eq!(mesh.take_up_to(0), vec![(peer, vec![])]);
+        assert_eq!(
+            mesh.inbound_queued_bytes(),
+            inbound_frame_cost(large) + inbound_frame_cost(1)
+        );
+        assert!(lock(&mesh.shared.inbound).is_backpressured());
+        assert!(drained.as_mut().poll(&mut cx).is_pending());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        let taken = mesh.take_up_to(1);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].1.len(), large);
+        assert_eq!(mesh.inbound_queued_bytes(), inbound_frame_cost(1));
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(true));
+        assert_eq!(mesh.take(), vec![(peer, vec![3])]);
+        assert_eq!(mesh.inbound_queued_bytes(), 0);
+    }
+
+    #[test]
+    fn unfinished_batches_and_bulk_reads_share_room_until_cancellation() {
+        use std::future::pending;
+        use std::task::{Context, Poll, Waker};
+
+        let mesh = Mesh::start(&fresh_identity(), MeshConfig::default(), true).unwrap();
+        let shared = &mesh.shared;
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut batch = InboundReservation::new(shared);
+        let mut bulk = InboundReservation::new(shared);
+        let half = INBOUND_BACKPRESSURE_BYTES / 2;
+        let first = half - INBOUND_FRAME_OVERHEAD;
+        assert_eq!(
+            std::pin::pin!(batch.reserve(pending::<()>(), first, true)).poll(&mut cx),
+            Poll::Ready(true)
+        );
+        let mut other = InboundReservation::new(shared);
+        // Do not let another unfinished batch take room the first may still need.
+        assert!(
+            std::pin::pin!(other.reserve(pending::<()>(), 8, true))
+                .poll(&mut cx)
+                .is_pending()
+        );
+        let cost = inbound_frame_cost(half);
+        assert_eq!(
+            std::pin::pin!(bulk.reserve(pending::<()>(), cost, false)).poll(&mut cx),
+            Poll::Ready(true)
+        );
+        assert!(lock(&shared.inbound).is_backpressured());
+        {
+            let mut next = std::pin::pin!(batch.reserve(pending::<()>(), half + 1, true));
+            assert!(next.as_mut().poll(&mut cx).is_pending());
+            drop(bulk);
+            assert_eq!(next.as_mut().poll(&mut cx), Poll::Ready(true));
+        }
+        // The last block may cross an otherwise empty budget. A second stream must still wait.
+        let last = INBOUND_FRAME_OVERHEAD;
+        assert_eq!(
+            std::pin::pin!(batch.reserve(pending::<()>(), last, false)).poll(&mut cx),
+            Poll::Ready(true)
+        );
+        assert_eq!(
+            lock(&shared.inbound).in_flight_bytes,
+            INBOUND_BACKPRESSURE_BYTES + 1
+        );
+        {
+            let mut read = std::pin::pin!(other.reserve(pending::<()>(), 8, true));
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            drop(batch);
+            assert_eq!(read.as_mut().poll(&mut cx), Poll::Ready(true));
+        }
+        assert_eq!(lock(&shared.inbound).in_flight_bytes, 8);
+        drop(other);
+        assert_eq!(lock(&shared.inbound).in_flight_bytes, 0);
     }
 
     #[test]
