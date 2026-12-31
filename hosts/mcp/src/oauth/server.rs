@@ -2169,6 +2169,9 @@ fn build_redirect_location(
     loc
 }
 
+/// Standalone consent-page stylesheet. A place JSON, an ID or a URI is one run with no break point,
+/// and a browser makes a `<fieldset>` at least as wide as its longest run. So every box gives up
+/// that minimum and its text may break anywhere: a long value wraps inside the card.
 const STANDALONE_CONSENT_PAGE_CSS: &str = r#":root {
   color-scheme: light dark;
   --bg: #F6F2EB;
@@ -2207,6 +2210,7 @@ body {
 }
 main {
   width: 100%;
+  min-width: 0;
   max-width: 40rem;
   background: var(--card);
   border: 1px solid var(--border);
@@ -2242,6 +2246,7 @@ dl.meta dt {
 dl.meta dt:first-child { margin-top: 0; }
 dl.meta dd {
   margin: 0.15rem 0 0;
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 code {
@@ -2250,12 +2255,18 @@ code {
   background: var(--code-bg);
   padding: 0.12rem 0.35rem;
   border-radius: 4px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }
 fieldset {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.9rem 1rem;
   margin: 0 0 1.25rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 legend {
   padding: 0 0.4rem;
@@ -2284,6 +2295,11 @@ legend {
   color: var(--muted);
 }
 .seat-perms div { margin-top: 0.2rem; }
+.seat-option, .seat-perms, .seat-perms div {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .field {
   margin-bottom: 1.15rem;
 }

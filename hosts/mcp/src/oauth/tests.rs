@@ -2340,6 +2340,110 @@ fn oauth_consent_page_renders_tea_paper_safelight_and_session_lengths() {
     assert_eq!(ok.status, 302, "{}", ok.body);
 }
 
+/// A place JSON is one run with no break point, and a browser makes a `<fieldset>` at least as wide
+/// as its longest run. The page shows long values whole, so its style has to let them wrap.
+#[test]
+fn standalone_consent_page_css_prevents_long_place_json_overflow() {
+    let bx = TestBox::new("consent-long-place");
+    let place = json!({
+        "person": "Any",
+        "project": { "One": "0123456789abcdef".repeat(4) },
+        "domain": "Any",
+        "device": "Any",
+    })
+    .to_string();
+    let tools: Vec<String> = (0..12)
+        .map(|n| format!("notes.{}{n}", "long_verb_".repeat(8)))
+        .collect();
+    let mut seats = OAuthSeats::new();
+    seats
+        .add_seat(
+            OAuthSeat {
+                subject: "alice".into(),
+                key_folder: bx.seat_dir.clone(),
+                place: place.clone(),
+                tools: Some(tools.clone()),
+                reply_budget: None,
+                reply_view: None,
+            },
+            &bx.keys_dir,
+            true,
+        )
+        .unwrap();
+    seats.save_atomic(&oauth_seats_in(&bx.keys_dir)).unwrap();
+    let resource = format!("{PUBLIC_RESOURCE}/{}", "long-segment".repeat(20));
+    let books_path = mcp_books_in(&bx.keys_dir);
+    let mut books = Books::load(&books_path).unwrap();
+    books.set_public_endpoint(Some(resource.clone())).unwrap();
+    books.save_atomic(&books_path).unwrap();
+
+    let svc = bx.make_service();
+    let now = 1_800_100_000;
+    let client_id = register_public_client(&svc, now);
+    let resp = svc.handle(
+        Request {
+            method: "GET",
+            target: &format!(
+                "/oauth/authorize?{}",
+                form_encode(&[
+                    ("response_type", "code"),
+                    ("client_id", &client_id),
+                    ("redirect_uri", REDIRECT_URI),
+                    ("code_challenge", RFC7636_CHALLENGE),
+                    ("code_challenge_method", "S256"),
+                    ("resource", &resource),
+                    ("scope", DEFAULT_SCOPE),
+                ])
+            ),
+            headers: &[("Host", PUBLIC_HOST)],
+            body: "",
+        },
+        now,
+    );
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    for shown in [
+        format!("Place: <code>{}</code>", place.replace('"', "&quot;")),
+        format!("Tools: <code>{}</code>", tools.join(", ")),
+        format!("<dd><code>{resource}</code></dd>"),
+    ] {
+        assert!(resp.body.contains(&shown), "the page must show {shown}");
+    }
+
+    let (_, after) = resp.body.split_once("<style>").expect("inline <style>");
+    let (css, _) = after.split_once("</style>").expect("closing </style>");
+    // The declarations of every rule whose selector list names `selector`.
+    let declared = |selector: &str| -> String {
+        css.split('}')
+            .filter_map(|rule| rule.rsplit_once('{'))
+            .filter(|(selectors, _)| selectors.split(',').any(|one| one.trim() == selector))
+            .map(|(_, declarations)| declarations)
+            .collect()
+    };
+    let shrinks_and_wraps = "min-width: 0; max-width: 100%; overflow-wrap: anywhere;";
+    for (selector, wanted) in [
+        ("main", "min-width: 0;"),
+        ("dl.meta dd", "overflow-wrap: anywhere;"),
+        ("code", "max-width: 100%; overflow-wrap: anywhere;"),
+        ("fieldset", "min-width: 0; max-width: 100%;"),
+        (".seat-option", shrinks_and_wraps),
+        (".seat-perms", shrinks_and_wraps),
+        (".seat-perms div", shrinks_and_wraps),
+    ] {
+        let rules = declared(selector);
+        for declaration in wanted.split_inclusive(';').map(str::trim) {
+            assert!(
+                rules.contains(declaration),
+                "`{selector}` needs `{declaration}`, has: {rules}"
+            );
+        }
+    }
+    for outside in [
+        "<script", "<link", "<img", "@import", "url(", "http://", "https://",
+    ] {
+        assert!(!css.contains(outside), "the style must not hold {outside}");
+    }
+}
+
 #[test]
 fn oauth_sliding_session_length_extends_on_refresh_and_supports_until_revoked() {
     let bx = TestBox::new("sliding-session");
