@@ -232,3 +232,72 @@ fn receipts_grant_b3_pack_reads_refused_run_receipt_in_its_grant_and_sees_nothin
     assert_eq!(meta[0].made_with, here.made_with);
     assert_eq!(meta[0].cost, here.cost);
 }
+
+#[test]
+fn b3_fix_hold_gate_agent_place_grant_for_owner_scoped_to_grant_place() {
+    use core_rows::scope::{Axis, Place};
+
+    let mut lab = Lab::rooted();
+    let owner = Holder::person(lab.owner);
+    let home = world("home");
+    let room = Place {
+        facet: Axis::One(id("room")),
+        ..home
+    };
+    let other = world("other");
+
+    let agent = lab.let_in_agent("Agent", &[powers::READ]);
+    lab.give_at(agent.holder(), &[powers::VAULT_RECEIPTS], home);
+    let bob = lab.let_in("Bob", &[powers::READ]);
+
+    lab.later(1);
+    let from = Moment(lab.clock);
+    lab.keep(OWNER, KIND_RECORD, "in home", home);
+    lab.keep(OWNER, KIND_RECORD, "in room", room);
+    lab.keep(OWNER, KIND_RECORD, "in other", other);
+    let to = lab.clock;
+
+    let query = ReceiptsScopedAsk {
+        from,
+        include_meta: Some(true),
+        ..ask(to).into()
+    };
+
+    let owners: ReceiptsMetaPage = lab.read(OWNER, RECEIPTS, &query);
+    assert_eq!(owners.receipts.len(), 3);
+    let owner_meta = owners.meta.unwrap();
+    let home_ids: Vec<_> = owners
+        .receipts
+        .iter()
+        .zip(&owner_meta)
+        .filter(|(_, m)| m.place == home || m.place == room)
+        .map(|(r, _)| r.receipt)
+        .collect();
+    assert_eq!(home_ids.len(), 2);
+
+    let page: ReceiptsMetaPage = decode(&done(lab.call_for(&agent, owner, RECEIPTS, &query)).0);
+    let got_ids: Vec<_> = page.receipts.iter().map(|r| r.receipt).collect();
+    assert_eq!(got_ids, home_ids);
+    let meta = page.meta.unwrap();
+    assert_eq!(meta.len(), 2);
+    assert_eq!(meta[0].place, home);
+    assert_eq!(meta[1].place, room);
+    assert_eq!(page.next, None);
+
+    let outside = ReceiptsScopedAsk {
+        place: Some(other),
+        ..query.clone()
+    };
+    let empty = ReceiptsMetaPage {
+        receipts: Vec::new(),
+        next: None,
+        upkeep: Some(0),
+        meta: Some(Vec::new()),
+    };
+    let agent_outside: ReceiptsMetaPage =
+        decode(&done(lab.call_for(&agent, owner, RECEIPTS, &outside)).0);
+    assert_eq!(agent_outside, empty);
+
+    let bob_page: ReceiptsMetaPage = decode(&done(lab.call_for(&bob, owner, RECEIPTS, &query)).0);
+    assert_eq!(bob_page, empty);
+}
