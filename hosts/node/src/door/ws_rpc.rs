@@ -1894,6 +1894,36 @@ pub(in crate::door) mod tests {
             assert_eq!(frame.last, Some(true));
             serde_json::from_slice(&frame.payload).unwrap()
         }
+
+        /// Reads pushes until `expected` updates came, as `(subscription, answer)` in the order they came. A timer flush
+        /// yields when its turn budget is spent, so one commit may reach its subscriptions in several frames: a
+        /// `sub.batch` for two or more of them, a `sub.data` for one alone.
+        fn read_sub_updates(&mut self, expected: usize) -> Vec<(u64, Value)> {
+            let mut got = Vec::with_capacity(expected);
+            while got.len() < expected {
+                let Message::Binary(raw) = self.0.read().unwrap() else {
+                    panic!("expected a subscription update");
+                };
+                let frame = ClientFrame::decode(&raw).unwrap();
+                match frame.kind.as_str() {
+                    "sub.batch" => {
+                        assert_eq!(frame.last, Some(true));
+                        let batch: Value = serde_json::from_slice(&frame.payload).unwrap();
+                        let items = batch["items"].as_array().unwrap();
+                        assert!(!items.is_empty());
+                        for item in items {
+                            got.push((item["id"].as_u64().unwrap(), item["data"].clone()));
+                        }
+                    }
+                    "sub.data" => {
+                        assert_eq!(frame.last, Some(true));
+                        got.push((frame.id, serde_json::from_slice(&frame.payload).unwrap()));
+                    }
+                    kind => panic!("expected a subscription update, not {kind}"),
+                }
+            }
+            got
+        }
     }
 
     fn serve_frames(work: impl FnOnce(&mut Frames, PersonId, Doors) + Send) {
@@ -2020,14 +2050,13 @@ pub(in crate::door) mod tests {
                 }
             }
 
-            // All these subscriptions share one evaluation, but not one rendering.
+            // All these subscriptions share one evaluation a turn, but not one rendering.
             invite("Guide");
-            let pushed = frames.read("sub.batch");
-            let items = pushed["items"].as_array().unwrap();
-            assert_eq!(items.len(), live.len());
-            for (i, (full, commit)) in live.into_iter().enumerate() {
-                assert_eq!(items[i]["id"], i + 1);
-                assert!(check(&items[i]["data"], full, 2) > commit);
+            let got = frames.read_sub_updates(live.len());
+            assert_eq!(got.len(), live.len());
+            for (i, ((id, data), (full, commit))) in got.into_iter().zip(live).enumerate() {
+                assert_eq!(id, (i + 1) as u64);
+                assert!(check(&data, full, 2) > commit);
             }
         });
     }
