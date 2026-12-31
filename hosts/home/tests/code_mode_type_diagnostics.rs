@@ -94,3 +94,47 @@ finish({ lines, titles: found.map(({ note }) => note.title) });"#;
     let below = r#"await notes.pad.line({ pad: "p", text: "t", mark: "Kept", pin: false });"#;
     assert_eq!(told(&typed, below), "1:45 TS2322");
 }
+
+/// The forms that the program hands its checker type the verbs of a pack it links: a whole call is clean, and a field
+/// that the verb's form lacks is told where it stands.
+#[test]
+fn seam_checker_forms_program_helper_types_linked_verbs_and_catches_bad_field() {
+    let linked = host_home::linked::linked();
+    let core = core_gate::tables::core_decl().unwrap();
+    let forms = Arc::new(Forms::of(&core, &linked.compiled, &linked.forms));
+    let verb_forms = host_node::program::verb_forms_for(&linked.compiled);
+    let mut named = verb_forms.iter().map(|(verb, ..)| verb.as_str());
+    assert!(named.any(|verb| verb == "setting.read"));
+    let mut path = default_tsrs_path();
+    if !path.is_file() {
+        // A scratch home has no tools; they lie beside Cargo's.
+        let cargo = std::path::PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
+        path = cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH);
+    }
+    let checker = CodeModeChecker::with_binary(path).with_forms(forms, verb_forms);
+
+    let mut packs = linked.compiled.iter();
+    let notes = packs.find(|pack| pack.name == pack_notes::PACK).unwrap();
+    let mut vault = Vault::open(Build::default().with_pack(notes.clone(), pack_notes::body()));
+    vault.install(notes);
+    let listed = vault.owner_answer(LIST_VERBS, &(), log_place());
+    let mut verbs = decode_list_verbs(&done(listed, &LIST_VERBS).0).unwrap();
+    verbs.retain(|verb| verb.owner == pack_notes::PACK);
+    let declarations_dts = build_caller_surface(&verbs).unwrap().declarations_dts;
+    let told = |program: &str| {
+        let request = CheckerRequest {
+            declarations_dts: declarations_dts.clone(),
+            program_ts: program.into(),
+        };
+        let answer = checker.call(&CHECK, &forms::encode(&request)).unwrap();
+        let answer: TypeDiagnostics = forms::read(&answer).unwrap();
+        assert_eq!(answer.status, TypecheckStatus::Checked);
+        let faults = answer.diagnostics.iter();
+        let faults = faults.map(|at| format!("{}:{} {}", at.line, at.column, at.code));
+        faults.collect::<Vec<_>>().join("\n")
+    };
+    let clean = r#"const found = await notes.find({ words: "plan", kind: null, count: 1 });
+finish(found);"#;
+    assert_eq!(told(clean), "");
+    assert_eq!(told(r#"await notes.find({ query: "x" });"#), "1:20 TS2353");
+}

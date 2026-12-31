@@ -442,6 +442,39 @@ fn fenced_runner_admitting(
     (runner, admitted)
 }
 
+/// Verb `(name, input_form, output_form)` pairs for the core and every compiled pack declaration,
+/// used to enrich Code Mode TypeScript declarations from the host's walked [`Forms`].
+pub fn verb_forms_for(compiled: &[Declaration]) -> Vec<(Name, Name, Name)> {
+    // A core declaration that does not hold refuses the open itself.
+    let core = core_gate::tables::core_decl();
+    let verbs = core.iter().chain(compiled).flat_map(|d| &d.verbs);
+    verbs
+        .map(|v| (v.name.clone(), v.input.clone(), v.output.clone()))
+        .collect()
+}
+
+/// Installs code mode's runner and its type checker in `ports`, both over the host's `forms`: the
+/// checker knows each verb of `verb_forms` ([`verb_forms_for`]) by the types of its forms. Answers
+/// whether python3 was admitted, as [`fenced_runner_admitting`] does.
+fn configure_code_fence(
+    ports: &mut core_gate::Ports,
+    forms: Arc<Forms>,
+    verb_forms: Vec<(Name, Name, Name)>,
+    speakers: crate::outside::Speakers,
+) -> bool {
+    let python;
+    (ports.runner, python) = fenced_runner_admitting(forms.clone(), speakers.clone());
+    ports.local.insert(
+        Name::new("codemode.checker"),
+        Arc::new(
+            crate::typecheck::CodeModeChecker::native()
+                .with_speakers(speakers)
+                .with_forms(forms, verb_forms),
+        ),
+    );
+    python
+}
+
 /// The host's startup line of code mode's runner: the fences it holds, or none.
 fn runner_line(runner: bool, python: bool) -> &'static str {
     match (runner, python) {
@@ -802,17 +835,11 @@ impl Program {
             }
         }
         let code_speakers = opening.speakers.clone();
+        let verb_forms = verb_forms_for(&opening.compiled);
         let configure = move |ports: &mut core_gate::Ports, forms| {
             let mut python = false;
             if code_fence {
-                (ports.runner, python) = fenced_runner_admitting(forms, code_speakers.clone());
-                ports.local.insert(
-                    Name::new("codemode.checker"),
-                    Arc::new(
-                        crate::typecheck::CodeModeChecker::native()
-                            .with_speakers(code_speakers.clone()),
-                    ),
-                );
+                python = configure_code_fence(ports, forms, verb_forms, code_speakers);
             }
             println!(
                 "code runner: {}",
@@ -2002,16 +2029,10 @@ impl Program {
                 let _local_models_ready =
                     apply_local_models_on_opening(&mut opening, &local_models);
                 let code_speakers = opening.speakers.clone();
+                let verb_forms = verb_forms_for(&opening.compiled);
                 let configure = move |ports: &mut core_gate::Ports, forms| {
                     if code_fence {
-                        (ports.runner, _) = fenced_runner_admitting(forms, code_speakers.clone());
-                        ports.local.insert(
-                            Name::new("codemode.checker"),
-                            Arc::new(
-                                crate::typecheck::CodeModeChecker::native()
-                                    .with_speakers(code_speakers.clone()),
-                            ),
-                        );
+                        configure_code_fence(ports, forms, verb_forms, code_speakers);
                     }
                 };
                 let mut host = Host::open_with_forms(opening, OpenMode::MakeOnEmpty, configure)?;
@@ -2822,5 +2843,44 @@ fn submit_job_authorize(
         }
     } else {
         emit_detached_error(DetachedError::NoAnswer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each verb of the core and of the linked packs goes with the forms it declares, and code mode's checker is
+    /// handed them beside its runner.
+    #[test]
+    fn seam_checker_forms_wired_in_configure_code_fence() {
+        let verb_forms = verb_forms_for(&[pack_notes::declaration()]);
+        for (verb, input, output) in [
+            ("setting.read", "setting.key", "setting.in_force"),
+            ("memory.read_row", "memory.row_key", "memory.seen_row"),
+            ("notes.find", "notes.form.find_args", "notes.form.found"),
+            (
+                "notes.pad.line",
+                "notes.form.pad_line_args",
+                "notes.form.pad_state",
+            ),
+        ] {
+            let declared = (Name::new(verb), Name::new(input), Name::new(output));
+            assert!(verb_forms.contains(&declared), "{verb}");
+        }
+
+        let mut ports = core_gate::Ports::default();
+        let forms = Arc::new(Forms::walked(&[pack_notes::forms]));
+        configure_code_fence(&mut ports, forms, verb_forms, Default::default());
+        assert!(ports.runner.is_some());
+        let checker = &ports.local[&Name::new("codemode.checker")];
+        // As many bytes as the checker takes at most. With the types of `notes.find` written in they are more, which it
+        // says (6, `TypecheckStatus::Oversize`) before it looks for its binary: a scratch home has none.
+        let declarations =
+            "declare namespace notes { function find(input: unknown): Promise<unknown>; }";
+        let program = " ".repeat(crate::typecheck::MAX_TYPECHECK_BYTES - declarations.len());
+        let request = postcard::to_allocvec(&(declarations, program)).unwrap();
+        let told = checker.call(&Name::new("codemode.checker.check"), &request);
+        assert_eq!(told.unwrap()[0], 6);
     }
 }
