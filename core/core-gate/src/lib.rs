@@ -88,7 +88,10 @@ pub mod core_body {
 
 pub mod call; // G6
 pub use call::read_view::GateReadView;
-pub use call::{GateReadHandle, PinnedRead, PureReadOutcome};
+pub use call::{
+    GateReadHandle, HostMomentOutcome, HostMomentReq, PinnedRead, PureReadOutcome,
+    host_moment_verb,
+};
 pub mod open; // G6
 
 pub mod company_frame;

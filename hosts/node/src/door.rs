@@ -1822,6 +1822,7 @@ impl Host {
             "form_schema" => self.door_form_schema(&params),
             "call" => self.door_call_stepped(params, side, steps),
             "calls" => self.door_calls(&params, side, &mut meta.verbs),
+            "host_moment" => self.door_host_moment(params, side),
             "acts_to_sign" => self.door_acts_to_sign(&params),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
             "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
@@ -3079,6 +3080,115 @@ impl Host {
         Ok(answer)
     }
 
+    /// Fires a host lifecycle moment directly through this host's Gate at the current clock time.
+    pub fn fire_host_moment(
+        &mut self,
+        req: core_gate::HostMomentReq,
+    ) -> Result<core_gate::HostMomentOutcome, core_base::register::Refusal> {
+        let times = self.clock.now();
+        self.gate.fire_host_moment(req, times)
+    }
+
+    fn door_host_moment(
+        &mut self,
+        params: Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        use core_pack_api::decls::grant::Holder;
+
+        let (call, presented) = params.call_parts(side)?;
+        let times = self.clock.now();
+        let moment = match params.moment.as_deref() {
+            Some("turn_generate") => core_pack_api::HostMoment::TurnGenerate,
+            Some("session_open") => core_pack_api::HostMoment::SessionOpen,
+            Some("session_close") => core_pack_api::HostMoment::SessionClose,
+            Some("compact") => core_pack_api::HostMoment::Compact,
+            Some("wake") => core_pack_api::HostMoment::Wake,
+            Some("budget_hit") => core_pack_api::HostMoment::BudgetHit,
+            Some(other) => {
+                return Err((-32602, format!("unknown host moment {other}"), None));
+            }
+            None => {
+                return Err((-32602, "host_moment names no moment".into(), None));
+            }
+        };
+        let phase = match params.phase.as_deref() {
+            None | Some("after") => core_pack_api::Phase::After,
+            Some("before") => core_pack_api::Phase::Before,
+            Some(other) => {
+                return Err((-32602, format!("unknown host moment phase {other}"), None));
+            }
+        };
+        let place = place_of(&self.forms, params.place)?;
+        let verb_name = core_gate::host_moment_verb(moment);
+        let actor = match presented {
+            Some(presented) => {
+                let asked = self.asked.remove(&call).unwrap_or(times);
+                self.gate
+                    .prove_host_moment_actor(call, verb_name, place, presented, asked, times)
+                    .map_err(refused)?
+            }
+            None => {
+                debug_assert_eq!(side, Side::Owners);
+                if let Some(presented) = self.gate.present_signing_key(call, times) {
+                    self.gate
+                        .prove_host_moment_actor(call, verb_name, place, presented, times, times)
+                        .unwrap_or_else(|_| {
+                            self.gate
+                                .first_person()
+                                .map(Holder::person)
+                                .unwrap_or_else(|| Holder::machine(self.gate.machine()))
+                        })
+                } else {
+                    self.gate
+                        .first_person()
+                        .map(Holder::person)
+                        .unwrap_or_else(|| Holder::machine(self.gate.machine()))
+                }
+            }
+        };
+        // NEVER let a caller spoof another actor's Holder.
+        if let Some(claimed) = params.actor.as_deref()
+            && claimed != actor.id.to_hex()
+        {
+            return Err((
+                -32001,
+                "a caller may not spoof another actor on host_moment".into(),
+                Some(json!({"word": NOT_THE_OWNERS_SIDE})),
+            ));
+        }
+        let args = match params.args {
+            Some(raw) if raw.get() != "null" => raw.get().as_bytes().to_vec(),
+            _ => b"{}".to_vec(),
+        };
+        let result = match params.result {
+            Some(raw) if raw.get() != "null" => Some(raw.get().as_bytes().to_vec()),
+            _ => None,
+        };
+        let req = core_gate::HostMomentReq {
+            moment,
+            phase,
+            place,
+            actor,
+            for_whom: actor,
+            call_tag: call.0.to_stored().to_vec(),
+            args,
+            result,
+        };
+        let outcome = self.gate.fire_host_moment(req, times).map_err(refused)?;
+        let rewritten_args = outcome.rewritten_args.as_deref().map(|bytes| {
+            serde_json::from_slice::<Value>(bytes)
+                .unwrap_or_else(|_| Value::String(core_base::hex::encode(bytes)))
+        });
+        Ok(json!({
+            "receipt": outcome.receipt.map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+            "skipped": outcome.skipped,
+            "notes": serde_json::to_value(&outcome.notes).unwrap_or(Value::Array(Vec::new())),
+            "enqueued": outcome.enqueued,
+            "rewritten_args": rewritten_args,
+        }))
+    }
+
     fn door_call(
         &mut self,
         params: Params,
@@ -3404,6 +3514,10 @@ pub(super) struct Params {
     state: Option<String>,
     /// Optional CL-4=A publish/push/release archival barrier flag (`group_commit_flush`).
     barrier: Option<bool>,
+    /// Host lifecycle moment fields (`host_moment`).
+    moment: Option<String>,
+    phase: Option<String>,
+    result: Option<Box<RawValue>>,
 }
 
 impl Params {

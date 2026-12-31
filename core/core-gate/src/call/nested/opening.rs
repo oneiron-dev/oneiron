@@ -405,7 +405,7 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
     };
     let mut notes = Vec::new();
     let hooked = hooks::before(
-        &gate,
+        &mut gate,
         &read,
         &mut direct_flight,
         &mut direct_judged,

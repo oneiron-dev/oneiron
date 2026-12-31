@@ -1455,6 +1455,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let mut answers = std::env::var(ANSWERS_VAR).ok();
     let mut addressed_flags: Vec<String> = Vec::new();
     let mut session = None;
+    let mut reason = None::<String>;
     let (mut harness_pid, mut mark_scope) = (None::<String>, None::<String>);
     let (mut compact, mut goes_on, mut host_ended) = (false, false, false);
     let mut table = std::env::var(TABLE_VAR).ok();
@@ -1486,6 +1487,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 addressed_flags.push(who.to_string());
             }
             ["--session", id] => session = Some(id.to_string()),
+            ["--reason", text] if event == "wake" => reason = Some(text.to_string()),
             ["--harness-pid", pid] if event == "start" => harness_pid = Some(pid.to_string()),
             ["--mark-scope", word] if event == "start" && is_scope(word) => {
                 mark_scope = Some(word.to_string());
@@ -1521,7 +1523,33 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 }
             })
             .or_else(env_session);
+        let place_opt = place.filter(|p| !p.trim().is_empty());
+        let door_at = door::found_door();
+        let key = folder.as_deref().and_then(|f| OwnKey::open(f).ok());
+        let args = json!({ "session": id });
+        let door_live = match door_at.as_deref() {
+            Some(at) => send_host_moment(
+                at,
+                key.as_ref(),
+                place_opt.as_deref(),
+                "compact",
+                "before",
+                args.clone(),
+            )
+            .is_ok(),
+            None => false,
+        };
         standing::epoch(folder.as_deref(), id.as_deref(), true);
+        if door_live && let Some(at) = door_at.as_deref() {
+            let _ = send_host_moment(
+                at,
+                key.as_ref(),
+                place_opt.as_deref(),
+                "compact",
+                "after",
+                args,
+            );
+        }
         return ExitCode::SUCCESS;
     }
     let place = place.filter(|p| !p.trim().is_empty());
@@ -1608,18 +1636,35 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             // Where the session's log lies is marked before the door is asked anything.
             let logged = live_import::opening(&hook, &input, id.as_deref());
             // Rotate before joining an MCP opening: that turn cannot acknowledge this epoch.
-            let epoch = standing::epoch(
-                hook.folder.as_deref(),
-                id.as_deref(),
-                compact || standing::compact_event(&input),
-            );
-            let session = session_named(id);
+            let is_compact = compact || standing::compact_event(&input);
+            let epoch = standing::epoch(hook.folder.as_deref(), id.as_deref(), is_compact);
+            let session = session_named(id.clone());
             let count = count.unwrap_or_else(|| start_blocks::Values::shipped().count());
             let session = session.as_deref();
             let log = transcript.as_ref();
             let goes_on = goes_on || standing::goes_on_event(&input);
+            let moment_args = json!({
+                "session": id,
+                "room": hook.room,
+                "goes_on": goes_on,
+                "compact": is_compact,
+            });
+            if !goes_on && !is_compact {
+                hook.fire_host_moment("session_open", "before", moment_args.clone());
+            }
+            if is_compact {
+                hook.fire_host_moment("compact", "before", moment_args.clone());
+            }
+            hook.fire_host_moment("turn_generate", "before", moment_args.clone());
             let started = resumed::run_start(&hook, &words, count, session, epoch, log, goes_on);
             live_import::recover(&hook, logged.as_deref(), live_import::from_kit(&input));
+            if !goes_on && !is_compact {
+                hook.fire_host_moment("session_open", "after", moment_args.clone());
+            }
+            if is_compact {
+                hook.fire_host_moment("compact", "after", moment_args.clone());
+            }
+            hook.fire_host_moment("turn_generate", "after", moment_args);
             started
         }
         "end" => {
@@ -1643,10 +1688,91 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             handed.said_until_it_died(hook.folder.as_deref(), session.as_deref());
             let ended = resumed::run_end(&hook, &handed, session.as_deref());
             handed.log.settle(&hook);
+            hook.fire_host_moment(
+                "session_close",
+                "after",
+                json!({
+                    "session": id,
+                    "room": hook.room,
+                    "closing": closing,
+                    "by_host": handed.by_host,
+                }),
+            );
             ended
+        }
+        "wake" => {
+            let id = session.or_else(env_session);
+            let args = json!({
+                "session": id,
+                "room": hook.room,
+                "reason": reason,
+            });
+            if let Some(before) = hook.fire_host_moment("wake", "before", args.clone()) {
+                if let Some(skipped) = before.get("skipped").and_then(Value::as_str) {
+                    println!("skipped: {skipped}");
+                    return ExitCode::from(2);
+                }
+                if let Some(notes) = before.get("notes").and_then(Value::as_array) {
+                    for note in notes {
+                        if let Some(text) = note.get("note").and_then(Value::as_str) {
+                            println!("{text}");
+                        }
+                    }
+                }
+            }
+            if let Some(after) = hook.fire_host_moment("wake", "after", args)
+                && let Some(notes) = after.get("notes").and_then(Value::as_array)
+            {
+                for note in notes {
+                    if let Some(text) = note.get("note").and_then(Value::as_str) {
+                        println!("{text}");
+                    }
+                }
+            }
+            ExitCode::SUCCESS
         }
         _ => usage(),
     }
+}
+
+fn send_host_moment(
+    door_at: &std::path::Path,
+    key: Option<&OwnKey>,
+    place: Option<&str>,
+    moment: &str,
+    phase: &str,
+    args: Value,
+) -> std::io::Result<Option<Value>> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("moment".into(), Value::String(moment.to_owned()));
+    obj.insert("phase".into(), Value::String(phase.to_owned()));
+    obj.insert("args".into(), args);
+    if let Some(p) = place
+        && let Ok(parsed) = serde_json::from_str::<Value>(p)
+    {
+        obj.insert("place".into(), parsed);
+    }
+    if let Some(key) = key {
+        let proofs = door::fresh_proofs_as(door_at, key, 1)?;
+        let Some((call_name, proof)) = proofs.into_iter().next() else {
+            return Ok(None);
+        };
+        obj.insert("call".into(), Value::String(call_name));
+        obj.insert("as".into(), proof);
+    }
+    let payload = Value::Object(obj).to_string();
+    let answer = door::ask_raw(door_at, "host_moment", &payload)?;
+    if answer.get("error").is_some() {
+        return Ok(None);
+    }
+    let Some(result) = answer.get("result").cloned() else {
+        return Ok(None);
+    };
+    // Guard against TestDoor returning a dummy challenge object for unknown methods.
+    if result.get("challenge").is_some() && result.get("receipt").is_none() {
+        return Ok(None);
+    }
+    Ok(Some(result))
 }
 
 fn usage() -> ExitCode {
@@ -1657,7 +1783,9 @@ fn usage() -> ExitCode {
          [--mark-scope <word>] | \
          [--as <folder>] hook compact [--session <id>] | \
          [--as <folder>] hook end [--place <json>] [--room <id>] [--thread <id>] \
-         [--answers <id>] [--addressed <person>] [--session <id>] [--host-ended] < turn"
+         [--answers <id>] [--addressed <person>] [--session <id>] [--host-ended] < turn | \
+         [--as <folder>] hook wake [--session <id>] [--place <json>] [--room <id>] \
+         [--reason <text>]"
     );
     ExitCode::from(1)
 }
@@ -5141,6 +5269,35 @@ impl Hook {
         .map_err(|e| format!("{verb}: {e}"))?;
         view::heard(verb, &raw);
         result_of(verb, &raw)
+    }
+
+    /// Fires a host lifecycle moment over the door, failing open on older doors, TestDoor,
+    /// or elapsed deadlines so existing hook flows never break.
+    fn fire_host_moment(&self, moment: &str, phase: &str, args: Value) -> Option<Value> {
+        if self.silent.get()
+            || Deadline::remaining() == Some(Duration::ZERO)
+            || self.known_deadline.get().is_some_and(|limit| {
+                Deadline::now().saturating_duration_since(self.started) >= limit
+            })
+        {
+            return None;
+        }
+        match send_host_moment(
+            &self.door,
+            self.key.as_ref(),
+            self.place.as_deref(),
+            moment,
+            phase,
+            args,
+        ) {
+            Ok(value) => value,
+            Err(err) => {
+                if err.to_string().contains(door::PATH_SILENT) {
+                    self.silent.set(true);
+                }
+                None
+            }
+        }
     }
 
     /// One call at the door, as the hook's person: the door's answer as it came (`result` or `error`).
@@ -10161,5 +10318,503 @@ mod tests {
             assert_eq!(raced.asked, told);
             assert_eq!(raced.opened().as_deref(), Some("ab12"));
         });
+    }
+
+    const B8_HOOK_CHILD: &str = "ONEIRON_TEST_B8_HOOK_CHILD";
+
+    #[test]
+    fn b8_door_host_moment_rpc_and_hook_cli_fire_session_open_close_and_wake() {
+        use core_base::register::{Name, Refusal};
+        use core_gate::commit::every_receipt;
+        use core_gate::host_moment_verb;
+        use core_pack_api::decls::grant::{Holder, powers};
+        use core_pack_api::rows::store::View;
+        use core_pack_api::{
+            ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt, HookDecl,
+            HookOutcome, HookPoint, HostMoment, OutcomeKind, Phase, Pin, Version,
+        };
+        use proofs_host::{Build, Vault};
+        use std::io::Write as _;
+        use std::process::Stdio;
+
+        if let Ok(raw) = std::env::var(B8_HOOK_CHILD) {
+            let _deadline = Deadline::enter(Instant::now() + Duration::from_secs(30));
+            let args: Vec<String> = serde_json::from_str(&raw).expect("child args JSON");
+            let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let code = main(None, &args[0], &rest);
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            if code == ExitCode::SUCCESS {
+                std::process::exit(0);
+            }
+            std::process::exit(2);
+        }
+
+        let pack_name = Name::new("b8door");
+        let mut decl = Declaration::new(pack_name, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.grant_asked.powers.insert(powers::READ);
+        decl.hooks = vec![
+            HookDecl {
+                name: Name::new("b8door.session_open"),
+                at: HookAt::Host {
+                    moment: HostMoment::SessionOpen,
+                    phase: Phase::After,
+                },
+                actors: Vec::new(),
+                priority: 0,
+                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
+            },
+            HookDecl {
+                name: Name::new("b8door.session_close"),
+                at: HookAt::Host {
+                    moment: HostMoment::SessionClose,
+                    phase: Phase::After,
+                },
+                actors: Vec::new(),
+                priority: 0,
+                outcomes: vec![OutcomeKind::Continue, OutcomeKind::Annotate],
+            },
+            HookDecl {
+                name: Name::new("b8door.compact"),
+                at: HookAt::Host {
+                    moment: HostMoment::Compact,
+                    phase: Phase::After,
+                },
+                actors: Vec::new(),
+                priority: 0,
+                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
+            },
+            HookDecl {
+                name: Name::new("b8door.wake_before"),
+                at: HookAt::Host {
+                    moment: HostMoment::Wake,
+                    phase: Phase::Before,
+                },
+                actors: Vec::new(),
+                priority: 0,
+                outcomes: vec![
+                    OutcomeKind::Continue,
+                    OutcomeKind::Skip,
+                    OutcomeKind::AddNote,
+                ],
+            },
+            HookDecl {
+                name: Name::new("b8door.wake_after"),
+                at: HookAt::Host {
+                    moment: HostMoment::Wake,
+                    phase: Phase::After,
+                },
+                actors: Vec::new(),
+                priority: 0,
+                outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
+            },
+        ];
+
+        struct B8DoorBody(Pin);
+        impl CompiledBody for B8DoorBody {
+            fn pin(&self) -> Pin {
+                self.0.clone()
+            }
+            fn call(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &[u8],
+                _: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                Ok(Answer::default())
+            }
+            fn hook(
+                &self,
+                hook: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                let parsed: Value = serde_json::from_slice(&point.args).unwrap_or(Value::Null);
+                if hook.as_str() == "b8door.wake_before"
+                    && parsed.get("reason").and_then(Value::as_str) == Some("block-me")
+                {
+                    return Ok(vec![HookOutcome::Skip {
+                        reason: "blocked-by-hook".into(),
+                    }]);
+                }
+                if hook.as_str() == "b8door.session_close" {
+                    return Ok(vec![HookOutcome::Annotate("door-session-closed".into())]);
+                }
+                Ok(vec![HookOutcome::AddNote(format!(
+                    "fired:{}",
+                    hook.as_str()
+                ))])
+            }
+        }
+
+        let body = B8DoorBody(decl.pin());
+        let mut vault = Vault::open(Build::default().with_pack(decl.clone(), body));
+        vault.install(&decl);
+        let owner_id = vault.owner_person();
+        let bob = vault.let_in("Bob", None);
+        let bob_signer = vault.signer(bob.key);
+
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const RPC_WAIT: Duration = Duration::from_secs(10);
+        const READY_WAIT: Duration = Duration::from_secs(30);
+        const CHILD_WAIT: Duration = Duration::from_secs(30);
+        const STOP_WAIT: Duration = Duration::from_secs(15);
+
+        let dir = tempfile::tempdir().unwrap();
+        let owner_door = dir.path().join("owner.door");
+        let seats_door = dir.path().join("seats.door");
+        let owner_listener =
+            std::os::unix::net::UnixListener::bind(&owner_door).expect("bind owner door");
+        std::fs::set_permissions(&owner_door, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod owner door 0600");
+        let seats_listener =
+            std::os::unix::net::UnixListener::bind(&seats_door).expect("bind seats door");
+        std::fs::set_permissions(&seats_door, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod seats door 0600");
+
+        let server_exited = AtomicBool::new(false);
+        let test_name =
+            "hook::tests::b8_door_host_moment_rpc_and_hook_cli_fire_session_open_close_and_wake";
+        let run_cli = |args: &[&str], stdin_bytes: Option<&[u8]>| -> std::process::Output {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            for (k, _) in std::env::vars_os() {
+                if k.to_string_lossy().starts_with("ONEIRON_") {
+                    cmd.env_remove(k);
+                }
+            }
+            cmd.env(door::DOOR_VAR, &owner_door)
+                .env(B8_HOOK_CHILD, json!(args).to_string())
+                .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if stdin_bytes.is_some() {
+                cmd.stdin(Stdio::piped());
+            } else {
+                cmd.stdin(Stdio::null());
+            }
+            let mut child = cmd.spawn().expect("spawn hook child");
+            let mut stdout_pipe = child.stdout.take().expect("child stdout");
+            let mut stderr_pipe = child.stderr.take().expect("child stderr");
+            let stdout_reader = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = Read::read_to_end(&mut stdout_pipe, &mut buf);
+                buf
+            });
+            let stderr_reader = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = Read::read_to_end(&mut stderr_pipe, &mut buf);
+                buf
+            });
+            if let Some(bytes) = stdin_bytes
+                && let Some(mut stdin) = child.stdin.take()
+                && let Err(err) = stdin.write_all(bytes)
+            {
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::BrokenPipe,
+                    "write stdin to hook child {args:?}: {err}"
+                );
+            }
+            let deadline = Instant::now() + CHILD_WAIT;
+            let status = loop {
+                if let Some(status) = child.try_wait().expect("try_wait hook child") {
+                    break status;
+                }
+                if server_exited.load(Ordering::Acquire) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let stdout = stdout_reader.join().unwrap_or_default();
+                    let stderr = stderr_reader.join().unwrap_or_default();
+                    panic!(
+                        "door server exited while hook child {args:?} was running; stdout={} stderr={}",
+                        String::from_utf8_lossy(&stdout),
+                        String::from_utf8_lossy(&stderr),
+                    );
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let stdout = stdout_reader.join().unwrap_or_default();
+                    let stderr = stderr_reader.join().unwrap_or_default();
+                    panic!(
+                        "hook child {args:?} timed out after {CHILD_WAIT:?}; stdout={} stderr={}",
+                        String::from_utf8_lossy(&stdout),
+                        String::from_utf8_lossy(&stderr),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let stdout = stdout_reader.join().unwrap_or_default();
+            let stderr = stderr_reader.join().unwrap_or_default();
+            std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }
+        };
+
+        struct ExitFlag<'a>(&'a AtomicBool);
+        impl Drop for ExitFlag<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        // Declared after `server` inside `std::thread::scope` so it ALWAYS drops (and sends
+        // `stop`) before `std::thread::scope` joins `server`, even on assertion/RPC panic.
+        struct DoorStopGuard<'a> {
+            owner_door: &'a Path,
+            server_exited: &'a AtomicBool,
+            disarmed: bool,
+        }
+        impl Drop for DoorStopGuard<'_> {
+            fn drop(&mut self) {
+                if self.disarmed || self.server_exited.load(Ordering::Acquire) {
+                    return;
+                }
+                let deadline = Instant::now() + STOP_WAIT;
+                while !self.server_exited.load(Ordering::Acquire) && Instant::now() < deadline {
+                    if door::ask_waiting(
+                        self.owner_door,
+                        "stop",
+                        &json!({}),
+                        Duration::from_secs(2),
+                    )
+                    .is_ok()
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+
+        std::thread::scope(|scope| {
+            let host = vault.host();
+            let owner_door_srv = owner_door.as_path();
+            let seats_door_srv = seats_door.as_path();
+            let server_exited_srv = &server_exited;
+            let server = std::thread::Builder::new()
+                .name("b8-door-server".into())
+                .spawn_scoped(scope, move || {
+                    let _exit = ExitFlag(server_exited_srv);
+                    host.serve_listeners(
+                        owner_door_srv,
+                        Some(seats_door_srv),
+                        vec![owner_listener, seats_listener],
+                    )
+                    .expect("serve door");
+                })
+                .expect("spawn door server");
+            let mut stop_guard = DoorStopGuard {
+                owner_door: &owner_door,
+                server_exited: &server_exited,
+                disarmed: false,
+            };
+
+            // Both listeners are already bound and non-blocking; wait until the loop answers
+            // status on both sides (aborting immediately if the server exits early).
+            let ready_by = Instant::now() + READY_WAIT;
+            let mut ready = false;
+            while Instant::now() < ready_by {
+                assert!(
+                    !server_exited.load(Ordering::Acquire),
+                    "door server exited before answering status"
+                );
+                let seats_ok =
+                    door::ask_waiting(&seats_door, "status", &json!({}), Duration::from_secs(2))
+                        .is_ok();
+                let owner_ok = seats_ok
+                    && door::ask_waiting(&owner_door, "status", &json!({}), Duration::from_secs(2))
+                        .is_ok();
+                if owner_ok {
+                    ready = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                ready,
+                "door server did not become ready within {READY_WAIT:?}"
+            );
+
+            // 1. Seats side without caller proof is refused.
+            let unauth = door::ask_waiting(
+                &seats_door,
+                "host_moment",
+                &json!({"moment": "wake", "phase": "after"}),
+                RPC_WAIT,
+            )
+            .expect("seats unauth rpc");
+            assert_eq!(
+                unauth["error"]["data"]["word"],
+                door::NOT_THE_OWNERS_SIDE,
+                "unauthenticated seats host_moment must refuse: {unauth}"
+            );
+
+            // 2. Seats side with valid Bob signature attempting to spoof Owner actor is refused.
+            let ch_spoof = door::ask_waiting(
+                &seats_door,
+                "challenge",
+                &json!({"call": "spoof-wake"}),
+                RPC_WAIT,
+            )
+            .expect("spoof challenge");
+            let challenge_spoof: core_people::Challenge =
+                serde_json::from_value(ch_spoof["result"]["challenge"].clone()).unwrap();
+            let core_people::Presented::Key { key, signature } = bob_signer(&challenge_spoof)
+            else {
+                panic!("expected key proof");
+            };
+            let spoofed = door::ask_waiting(
+                &seats_door,
+                "host_moment",
+                &json!({
+                    "moment": "wake",
+                    "phase": "after",
+                    "call": "spoof-wake",
+                    "as": {"key": key, "signature": signature},
+                    "actor": owner_id.0.to_hex(),
+                }),
+                RPC_WAIT,
+            )
+            .expect("spoof rpc");
+            assert!(
+                spoofed.get("error").is_some(),
+                "spoofed actor on host_moment must refuse: {spoofed}"
+            );
+
+            // 3. Seats side with valid Bob signature (no spoofing) succeeds as Bob.
+            let ch_bob = door::ask_waiting(
+                &seats_door,
+                "challenge",
+                &json!({"call": "bob-wake"}),
+                RPC_WAIT,
+            )
+            .expect("bob challenge");
+            let challenge_bob: core_people::Challenge =
+                serde_json::from_value(ch_bob["result"]["challenge"].clone()).unwrap();
+            let core_people::Presented::Key { key, signature } = bob_signer(&challenge_bob) else {
+                panic!("expected key proof");
+            };
+            let bob_ok = door::ask_waiting(
+                &seats_door,
+                "host_moment",
+                &json!({
+                    "moment": "wake",
+                    "phase": "after",
+                    "call": "bob-wake",
+                    "as": {"key": key, "signature": signature},
+                    "args": {"reason": "bob-seat-wake"},
+                }),
+                RPC_WAIT,
+            )
+            .expect("bob rpc");
+            assert!(
+                bob_ok["result"]["receipt"].is_string(),
+                "authenticated seat host_moment must commit receipt: {bob_ok}"
+            );
+
+            // 4. Real hook CLI: start, compact, end, wake (allowed + skipped).
+            let out_start = run_cli(&["start", "--query", "hello", "--session", "s-b8"], None);
+            assert!(
+                out_start.status.success(),
+                "hook start failed: {}",
+                String::from_utf8_lossy(&out_start.stderr)
+            );
+            let out_compact = run_cli(&["compact", "--session", "s-b8"], None);
+            assert!(
+                out_compact.status.success(),
+                "hook compact failed: {}",
+                String::from_utf8_lossy(&out_compact.stderr)
+            );
+            let _out_end = run_cli(
+                &["end", "--session", "s-b8"],
+                Some(b"asked: hi\ndone and said: ok\n"),
+            );
+            let out_wake_ok = run_cli(&["wake", "--session", "s-b8", "--reason", "check-in"], None);
+            assert!(
+                out_wake_ok.status.success(),
+                "hook wake failed: {}",
+                String::from_utf8_lossy(&out_wake_ok.stderr)
+            );
+            let out_wake_skip =
+                run_cli(&["wake", "--session", "s-b8", "--reason", "block-me"], None);
+            assert!(
+                !out_wake_skip.status.success(),
+                "skipped wake must exit non-zero"
+            );
+            let skip_stdout = String::from_utf8_lossy(&out_wake_skip.stdout);
+            assert!(
+                skip_stdout.contains("blocked-by-hook"),
+                "skipped wake must print skip reason: {skip_stdout}"
+            );
+
+            let stopped =
+                door::ask_waiting(&owner_door, "stop", &json!({}), RPC_WAIT).expect("stop door");
+            stop_guard.disarmed = true;
+            assert!(stopped.get("error").is_none(), "{stopped}");
+            server.join().expect("door server exited cleanly");
+        });
+
+        let snap = vault.host().gate().store_snapshot();
+        let receipts = every_receipt(&snap);
+        for moment in [
+            HostMoment::SessionOpen,
+            HostMoment::SessionClose,
+            HostMoment::Compact,
+            HostMoment::Wake,
+        ] {
+            let expected = host_moment_verb(moment);
+            assert!(
+                receipts.iter().any(|r| r.verb == expected),
+                "expected durable receipt for {expected}"
+            );
+        }
+        assert!(
+            receipts
+                .iter()
+                .any(|r| r.verb == host_moment_verb(HostMoment::Wake)
+                    && r.actor == Holder::person(bob.person)),
+            "expected durable host.wake receipt attributed to Bob's proved Holder"
+        );
+    }
+
+    #[test]
+    fn b8_host_moment_fails_open_on_dead_door_and_respects_silent_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead_door = dir.path().join("missing.door");
+        let err = send_host_moment(&dead_door, None, None, "compact", "before", json!({}))
+            .expect_err("unreachable door surfaces transport error so compact skips repeat probe");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+        let hook = Hook {
+            started: Instant::now(),
+            count_set: false,
+            initial_limit: RefCell::new(None),
+            known_deadline: std::cell::Cell::new(None),
+            notice: RefCell::new(None),
+            silent: std::cell::Cell::new(false),
+            door: dead_door,
+            key: None,
+            folder: None,
+            place: None,
+            room: None,
+            placing: HookPlacing::default(),
+            table: None,
+            handoff: Handoff::default(),
+            cwd: None,
+            attachments: RefCell::default(),
+        };
+        assert_eq!(hook.fire_host_moment("wake", "before", json!({})), None);
+        hook.silent.set(true);
+        assert_eq!(hook.fire_host_moment("wake", "after", json!({})), None);
     }
 }

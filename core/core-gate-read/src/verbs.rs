@@ -60,6 +60,10 @@ impl PinnedSource {
         Ok(Self { code, bytes })
     }
 
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn stage(&self, calls: &dyn core_pack_api::CoreCalls) -> Result<ContentHash, Refusal> {
         calls.stage_blob(&self.bytes)?;
         Ok(self.code)
@@ -261,6 +265,12 @@ impl VerbTable {
     /// Ordinary (non-act-power) role presets in force, pre-filtered once at build time.
     pub fn ordinary_role_presets(&self) -> &BTreeMap<Name, BTreeSet<Name>> {
         &self.inner.ordinary_role_presets
+    }
+    /// The pinned source hash of an active sandboxed pack when a runner is attached.
+    /// Works even for a hook-only sandboxed pack that declares zero verbs.
+    pub fn sandbox_code(&self, pack: &Name) -> Option<ContentHash> {
+        self.inner.running.get()?;
+        self.inner.sandboxes.get(pack).map(|&(code, _)| code)
     }
     /// PK-4: the pack's verbs and jobs run on this machine.
     pub fn runs_here(&self, pack: &Name) -> bool {

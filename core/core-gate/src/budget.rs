@@ -956,7 +956,7 @@ impl Observation {
 
     fn invoke(
         &self,
-        gate: &Gate,
+        gate: &mut Gate,
         read: &ReadState,
         place: Place,
         target: &Observer,
@@ -970,16 +970,7 @@ impl Observation {
             .find(|h| &h.owner == owner && h.decl.name == target.name && observes(h))
             .ok_or_else(unavailable)?;
         reach(read, owner, place)?;
-        let body = hooks::body_here(gate, read, owner)
-            .filter(|b| b.pin() == target.pin)
-            .ok_or_else(unavailable)?;
         let scope = core_scope::ScopeValue::nothing(self.actor.id, read.times.authority);
-        let view = crate::view::NarrowedView::new(
-            read,
-            crate::view::BodyOf::Pack(owner.clone()),
-            crate::view::Reader::Value(scope.clone()),
-            vec![],
-        );
         let cx = ActContext {
             actor: self.actor,
             for_whom: self.recipient,
@@ -987,7 +978,7 @@ impl Observation {
             settings,
             at: self.at,
             act: self.call.0,
-            scope,
+            scope: scope.clone(),
         };
         let point = HookPoint {
             verb: EVENT,
@@ -995,6 +986,21 @@ impl Observation {
             args: postcard::to_allocvec(&self.snapshot).map_err(|_| unavailable())?,
             result: None,
         };
+        if let Some(code) = read.verbs.sandbox_code(owner) {
+            if !read.tables.pins.contains(&target.pin) {
+                return Err(unavailable());
+            }
+            return hooks::run_sandboxed_hook(gate, read, hook, code, &cx, &point);
+        }
+        let body = hooks::body_here(gate, read, owner)
+            .filter(|b| b.pin() == target.pin)
+            .ok_or_else(unavailable)?;
+        let view = crate::view::NarrowedView::new(
+            read,
+            crate::view::BodyOf::Pack(owner.clone()),
+            crate::view::Reader::Value(scope),
+            vec![],
+        );
         let outcomes = if self.first {
             body.hook(&target.name, &cx, &view, &point)
         } else {
@@ -1009,7 +1015,7 @@ impl Observation {
 
     fn plan(
         &self,
-        gate: &Gate,
+        gate: &mut Gate,
         read: &ReadState,
         place: Place,
         subject: &[u8],
@@ -1020,6 +1026,7 @@ impl Observation {
             notes.push(HookNote::of(&EVENT, "no active observer".into()))
         }
         for target in &self.observers {
+            let gate = &mut *gate;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.invoke(gate, read, place, target)
             }));
@@ -1170,7 +1177,7 @@ pub(crate) fn next(gate: &Gate) -> Result<Vec<RowKey>, Refusal> {
     Ok(keys)
 }
 
-pub(crate) fn dispatch(gate: &Gate, k: RowKey, times: Times) -> Result<CoreCommit, Refusal> {
+pub(crate) fn dispatch(gate: &mut Gate, k: RowKey, times: Times) -> Result<CoreCommit, Refusal> {
     let read = gate.read_state(times);
     let view = &read.snapshot;
     let row = view.get(&k).ok_or_else(unavailable)?;

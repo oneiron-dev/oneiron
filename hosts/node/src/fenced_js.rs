@@ -1013,47 +1013,62 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
     anyhow::ensure!(code.len() <= MESSAGE, "oversize guest source");
     let source = std::str::from_utf8(code)?;
     let mut syntax = None;
-    let (code, args) = match core_gate::call::sandboxed_input(input) {
-        Some((verb, args)) => {
-            let guarded = guard_recursion(compile_ts_to_js(source, "verb.ts")?);
-            let name = serde_json::to_string(verb.as_str())?;
-            let sdk = sdk(source);
-            // Keep the verb's `var` bindings out of the SDK's scope. Open the
-            // function on the base line so its first source line is still 1.
-            let code = format!(
-                "{sdk}const verb = {name};\n\
-                 {}{BEGIN} return await (async () => {{\n{}\n}})();{CATCH}",
-                guarded.depth, guarded.code
-            );
-            (code, args)
-        }
-        None => {
-            // A host proving the raw component has no act. Skip the SDK
-            // unless requested; every Gate start has run values.
-            let act = run_values().is_some();
-            let js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|e| {
-                if act {
-                    syntax = Some((e.line, e.column));
-                }
-                source.to_owned()
-            });
-            let guarded = guard_recursion(js);
-            let js = if act
-                || guarded.code.contains("pages")
-                || guarded.code.contains("oneiron.")
-                || names_a_helper(&guarded.code)
-            {
-                format!(
-                    "{}{}{BEGIN}\n{}{CATCH}",
-                    sdk(source),
-                    guarded.depth,
-                    guarded.code
-                )
-            } else {
-                wrap_raw_script(guarded)
-            };
-            (js, input)
-        }
+    let (code, args) = if let Some((verb, args)) = core_gate::call::sandboxed_input(input) {
+        let guarded = guard_recursion(compile_ts_to_js(source, "verb.ts")?);
+        let name = serde_json::to_string(verb.as_str())?;
+        let sdk = sdk(source);
+        // Keep the verb's `var` bindings out of the SDK's scope. Open the
+        // function on the base line so its first source line is still 1.
+        let code = format!(
+            "{sdk}const verb = {name};\n\
+             {}{BEGIN} return await (async () => {{\n{}\n}})();{CATCH}",
+            guarded.depth, guarded.code
+        );
+        (code, args)
+    } else if let Some((hook, args)) = core_gate::call::sandboxed_hook_input(input) {
+        let guarded = guard_recursion(compile_ts_to_js(source, "hook.ts")?);
+        let name = serde_json::to_string(hook.as_str())?;
+        let sdk = sdk(source);
+        let code = format!(
+            concat!(
+                "{sdk}const hook = {name}; ",
+                "const event = JSON.parse(input);\n",
+                "{depth}{begin} return await (async () => {{\n{body}\n}})();{catch}",
+            ),
+            sdk = sdk,
+            name = name,
+            depth = guarded.depth,
+            begin = BEGIN,
+            body = guarded.code,
+            catch = CATCH,
+        );
+        (code, args)
+    } else {
+        // A host proving the raw component has no act. Skip the SDK
+        // unless requested; every Gate start has run values.
+        let act = run_values().is_some();
+        let js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|e| {
+            if act {
+                syntax = Some((e.line, e.column));
+            }
+            source.to_owned()
+        });
+        let guarded = guard_recursion(js);
+        let js = if act
+            || guarded.code.contains("pages")
+            || guarded.code.contains("oneiron.")
+            || names_a_helper(&guarded.code)
+        {
+            format!(
+                "{}{}{BEGIN}\n{}{CATCH}",
+                sdk(source),
+                guarded.depth,
+                guarded.code
+            )
+        } else {
+            wrap_raw_script(guarded)
+        };
+        (js, input)
     };
     anyhow::ensure!(code.len() <= MESSAGE, "oversize prepared guest source");
     anyhow::ensure!(args.len() <= MESSAGE, "oversize guest input");

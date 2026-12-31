@@ -148,9 +148,10 @@ pub use held::{
     FrozenActor, FrozenOrigin, HeldAct, HookAskContext, held_key, hook_ask_key, read_held,
     read_hook_asks,
 };
+pub use hooks::{HostMomentOutcome, HostMomentReq, host_moment_verb};
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
-pub use nested::sandboxed::sandboxed_input;
+pub use nested::sandboxed::{sandboxed_hook_input, sandboxed_input};
 use read_handle::Authority;
 pub use read_handle::{GateReadHandle, PinnedRead, PureReadOutcome};
 pub use session::RunScope;
@@ -3077,7 +3078,7 @@ enum HoldStop {
 }
 
 fn to_the_hold(
-    gate: &Gate,
+    gate: &mut Gate,
     read: &ReadState,
     f: &mut Flight,
 ) -> Result<(Judged, Vec<HookNote>, Vec<held::HookAskContext>), HoldStop> {
