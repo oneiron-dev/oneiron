@@ -2,20 +2,88 @@
 
 use crate::bench::*;
 use crate::definitions::{Asked, Patch, RESOLVE, Resolved, bytes, read};
-use crate::seat::{create_note, definition_fields, elsewhere, home};
+use crate::seat::{create_note, definition_fields, elsewhere, home, start_child};
 use crate::{APPLIED, NARROWED};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_agent_definitions::forms::{Bound, Definition, DefinitionSeen, GetArgs, SwitchArgs};
 use pack_agent_definitions::{verbs as saved, words as refusals};
-use pack_agent_dispatch::forms::{SpawnArgs, Spawned};
+use pack_agent_dispatch::forms::{Narrowing, SpawnArgs, Spawned};
 use pack_agent_dispatch::verbs::SPAWN;
 use pack_agent_dispatch::{child_id, words};
 use pack_notes::verbs::{ARCHIVE, CREATE};
 use proofs_host::{decode, done, refused};
+
+/// The caller has only its role in the project. The named resident has its own, independent admission.
+fn spawn_by_role(bench: &mut Bench, role: Name, narrowing: Option<Narrowing>) -> Id {
+    let place = bench.place;
+    let caller = bench.vault.let_in_agent(role.as_str(), None);
+    let holder = Holder::person(caller.person);
+    bench.vault.give(holder, Some(role), &[], Reach::At(place));
+    bench.vault.name_agent(caller.person);
+    let key = id("by role");
+    let args = SpawnArgs {
+        definition: bench.lead.definition,
+        version: Some(bench.lead.version),
+        need: NEED,
+        prompt: bench.prompt.clone(),
+        narrowing,
+        id: Some(key),
+    };
+    let started = start_child(&mut bench.vault, Some(caller), &args, place);
+    assert_eq!(started.child, child_id(&caller.person.0, &key));
+    started.child
+}
+
+#[test]
+fn default_spawn_b14_delegate_agent_spawns_within_own_grant_without_extra_grant() {
+    let fields = definition_fields("worker", vec![CREATE], Some(pack_agent_loop::PACK));
+    let mut bench = Bench::today(fields);
+    for role in [roles::DELEGATE, roles::MEMBER] {
+        let title = format!("Started by {role}");
+        let child = spawn_by_role(&mut bench, role, None);
+        bench
+            .script
+            .script_child(child, vec![note(&title, bench.place)]);
+        bench.vault.tick_reports(4);
+        assert!(bench.titles().contains(&title), "{title}");
+    }
+}
+
+/// The resident was admitted with `agentdef.set_on`, but its launcher was not. Asking for that
+/// power and the whole world still leaves the child only the shared power in the project.
+#[test]
+fn default_spawn_b14_spawned_child_cannot_exceed_parent_grant() {
+    let verbs = vec![CREATE, saved::SET_ON];
+    let fields = definition_fields("worker", verbs.clone(), Some(pack_agent_loop::PACK));
+    let mut bench = Bench::today(fields);
+    let wide = Narrowing {
+        verbs,
+        places: vec![home()],
+    };
+    let child = spawn_by_role(&mut bench, roles::DELEGATE, Some(wide));
+    let switch = SwitchArgs {
+        definition: bench.lead.definition,
+    };
+    let steps = vec![
+        note("Inside", bench.place),
+        step(saved::SET_ON, bytes(&switch), bench.place),
+        note("Outside", home()),
+    ];
+    bench.script.script_child(child, steps);
+    bench.vault.tick_reports(6);
+
+    let titles = bench.titles();
+    assert!(titles.contains(&"Inside".to_owned()));
+    assert!(!titles.contains(&"Outside".to_owned()));
+    assert_eq!(bench.refused(&saved::SET_ON, NARROWED), 1);
+    assert_eq!(bench.refused(&CREATE, NARROWED), 1);
+}
 
 /// A child of the kind `function` is given its prompt and its definition, and no other row of Memory: it archives the
 /// note it was handed, and the note beside it is not there for it, nor for a run under it. Any other fork reads as its

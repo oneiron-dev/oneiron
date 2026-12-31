@@ -88,6 +88,7 @@ pub fn declaration() -> Declaration {
             RolePreset {
                 role: roles::MEMBER,
                 powers: vec![
+                    verbs::SPAWN,
                     verbs::CURSOR_MOVE,
                     verbs::WAKE,
                     verbs::INBOX,
@@ -99,6 +100,7 @@ pub fn declaration() -> Declaration {
             RolePreset {
                 role: roles::DELEGATE,
                 powers: vec![
+                    verbs::SPAWN,
                     verbs::WAKE,
                     verbs::INBOX,
                     verbs::EXHAUST,
