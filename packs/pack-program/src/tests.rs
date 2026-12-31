@@ -229,7 +229,7 @@ fn bench_cache_clippy_runs_of_one_selection_share_their_target_dir_and_key_in_an
         ),
         (
             "cargo clippy -p pack-a -- -D warnings",
-            "cargo clippy 2>&1 -p pack-a --message-format short -- -D warnings >> log 2>&1",
+            "cargo clippy 2>&1 -p pack-a -- -D warnings >> log 2>&1",
         ),
         (
             "cargo clippy -p pack-a",
@@ -253,6 +253,54 @@ fn bench_cache_clippy_runs_of_one_selection_share_their_target_dir_and_key_in_an
         clippy_run("RUSTFLAGS=-g cargo clippy -p pack-a", &given("-O")),
         clippy_run("cargo clippy -p pack-a", &given("-g")),
     );
+}
+
+/// Cargo repeats the warnings of a fresh crate in the form of the run that made them, so a run that asks for another
+/// form, or for none, has a folder of its own. The same forms in other words are one folder.
+#[test]
+fn bench_cache_clippy_runs_of_two_message_formats_never_share_a_target_dir_or_key() {
+    use std::collections::BTreeSet;
+
+    let run = |format: &str| {
+        let command = format!("cargo clippy --no-deps -p pack-a {format}");
+        clippy_run(&command, &[])
+    };
+    let runs = [
+        "",
+        "--message-format=short",
+        "--message-format=json",
+        "--message-format=json-diagnostic-short",
+    ]
+    .map(run);
+    let dirs: BTreeSet<_> = runs.iter().map(|(dir, _, _)| dir).collect();
+    let keys: BTreeSet<_> = runs.iter().filter_map(|(_, key, _)| key.as_ref()).collect();
+    assert_eq!((dirs.len(), keys.len()), (4, 4), "{runs:?}");
+
+    assert_eq!(run("--message-format short"), runs[1]);
+    let two = run("--message-format=json,json-diagnostic-short");
+    assert!(two.1.is_some() && !runs.contains(&two), "{two:?}");
+    let turned = "--message-format 'json-diagnostic-short, json'";
+    assert_eq!(run(turned), two);
+    // It names no form at all.
+    let (_, key, clean) = run("--message-format=,");
+    assert_eq!((key, clean), (None, true));
+}
+
+/// Clippy reads its configuration in the folder that `CLIPPY_CONF_DIR` names. Two folders are two ways to lint, however
+/// the variable is given.
+#[test]
+fn bench_cache_clippy_runs_of_two_conf_dirs_never_share_a_target_dir_or_key() {
+    let command = "cargo clippy --no-deps -p pack-a";
+    let given = |dir| clippy_run(command, &[("CLIPPY_CONF_DIR", dir)]);
+    let (none, a, b) = (clippy_run(command, &[]), given("conf/a"), given("conf/b"));
+    for (one, other) in [(&none, &a), (&none, &b), (&a, &b)] {
+        assert_ne!(one.0, other.0);
+        assert_ne!(one.1, other.1);
+    }
+    for (dir, run) in [("conf/a", a), ("conf/b", b)] {
+        let assigned = format!("CLIPPY_CONF_DIR={dir} {command}");
+        assert_eq!(clippy_run(&assigned, &[]), run, "{dir}");
+    }
 }
 
 /// A command that makes several selections, or whose words do not say for certain what it selects, shares no folder

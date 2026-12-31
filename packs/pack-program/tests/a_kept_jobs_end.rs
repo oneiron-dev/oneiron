@@ -196,6 +196,8 @@ mod build_bench {
     #[derive(Default)]
     struct Bench {
         blink: Cell<&'static str>,
+        /// The key the host says of the worktree's clippy configuration; none: the worktree holds no cargo workspace.
+        clippy_config: Cell<Option<&'static str>>,
         spawns: Cell<u32>,
         log: String,
         stored: RefCell<Option<(cache::ReapiDigest, cache::Kept)>>,
@@ -226,7 +228,9 @@ mod build_bench {
             assert_eq!(call.port, PORT);
             let op = &call.operation;
             if op == &PORT_DIGEST {
-                let tools = vec![("cargo_blink", self.blink.get())];
+                let mut tools = vec![("cargo_blink", self.blink.get())];
+                let config = self.clippy_config.get();
+                tools.extend(config.map(|key| ("clippy_config_key", key)));
                 return PortAnswer::Answered(encode(&(tools, vec![([5u8; 32], 42u64)])));
             }
             if op == &PORT_OUTPUT {
@@ -431,25 +435,62 @@ mod build_bench {
     ) -> (Vec<serde_json::Value>, Vec<cache::Step>) {
         let bench = Bench::default();
         for command in commands {
-            let run = RunAsked {
-                work: "build".into(),
-                worktree: "/wt".into(),
-                command: command.to_string(),
-                expect: String::new(),
-                env: env.to_vec(),
-                job: Some(JobAsked {
-                    inputs: vec!["hosts/node/src/lib.rs".into()],
-                }),
-            };
-            let mut cx = call_of_a_person(log_place(), 1, Default::default());
-            cx.settings
-                .insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
-            let asked = frame(encode(&run));
-            body()
-                .call(&verbs::RUN, &cx, &Rows::default(), &asked, &bench)
-                .unwrap();
+            kept_run(&bench, command, env);
         }
         (bench.sent.take(), bench.keyed.take())
+    }
+
+    fn kept_run(bench: &Bench, command: &str, env: &[(String, String)]) -> StartSeen {
+        let run = RunAsked {
+            work: "build".into(),
+            worktree: "/wt".into(),
+            command: command.to_string(),
+            expect: String::new(),
+            env: env.to_vec(),
+            job: Some(JobAsked {
+                inputs: vec!["hosts/node/src/lib.rs".into()],
+            }),
+        };
+        let mut cx = call_of_a_person(log_place(), 1, Default::default());
+        cx.settings
+            .insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
+        let asked = frame(encode(&run));
+        let answer = body()
+            .call(&verbs::RUN, &cx, &Rows::default(), &asked, bench)
+            .unwrap();
+        decode(&answer.output)
+    }
+
+    /// The host says another key when a `clippy.toml` comes, goes or changes, though no such file is an input of the
+    /// step. What was kept under the key before answers no run then: it starts.
+    #[test]
+    fn bench_cache_a_kept_clippy_step_is_served_until_the_host_says_a_new_clippy_config_key() {
+        let bench = Bench::default();
+        let run = |config| {
+            bench.clippy_config.set(Some(config));
+            let seen = kept_run(&bench, "cargo clippy --no-deps -p pack-a", &[]);
+            let served = seen.job.expect("a kept job").served;
+            (served.map(|run| run.run), bench.spawns.get())
+        };
+        assert_eq!(run("a0"), (None, 1));
+        let step = key(&bench.keyed.borrow()[0]);
+        let kept = cache::Kept {
+            result: id("result"),
+            outputs: vec![],
+            exit_code: 0,
+            log: vec![],
+            log_bytes: 0,
+            run: id("first"),
+            run_tree: id("first"),
+            fence: Fence {
+                name: "none".into(),
+                proved: false,
+            },
+            bytes: None,
+        };
+        bench.stored.replace(Some((step, kept)));
+        assert_eq!(run("a0"), (Some(id("first")), 1));
+        assert_eq!(run("a1"), (None, 2));
     }
 
     /// A kept `cargo clippy` of a heavy crate and a kept test of it.

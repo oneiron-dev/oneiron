@@ -26,6 +26,12 @@
 //! be read by stretches during and after the run (the local operation `program.process.output`); `{"stop":"<act>"}`, in the place
 //! of a run, ends the run of that act, its whole group of processes with it, and its answer's `exit` is then null with
 //! no `refused`; the local operation `program.process.digest` reads the inputs of a step (`super::step_inputs`).
+//!
+//! A RUN OF CLIPPY (row p0-clippy-toml-and-message-format-cache-isolation): the pack names the target folder of what a
+//! run selects and says so in the request's `placement`; by what configuration it lints a pack cannot read. This port
+//! reads it (`clippy_config`) and goes one folder below the pack's: `c-<key>`, for the runs that lint by the same one;
+//! or `clean-<stamp>`, which no run had before, when the placement asks for a clean folder or the configuration is not
+//! read. `program.process.digest` says the same key beside the machine's own stamps, as `clippy_config_key`.
 
 use super::job_journal::{LocalSlot, RecoveryStep};
 use super::local_scope::measure::Footprint;
@@ -48,6 +54,10 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
+
+#[path = "clippy_config.rs"]
+mod clippy_config;
+use clippy_config::clippy_config_fingerprint;
 
 /// WHO EACH KEY SPEAKS FOR (row carriage-carries-own-key-only): every key bound to a person who is in, with that
 /// person, as the vault's People's part stood at one commit (`core_gate::Gate::speaking_keys`). The host writes it
@@ -1001,16 +1011,67 @@ impl ProcessPort {
         Ok(postcard::to_allocvec(&read).expect("plain data"))
     }
 
-    /// What this machine is, and what the inputs of a step hold now.
+    /// What this machine is and by what configuration clippy lints the worktree, and what the inputs of a step hold now.
     fn digest_of(&self, request: &[u8]) -> Result<Vec<u8>, Refusal> {
         let asked = postcard::from_bytes::<(String, Vec<String>)>(request);
         let (worktree, inputs) = asked.map_err(|_| not_here("the request names no inputs"))?;
         let hidden = self.confine.hidden_now();
         let read = super::step_inputs::digests(Path::new(&worktree), &inputs, &hidden);
         let read = read.map_err(not_here)?;
+        let config = clippy_config_fingerprint(Path::new(&worktree), &hidden, &[]);
+        let config = config.map_err(not_here)?;
         static PLATFORM: OnceLock<Vec<(String, String)>> = OnceLock::new();
-        let platform = PLATFORM.get_or_init(host_platform);
+        let mut platform = PLATFORM.get_or_init(host_platform).clone();
+        platform.extend(config.map(|key| ("clippy_config_key".to_owned(), key)));
         Ok(postcard::to_allocvec(&(platform, read)).expect("plain data"))
+    }
+
+    /// The environment of a run of clippy with the target folder it compiles into, one below the folder it was asked
+    /// with (this file's head says which). None: the run keeps the environment it was asked with.
+    fn clippy_env(
+        &self,
+        asked: &Asked,
+        placement: &AskedPlacement,
+    ) -> Result<Option<Vec<(String, String)>>, Refusal> {
+        let mut dirs = asked.env.iter().filter(|(name, _)| name == TARGET_DIR);
+        let is_clippys = dirs.any(|(_, dir)| is_a_clippy_folder(dir));
+        if placement.target_cache_lane != "clippy" && !is_clippys {
+            return Ok(None);
+        }
+        let hidden = self.confine.hidden_now();
+        let key = clippy_config_fingerprint(Path::new(&asked.worktree), &hidden, &asked.env);
+        let clean = placement.clippy_clean_target_required;
+        // The folder of a run that names none, as the pack would have named it.
+        let mut unnamed = "target-clippy".to_owned();
+        let folder = match key {
+            Ok(None) if !clean => return Ok(None),
+            Ok(Some(key)) if !clean => {
+                if let Some(selection) = &placement.clippy_selection_key {
+                    unnamed = format!("{unnamed}/{selection}");
+                }
+                format!("c-{key}")
+            }
+            _ => {
+                let mut stamp = [0u8; 16];
+                let made = getrandom::getrandom(&mut stamp);
+                made.map_err(|_| Refusal::new(QUEUED, "no name for a clean target folder"))?;
+                format!("clean-{}", core_base::hex::encode(&stamp))
+            }
+        };
+        let mut env = asked.env.clone();
+        if !env.iter().any(|(name, _)| name == TARGET_DIR) {
+            env.push((TARGET_DIR.into(), String::new()));
+        }
+        for (_, dir) in env.iter_mut().filter(|(name, _)| name == TARGET_DIR) {
+            let given = match dir.trim_end_matches('/') {
+                "" => unnamed.as_str(),
+                given => given,
+            };
+            if !given.ends_with(&format!("/{folder}")) {
+                *dir = format!("{given}/{folder}");
+            }
+        }
+        Ok(Some(env))
     }
 
     /// Whether `sandbox.unproven_fence.disclaim_responsibility` is active for this port (`false` by default).
@@ -1120,6 +1181,50 @@ pub(super) struct Asked {
     /// Who asked the run, as hex (the act's proved actor): a key folder is carried for this person's own key alone.
     #[serde(default)]
     pub(super) actor: String,
+}
+
+/// The pair of a run's environment that names the folder cargo compiles into.
+const TARGET_DIR: &str = "CARGO_TARGET_DIR";
+
+/// Where the pack places a run, as far as its clippy goes: whether it runs one, the name of the folder it gave what that
+/// selects, and whether only an empty folder will do.
+#[derive(Default, Deserialize)]
+struct AskedPlacement {
+    #[serde(default)]
+    target_cache_lane: String,
+    #[serde(default)]
+    clippy_selection_key: Option<String>,
+    #[serde(default)]
+    clippy_clean_target_required: bool,
+}
+
+/// A request with its placement, which is no part of [`Asked`]: [`ProcessPort::send`] alone goes by it, and once, for
+/// every way that a run is started.
+#[derive(Deserialize)]
+struct PlacedRun {
+    #[serde(flatten)]
+    asked: Asked,
+    #[serde(default)]
+    placement: AskedPlacement,
+}
+
+/// Whether the pack gave this target folder to a run of clippy: `s-<key>` or `isolated-<key>` in a clippy folder.
+fn is_a_clippy_folder(dir: &str) -> bool {
+    let parts = dir.split('/').filter(|part| !part.is_empty());
+    let parts: Vec<&str> = parts.collect();
+    parts.windows(2).any(|pair| {
+        let in_clippys = pair[0] == "clippy" || pair[0].ends_with("-clippy");
+        in_clippys && (pair[1].starts_with("s-") || pair[1].starts_with("isolated-"))
+    })
+}
+
+/// The request `wire` of a run, with `env` in the place of the environment it asks for.
+fn asked_with(mut wire: WireRequest, env: &[(String, String)]) -> Vec<u8> {
+    let run = serde_json::from_slice::<serde_json::Value>(&wire.payload);
+    let mut run = run.expect("a run was read from it");
+    run["env"] = serde_json::json!(env);
+    wire.payload = run.to_string().into_bytes();
+    postcard::to_allocvec(&wire).expect("plain data")
 }
 
 /// Only the server-resolved admission object supplies a fenced shell's limit.
@@ -1285,9 +1390,27 @@ impl OutsidePort for ProcessPort {
             self.runs.stop(stop);
             return sent(&serde_json::json!({}));
         }
-        let asked: Asked = match serde_json::from_slice(&wire.payload) {
-            Ok(asked) => asked,
+        let PlacedRun {
+            mut asked,
+            placement,
+        } = match serde_json::from_slice(&wire.payload) {
+            Ok(run) => run,
             Err(e) => return SendOutcome::Failed { why: format!("the request's body is no run: {e}") },
+        };
+        // Before anything reads the environment, so that every run below, a native builder's too, has the same one.
+        let placed;
+        let request = match self.clippy_env(&asked, &placement) {
+            Ok(None) => request,
+            Ok(Some(env)) => {
+                asked.env = env;
+                placed = asked_with(wire, &asked.env);
+                placed.as_slice()
+            }
+            Err(reason) => {
+                return SendOutcome::Failed {
+                    why: reason.to_string(),
+                };
+            }
         };
         // A native builder's run is bound to this one effect, stopped with its win, and asked again while it runs.
         if let Some(serving) = &self.serving {
@@ -1704,6 +1827,266 @@ pub(super) mod tests {
         assert_eq!(new[2].1, "absent");
         assert_eq!(old[..4], new[..4]);
         assert_ne!(old[4], new[4]);
+    }
+
+    /// Writes a file of a worktree, and makes the folders it stands in.
+    fn lay(tree: &Path, at: &str, text: &str) {
+        let file = tree.join(at);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// A worktree with a cargo workspace of one member, and with no configuration of clippy's.
+    fn workspace() -> Machine {
+        let disk = Machine::new();
+        let manifest = "[workspace]\nmembers = [\"crates/*\"]\n";
+        lay(disk.folder(), "Cargo.toml", manifest);
+        let alpha = "[package]\nname = \"alpha\"\n";
+        lay(disk.folder(), "crates/alpha/Cargo.toml", alpha);
+        disk
+    }
+
+    fn config_key(tree: &Path) -> String {
+        let key = clippy_config_fingerprint(tree, &[], &[]);
+        key.unwrap().expect("a cargo workspace")
+    }
+
+    #[test]
+    fn clippy_config_key_invalidates_on_first_workspace_or_member_clippy_toml_and_membership_change()
+     {
+        let disk = workspace();
+        let tree = disk.folder();
+        let bare = config_key(tree);
+        assert!(core_base::hex::is_lower_hex(&bare, Some(16)), "{bare}");
+        lay(tree, "crates/alpha/src/lib.rs", "");
+        assert_eq!(config_key(tree), bare);
+
+        let mut keys = std::collections::BTreeSet::from([bare.clone()]);
+        let mut is_new_with = |at: &str, text: &str| {
+            lay(tree, at, text);
+            assert!(keys.insert(config_key(tree)), "{at}: {text:?}");
+        };
+        is_new_with("clippy.toml", "");
+        is_new_with("clippy.toml", "msrv = \"1.80\"\n");
+        std::fs::remove_file(tree.join("clippy.toml")).unwrap();
+        assert_eq!(config_key(tree), bare);
+        is_new_with("crates/alpha/clippy.toml", "");
+        is_new_with("crates/alpha/.clippy.toml", "");
+        // Clippy looks upward from the package, so it finds this one too.
+        is_new_with("crates/clippy.toml", "");
+        is_new_with("crates/beta/Cargo.toml", "[package]\nname = \"beta\"\n");
+        is_new_with("Cargo.toml", "[workspace]\nmembers = [\"crates/beta\"]\n");
+    }
+
+    /// A member's first `clippy.toml` changes the key however the manifest names the member, and one of a folder that is
+    /// no member does not. `cargo metadata` of Cargo 1.96 has the members of the first two lists so.
+    #[test]
+    fn clippy_config_key_is_made_of_the_members_that_cargo_reads_in_the_manifest() {
+        let disk = workspace();
+        let tree = disk.folder();
+        let beta = "[package]\nname = \"beta\"\n";
+        lay(tree, "crates/beta/Cargo.toml", beta);
+        let has_alpha = |manifest: &str| {
+            lay(tree, "Cargo.toml", manifest);
+            let before = config_key(tree);
+            lay(tree, "crates/alpha/clippy.toml", "");
+            let after = config_key(tree);
+            std::fs::remove_file(tree.join("crates/alpha/clippy.toml")).unwrap();
+            after != before
+        };
+        for manifest in [
+            "[workspace]\nmembers = ['crates/alpha']",
+            "[workspace] # [a]\nmembers = [ # all\n  \"crates/beta\", # \"b\"\n  \"./crates/al?ha/\",\n]",
+            "workspace.members = [\"crates/*\"]",
+            "[workspace]\nmembers = [\"*/a*a\"]\nexclude = [\"crates/al\", \"crates/*\"]",
+            "[workspace]\nmembers = [\"crates/alpha\"]\nexclude = [\"crates\"]",
+            "[package]\nname = \"a\"\ndescription = \"\"\"\n[a]\n\"b\"\"\"\"\n[workspace]\nmembers = [\"crates/*\"]",
+        ] {
+            assert!(has_alpha(manifest), "{manifest}");
+        }
+        for manifest in [
+            "[package]\nname = \"a\"",
+            "[workspace]\nmembers = [\"crates/b*\"]",
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/alpha\"]",
+            "[workspace]\nmembers = [\"crates/beta\"]\nmetadata.members = [\"crates/*\"]",
+            "[package]\nname = \"a\"\ndescription = '''\n[workspace]\nmembers = [\"crates/*\"]\n'''",
+        ] {
+            assert!(!has_alpha(manifest), "{manifest}");
+        }
+        for not_understood in [
+            "[workspace]\nmembers = [\"**/alpha\"]",
+            "[workspace]\nmembers = [\"crates/[a]lpha\"]",
+            "[workspace]\nmembers = [\"crates/../crates/alpha\"]",
+            "workspace = { members = [\"crates/*\"] }",
+            "[package]\nname = \"a",
+        ] {
+            lay(tree, "Cargo.toml", not_understood);
+            let key = clippy_config_fingerprint(tree, &[], &[]);
+            assert!(key.is_err(), "{not_understood}");
+        }
+    }
+
+    /// The target folder that a program is given, in a run of the Owner's own and then in one behind the fence, where a
+    /// script of the worktree stands for the sandbox runner and says which pair it was handed.
+    fn target_dirs(
+        port: &ProcessPort,
+        tree: &Path,
+        env: &[(&str, &str)],
+        placement: &Value,
+    ) -> [String; 2] {
+        let runner = r#"
+            for word in "$@"; do
+                case $word in CARGO_TARGET_DIR=*) dir=${word#*=} ;; esac
+            done
+            printf '{"exit":0,"out":["%s"],"err":[]}' "$dir"
+        "#;
+        lay(tree, "sandbox-run", runner);
+        let port = port.clone().with_program(Some("/bin/sh".into()));
+        [true, false].map(|owners| {
+            let request = wire(json!({
+                "worktree": tree, "command": "printf %s \"$CARGO_TARGET_DIR\"", "env": env,
+                "keep": 20, "owners": owners, "fenced": true, "placement": placement,
+            }));
+            let SendOutcome::Sent { answer } = port.send(act(), &request) else {
+                panic!("run not sent");
+            };
+            let answer = FarAnswer::read(&answer).unwrap();
+            let body: Value = serde_json::from_slice(&answer.body).unwrap();
+            let dir = body["out"][0].as_str();
+            dir.unwrap_or_else(|| panic!("{body}")).to_owned()
+        })
+    }
+
+    /// The placement of a run whose clippy makes one selection.
+    fn one_selection() -> Value {
+        json!({
+            "target_cache_lane": "clippy", "clippy_selection_key": "s-abc",
+            "clippy_clean_target_required": false,
+        })
+    }
+
+    /// Asserts that each of these is a folder of its own in `below`.
+    fn are_clean(dirs: [String; 2], below: &str) {
+        assert_ne!(dirs[0], dirs[1]);
+        for dir in dirs {
+            let stamp = dir.strip_prefix(&format!("{below}/clean-"));
+            let is_stamp = |stamp| core_base::hex::is_lower_hex(stamp, Some(32));
+            assert!(stamp.is_some_and(is_stamp), "{dir}");
+        }
+    }
+
+    #[test]
+    fn clippy_config_key_fails_closed_on_escaping_symlink_or_hidden_config() {
+        let (disk, elsewhere) = (workspace(), Machine::new());
+        let tree = disk.folder();
+        // The vault lies in this worktree, so that a link leads to it and not out.
+        lay(&disk.data(), "clippy.toml", "");
+        lay(elsewhere.folder(), "clippy.toml", "");
+        let (data, keys) = (disk.data(), disk.keys());
+        let (data, keys) = (data.to_str().unwrap(), keys.to_str().unwrap());
+        let port = ProcessPort::of_vault(data, keys, &[], &[]);
+        let asked = (tree.to_str().unwrap(), vec!["Cargo.toml"]);
+        let asked = postcard::to_allocvec(&asked).unwrap();
+        let warm = "/tmp/target-clippy/s-abc";
+        let env = [("CARGO_TARGET_DIR", warm)];
+
+        let config = tree.join("crates/alpha/clippy.toml");
+        let link_to = |to: &Path| std::os::unix::fs::symlink(to, &config).unwrap();
+        let outside = elsewhere.folder().join("clippy.toml");
+        let hidden = disk.data().join("clippy.toml");
+        for to in [outside, hidden, tree.join("nowhere"), tree.join("crates")] {
+            link_to(&to);
+            let refused = port.digest_of(&asked).unwrap_err().to_string();
+            assert!(refused.contains("crates/alpha/clippy.toml"), "{refused}");
+            are_clean(target_dirs(&port, tree, &env, &one_selection()), warm);
+            std::fs::remove_file(&config).unwrap();
+            port.digest_of(&asked).expect("it is absent again");
+        }
+        let elsewhere = elsewhere.folder().to_str().unwrap();
+        let conf_dir = [env[0], ("CLIPPY_CONF_DIR", elsewhere)];
+        are_clean(target_dirs(&port, tree, &conf_dir, &one_selection()), warm);
+
+        // A link that stays in the worktree is followed.
+        lay(tree, "lints/clippy.toml", "");
+        link_to(Path::new("../../lints/clippy.toml"));
+        let before = config_key(tree);
+        lay(tree, "lints/clippy.toml", "msrv = \"1.80\"\n");
+        assert_ne!(config_key(tree), before);
+    }
+
+    #[test]
+    fn clippy_send_scopes_target_dir_by_config_key_and_clean_flag() {
+        let disk = workspace();
+        let (tree, port) = (disk.folder(), ProcessPort::default());
+        let warm = "/tmp/target-clippy/s-abc";
+        let dirs = |dir: &str, placement: &Value| {
+            target_dirs(&port, tree, &[("CARGO_TARGET_DIR", dir)], placement)
+        };
+        let shared = one_selection();
+        let k0 = config_key(tree);
+        let first = format!("{warm}/c-{k0}");
+        // Asked again with the folder it was given, it stays there.
+        for asked in [warm, "/tmp/target-clippy/s-abc/", &first] {
+            assert_eq!(dirs(asked, &shared), [first.as_str(); 2], "{asked}");
+        }
+        lay(tree, "crates/alpha/clippy.toml", "");
+        let k1 = config_key(tree);
+        assert_ne!(k1, k0);
+        assert_eq!(dirs(warm, &shared), [format!("{warm}/c-{k1}").as_str(); 2]);
+
+        let conf_dir = [("CARGO_TARGET_DIR", warm), ("CLIPPY_CONF_DIR", "conf")];
+        lay(tree, "conf/clippy.toml", "");
+        let before = target_dirs(&port, tree, &conf_dir, &shared);
+        lay(tree, "conf/clippy.toml", "msrv = \"1.80\"\n");
+        assert_ne!(target_dirs(&port, tree, &conf_dir, &shared), before);
+
+        let mut clean = shared.clone();
+        clean["clippy_clean_target_required"] = json!(true);
+        are_clean(dirs(warm, &clean), warm);
+        are_clean(target_dirs(&port, tree, &[], &clean), "target-clippy");
+        let unnamed = format!("target-clippy/s-abc/c-{k1}");
+        assert_eq!(
+            target_dirs(&port, tree, &[], &shared),
+            [unnamed.as_str(); 2]
+        );
+
+        // A request that says nothing of clippy is known by its folder.
+        let isolated = "/tmp/t-clippy/isolated-1f";
+        let scoped = format!("{isolated}/c-{k1}");
+        assert_eq!(dirs(isolated, &json!({})), [scoped.as_str(); 2]);
+        for other in ["/tmp/t", "/tmp/t-clippy", "/tmp/s-abc"] {
+            let placement = json!({"target_cache_lane": "default"});
+            assert_eq!(dirs(other, &placement), [other; 2]);
+        }
+        let no_cargo = Machine::new();
+        let env = [("CARGO_TARGET_DIR", warm)];
+        assert_eq!(
+            target_dirs(&port, no_cargo.folder(), &env, &shared),
+            [warm; 2]
+        );
+    }
+
+    #[test]
+    fn digest_of_includes_clippy_config_key_for_cargo_worktree_and_updates_on_clippy_toml() {
+        let disk = workspace();
+        let tree = disk.folder();
+        let platform = || {
+            let asked = (tree.to_str().unwrap(), vec!["crates/alpha/Cargo.toml"]);
+            let asked = postcard::to_allocvec(&asked).unwrap();
+            let digest = ProcessPort::default().digest_of(&asked).unwrap();
+            type Digests = Vec<([u8; 32], u64)>;
+            let (platform, _) =
+                postcard::from_bytes::<(Vec<(String, String)>, Digests)>(&digest).unwrap();
+            platform
+        };
+        let said = || ("clippy_config_key".to_owned(), config_key(tree));
+        let before = platform();
+        assert_eq!(before[5..], [said()]);
+        lay(tree, "clippy.toml", "");
+        let after = platform();
+        assert_eq!(after[5..], [said()]);
+        assert_eq!(after[..5], before[..5]);
+        assert_ne!(after[5], before[5]);
     }
 
     #[test]

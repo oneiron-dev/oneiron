@@ -9,6 +9,8 @@
 //! the same folder, it finds the crate fresh and passes without one lint. So each selection (`ClippySelection`) has a
 //! folder of its own below the clippy folder. A command that makes several, or whose words do not say for certain what
 //! it selects, gets one that no selection has, and its placement says that it must be empty at the start.
+//! THE FORM OF ITS ANSWER (row p0-clippy-toml-and-message-format-cache-isolation) is a part of the selection: a fresh
+//! crate's warnings are not made again but repeated, in the form of the run that made them and not in the one asked for.
 //! THE MEMORY CLASS: a run that touches a heavy crate asks for [`HEAVY_RAM_GIB`] at its first try.
 //!
 //! Only the command's own words are read. What a script calls is not seen. A target folder the command itself names
@@ -26,7 +28,12 @@ const TARGET_DIR: &str = "CARGO_TARGET_DIR";
 /// Where `cargo clippy` compiles when its run names no target folder.
 const CLIPPY_DIR: &str = "target-clippy";
 /// The variables that change what clippy says of a crate.
-const LINT_ENV: &[&str] = &["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CLIPPY_ARGS"];
+const LINT_ENV: &[&str] = &[
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CLIPPY_ARGS",
+    "CLIPPY_CONF_DIR",
+];
 /// The options of `cargo` before its subcommand whose value is the next word.
 const VALUED_OPTIONS: &[&str] = &["--color", "--config", "--explain", "-C", "-Z"];
 /// What may stand before `cargo`, beside assignments and numbers (`timeout -k 5 600`), and leaves its arguments, its
@@ -192,6 +199,8 @@ struct ClippySelection {
     features: BTreeSet<String>,
     /// `--all-features`, `--no-default-features`, `--profile=<name>`, `--target=<triple>`.
     build: BTreeSet<String>,
+    /// What `--message-format` names, each by itself; empty: the form cargo has when it is not asked for one.
+    message_formats: BTreeSet<String>,
     /// What stands after `--`, in its order: of two levels of one lint the later wins.
     lint_args: Vec<String>,
     /// [`LINT_ENV`] as the run was asked with it, and over it whatever is assigned before the `cargo`.
@@ -307,8 +316,17 @@ impl ClippySelection {
             "--profile" | "--target" => {
                 self.build.insert(format!("{flag}={value}"));
             }
+            "--message-format" => {
+                let names = value.split(',').map(str::trim);
+                let names: Vec<&str> = names.filter(|name| !name.is_empty()).collect();
+                if names.is_empty() {
+                    return false;
+                }
+                let names = names.into_iter().map(str::to_owned);
+                self.message_formats.extend(names);
+            }
             // These change neither what is linted nor how.
-            "--color" | "--jobs" | "--message-format" | "-j" => {}
+            "--color" | "--jobs" | "-j" => {}
             _ => return false,
         }
         true
