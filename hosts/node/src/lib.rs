@@ -22,6 +22,7 @@ mod challenges;
 // The boxed company turn names this crate by its own name: its test includes that file from outside.
 extern crate self as host_node;
 
+pub mod ask_notifier;
 pub mod child;
 #[cfg(target_os = "linux")]
 pub mod clock;
@@ -52,6 +53,7 @@ pub mod rental;
 mod report_intake;
 pub mod runner;
 pub mod sandbox_run;
+pub mod secret_hands;
 pub mod session_redaction;
 pub mod shape;
 pub mod ts_compile;
@@ -111,11 +113,12 @@ pub struct Opening {
     /// Where each destination's name leads on the network, who is asked for the addresses of a name that is
     /// resolved when a request leaves, and the two bounds of every request that leaves.
     pub network: Network,
-    /// The Gate's other ports (the model that says sure or unsure, the notifier, the embedder, the sandbox a lend's
-    /// bytes go to, the recipient of a reveal), each with the Gate's working empty state. Its `clock` and `path` are
-    /// set from the fields above. An outside port handed in here under a declared name is kept; when `network`
-    /// reaches at least one destination, every other declared port through which a request leaves is filled with
-    /// the host's HTTP port over it. A steady clock handed in is kept; else it is this machine's.
+    /// The Gate's other ports. Without overrides, the host buffers ask notices, lends into memory or a
+    /// private file below `keys/lent-secrets`, and holds reveals in memory for one take. Its `clock`
+    /// and `path` are set from the fields above. An outside port handed in under a declared name is
+    /// kept; when `network` reaches at least one destination, every other declared port through which
+    /// a request leaves is filled with the host's HTTP port over it. A steady clock handed in is
+    /// kept; else it is this machine's.
     pub ports: Ports,
     /// The gate on the raise of the policy's signature line (`core_gate::open::OpenExtra::line_raise_allowed`): false
     /// in the base host, so no act here or from elsewhere raises the line above format 1 while the pins of a second
@@ -441,7 +444,7 @@ impl Port for UnitFrames {
 
 impl Opening {
     /// The base host on this machine: its clock, its random numbers, no path to another machine, a network that
-    /// reaches no destination, no sandbox, no pack, and a vault whose Owner holds the key on this machine when the
+    /// reaches no destination, no pack, and a vault whose Owner holds the key on this machine when the
     /// folder is empty.
     pub fn on_this_machine(data: PathBuf, keys: PathBuf) -> Opening {
         Opening {
@@ -561,6 +564,8 @@ fn read_came_in(file: &Path) -> Option<(u64, u64, Vec<(u64, core_rows::store::Ro
 
 pub struct Host {
     gate: Gate,
+    ask_notifier: Option<Arc<ask_notifier::AskNotifier>>,
+    secret_hands: secret_hands::SecretHands,
     native: Option<Arc<native_serving::NativeServing>>,
     started_as: Option<door::inherited::Run>,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -830,6 +835,18 @@ impl Host {
         let vault_ids = vault_ids::VaultIds::default();
         let forms = Arc::new(vault_ids.bind(forms::Forms::of(&core, &compiled, &forms)));
         configure(&mut ports, forms.clone());
+        let ask_notifier = ports.notifier.is_none().then(|| {
+            let notifier = Arc::new(ask_notifier::AskNotifier::new());
+            ports.notifier = Some(notifier.clone());
+            notifier
+        });
+        let secret_hands = secret_hands::SecretHands::new(&keys, &data, clock.clone());
+        ports
+            .sandbox
+            .get_or_insert_with(|| Box::new(secret_hands.sandbox()));
+        ports
+            .reveal_recipient
+            .get_or_insert_with(|| Box::new(secret_hands.reveal_recipient()));
         let home_embedder = ports.embedder.is_none().then(|| {
             Arc::new(outside::home_embedder::HomeEmbedder::of(
                 embedders,
@@ -903,6 +920,8 @@ impl Host {
         vault_ids.refresh(&gate);
         let mut host = Host {
             gate,
+            ask_notifier,
+            secret_hands,
             native,
             vault_ids,
             report_intake: None,
@@ -2136,6 +2155,16 @@ impl Host {
     /// brings its verbs into force.
     pub fn linked(&self) -> &[Declaration] {
         &self.linked
+    }
+
+    /// The local notice buffer, absent when the opener supplied its own notifier.
+    pub fn ask_notifier(&self) -> Option<&ask_notifier::AskNotifier> {
+        self.ask_notifier.as_deref()
+    }
+
+    /// Access to bytes held in memory by the default ports only.
+    pub fn secret_hands(&self) -> &secret_hands::SecretHands {
+        &self.secret_hands
     }
 
     /// The open Gate, to read from: its commit number, its report of the open, this machine's id.

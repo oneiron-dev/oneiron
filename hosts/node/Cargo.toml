@@ -24,6 +24,7 @@ test = false
 anyhow = "1"
 base64 = "=0.22.1"
 core-base = { workspace = true }
+core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-gate-bodies = { workspace = true }
 core-grant = { workspace = true }
@@ -87,7 +88,6 @@ ring = "0.17"
 wasmtime = { version = "=48.0.11", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
 
 [dev-dependencies]
-core-checkin = { workspace = true }
 pack-lens = { path = "../../packs/pack-lens" }
 pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-program = { path = "../../packs/pack-program" }

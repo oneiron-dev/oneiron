@@ -695,6 +695,166 @@ fn a_look_up_is_read_by_the_body_that_sent_alone() {
     }
 }
 
+/// The notice marker survives a failed chat delivery, not a successful one.
+#[test]
+fn b5_notifier_and_secret_hands_ask_reaches_owner_sink_and_retries_on_failure() {
+    use core_gate::core_body::part_b::secret::REVEAL;
+    use core_pack_api::decls::grant::Holder;
+    use host_node::ask_notifier::{AskNotifier, AskSink};
+    use proofs_host::{CheckinNotice, NoticeDelivery, WORK_NOTICE};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Chat(Mutex<Vec<CheckinNotice>>);
+
+    impl AskSink for Chat {
+        fn deliver(&self, notice: &CheckinNotice) -> NoticeDelivery {
+            let mut attempts = self.0.lock().unwrap();
+            attempts.push(notice.clone());
+            if attempts.len() == 1 {
+                NoticeDelivery::NotSent
+            } else {
+                NoticeDelivery::Sent
+            }
+        }
+    }
+
+    let mut vault = Vault::open(Build::default());
+    let owner = vault.owner_person();
+    let secret = SecretId(vault.keep_login(owner.0, MAIL, &[USE], ACCESS));
+    let reader = vault.let_in("Reader", None);
+    let grant = vault.grant(
+        Holder::person(reader.person),
+        None,
+        &[REVEAL],
+        proofs_host::Reach::Vault,
+    );
+    vault.always_ask_for(core_checkin::classes::OUTBOUND_SEND, reader.person);
+    let chat = Arc::new(Chat::default());
+    let notifier = Arc::new(AskNotifier::with_sink(chat.clone()));
+    let port = notifier.clone();
+    vault.build = Build::default().opening_with(move |opening| {
+        opening.ports.notifier = Some(port.clone());
+    });
+    vault.reopen();
+    assert!(vault.host().ask_notifier().is_none());
+    let reveal = RevealArgs {
+        secret,
+        why: "private request text".into(),
+        basis: RevealBasis::CoveringGrant(grant.0),
+    };
+    let answer = vault.call_as(&reader.key, REVEAL, &reveal, log_place());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1);
+    let ask = &asks[0];
+    let owed = |vault: &mut Vault| {
+        vault
+            .host()
+            .gate()
+            .store_snapshot()
+            .markers(&WORK_NOTICE)
+            .len()
+    };
+    vault.tick_after(1);
+    assert_eq!(owed(&mut vault), 1);
+    assert!(notifier.recent().is_empty());
+    vault.tick_after(1);
+    assert_eq!(owed(&mut vault), 0);
+    vault.tick_after(1);
+    let attempts = chat.0.lock().unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0], attempts[1]);
+    let notice = &attempts[1];
+    assert_eq!(notice.to, [owner]);
+    assert_eq!(
+        (notice.ask, notice.rung, notice.effect),
+        (ask.ask, ask.rung, ask.effect)
+    );
+    assert_eq!(notice.class, ask.class);
+    assert_eq!(notifier.drain(), [notice.clone()]);
+    let sent = postcard::to_allocvec(notice).unwrap();
+    assert!(!holds(&sent, ACCESS) && !holds(&sent, reveal.why.as_bytes()));
+}
+
+#[test]
+fn b5_notifier_and_secret_hands_default_host_lends_cleans_up_and_reveals_with_zero_output_leak() {
+    use core_gate::core_body::part_b::secret::{LEND, LendMade, REVEAL};
+    use core_secret::custody::{TABLE_LEND, WORK_LEND_CLEANUP};
+    use std::fs;
+
+    let mut vault = Vault::open(Build::default());
+    let owner = vault.owner_person().0;
+    let secret = SecretId(vault.keep_login(owner, MAIL, &[USE], ACCESS));
+    let hands = vault.host().secret_hands().clone();
+    let sandbox = proofs_host::host_account("sandbox");
+    let path = vault.machine.keys().join("lent-secrets/login");
+    let until = Moment(vault.now() + 50_000);
+    let checked = |answer, verb: Name| {
+        let (output, receipt) = proofs_host::done(answer, &verb);
+        assert!(!holds(&output, ACCESS));
+        assert!(!holds(&postcard::to_allocvec(&receipt).unwrap(), ACCESS));
+        output
+    };
+    let mut lend = |target| {
+        let args = LendArgs {
+            secret,
+            holder: owner,
+            target,
+            until,
+            basis: LendBasis::OwnerYes(owner),
+        };
+        let output = checked(vault.owner_answer(LEND, &args, log_place()), LEND);
+        decode::<LendMade>(&output)
+    };
+    let made = lend(LendTarget::Sandbox(sandbox));
+    assert_eq!(
+        hands
+            .read_sandbox_lend(sandbox, made.lend)
+            .unwrap()
+            .as_slice(),
+        ACCESS
+    );
+    assert!(!path.exists());
+    lend(LendTarget::File(path.to_str().unwrap().into()));
+    assert_eq!(fs::read(&path).unwrap(), ACCESS);
+    let reveal = RevealArgs {
+        secret,
+        why: "read once".into(),
+        basis: RevealBasis::OwnerYes(owner),
+    };
+    checked(vault.owner_answer(REVEAL, &reveal, log_place()), REVEAL);
+    assert_eq!(
+        hands
+            .take_revealed(secret, made.version)
+            .unwrap()
+            .as_slice(),
+        ACCESS
+    );
+    assert!(hands.take_revealed(secret, made.version).is_none());
+    assert!(vault.host().ask_notifier().unwrap().recent().is_empty());
+
+    // An extra link prevents safe erasure. Only the memory lend may be marked clean yet.
+    let alias = path.with_extension("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    vault.tick_after(60_000);
+    vault.tick_after(1);
+    assert!(!hands.drop_sandbox_lend(made.lend));
+    assert_eq!(fs::read(&path).unwrap(), ACCESS);
+    assert_eq!(vault.markers_and_reopen(&WORK_LEND_CLEANUP), 1);
+    fs::remove_file(alias).unwrap();
+    let receipts = vault.ticks(3);
+    assert!(!holds(&postcard::to_allocvec(&receipts).unwrap(), ACCESS));
+    assert_eq!(
+        fs::symlink_metadata(&path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    let records = vault.rows_of::<LendRecord>(&TABLE_LEND);
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|row| row.cleaned_up));
+    assert!(vault.tables_holding(ACCESS).is_empty());
+}
+
 /// A login leaves over TLS to the name it is for, or in the clear to this machine alone. Each far side below is refused
 /// for its own reason, reads no request and is not tried again; a name is resolved when the request leaves, and an answer
 /// in chunks is kept whole.
