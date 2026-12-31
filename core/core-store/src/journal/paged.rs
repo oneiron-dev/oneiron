@@ -44,8 +44,9 @@ use std::sync::{Arc, Mutex, Weak};
 const LIST_HEAD_TEXT: &[u8] = b"core-store lists head 9";
 /// What the head of a journal of format 8 begins with ([`of_format_8`]).
 const LIST_HEAD_TEXT_8: &[u8] = b"core-store list head";
-/// A correctly packed cold segment with this many bytes on disk (all copies together)
-/// is sealed: appends leave its files and body pages alone.
+/// A correctly packed cold segment whose uncompressed `plain_bytes()` or on-disk `bytes`
+/// (all copies together) reaches this threshold is sealed: appends leave its files and
+/// body pages alone.
 pub const COLD_UNIT_SEGMENT_SEAL_BYTES: u64 = 8 * 1024 * 1024;
 /// Maximum uncompressed body bytes in a new cold segment. A single larger body gets
 /// a segment of its own; bodies are never split between files.
@@ -341,7 +342,8 @@ pub(crate) struct MoveTexts<'a> {
     /// The pairs of the tier, one copy each, in the order a read takes them; none: each body goes back into the
     /// page of its row. Where the first packs as ONE UNIT, the bodies at `keys` form one cold unit.
     pub pairs: &'a [CopyPair],
-    /// On-disk threshold for leaving a settled segment in place.
+    /// Threshold for leaving a settled segment in place once either its uncompressed
+    /// `plain_bytes()` or on-disk `bytes` reaches it.
     pub seal_bytes: u64,
     /// Plain body byte budget per new segment of a cold unit.
     pub max_segment_bytes: u64,
@@ -377,7 +379,8 @@ impl MoveTexts<'_> {
                     && listed.packings_of_bodies() == told
                     && lies.every_copy_good(&old.cache)
             };
-            if unit && listed.bytes >= self.seal_bytes && so_already() {
+            let segment_bytes = || listed.bytes.max(lies.file.plain_bytes());
+            if unit && segment_bytes() >= self.seal_bytes && so_already() {
                 sealed = true;
                 continue;
             }
@@ -417,6 +420,29 @@ fn body_segments(bodies: BTreeMap<Slot, (u64, Vec<u8>)>, limit: u64) -> Vec<Vec<
         segments.push(segment);
     }
     segments
+}
+
+/// True when `segments` keeps every file in `out_of` whole with the exact same slot partition.
+fn same_segment_partition(
+    bodies: &[Arc<Open>],
+    out_of: &BTreeMap<usize, BTreeSet<Slot>>,
+    segments: &[Vec<(Slot, Entry)>],
+) -> bool {
+    if out_of.is_empty() || segments.len() != out_of.len() {
+        return false;
+    }
+    let whole_files = out_of
+        .iter()
+        .all(|(&at, leaving)| bodies[at].lying.listed.entries == leaving.len() as u64);
+    if !whole_files {
+        return false;
+    }
+    let existing: BTreeSet<&BTreeSet<Slot>> = out_of.values().collect();
+    let planned: BTreeSet<BTreeSet<Slot>> = segments
+        .iter()
+        .map(|segment| segment.iter().map(|(slot, _)| slot.clone()).collect())
+        .collect();
+    existing.len() == planned.len() && planned.iter().all(|slots| existing.contains(slots))
 }
 
 /// What a compaction left.
@@ -1696,6 +1722,20 @@ impl JournalEngine {
         if moved.moved == 0 {
             return Ok((old.clone(), moved));
         }
+        let limit = if unit {
+            job.max_segment_bytes
+        } else {
+            u64::MAX
+        };
+        let segments = body_segments(new_bodies, limit);
+        if unit
+            && !unsettled
+            && in_rows.is_empty()
+            && same_segment_partition(&old.bodies, &out_of, &segments)
+        {
+            // Settled segments already match the planned partition: nothing moves.
+            return Ok((old.clone(), TextsMoved::default()));
+        }
         let bytes_of = |open: &Arc<Open>| open.lying.listed.bytes;
         moved.bytes_before = in_rows
             .keys()
@@ -1711,12 +1751,6 @@ impl JournalEngine {
         let mut written: Vec<FileWritten> = Vec::new();
         let mut rows_new: Vec<(usize, FileWritten)> = Vec::new();
         let mut bodies_again = BTreeMap::new();
-        let limit = if unit {
-            job.max_segment_bytes
-        } else {
-            u64::MAX
-        };
-        let segments = body_segments(new_bodies, limit);
         let names = job.names;
         let mut prepare = || -> Result<(Arc<Stand>, ListHead), Refusal> {
             for (at, changed) in &in_rows {
@@ -2633,6 +2667,102 @@ mod segment_tests {
         assert_eq!(after.generation, before.generation);
         assert!(after.unlisted.is_empty());
         assert!(!files.list("").unwrap().iter().any(|f| f.ends_with(".tmp")));
+        check_rows(&store, &rows);
+    }
+
+    #[test]
+    fn cold_unit_segments_plain_seal_compressed_repeat_and_append_leave_sealed_files_asleep() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let zstd = CopyPacking::new(PackCodec::Zstd, 1, 1024, true).unwrap();
+        let mut keys = add(&mut w, &ROWS);
+        keys.extend(add(&mut w, &[("e", 512)]));
+        pack(&mut w, &keys, &[zstd]).unwrap();
+        let before = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(before.len(), 3);
+        assert!(before.iter().all(|copy| copy.bytes < SEAL));
+
+        let opened = || store.pages_held().unwrap().body_pieces_opened;
+        let start = opened();
+        assert_eq!(pack(&mut w, &keys, &[zstd]).unwrap(), TextsMoved::default());
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap(), before);
+        assert_eq!(opened(), start);
+
+        let late = [("f", 2048)];
+        keys.extend(add(&mut w, &late));
+        w.compact().unwrap();
+        let disk = unpack(w.files().unwrap().as_ref(), &fk).unwrap();
+        let hot = disk.listed[0].bytes;
+        let moved = pack(&mut w, &keys, &[zstd]).unwrap();
+        assert_eq!(moved.moved, 2);
+        assert_eq!(moved.bytes_before, hot + before[2].bytes);
+        let after = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[1..], before[..2]);
+        assert_ne!(after[0].file, before[2].file);
+        for name in ["e", "f"] {
+            assert_eq!(Some(file(&store, name)), after[0].file);
+        }
+        assert_eq!(opened(), start);
+
+        // Neither move loaded the sealed zstd segments. Opening a wakes only b, not c or d.
+        check_rows(&store, &ROWS[..1]);
+        assert_eq!(opened(), start + 1);
+        assert_eq!(store.wake_units().unwrap(), 1);
+        check_rows(&store, &ROWS[1..]);
+        assert_eq!(opened(), start + 4);
+        check_rows(&store, &[("e", 512), ("f", 2048)]);
+    }
+
+    #[test]
+    fn cold_unit_segments_plain_seal_zstd_split_repeat_is_noop() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let rows = [
+            ("d", 8193),
+            ("b", 4096),
+            ("f", 4096),
+            ("a", 4096),
+            ("c", 1),
+            ("e", 4096),
+        ];
+        let keys = add(&mut w, &rows);
+        let zstd = CopyPacking::new(PackCodec::Zstd, 1, 1024, true).unwrap();
+        assert_eq!(pack(&mut w, &keys, &[zstd]).unwrap().moved, 6);
+        let before = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(before.len(), 4);
+        assert!(before.iter().all(|copy| copy.bytes < SEAL));
+
+        let opened = || store.pages_held().unwrap().body_pieces_opened;
+        let start = opened();
+        assert_eq!(pack(&mut w, &keys, &[zstd]).unwrap(), TextsMoved::default());
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap(), before);
+        assert_eq!(opened(), start);
+
+        // Sealed segments ({a, b}, {d}, {e, f}) stayed asleep; only c was probed as the unsealed tail.
+        check_rows(&store, &rows);
+        assert_eq!(opened(), start + 5);
+    }
+
+    #[test]
+    fn cold_unit_segments_plain_seal_unsealed_pair_over_max_repeat_is_noop() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let rows = [("a", 5 * 1024), ("b", 5 * 1024)];
+        let keys = add(&mut w, &rows);
+        let zstd = CopyPacking::new(PackCodec::Zstd, 1, 1024, true).unwrap();
+        assert_eq!(pack(&mut w, &keys, &[zstd]).unwrap().moved, 2);
+        let before = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(before.len(), 2);
+        assert!(before.iter().all(|copy| copy.bytes < SEAL));
+
+        // Even with CompactionStep::ImageSealed armed, the exact-partition guard returns early.
+        assert!(w.stop_after_compaction_step(1));
+        assert_eq!(pack(&mut w, &keys, &[zstd]).unwrap(), TextsMoved::default());
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap(), before);
         check_rows(&store, &rows);
     }
 }

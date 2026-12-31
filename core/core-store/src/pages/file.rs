@@ -1301,6 +1301,14 @@ impl PageFile {
         self.bytes
     }
 
+    /// The total uncompressed bytes of the file's pages (known in memory from its index).
+    pub fn plain_bytes(&self) -> u64 {
+        self.pages
+            .iter()
+            .map(|page| u64::from(page.plain_len))
+            .sum()
+    }
+
     /// The oldest and the newest commit of its entries.
     pub fn commits(&self) -> (u64, u64) {
         (self.oldest, self.newest)
