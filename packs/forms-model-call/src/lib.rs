@@ -1063,6 +1063,37 @@ pub fn is_literal_loopback_endpoint(endpoint: &str) -> bool {
     literal_loopback && addr.port() != 0 && addr.to_string() == endpoint
 }
 
+/// The locality used for both binding and the detached worker's recheck. A hostless
+/// in-process filler is local, but a missing `wire_chat` host proves no endpoint.
+/// The wire can select a route override even under the empty key. If the offer
+/// cannot form a route name, never rely on the provider entry alone.
+pub fn route_locality(
+    filler: &Name,
+    provider_name: &str,
+    route: &str,
+    host: Option<&str>,
+    base: &str,
+    login: Option<(Id, Id)>,
+    servers: Option<&core_pack_api::decls::setting::ValueInForce>,
+) -> Locality {
+    if host.is_none() && filler.as_str() != WIRE_CHAT_PACK {
+        return Locality::OnDevice;
+    }
+    if is_attested_wire_chat_loopback(
+        filler,
+        provider_name,
+        Some(route),
+        host,
+        base,
+        login,
+        servers,
+    ) {
+        Locality::OnDevice
+    } else {
+        Locality::ThirdParty
+    }
+}
+
 /// G109: whether a `wire_chat` provider row is attested by the vault's settled, risky Setting
 /// `wire_chat.servers` to reach a literal loopback endpoint (`127.0.0.1:<port>` or `[::1]:<port>`)
 /// explicitly marked `"on_device": true`, with matching host+port, normalized base path, and
@@ -1086,7 +1117,11 @@ pub fn is_attested_wire_chat_loopback(
     use core_pack_api::decls::setting::{SetBy, SettingPlace, SlotStanding, Source, Value};
     use core_pack_api::outside::named::Endpoint;
 
-    if filler.as_str() != WIRE_CHAT_PACK || provider_name.trim().is_empty() {
+    // None is a provider-only lookup; Some("") is an ambiguous offer, not None.
+    if filler.as_str() != WIRE_CHAT_PACK
+        || provider_name.trim().is_empty()
+        || offer_route_name == Some("")
+    {
         return false;
     }
     let Some(host) = provider_host else {
@@ -1127,9 +1162,7 @@ pub fn is_attested_wire_chat_loopback(
     if !matches_entry(provider_entry) {
         return false;
     }
-    if let Some(route_entry) = offer_route_name
-        .filter(|name| !name.is_empty())
-        .and_then(|name| map.get(name))
+    if let Some(route_entry) = offer_route_name.and_then(|name| map.get(name))
         && !matches_entry(route_entry)
     {
         return false;
@@ -1140,7 +1173,7 @@ pub fn is_attested_wire_chat_loopback(
 /// G109 (good defaults B11, 28 Dec 2026): whether a call bound as `shown` says (what `model.offers` answers for the
 /// call's bind and kind, read in the act that sends it) is served on this machine only. True when at least one offer
 /// can serve and EVERY offer that can is [`Locality::OnDevice`]: either its provider's row names
-/// no host (a filler on this machine), or its `wire_chat` provider names a literal loopback
+/// no host (an in-process filler, not `wire_chat`), or its `wire_chat` provider names a literal loopback
 /// endpoint (`127.0.0.1:<port>` or `[::1]:<port>`) explicitly attested with `"on_device": true` in
 /// a matching entry of the vault's settled risky Setting `wire_chat.servers`. Any unattested,
 /// relay/proxy loopback, non-loopback, or mixed binding proves nothing, and an empty binding proves
@@ -1660,7 +1693,11 @@ mod home_only_tests {
 
         // Unattested route-keyed overrides fail closed even when the provider entry is attested
         // and the override points to the exact same loopback URL.
-        for route in ["model.route.override-omitted", "model.route.override-false"] {
+        for route in [
+            "",
+            "model.route.override-omitted",
+            "model.route.override-false",
+        ] {
             assert!(
                 !is_attested_wire_chat_loopback(
                     &wire_chat,
@@ -1675,6 +1712,46 @@ mod home_only_tests {
             );
         }
 
+        assert_eq!(
+            route_locality(&Name::new("local"), "local", "", None, "", None, None),
+            Locality::OnDevice
+        );
+        assert_eq!(
+            route_locality(
+                &wire_chat,
+                "attested-local",
+                "model.route.ok",
+                None,
+                "/v1",
+                None,
+                Some(&servers),
+            ),
+            Locality::ThirdParty
+        );
+        assert_eq!(
+            route_locality(
+                &wire_chat,
+                "attested-local",
+                "",
+                Some("127.0.0.1:11434"),
+                "/v1",
+                None,
+                Some(&servers),
+            ),
+            Locality::ThirdParty
+        );
+        assert_eq!(
+            route_locality(
+                &wire_chat,
+                "attested-local",
+                "model.route.override-attested",
+                Some("127.0.0.1:11434"),
+                "/v1",
+                None,
+                Some(&servers),
+            ),
+            Locality::OnDevice
+        );
         // Positive controls: attested provider without override or with attested route override.
         assert!(is_attested_wire_chat_loopback(
             &wire_chat,

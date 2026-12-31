@@ -9,8 +9,7 @@ use crate::forms::{
     Bind, Bound, CallKind, Cooldown, CooldownWhy, FailureClass, Here, Locality, Model, Named,
     Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes,
     PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, WIRE_CHAT_PACK,
-    WIRE_CHAT_SERVERS_KEY, bounds, is_attested_wire_chat_loopback, is_literal_loopback_endpoint,
-    route_name_of,
+    WIRE_CHAT_SERVERS_KEY, bounds, is_literal_loopback_endpoint, route_name_of,
 };
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
@@ -291,33 +290,24 @@ impl Act<'_> {
 }
 
 impl Catalogue {
-    /// Where an offer's model runs: on this machine when its provider's row has no host, OR
-    /// (G109) when its `wire_chat` provider names a literal loopback endpoint (`127.0.0.1:<port>`
-    /// or `[::1]:<port>`) explicitly attested with `"on_device": true` in a matching entry of the
-    /// vault's settled risky Setting `wire_chat.servers`. Every other provider with a host —
-    /// including every loopback `wire_chat` entry without `"on_device": true` (such as a local
-    /// relay or reverse proxy) — classifies strictly as [`Locality::ThirdParty`], whatever the row
-    /// says of itself. The schema re-ask and the parameters kept for an own server continue to
-    /// read [`ATTESTED_ROUTE`]. `None`: the offer's provider is not in the catalogue.
+    /// The provider's own locality label proves nothing. In particular a loopback
+    /// wire can relay to a third party: check the live attestation for this offer.
     pub(super) fn locality(&self, offer: &Offer) -> Option<Locality> {
         let provider = self.providers.get(&offer.provider)?;
-        if provider.host.is_none() {
-            return Some(Locality::OnDevice);
-        }
-        let route_name = route_name_of(&offer.name);
-        let attested_loopback = is_attested_wire_chat_loopback(
+        let locality = forms_model_call::route_locality(
             &provider.filler,
             &provider.name,
-            Some(route_name.as_str()),
+            &route_name_of(&offer.name),
             provider.host.as_deref(),
             &provider.base_path,
             provider.login.map(|handle| (handle.login, handle.account)),
             self.wire_chat_servers.as_ref(),
         );
+        let attested_loopback = locality == Locality::OnDevice;
         Some(if attested_loopback {
             Locality::OnDevice
         } else {
-            Locality::ThirdParty
+            locality
         })
     }
 

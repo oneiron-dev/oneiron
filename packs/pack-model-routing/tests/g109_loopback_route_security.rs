@@ -18,9 +18,9 @@ use forms_model_call::{
 };
 use pack_model_routing::forms::names as form;
 use pack_model_routing::forms::{
-    Bind, CacheWindows, CallKind, FailureClass, Locality, LoginHandle, Model, Offer, OffersAsked,
-    OffersShown, PaidBy, PassedOver, Prices, Provider, RowsChanged, SlotDescribed, Unable,
-    route_name_of,
+    Bind, CacheWindows, CallKind, FailureClass, Locality, LoginHandle, Model, ModelHere, Offer,
+    OffersAsked, OffersShown, PaidBy, PassedOver, Prices, Provider, RowsChanged, SlotDescribed,
+    Unable, route_name_of,
 };
 use pack_model_routing::{body, declaration, keys, port, verbs};
 use proofs_host::{Build, Vault, refused};
@@ -67,6 +67,7 @@ fn wire_chat_stub() -> (Declaration, WireChatStub) {
     .filling(port::SLOT, port::SERVE);
     d.verbs = vec![describe, serve];
     d.ports_filled = vec![port::SLOT];
+    d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();
     (d.clone(), WireChatStub { declaration: d })
 }
 
@@ -85,7 +86,11 @@ impl CompiledBody for WireChatStub {
     ) -> Result<Answer, Refusal> {
         if name.as_str() == "wire_chat.describe" {
             let described = SlotDescribed {
-                models: Vec::new(),
+                models: vec![ModelHere {
+                    model: "wire-no-host".to_string(),
+                    ready: true,
+                    kinds: vec![CallKind::Generate],
+                }],
                 serve_keeps_no_answer: false,
             };
             return Ok(Answer {
@@ -948,4 +953,51 @@ fn route_override_without_on_device_flag_fails_closed_even_on_same_loopback() {
     assert_eq!(both_attested.able.len(), 1, "{both_attested:?}");
     assert_eq!(both_attested.able[0].locality, Locality::OnDevice);
     assert!(served_on_this_machine_only(&both_attested));
+}
+
+#[test]
+fn wire_needs_an_attested_endpoint_and_an_unambiguous_route_for_private_words() {
+    let mut vault = vault_with_wire_chat(true);
+    let endpoint = "127.0.0.1:18104";
+    let url = "http://127.0.0.1:18104/v1";
+    put_wire_chat_servers(
+        &mut vault,
+        &[
+            ("no-host", attested_server_entry(url, "json", None)),
+            (endpoint, attested_server_entry(url, "json", None)),
+            // The wire selects by route first. An empty route can shadow the provider.
+            ("", server_entry(url, "json", None, None)),
+        ],
+    );
+    // A ready wire that names no host cannot establish a match, even labelled OnDevice.
+    let hostless = put_offer_stack(&mut vault, "no-host", WIRE_CHAT_PACK, None, "/v1", None);
+    let changed: RowsChanged = vault.owner(verbs::HERE_REPORT, &(), home());
+    assert_eq!(changed.put, 1);
+    let ambiguous = put_offer_stack(
+        &mut vault,
+        endpoint,
+        WIRE_CHAT_PACK,
+        Some(endpoint),
+        "/v1",
+        None,
+    );
+    assert!(route_name_of(&ambiguous).is_empty());
+    for offer in [&hostless, &ambiguous] {
+        bind_role(&mut vault, "extraction", &[offer]);
+        let shown = extraction_offers(&mut vault);
+        assert_eq!(shown.able.len(), 1, "{shown:?}");
+        assert_eq!(shown.able[0].locality, Locality::ThirdParty);
+        let here = served_on_this_machine_only(&shown);
+        assert!(!may_hand_to_model(level::PRIVATE, here));
+        assert!(!may_hand_to_model(level::UNSTAMPED, here));
+        let kept: OffersShown = vault.owner(
+            verbs::OFFERS,
+            &OffersAsked {
+                bind: Bind::Purpose("extraction".into()).on_device(),
+                kind: CallKind::Generate,
+            },
+            home(),
+        );
+        assert!(kept.able.is_empty());
+    }
 }
