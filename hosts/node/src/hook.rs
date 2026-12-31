@@ -5017,7 +5017,8 @@ fn note_line_with(note: &Value, more: &str) -> String {
 }
 
 impl Hook {
-    /// The whole start's allowance, counted from `started` even after the recall has returned.
+    /// The start's allowance, counted from `started` even after the recall has returned. The opening has as much again,
+    /// counted from its own beginning ([`Hook::settle_opening`]).
     fn start_budget(&self) -> Duration {
         self.known_deadline
             .get()
@@ -6490,7 +6491,7 @@ impl Hook {
             }));
         // Replace the provisional guard, keeping the default deadline even without a Board.
         self.initial_limit.take();
-        let _limit = Deadline::enter(self.started + self.start_budget());
+        let mut recall_limit = Some(Deadline::enter(self.started + self.start_budget()));
         let mut start_view = start_blocks::View::read(self, &answered, asked_at);
         let mut board = stream::Policy::read(self, &answered, count, &start_view)
             .map(|policy| frame::Frame::new(policy, &answered));
@@ -7173,6 +7174,9 @@ impl Hook {
             _ => None,
         };
         let sign_told = told.get(sign_slot);
+        // A recall that used up its time leaves none for this request: the post is left out of it and told once, after
+        // it, in the opening's own time.
+        let opens_last = opens_last || Deadline::remaining() == Some(Duration::ZERO);
         let mut last: Vec<(&str, &str, &String, &Told, Option<&str>)> = sign_args
             .iter()
             .zip(sign_told)
@@ -7746,8 +7750,9 @@ impl Hook {
             *text = opening_text(&carried_named, owner_shown);
         }
         let settled_early = self.placing.is_explicit();
-        if settled_early
-            && let Err(e) = self.settle_opening(
+        if settled_early {
+            recall_limit.take();
+            if let Err(e) = self.settle_opening(
                 session,
                 mark,
                 room,
@@ -7757,9 +7762,11 @@ impl Hook {
                 post_told,
                 read_to,
                 last_answers.remove(POST),
-            )
-        {
-            return self.start_failed(&e);
+            ) {
+                return self.start_failed(&e);
+            }
+            // The map is optional: it has what is left of the recall's time, if any.
+            recall_limit = Some(Deadline::enter(self.started + self.start_budget()));
         }
         // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
         // EVERY PART HAS ITS READ (row m3-cut-start-every-part-has-a-read): a head shortened to stand inside what a
@@ -7803,6 +7810,7 @@ impl Hook {
             return said(&format!("the start was not written: {e}"));
         }
         if !settled_early {
+            recall_limit.take();
             let _ = self.settle_opening(
                 session,
                 mark,
@@ -7819,6 +7827,10 @@ impl Hook {
         ExitCode::SUCCESS
     }
 
+    /// THE OPENING HAS A TIME OF ITS OWN (row fix-hook-start-opening-post-after-recall-deadline): posts the start's turn
+    /// and binds its mark, however late the recall was: without its opening a session has no turn. The post, and what a
+    /// newer head has it tell again, have one [`Hook::start_budget`] together, counted from now, so a door that does not
+    /// answer holds no start for longer. The caller lifts the recall's deadline first: no inner one outlasts it.
     #[allow(clippy::too_many_arguments)]
     fn settle_opening(
         &self,
@@ -7832,6 +7844,7 @@ impl Hook {
         read_to: u64,
         from_last: Option<Result<Value, String>>,
     ) -> Result<(), String> {
+        let _opening_limit = Deadline::enter(Deadline::now() + self.start_budget());
         let posted_now = match (opening, opens_last) {
             (Some((room, head, text)), true) => {
                 let args = self.new_post_args(room, head, text, "Incomplete");
@@ -8369,6 +8382,8 @@ fn turn_of(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use host_door_client::ManualClock;
+    use proofs_host::native::StandInDoor;
 
     fn turn(texts: &[&str]) -> Value {
         let messages = texts.iter().map(|text| json!({"text": text}));
@@ -9962,5 +9977,189 @@ mod tests {
                 .unwrap()
                 .contains(KEPT_BY)
         );
+    }
+
+    /// How long the recall of a late start takes: longer than the start has for it.
+    const LATE: Duration = Duration::from_millis(stream::DEFAULT_MS + 1_000);
+    /// How long the door takes to refuse a post that another's turn came before.
+    const REFUSES: Duration = Duration::from_secs(4);
+
+    /// A start of the session `s2` in the room `r1`, and what it asked its door after the recall.
+    struct Started {
+        hook: Hook,
+        /// It holds the key folder.
+        _door: StandInDoor,
+        /// Each request: its verbs, and how long the start would have waited for its answer.
+        asked: Vec<(String, Option<Duration>)>,
+    }
+
+    impl Started {
+        /// Runs it, once `before` has set it up, at a door that lets `recall` pass while it answers the recall: on the
+        /// one clock that both go by, which the door alone moves. By the time of the post the room's head is `head`. All
+        /// that a start may ask for after its recall is due: it has words to look up, Code Mode is in force, and its
+        /// notes make it long enough for a map.
+        fn after(recall: Duration, head: Value, before: impl FnOnce(&mut Hook)) -> Started {
+            let clock = ManualClock::default();
+            let _entered = clock.enter();
+            let (heard, asked) = std::sync::mpsc::channel();
+            let door = StandInDoor::new(move |method, params| {
+                let calls: &[Value] = match method {
+                    "call" => std::slice::from_ref(params),
+                    "calls" => params["calls"].as_array().unwrap(),
+                    _ => return json!({"result": {}}),
+                };
+                let verbs: Vec<String> = calls.iter().map(|call| text_of(&call["verb"])).collect();
+                heard.send((verbs.join(" "), clock.awaited())).unwrap();
+                let mut answers = calls.iter().map(|call| {
+                    let args = &call["args"];
+                    let kind = args["kind"].as_str().unwrap_or_default();
+                    let output = match call["verb"].as_str().unwrap() {
+                        // The recall alone asks for it.
+                        "pack.list_catalogue" => {
+                            clock.advance(recall);
+                            json!({"packs": [{"name": "codemode", "state": "Active"}]})
+                        }
+                        "pack.list_verbs" => json!([{"name": "codemode.execute", "granted": true}]),
+                        "notes.list" if kind == PLAN_KIND || NEWEST_KINDS.contains(&kind) => {
+                            let note = |n: usize| {
+                                json!({
+                                    "note": format!("{kind}{n}"), "kind": kind, "writer": "me",
+                                    "title": "walnuts ".repeat(25),
+                                    "tags": [PROJECT_TAG, n.to_string()]
+                                })
+                            };
+                            (0..48).map(note).collect()
+                        }
+                        "talk.read.room" if args["rows"] == 1 => json!({"turns": [], "head": head}),
+                        "talk.read.room" => json!({"turns": [], "head": null}),
+                        POST if args["placing"]["head"] != head => {
+                            clock.advance(REFUSES);
+                            let refusal = json!({
+                                "message": "another came before", "data": {"word": "gate.stale"}
+                            });
+                            return json!({"error": refusal});
+                        }
+                        POST => json!({"turn": "ab12"}),
+                        NOTE_WRITE => json!({"note": "a1"}),
+                        _ => json!([]),
+                    };
+                    let receipt = json!({"actor": {"id": "me"}});
+                    json!({"result": {"answer": "done", "output": output, "receipt": receipt}})
+                });
+                match method {
+                    "call" => answers.next().unwrap(),
+                    _ => json!({"result": {"answers": answers.collect::<Vec<_>>()}}),
+                }
+            });
+            let mut hook = Hook {
+                started: Deadline::now(),
+                count_set: false,
+                initial_limit: RefCell::new(None),
+                known_deadline: std::cell::Cell::new(None),
+                notice: RefCell::new(None),
+                silent: Default::default(),
+                door: door.door.clone(),
+                key: None,
+                folder: Some(door.key_folder()),
+                place: Some("{}".to_string()),
+                room: Some("r1".to_string()),
+                placing: HookPlacing::default(),
+                table: None,
+                handoff: Handoff::default(),
+                cwd: None,
+                attachments: RefCell::default(),
+            };
+            before(&mut hook);
+            let session = Some("s2");
+            let ended = hook.start("how do walnuts keep?", 3, session, session, None, &[]);
+            assert_eq!(ended, ExitCode::SUCCESS);
+            Started {
+                hook,
+                _door: door,
+                asked: asked.try_iter().skip(1).collect(),
+            }
+        }
+
+        /// The turn that both marks of the key folder give the session: the room it opened one in, and that turn.
+        fn opened(&self) -> Option<String> {
+            self.hook.opened_turn(Some("s2"), Some("s2"), Some("r1"))
+        }
+    }
+
+    /// Runs `body` as the test `name` of this module in a process of its own: what a start prints goes past the lines a
+    /// test's runner keeps to itself.
+    fn apart(name: &str, body: impl FnOnce()) {
+        proofs_host::seats::apart(&format!("hook::tests::{name}"), body);
+    }
+
+    /// A recall that used up its time takes none from the opening, which is all that a start then asks for: the post has
+    /// the whole of its own, and the marks that a native opening looks for are bound.
+    #[test]
+    fn hook_opening_post_after_recall_deadline_posts_opening_and_binds_mark() {
+        let name = "hook_opening_post_after_recall_deadline_posts_opening_and_binds_mark";
+        apart(name, || {
+            let in_time = Started::after(Duration::ZERO, Value::Null, |_| ());
+            for optional in ["notes.find", "pack.list_verbs", NOTE_WRITE] {
+                let mut asked = in_time.asked.iter();
+                assert!(asked.any(|(verbs, _)| verbs == optional), "{optional}");
+            }
+
+            let late = Started::after(LATE, Value::Null, |_| ());
+            let own = Some(late.hook.start_budget());
+            assert_eq!(late.asked, [(POST.to_owned(), own)]);
+            assert_eq!(late.opened().as_deref(), Some("ab12"));
+        });
+    }
+
+    /// A turn told where it goes is opened before the start's map is kept. The opening's own time is not the map's: that
+    /// one stays in the key folder alone when the recall used up its time.
+    #[test]
+    fn hook_opening_post_after_recall_deadline_settled_early_still_bounds_keep_map() {
+        let name = "hook_opening_post_after_recall_deadline_settled_early_still_bounds_keep_map";
+        apart(name, || {
+            let late = Started::after(LATE, Value::Null, |hook| {
+                hook.placing.addressed = vec![AddressedRef::Handle("ann".to_string())];
+            });
+            let own = Some(late.hook.start_budget());
+            assert_eq!(late.asked, [(POST.to_owned(), own)]);
+            assert_eq!(late.opened().as_deref(), Some("ab12"));
+            let folder = late.hook.folder.as_deref().unwrap();
+            assert!(folder.join(START_MAP).exists(), "it had a map to keep");
+        });
+    }
+
+    /// A later start of a session tells its post beside the read of the plan, in the last request of its recall. With no
+    /// time left for that request it tells the post after it, alone. Either way it is told once.
+    #[test]
+    fn hook_opening_post_after_recall_deadline_non_first_defers_post_without_duplicate() {
+        let name =
+            "hook_opening_post_after_recall_deadline_non_first_defers_post_without_duplicate";
+        apart(name, || {
+            let opened_before =
+                |hook: &mut Hook| mark_opened(hook.folder.as_deref().unwrap(), "s2", "r1");
+            let beside_the_plan = format!("memory.read_document_at {POST}");
+            for (recall, request) in [(Duration::ZERO, &*beside_the_plan), (LATE, POST)] {
+                let later = Started::after(recall, Value::Null, opened_before);
+                let posts = later.asked.iter().filter(|(verbs, _)| verbs.contains(POST));
+                let whole = Some(later.hook.start_budget());
+                assert_eq!(posts.collect::<Vec<_>>(), [&(request.to_owned(), whole)]);
+                assert_eq!(later.opened().as_deref(), Some("ab12"));
+            }
+        });
+    }
+
+    /// A post that another's turn came before is told again after the new head, in what is left of the opening's time.
+    #[test]
+    fn hook_opening_post_after_recall_deadline_retries_a_stale_head_in_the_same_time() {
+        let name = "hook_opening_post_after_recall_deadline_retries_a_stale_head_in_the_same_time";
+        apart(name, || {
+            let raced = Started::after(LATE, json!("0d"), |_| ());
+            let own = raced.hook.start_budget();
+            let left = own - REFUSES;
+            let told = [(POST, own), ("talk.read.room", left), (POST, left)];
+            let told = told.map(|(verb, waits)| (verb.to_owned(), Some(waits)));
+            assert_eq!(raced.asked, told);
+            assert_eq!(raced.opened().as_deref(), Some("ab12"));
+        });
     }
 }
