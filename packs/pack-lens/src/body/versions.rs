@@ -11,7 +11,7 @@ use crate::wire::generated_ui::{LensLoadAction, LensVersionStamp, lens_load_acti
 use crate::{PURPOSE_FINGERPRINT, keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -105,6 +105,21 @@ impl LensBody {
     }
 
     pub(super) fn propose(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, file: LensFile) -> Result<Answer, Refusal> {
+        let source = source(&writer(cx, core).writer);
+        let (proposed, batch) = self.freeze(cx, view, core, file, source)?;
+        done(&proposed, batch).map(|answer| answer.ending_in(words::PROPOSED))
+    }
+
+    /// Checks a file as every door of a file does and freezes it as a new version, its words labelled `source`.
+    /// The version is a proposal: no slot draws it until the filler of `lens.live` names it.
+    pub(super) fn freeze(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        file: LensFile,
+        source: Source,
+    ) -> Result<(Proposed, Batch), Refusal> {
         let checked = self.checked(cx, &file)?;
         // A new version targets the atom kit and the apps contract of this build; an older stamp is drawn where it
         // is already stored, and is not proposed anew.
@@ -124,11 +139,11 @@ impl LensBody {
             fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
             level: level::PRIVATE,
             document: Some(text),
-            source: source(&writer(cx, core).writer),
+            source,
             written_from: Vec::new(),
         };
         let (EntityId(version), batch) = core.memory().put_entity(view, self.kind(&kinds::LENS), &writer(cx, core), new)?;
-        done(&Proposed { version, fingerprint }, batch).map(|answer| answer.ending_in(words::PROPOSED))
+        Ok((Proposed { version, fingerprint }, batch))
     }
 
     pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {

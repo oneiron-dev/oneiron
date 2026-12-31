@@ -6,7 +6,7 @@
 //! A host adds the pack with [`declaration`] and [`body`]. Every name the pack declares is a constant of this file.
 //! - [`wire`]: the closed atom kit and the generated-ui protocol (JSON), as other packs compile their lens files
 //!   against it; pure, values in and values out.
-//! - [`forms`]: the input and output forms of the verbs, `lens.live` and `artifacts.kind` (postcard).
+//! - [`forms`]: the input and output forms of the verbs, `lens.live`, `artifacts.kind` and `hubs.taker` (postcard).
 
 mod body;
 pub mod builtin;
@@ -58,7 +58,7 @@ pub mod verbs {
     pub const CARD_READ: Name = Name::new("lens.card.read");
 }
 
-/// Core-only read entries for the six operations of `artifacts.kind`.
+/// Core-only entries: the reads for the six operations of `artifacts.kind`, and the write for `hubs.taker.take`.
 pub mod fills {
     use core_pack_api::base::register::Name;
     pub const VERSIONS: Name = Name::new("lens.fill.versions");
@@ -67,7 +67,13 @@ pub mod fills {
     pub const FILE: Name = Name::new("lens.fill.file");
     pub const PIN: Name = Name::new("lens.fill.pin");
     pub const ENTRY: Name = Name::new("lens.fill.entry");
+    /// Keeps the lens of a package a hub fetched as a proposed version.
+    pub const TAKE_FETCHED: Name = Name::new("lens.take_fetched");
 }
+
+/// The port of `hubs` this pack fills, and its operation.
+pub const HUB_TAKER: Name = Name::new("hubs.taker");
+pub const HUB_TAKER_TAKE: Name = Name::new("hubs.taker.take");
 
 /// The port another pack fills: which version of a slot is live.
 pub mod port {
@@ -147,7 +153,7 @@ pub mod words {
     pub const ADDRESS_IN_LEAF: Name = Name::new("lens.address_in_leaf");
     /// A text, a token or an expression is over a bound; the detail names the Setting.
     pub const OVER_BOUND: Name = Name::new("lens.over_bound");
-    /// The input's arguments do not decode as the verb's input form.
+    /// The input's arguments do not decode as the verb's input form, or a hub's package holds no one lens to read.
     pub const INPUT_UNREADABLE: Name = Name::new("lens.input_unreadable");
     /// No such version, slot, card or action at the call's place.
     pub const NO_SUCH: Name = Name::new("lens.no_such");
@@ -159,7 +165,7 @@ pub mod words {
     pub const NOT_THE_EMITTER: Name = Name::new("lens.not_the_emitter");
 
     /// The words a done act's receipt can end in.
-    /// `lens.propose` froze a version.
+    /// `lens.propose`, or the take of a hub's package, froze a version.
     pub const PROPOSED: Name = Name::new("lens.proposed");
     /// `lens.withdraw` archived a version.
     pub const WITHDRAWN: Name = Name::new("lens.withdrawn");

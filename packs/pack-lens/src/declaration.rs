@@ -1,7 +1,7 @@
 //! The declaration of the lens pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, fills, keys, kinds, port, verbs, words};
+use crate::{EFFECT_ROWS, HUB_TAKER, HUB_TAKER_TAKE, PACK, fills, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
@@ -41,7 +41,7 @@ pub fn declaration() -> Declaration {
     };
     // Only the core calls the fillers. Their powers belong to the pack, not the role presets.
     // Memory narrows both a fill and a render's nested reads by the pack's own Grant too.
-    d.ports_filled = vec![ARTIFACTS_KIND];
+    d.ports_filled = vec![ARTIFACTS_KIND, HUB_TAKER];
     let entries = fill_entries();
     d.grant_asked.powers = entries
         .iter()
@@ -68,7 +68,7 @@ fn declared_kinds() -> Vec<KindDecl> {
 
 const ARTIFACTS_KIND: Name = Name::new("artifacts.kind");
 
-fn fill_entries() -> [VerbDecl; 6] {
+fn fill_entries() -> [VerbDecl; 7] {
     let fill = |entry, operation, input, output| {
         VerbDecl::read(entry, input, output).filling(ARTIFACTS_KIND, operation)
     };
@@ -109,6 +109,18 @@ fn fill_entries() -> [VerbDecl; 6] {
             form::ENTRY_ASKED,
             form::ENTRY_MADE,
         ),
+        // A hub's lens lands as a proposal does and is taken back the same way.
+        VerbDecl::write(
+            fills::TAKE_FETCHED,
+            form::FETCHED,
+            form::TAKEN,
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: verbs::WITHDRAW,
+            },
+            &[EFFECT_ROWS],
+        )
+        .filling(HUB_TAKER, HUB_TAKER_TAKE),
     ]
 }
 

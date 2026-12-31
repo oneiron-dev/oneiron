@@ -22,6 +22,12 @@ lens is read), drawn with `lens.render`, and taken back with `lens.withdraw`. St
 with `lens.list`, and the slots with at least one standing version at a place with `lens.slots` (newest standing
 version first, paged by `lens.slots.page_max` under the same power `lens.list`).
 
+A lens can also come from a hub: a package of the kind `lens.lens` that `hubs.take` hands to this pack (the port
+`hubs.taker`). It passes the same checks as a proposal and always lands as a proposed version at the place of the
+take, whatever the hub says of it: no slot draws it until the slot is moved to it, and `lens.withdraw` takes it
+back. The lens is the package's main file where that is JSON, else the one `.json` file beside it; a package with
+none, or with several and no main one, is refused.
+
 A Member and a Delegate hold `lens.propose` by the pack's preset and do not hold `lens.withdraw`. The receipt of
 their proposal still names `lens.withdraw` as its undo: that undo is not theirs to call. The Owner takes such a
 proposal back for them, or a person whose Grant from the Owner names `lens.withdraw` at that place. Until then the

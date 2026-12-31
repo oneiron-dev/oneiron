@@ -1508,3 +1508,303 @@ mod p25 {
         check_chart_refused(&mut vault, "card-bad-url-color", "Sales", evil_url);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// A lens from a hub: this pack as the filler of `hubs.taker`, through the Gate.
+
+mod up3 {
+    use crate::forms::{
+        ExportArgs, Exported, Fetched, HubTrust, LensFile, ListArgs, Listed, LiveAnswer,
+        PackageFile, RenderArgs, RenderSource, RenderWhat, Rendered, ScanGovernance, ScanRisk,
+        ScanVerdict, Slot, StaticScan, Taken, names as form,
+    };
+    use crate::{HUB_TAKER, HUB_TAKER_TAKE, PACK, PURPOSE_REF, keys, kinds, port, verbs, words};
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::checkin::classes;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::rows::store::{RowKey, View};
+    use core_pack_api::{
+        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+        HookOutcome, HookPoint, Pin, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl,
+        Version, read_input,
+    };
+    use proofs_host::{Build, Vault, refused};
+    use std::sync::{Arc, Mutex};
+
+    const HUBS: Name = Name::new("hubs");
+    const HAND_OVER: Name = Name::new("hubs.hand_over");
+    const LIVE: Name = Name::new("hubs.live");
+    const ROWS: Name = Name::new("hubs.rows");
+    /// Words of a hub's lens that nothing else in the vault holds.
+    const WORDS: &str = "a lantern from the harbour hub";
+
+    /// The packs around this one: `hand_over` gives a package to this pack as `hubs.take` does, and
+    /// `live` fills `lens.live` with the version a test moved the slots to.
+    struct Hubs {
+        decl: Declaration,
+        live: Arc<Mutex<Option<Id>>>,
+    }
+
+    impl Hubs {
+        fn new(live: Arc<Mutex<Option<Id>>>) -> Hubs {
+            let mut decl = Declaration::new(HUBS, Version::new(0, 1, 0));
+            decl.body = BodyForm::Compiled;
+            decl.effects = vec![EffectDecl {
+                name: ROWS,
+                guarded: false,
+            }];
+            let take =
+                PortOperation::new(HUB_TAKER_TAKE, Reach::Inside, form::FETCHED, form::TAKEN);
+            let taker = PortDecl::new(HUB_TAKER, form::FETCHED, form::TAKEN).with(take);
+            decl.ports_offered = vec![taker];
+            decl.ports_filled = vec![port::LIVE];
+            decl.grant_asked.powers = [LIVE].into_iter().collect();
+            let hand_over = VerbDecl::write(
+                HAND_OVER,
+                form::FETCHED,
+                form::TAKEN,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[ROWS],
+            );
+            let live_version = VerbDecl::read(LIVE, form::LIVE_REQUEST, form::LIVE_ANSWER);
+            decl.verbs = vec![
+                hand_over.calling(HUB_TAKER, HUB_TAKER_TAKE),
+                live_version.filling(port::LIVE, port::LIVE_VERSION),
+            ];
+            Hubs { decl, live }
+        }
+    }
+
+    impl CompiledBody for Hubs {
+        fn pin(&self) -> Pin {
+            self.decl.pin()
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let output = if name == &LIVE {
+                let version = *self.live.lock().expect("the live version");
+                postcard::to_allocvec(&LiveAnswer { version }).expect("plain data")
+            } else {
+                let fetched = read_input(&self.decl.verbs[0], &cx.place, input)?.args;
+                let taker = PortCall::new(HUB_TAKER, HUB_TAKER_TAKE).filled_by(PACK);
+                core.call_port(&taker, &fetched, None).answered()?
+            };
+            Ok(Answer {
+                output,
+                ..Answer::default()
+            })
+        }
+
+        fn hook(
+            &self,
+            _hook: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn place() -> Place {
+        Place::whole_world(Id::of(PURPOSE_REF, &[b"up3"]))
+    }
+
+    /// A vault with this pack and a hub, and the version its slots are moved to: none yet.
+    fn vault() -> (Vault, Arc<Mutex<Option<Id>>>) {
+        let live = Arc::new(Mutex::new(None));
+        let hubs = Hubs::new(live.clone());
+        let hubs_decl = hubs.decl.clone();
+        let build = Build::default()
+            .with_pack(crate::declaration(), crate::body())
+            .with_pack(hubs_decl.clone(), hubs);
+        let mut vault = Vault::open(build);
+        vault.install(&crate::declaration());
+        vault.install(&hubs_decl);
+        vault.put_setting(keys::LIVE_FILLER, Value::Text(HUBS.as_str().into()));
+        (vault, live)
+    }
+
+    /// The lens this pack ships for its slot `about`, with `words` in a leaf: a lens as its JSON.
+    fn lens(words: &str) -> Vec<u8> {
+        let shipped = std::str::from_utf8(crate::builtin::SHIPPED[0].bytes).expect("JSON text");
+        let line = "Every row it shows is read as its viewer.";
+        assert!(shipped.contains(line), "the leaf these tests write");
+        shipped.replace(line, words).into_bytes()
+    }
+
+    /// A package as `hubs.take` hands it over, with the best a hub can say of it: its main file and
+    /// every other file.
+    fn package(main: Vec<u8>, others: &[(&str, &[u8])]) -> Fetched {
+        let others = others.iter().map(|(path, content)| PackageFile {
+            path: (*path).into(),
+            content: content.to_vec(),
+        });
+        Fetched {
+            kind: kinds::LENS,
+            bytes: main,
+            files: others.collect(),
+            content_hash: "0".repeat(64),
+            hub_ref: "harbour:about".into(),
+            trust: HubTrust::Verified,
+            scan: Some(StaticScan {
+                verdict: ScanVerdict::Clean,
+                risk: ScanRisk::None,
+                governance: ScanGovernance::Recommended,
+            }),
+            advisory_ids: Vec::new(),
+            expected: None,
+        }
+    }
+
+    #[test]
+    fn up3_lens_hub_take_lands_lens_as_proposed_and_never_draws_live_by_itself() {
+        let (mut vault, live) = vault();
+        let slot = Slot {
+            pack: PACK,
+            view: "about".into(),
+        };
+        let drawn = |vault: &mut Vault| {
+            let args = RenderArgs {
+                what: RenderWhat::Slot(slot.clone()),
+                surface: String::new(),
+            };
+            let drawn: Rendered = vault.owner(verbs::RENDER, &args, place());
+            (drawn.source, drawn.version, drawn.render.contains(WORDS))
+        };
+        let shipped = (RenderSource::Shipped, None, false);
+        assert_eq!(drawn(&mut vault), shipped);
+
+        let taken: Taken = vault.owner(HAND_OVER, &package(lens(WORDS), &[]), place());
+        assert_eq!(taken.state, Name::new("proposed"));
+        let args = ListArgs {
+            slot: slot.clone(),
+            after: None,
+            count: None,
+        };
+        let listed: Listed = vault.owner(verbs::LIST, &args, place());
+        let standing: Vec<Id> = listed.versions.iter().map(|seen| seen.version).collect();
+        assert_eq!(standing, [taken.version]);
+        assert_eq!(
+            drawn(&mut vault),
+            shipped,
+            "nobody made the hub's version live"
+        );
+
+        *live.lock().expect("the live version") = Some(taken.version);
+        assert_eq!(
+            drawn(&mut vault),
+            (RenderSource::Live, Some(taken.version), true)
+        );
+
+        vault.close();
+        let source = core_memory::birth_source_of(
+            &vault.machine.closed_store().snapshot(),
+            &RowKey::by_id(TABLE_ENTITY, taken.version),
+        );
+        assert_eq!(source, Some(Source::Imported), "not the Owner's own words");
+    }
+
+    #[test]
+    fn up3_lens_hub_take_refuses_wrong_kind_and_enforces_address_leaf_guard() {
+        let (mut vault, _) = vault();
+        let skill = Fetched {
+            kind: Name::new("skills.skill"),
+            ..package(lens(WORDS), &[])
+        };
+        let refusal = refused(vault.owner_answer(HAND_OVER, &skill, place()));
+        assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{}", refusal.why);
+        let leaves = ["https://evil.example/collect", "<script>alert(1)</script>"];
+        for leaf in leaves {
+            let answer = vault.owner_answer(HAND_OVER, &package(lens(leaf), &[]), place());
+            let refusal = refused(answer);
+            assert_eq!(refusal.word, words::ADDRESS_IN_LEAF, "{}", refusal.why);
+        }
+        for words in [WORDS, leaves[0], leaves[1]] {
+            let tables = vault.tables_holding(words.as_bytes());
+            assert!(tables.is_empty(), "{words} was written: {tables:?}");
+        }
+
+        // The guard is what refused them: once the Owner switches it off, the same packages land.
+        vault.reopen();
+        vault.put_setting(keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false));
+        for leaf in leaves {
+            let taken: Taken = vault.owner(HAND_OVER, &package(lens(leaf), &[]), place());
+            assert_eq!(taken.state, Name::new("proposed"));
+        }
+        for leaf in leaves {
+            assert!(!vault.tables_holding(leaf.as_bytes()).is_empty(), "{leaf}");
+        }
+    }
+
+    #[test]
+    fn up3_lens_hub_take_reads_the_one_lens_of_a_package_and_refuses_any_other() {
+        let (mut vault, _) = vault();
+        let (ours, other) = (lens(WORDS), lens("another lens of the same shelf"));
+        let (ours, other) = (ours.as_slice(), other.as_slice());
+        let (readme, no_lens) = (b"# About".as_slice(), b"{}".as_slice());
+        let path = "views/about.lens.json";
+        let wanted: LensFile = serde_json::from_slice(ours).expect("a lens");
+        for (shape, main, others) in [
+            ("one file", ours, vec![]),
+            (
+                "a readme and a lens",
+                readme,
+                vec![("LICENSE", readme), (path, ours)],
+            ),
+            (
+                "the listed lens of a shelf",
+                ours,
+                vec![("views/other.lens.json", other)],
+            ),
+        ] {
+            let taken: Taken = vault.owner(HAND_OVER, &package(main.into(), &others), place());
+            let args = ExportArgs {
+                version: taken.version,
+                with_intent: true,
+            };
+            let kept: Exported = vault.owner(verbs::EXPORT, &args, place());
+            assert_eq!(kept.file.as_ref(), Some(&wanted), "{shape}");
+        }
+
+        let mut not_text = ours.to_vec();
+        let in_a_string = not_text.iter().rposition(u8::is_ascii_lowercase);
+        not_text[in_a_string.expect("a letter")] = 0xff;
+        for (shape, main, others) in [
+            ("nothing", b"".as_slice(), vec![]),
+            ("no .json file", readme, vec![("about.txt", ours)]),
+            (
+                "two lenses and no main one",
+                readme,
+                vec![(path, ours), ("views/other.lens.JSON", other)],
+            ),
+            ("not UTF-8", readme, vec![(path, not_text.as_slice())]),
+            ("JSON and no lens", readme, vec![(path, no_lens)]),
+            ("a main file that is no lens", no_lens, vec![(path, ours)]),
+        ] {
+            let answer = vault.owner_answer(HAND_OVER, &package(main.into(), &others), place());
+            let refusal = refused(answer);
+            assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{shape}");
+        }
+        // The hub's form is mirrored here by hand: a request with a field more is not read in part.
+        let mut longer = postcard::to_allocvec(&package(ours.into(), &[])).expect("plain data");
+        longer.push(0);
+        let frame = ActInput {
+            args: longer,
+            ..ActInput::default()
+        };
+        let refusal = refused(vault.call(None, HAND_OVER, frame, place()));
+        assert_eq!(refusal.word, words::INPUT_UNREADABLE);
+    }
+}

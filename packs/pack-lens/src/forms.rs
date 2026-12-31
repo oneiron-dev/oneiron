@@ -1,10 +1,11 @@
 //! The pack's input and output forms: the arguments inside the core's frame and the output bytes of each verb, and
-//! the ports `lens.live` and `artifacts.kind`. All are encoded with postcard, fields in the order written
+//! the ports `lens.live`, `artifacts.kind` and `hubs.taker`. All are encoded with postcard, fields in the order written
 //! here. Where a field holds a tree, a render or a surface it holds the JSON TEXT of the wire's type ([`crate::wire`]):
 //! the wire is JSON, and a host reads it as such.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+pub use core_pack_api::declaration::ExpectedPackage;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,9 @@ pub mod names {
     pub const PINNED: Name = Name::new("artifacts.form.pinned");
     pub const ENTRY_ASKED: Name = Name::new("artifacts.form.entry_asked");
     pub const ENTRY_MADE: Name = Name::new("artifacts.form.entry_made");
+    /// The port `hubs.taker`: a fetched package in, the new version and its state out.
+    pub const FETCHED: Name = Name::new("hubs.form.fetched");
+    pub const TAKEN: Name = Name::new("hubs.form.taken");
 }
 
 /// The input of `lens.withdraw`: one version by its id.
@@ -364,6 +368,79 @@ pub struct CardRead {
     pub lowered: u32,
 }
 
+/// One file of a fetched package: its path inside the tree and its bytes (canonical `hubs.taker` wire form).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageFile {
+    pub path: String,
+    pub content: Vec<u8>,
+}
+
+/// The label an Owner gave a hub (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HubTrust {
+    Verified,
+    Community,
+    Untrusted,
+}
+
+/// The static scan's verdict of the fetched bytes (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanVerdict {
+    Clean,
+    Suspicious,
+    Malicious,
+    Unknown,
+}
+
+/// The static scan's risk, in rising order (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ScanRisk {
+    None,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// The hub's governance of the package (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanGovernance {
+    Recommended,
+    Discouraged,
+    Prohibited,
+}
+
+/// What the static pass says of a package: three of a signal's axes (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticScan {
+    pub verdict: ScanVerdict,
+    pub risk: ScanRisk,
+    pub governance: ScanGovernance,
+}
+
+/// The request of `hubs.taker.take`: the canonical 9-field form of `pack-hubs`, in its field order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetched {
+    pub kind: Name,
+    /// The package's main file: the one its listing names, else its `SKILL.md`, else its only file.
+    pub bytes: Vec<u8>,
+    /// Every other file of the package.
+    pub files: Vec<PackageFile>,
+    pub content_hash: String,
+    pub hub_ref: String,
+    pub trust: HubTrust,
+    pub scan: Option<StaticScan>,
+    pub advisory_ids: Vec<String>,
+    pub expected: Option<ExpectedPackage>,
+}
+
+/// The answer of `hubs.taker.take`: the new version and the state it landed in, for a lens always `proposed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    pub version: Id,
+    pub state: Name,
+}
+
 /// Walks every form the declaration names, once each, with the Rust
 /// type its bytes are (the FormWalker seam): an input is the `args`
 /// inside the core's frame, an output the answer's bytes.
@@ -405,6 +482,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Pinned>(names::PINNED);
     w.form::<EntryAsked>(names::ENTRY_ASKED);
     w.form::<EntryMade>(names::ENTRY_MADE);
+    w.form::<Fetched>(names::FETCHED);
+    w.form::<Taken>(names::TAKEN);
 }
 
 #[cfg(test)]

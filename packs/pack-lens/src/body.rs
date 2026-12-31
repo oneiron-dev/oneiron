@@ -8,6 +8,7 @@ mod refs;
 mod render;
 #[cfg(test)]
 mod stand_in_tests;
+mod take;
 mod versions;
 #[cfg(test)]
 pub(crate) use versions::page_slots;
@@ -15,7 +16,7 @@ pub(crate) use versions::page_slots;
 use crate::declaration::declaration;
 use crate::wire::bounds::LensLimits;
 use crate::wire::generated_ui::ExecutionAuthority;
-use crate::{keys, verbs, words};
+use crate::{fills, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::decls::grant::HolderKind;
@@ -63,7 +64,14 @@ impl LensBody {
     fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let decl = self.decl.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        match postcard::take_from_bytes(&frame.args) {
+            // The hub's form is mirrored by hand: a request with a field more is refused, never read in part.
+            Ok((args, rest)) if rest.is_empty() || verb != &fills::TAKE_FETCHED => Ok(args),
+            _ => Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {verb} do not read as its input form"),
+            )),
+        }
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
@@ -195,6 +203,8 @@ impl CompiledBody for LensBody {
         } else if name == &verbs::CARD_READ {
             let answer = self.card_read(cx, view, core, self.args(name, cx, input)?)?;
             self.theme_card(cx, answer)
+        } else if name == &fills::TAKE_FETCHED {
+            self.take_fetched(cx, view, core, self.args(name, cx, input)?)
         } else {
             self.fill_artifact(name, cx, view, input, core)
         }
