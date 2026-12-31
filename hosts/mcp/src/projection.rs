@@ -25,7 +25,7 @@ pub(super) const HELP_TOOL: &str = code_mode_guide::HELP_TOOL;
 pub(super) const CALL_TOOL: &str = "call";
 const CODE_MODE_OFF: &str = "Code Mode is off. Use call(verb, args) with a dotted verb name.";
 const CODE_MODE_HELP: &str = "Read this first: how to write a program for execute, and the verbs \
-    your Grant gives it. With no field, the guide and then all the verbs, as at the start.";
+    your Grant gives it. With no field, the guide and then your branches, as at the start.";
 
 enum Surface {
     CodeMode,
@@ -195,13 +195,15 @@ fn help_tool(intro: &str) -> Value {
     json!({
         "name": HELP_TOOL,
         "description": format!("{intro} With path, one verb (notes.find): its fields and how to \
-            call it; or a branch (notes): the verbs under it. With search, the verbs whose names \
-            hold those words. The server's own tool: it reads and changes nothing."),
+            call it; or a branch (notes): the verbs under it. With search, the verbs that match \
+            those words. The server's own tool: it reads and changes nothing."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "a dotted verb or branch of yours"},
-                "search": {"type": "string", "description": "words in verb names, in any case"},
+                "search": {"type": "string", "description": "words to find verbs by, in any case"},
+                "schema": {"type": "boolean",
+                           "description": "with a verb's path: true gives its input's JSON Schema too"},
             },
         },
         "annotations": {"readOnlyHint": true},
@@ -703,7 +705,7 @@ fn call_help(list: &[Value], forms: &Forms, asked: Asked) -> Result<String, Stri
         let matches = match &asked {
             Asked::Default => true,
             Asked::Search(words) => words.split_whitespace().all(|word| name.contains(word)),
-            Asked::Path(path) if path == name => {
+            Asked::Path(path) | Asked::Schema(path) if path == name => {
                 let schema = input_schema(verb, forms).ok_or_else(|| {
                     format!("help.refused: input schema for {name} is not available")
                 })?;
@@ -716,7 +718,7 @@ fn call_help(list: &[Value], forms: &Forms, asked: Asked) -> Result<String, Stri
                     json!(View::Model.word()),
                 ));
             }
-            Asked::Path(path) => name
+            Asked::Path(path) | Asked::Schema(path) => name
                 .strip_prefix(path)
                 .is_some_and(|rest| rest.starts_with('.')),
         };
@@ -725,7 +727,7 @@ fn call_help(list: &[Value], forms: &Forms, asked: Asked) -> Result<String, Stri
         }
     }
     if names.is_empty()
-        && let Asked::Path(path) = asked
+        && let Asked::Path(path) | Asked::Schema(path) = asked
     {
         return Err(format!("help.refused: no granted verb or branch {path:?}"));
     }

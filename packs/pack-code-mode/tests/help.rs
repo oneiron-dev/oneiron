@@ -16,6 +16,7 @@ use pack_code_mode::{checker, keys, verbs, words};
 use proofs_host::{Build, Vault};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -255,11 +256,37 @@ impl Live {
     }
 }
 
-/// The verbs a list shows, by its lines: each begins with a verb's name.
+/// The branches a list shows, each with its number of verbs, by its lines: words follow them on each.
 fn shown(text: &str) -> Vec<String> {
     let (_, lines) = text.rsplit_once("Granted verbs:\n").expect("a list");
-    let name = |line: &str| line.split(' ').next().unwrap().to_owned();
-    lines.lines().map(name).collect()
+    let branch = |line: &str| {
+        let (branch, words) = line.split_once(": ").expect("a branch and its words");
+        assert!(!words.is_empty(), "{line}");
+        branch.to_owned()
+    };
+    lines.lines().map(branch).collect()
+}
+
+/// What [`shown`] is of a seat that holds the verbs `granted`.
+fn counted(granted: &[String]) -> Vec<String> {
+    let mut branches = BTreeMap::<&str, usize>::new();
+    for verb in granted {
+        *branches.entry(verb.split('.').next().unwrap()).or_default() += 1;
+    }
+    let branches = branches.iter();
+    branches
+        .map(|(branch, verbs)| format!("{branch} ({verbs})"))
+        .collect()
+}
+
+/// The verbs under a branch, by the lines of its list: each begins with a verb's name, and words follow it.
+fn verbs_under(text: &str) -> Vec<String> {
+    let name = |line: &str| {
+        let (name, words) = line.split_once(' ').expect("a verb and its words");
+        assert!(!words.is_empty(), "{line}");
+        name.to_owned()
+    };
+    text.lines().skip(1).map(name).collect()
 }
 
 /// The two are the same to the letter. The texts are long: a failure names the first line that differs.
@@ -289,33 +316,68 @@ fn help_in_a_program_is_the_text_of_the_help_tool() {
 }
 
 fn help_is_the_tool_s(door: &Live) {
-    // The guide, then every verb of the seat's and no other. The Gate marks one of them by who asks for the list: a
-    // person may ask for an opening by a call of their own, and a listing inside a run is none.
+    // The guide, then every branch of the seat's, and under each its verbs and no other. The Gate marks one of them by
+    // who asks for the list: a person may ask for an opening by a call of their own, and a listing inside a run is none.
     let told = door.program(NOTES, "await help()");
     same("help()", &told, &door.tool(NOTES, json!({})));
     let told = told.unwrap();
     let guide = code_mode_guide::lines().join("\n");
     assert!(told.starts_with(&guide), "{told}");
     let granted = door.granted(NOTES);
-    assert_eq!(shown(&told), granted);
+    assert_eq!(shown(&told), counted(&granted));
+    let mut branches = shown(&told);
+    for branch in &mut branches {
+        branch.truncate(branch.find(' ').unwrap());
+    }
+    let each = format!(
+        "await (async () => {{
+  const all = [];
+  for (const branch of {branches:?}) all.push(await help(branch));
+  return JSON.stringify(all);
+}})()"
+    );
+    let each: Vec<String> = serde_json::from_str(&door.program(NOTES, &each).unwrap()).unwrap();
+    let mut listed = Vec::new();
+    for (branch, text) in branches.iter().zip(each) {
+        listed.extend(verbs_under(&text));
+        same(
+            branch,
+            &Ok(text),
+            &door.tool(NOTES, json!({"path": branch})),
+        );
+    }
+    listed.sort();
+    assert_eq!(listed, granted);
     for own in ["checkin.request_opening", "codemode.execute", "notes.find"] {
         assert!(granted.contains(&own.to_owned()), "{own}: {granted:?}");
     }
     assert!(!told.contains("notes.archive"), "{told}");
 
-    // One verb: its fields.
+    // One verb: the types of what it takes and answers.
     let find = door.program(NOTES, r#"await help("notes.find")"#);
     let tool = door.tool(NOTES, json!({"path": "notes.find"}));
     same("help(\"notes.find\")", &find, &tool);
     let find = find.unwrap();
     for said in [
-        "notes.find (reads): \"notes.form.find_args\" -> \"notes.form.found\" input: {",
+        "notes.find (reads): ",
+        "\ntype Input = {\n",
+        "\n  words: string; // ",
+        "\ntype Output = {\n  excerpt: string;\n",
         "Its args are an object of the fields count, kind, words; required: words.",
         "await notes.find(input)",
     ] {
         assert!(find.contains(said), "{said}: {find}");
     }
-    let first_line = find.lines().next().expect("help output has a first line");
+    for unasked in [" input: {", "notes.form.found"] {
+        assert!(!find.contains(unasked), "{unasked}: {find}");
+    }
+
+    // Its input as JSON Schema too, for a caller that asks for it.
+    let raw = door.program(NOTES, r#"await help({ path: "notes.find", schema: true })"#);
+    let tool = door.tool(NOTES, json!({"path": "notes.find", "schema": true}));
+    same("notes.find with its schema", &raw, &tool);
+    let raw = raw.unwrap();
+    let first_line = raw.lines().next().expect("help output has a first line");
     let (_, schema_json) = first_line
         .split_once(" input: ")
         .expect("help first line carries input schema");
@@ -357,7 +419,21 @@ fn help_is_the_tool_s(door: &Live) {
         ("\"checkin\"", json!({"path": "checkin"})),
         ("\" notes.list \"", json!({"path": " notes.list "})),
         ("{ path: \"notes.list\" }", json!({"path": "notes.list"})),
+        (
+            "{ path: \"notes.list\", schema: false }",
+            json!({"path": "notes.list", "schema": false}),
+        ),
+        (
+            "{ path: \"notes.list\", schema: null }",
+            json!({"path": "notes.list", "schema": null}),
+        ),
+        ("{ schema: true }", json!({"schema": true})),
+        (
+            "\"grant.missing_power\"",
+            json!({"path": "grant.missing_power"}),
+        ),
         ("{ search: \"FIND\" }", json!({"search": "FIND"})),
+        ("{ search: \"excerpt\" }", json!({"search": "excerpt"})),
         ("{ search: \"zebra\" }", json!({"search": "zebra"})),
     ] {
         let said = door.program(NOTES, &format!("await help({asked})"));
@@ -378,6 +454,10 @@ fn help_shows_a_program_the_grants_of_its_caller_and_the_detail_in_force() {
             ("5", json!({"path": 5})),
             ("[\"notes\"]", json!({"path": ["notes"]})),
             (
+                "{ path: \"notes.find\", schema: 1 }",
+                json!({"path": "notes.find", "schema": 1}),
+            ),
+            (
                 "{ path: \"notes\", search: \"find\" }",
                 json!({"path": "notes", "search": "find"}),
             ),
@@ -394,8 +474,9 @@ fn help_shows_a_program_the_grants_of_its_caller_and_the_detail_in_force() {
         // Another place, other Grants: another list.
         let writes = door.program(WRITES, "await help()");
         same("help()", &writes, &door.tool(WRITES, json!({})));
-        let writes = shown(&writes.unwrap());
-        assert_eq!(writes, door.granted(WRITES));
+        assert_eq!(shown(&writes.unwrap()), counted(&door.granted(WRITES)));
+        let writes = door.program(WRITES, r#"await help("notes")"#).unwrap();
+        let writes = verbs_under(&writes);
         assert!(writes.contains(&"notes.create".to_owned()), "{writes:?}");
         assert!(!writes.contains(&"notes.find".to_owned()), "{writes:?}");
         let denied = door.program(WRITES, r#"await help("notes.find")"#);
@@ -407,7 +488,8 @@ fn help_shows_a_program_the_grants_of_its_caller_and_the_detail_in_force() {
 
         // How much of each verb is shown is the setting in force, not what the declaration presets.
         let before = door.program(NOTES, "await help()").unwrap();
-        assert!(before.contains("\nnotes.find\n"), "{before}");
+        let named = |line: &&str| line.starts_with("notes.") || line.starts_with("codemode.");
+        assert!(!before.lines().any(|line| named(&line)), "{before}");
         let detail =
             json!({"Map": {"codemode": {"Text": "lines"}, "notes.find": {"Text": "names"}}});
         door.set(keys::SETUP_DETAIL, detail);
@@ -416,7 +498,8 @@ fn help_shows_a_program_the_grants_of_its_caller_and_the_detail_in_force() {
         let after = after.unwrap();
         assert!(after.contains("\nnotes.find\n"), "{after}");
         assert!(after.contains("\ncodemode.execute (writes): "), "{after}");
-        assert_eq!(shown(&after), shown(&before));
+        let rest: Vec<&str> = after.lines().filter(|line| !named(line)).collect();
+        assert_eq!(rest, before.lines().collect::<Vec<_>>());
     });
 }
 

@@ -104,7 +104,12 @@ impl Seat {
     /// What `help` says of `path`, the same in both revisions of the protocol: whether it failed,
     /// and its text.
     fn help(&self, path: &str) -> (bool, String) {
-        let legacy = json!({"name": "help", "arguments": {"path": path}});
+        self.asked(path, json!({"path": path}))
+    }
+
+    /// The same of a call with other fields beside the path.
+    fn asked(&self, path: &str, fields: Value) -> (bool, String) {
+        let legacy = json!({"name": "help", "arguments": fields});
         let mut current = legacy.clone();
         current["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -123,9 +128,9 @@ impl Seat {
         current
     }
 
-    /// The input schema of `verb` as `help` prints it: the rest of its line after ` input: `.
+    /// The input schema of `verb` as `help` prints it when asked to: the rest of its line after ` input: `.
     fn shown(&self, verb: &Name) -> Value {
-        let (failed, text) = self.help(verb.as_str());
+        let (failed, text) = self.asked(verb.as_str(), json!({"path": verb, "schema": true}));
         assert!(!failed, "{text}");
         let (_, after) = text.split_once(" input: ").unwrap();
         serde_json::from_str(after.lines().next().unwrap()).unwrap()

@@ -28,7 +28,7 @@ const GUIDE: [&str; 14] = [
     "```",
     "A refused call throws `Denied` (`e.word`, `e.message`), a held one `Held`: catch them or the run fails.",
     "A call the start prints as `<verb> <args>` is `await <verb>(<args>)` in a program.",
-    r#"`help` lists the names; `help {"path": "notes.find"}` gives one verb's fields; `help {"search": "note"}` finds one. In a program: `await help()`, `await help("notes.find")`."#,
+    r#"`help` lists your branches; `help {"path": "notes.find"}` gives one verb's types, path `notes` a branch's verbs; `help {"search": "note"}` finds some. In a program: `await help()`, `await help("notes.find")`."#,
     "One program may make several calls: read, decide and write in one reply.",
     "Vault IDs like pr12 (person) and tn17 (turn) work wherever an ID is asked for here; full IDs still work. Use the issuing vault.",
 ];

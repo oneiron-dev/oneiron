@@ -1,7 +1,9 @@
-//! What `help` says (rows mcp-execute-code-alone-and-a-verbs-tool and code-run-has-help-as-a-function): the Code Mode
-//! guide and the verbs a seat's Grant gives, the verbs of a branch or of some words, or the fields of one verb. It is
-//! worded here alone, from the Gate's listing for the caller, so the two that say it cannot drift: the MCP server's
-//! own tool, and the `help(...)` of a program ([`in_a_program`], which [`crate::fenced_js`] hands on).
+//! What `help` says (rows mcp-execute-code-alone-and-a-verbs-tool, code-run-has-help-as-a-function and
+//! p0-code-mode-help-three-tiers-ts-signatures), a step at a time: the Code Mode guide and a line for each branch of
+//! the verbs a seat's Grant gives; a line for each verb of a branch, or of some words; one verb whole, with the types of
+//! what it takes and answers. It is worded here alone, from the Gate's listing for the caller, so the two that say it
+//! cannot drift: the MCP server's own tool, and the `help(...)` of a program ([`in_a_program`], which
+//! [`crate::fenced_js`] hands on).
 
 use crate::code_mode_guide;
 use crate::forms::{Forms, form_name};
@@ -10,10 +12,32 @@ use core_gate::core_body::part_a::pack::LIST_VERBS;
 use core_gate::core_body::part_b::opening_request::REQUEST_OPENING;
 use core_pack_api::runner::HelpFacts;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+mod refusals;
+mod signature;
+mod verb_lines;
 
 /// The word of a `help` that is refused. What it says begins with it.
 pub const REFUSED: Name = Name::new("help.refused");
+
+/// The most bytes of `help` with nothing asked. Every start of the MCP server hands a seat as much.
+const OVERVIEW: usize = 4_000;
+/// The most characters of a branch's words there.
+const BRANCH: usize = 48;
+/// What stands above the branches: a reader of the list begins after its last words.
+const HEAD: &str = "Use dotted verb names in imports. Granted verbs:";
+
+/// What a call may bring, by the field of the listing that says so, and its mark at the end of a line.
+const MARKS: [(&str, &str); 3] = [
+    ("writes", " [writes]"),
+    ("spends", " [spends]"),
+    ("holds_on_silence", " [may hold]"),
+];
+
+/// Verbs by the first word of their names.
+type Branches<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Value)>>;
 
 /// The verbs this seat's Grant gives, by name. Every view `initialize` and `help` show is made of
 /// one, and only [`Granted::of`] makes one from a listing, so no view can hold another verb.
@@ -30,15 +54,23 @@ impl<'a> Granted<'a> {
         self.0.contains_key(verb)
     }
 
-    fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
-        let kept = self.0.iter().filter(|(name, _)| keep(name));
+    fn only(&self, keep: impl Fn(&str, &Value) -> bool) -> Self {
+        let kept = self.0.iter().filter(|(name, verb)| keep(name, verb));
         Self(kept.map(|(name, verb)| (*name, *verb)).collect())
+    }
+
+    fn branches(&self) -> Branches<'a> {
+        let mut branches = Branches::new();
+        for (name, verb) in &self.0 {
+            let branch = name.split_once('.').map_or(*name, |(branch, _)| branch);
+            branches.entry(branch).or_default().push((*name, *verb));
+        }
+        branches
     }
 
     /// The first word of each name, told to a seat that asks for what it does not hold.
     fn top_branches(&self) -> String {
-        let tops = self.0.keys().filter_map(|name| name.split('.').next());
-        let tops: Vec<_> = tops.collect::<BTreeSet<_>>().into_iter().collect();
+        let tops: Vec<_> = self.branches().into_keys().collect();
         format!("your top branches are: {}", tops.join(", "))
     }
 }
@@ -47,23 +79,33 @@ impl<'a> Granted<'a> {
 pub enum Asked {
     Default,
     Path(String),
+    /// A path, and beside the types of a verb the raw JSON Schema of its input.
+    Schema(String),
     Search(String),
 }
 
 impl Asked {
     /// The fields of the tool. A field that is null is not given. One that is blank asks for nothing, but it is given:
-    /// beside the other it is refused.
+    /// beside the other it is refused. `schema` asks for nothing by itself.
     pub fn read(given: &Value) -> Result<Asked, String> {
+        let wrong = |field: &str, kind: &str, other: &Value| {
+            let given = kind_of(other);
+            format!("help.refused: {field} is {kind}; it was given {given}")
+        };
         let text = |field: &str| match given.get(field) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(text)) => Ok(Some(text.trim())),
-            Some(other) => Err(format!(
-                "help.refused: {field} is a text; it was given {}",
-                kind_of(other)
-            )),
+            Some(other) => Err(wrong(field, "a text", other)),
         };
-        match (text("path")?, text("search")?) {
+        let (path, search) = (text("path")?, text("search")?);
+        let schema = match given.get("schema") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(schema)) => *schema,
+            Some(other) => return Err(wrong("schema", "a boolean", other)),
+        };
+        match (path, search) {
             (None | Some(""), None) | (None, Some("")) => Ok(Asked::Default),
+            (Some(path), None) if schema => Ok(Asked::Schema(path.to_owned())),
             (Some(path), None) => Ok(Asked::Path(path.to_owned())),
             (None, Some(words)) => Ok(Asked::Search(words.to_lowercase())),
             (Some(_), Some(_)) => Err("help.refused: give only one of path and search".into()),
@@ -72,8 +114,8 @@ impl Asked {
 }
 
 /// The `help` of one seat: its verbs, the forms their fields are read off, and `detail`, which gives the value of
-/// `codemode.setup_detail` in force for it. That is asked for only where a list is worded; without it a list shows
-/// names alone.
+/// `codemode.setup_detail` in force for it. That is asked for only where the branches are listed; without it they are
+/// listed alone.
 pub struct Help<'a, D> {
     pub seat: Granted<'a>,
     pub forms: &'a Forms,
@@ -85,61 +127,117 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
     pub fn said(&self, asked: Asked) -> Result<String, String> {
         match asked {
             Asked::Default => Ok(self.guided()),
-            Asked::Path(path) => self.at_path(&path),
+            Asked::Path(path) => self.at_path(&path, false),
+            Asked::Schema(path) => self.at_path(&path, true),
             Asked::Search(words) => Ok(self.found(&words)),
         }
     }
 
-    /// The guide, then the seat's verbs.
+    /// The guide, then the seat's branches.
     pub fn guided(&self) -> String {
-        code_mode_guide::lines().join("\n") + "\n\n" + &self.view()
+        guide() + &self.view()
     }
 
-    /// The seat's verbs as it is shown them by default.
+    /// The seat's branches, a line each, and under a branch the verbs of it that `codemode.setup_detail` names. Without
+    /// those, the guide and this stay within [`OVERVIEW`].
     pub fn view(&self) -> String {
-        "Code Mode: use dotted verb names in imports. In JavaScript or TypeScript, await the \
-         verb with its input and return text with finish(text). Granted verbs:"
-            .to_owned()
-            + &self.lines(&self.seat)
-    }
-
-    /// A line a verb, with as much of each as `codemode.setup_detail` says.
-    fn lines(&self, seat: &Granted) -> String {
+        let branches = self.seat.branches();
+        let told = overview(
+            &branches,
+            OVERVIEW.saturating_sub(guide().len() + HEAD.len()),
+        );
         let setting = (self.detail)();
         let levels = setting.as_ref().and_then(|value| value.get("Map"));
-        let mut lines = String::new();
-        for (name, verb) in &seat.0 {
-            let detail = levels.and_then(|levels| level(name, levels));
-            lines.push('\n');
-            lines += name;
-            lines += &details(verb, detail, self.forms);
+        let mut text = HEAD.to_owned();
+        for (line, verbs) in told.iter().zip(branches.values()) {
+            text += line;
+            for (name, verb) in verbs {
+                if let Some(detail) = levels.and_then(|levels| level(name, levels)) {
+                    text += "\n";
+                    text += &self.detailed(name, verb, detail);
+                }
+            }
         }
-        lines
+        if let more @ 1.. = branches.len() - told.len() {
+            text +=
+                &format!("\nand {more} more: help {{\"search\": \"<word>\"}} finds their verbs");
+        }
+        text
     }
 
-    /// One verb whole, or the verbs under a branch. A verb in force that the Grant does not give is
-    /// refused in the words of one that does not exist.
-    fn at_path(&self, path: &str) -> Result<String, String> {
-        if let Some(verb) = self.seat.0.get(path) {
-            return self.whole(path, verb);
+    /// As much of a verb as `codemode.setup_detail` asks for.
+    fn detailed(&self, name: &str, verb: &Value, detail: &str) -> String {
+        if !matches!(detail, "lines" | "full") {
+            return name.to_owned();
         }
-        let under = self.seat.only(|name| {
+        let line = format!("{} {}", headed(name, verb), self.outline(verb));
+        match input_schema(verb, self.forms) {
+            Some(schema) if detail == "full" => format!("{line} input: {schema}"),
+            _ => line,
+        }
+    }
+
+    /// A line for each verb: its name, what it does, the types of a call, and its marks.
+    fn lines(&self, seat: &Granted) -> String {
+        let line = |(name, verb): (&&str, &&Value)| {
+            let (says, types) = (verb_lines::of_verb(name), self.outline(verb));
+            format!("\n{name} {says} {types}{}", marks(verb, &MARKS))
+        };
+        seat.0.iter().map(line).collect()
+    }
+
+    fn outline(&self, verb: &Value) -> String {
+        let form = |side| schema_of(verb, side, self.forms).unwrap_or_default();
+        signature::outline(&form("input"), &form("output"))
+    }
+
+    /// One verb whole, the verbs under a branch, or what the word of a refusal means. A verb in force that the Grant
+    /// does not give is refused in the words of one that does not exist.
+    fn at_path(&self, path: &str, raw: bool) -> Result<String, String> {
+        if let Some(verb) = self.seat.0.get(path) {
+            return self.whole(path, verb, raw);
+        }
+        let under = self.seat.only(|name, _| {
             name.strip_prefix(path)
                 .is_some_and(|rest| rest.starts_with('.'))
         });
-        if under.0.is_empty() {
-            let tops = self.seat.top_branches();
-            return Err(format!(
-                "help.refused: no granted verb or branch {path:?}; {tops}"
+        if !under.0.is_empty() {
+            return Ok(format!("Granted verbs under {path}:{}", self.lines(&under)));
+        }
+        if let Some(meaning) = refusals::meaning(path) {
+            return Ok(format!(
+                "{path} is the word of a refusal, not a verb. {meaning}"
             ));
         }
-        Ok(format!("Granted verbs under {path}:{}", self.lines(&under)))
+        let tops = self.seat.top_branches();
+        Err(format!(
+            "help.refused: no granted verb or branch {path:?}; {tops}"
+        ))
     }
 
-    /// The verbs whose names hold every one of `words`.
+    /// The verbs that hold every one of `words`: in the name, in what the verb does, or in the names of the fields it
+    /// takes and answers. What such a field holds in its turn is left out, or a word would find verbs that only carry
+    /// it along.
     fn found(&self, words: &str) -> String {
-        let holds = |name: &str| words.split_whitespace().all(|word| name.contains(word));
-        let found = self.seat.only(holds);
+        let found = self.seat.only(|name, verb| {
+            let mut text = format!("{name} {}", verb_lines::of_verb(name));
+            for side in ["input", "output"] {
+                let Some(form) = verb[side].as_str().and_then(form_name) else {
+                    continue;
+                };
+                // The type of a Rust form is at hand. The schema of a shape that a pack declares is made here.
+                let schema = match self.forms.type_schema(&form) {
+                    Some(schema) => Cow::Borrowed(schema),
+                    None => Cow::Owned(self.forms.schema(&form).unwrap_or_default()),
+                };
+                for field in signature::fields(&schema) {
+                    text += " ";
+                    text += field;
+                }
+            }
+            let text = text.to_lowercase();
+            words.split_whitespace().all(|word| text.contains(word))
+        });
         if found.0.is_empty() {
             let tops = self.seat.top_branches();
             return format!("No granted verb matches {words:?}; {tops}");
@@ -147,10 +245,10 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
         format!("Granted verbs that match {words:?}:{}", self.lines(&found))
     }
 
-    /// Whether a verb runs here, its forms and fields, and how a program calls it. The guest binds no
-    /// name that holds a hyphen or a word of JavaScript's own (`mail.import`). A verb whose input form
-    /// this server did not walk is refused: told without its fields, it would read as told whole.
-    fn whole(&self, name: &str, verb: &Value) -> Result<String, String> {
+    /// Whether a verb runs here, what it does, the types of its input and output, and how a program calls it. The guest
+    /// binds no name that holds a hyphen or a word of JavaScript's own (`mail.import`). A verb whose input form this
+    /// server did not walk is refused: told without its fields, it would read as told whole.
+    fn whole(&self, name: &str, verb: &Value, raw: bool) -> Result<String, String> {
         let schema = input_schema(verb, self.forms);
         if schema.is_none()
             && let Some(form) = verb.get("input").and_then(Value::as_str)
@@ -161,20 +259,91 @@ impl<D: Fn() -> Option<Value>> Help<'_, D> {
             ));
         }
         let schema = schema.unwrap_or_default();
-        let not_here = not_here_says(verb);
-        let forms = details(verb, Some("full"), self.forms);
-        let input = if takes_nothing(&schema) {
-            "null"
+        let output = schema_of(verb, "output", self.forms).unwrap_or_else(|| {
+            let form = &verb["output"];
+            json!({"description": format!("the form {form}, whose fields are not known here")})
+        });
+        let types = signature::declared(&[("Input", &schema), ("Output", &output)]);
+        let (not_here, head) = (not_here_says(verb), headed(name, verb));
+        let shown = if raw {
+            format!(" input: {schema}")
         } else {
-            "input"
+            String::new()
         };
+        let input = signature::given(&schema);
         let fields = fields_named(&schema);
-        Ok(format!(
-            "{not_here}{name}{forms}\nIn the code of execute: await {name}({input}). When a part of \
+        let mut text = format!(
+            "{not_here}{head}{shown}\n{types}In the code of execute: await {name}({input}). When a part of \
              the name is a JavaScript keyword or has a hyphen: await \
              globalThis.__callVerb(\"{name}\", {input}).{fields}"
-        ))
+        );
+        if input == "input"
+            && let Some(example) = signature::example(&schema)
+        {
+            text += &format!("\nAn input with only what it needs: {example}");
+        }
+        if !raw {
+            text += &format!(
+                "\nThe raw JSON Schema of its input: help {{\"path\": \"{name}\", \"schema\": true}}"
+            );
+        }
+        Ok(text)
     }
+}
+
+fn guide() -> String {
+    code_mode_guide::lines().join("\n") + "\n\n"
+}
+
+/// A line for each branch: its name, how many of its verbs the seat holds, and what they are for. The lines keep within
+/// `room` bytes whatever a vault runs: their words are cut short first, then left out, and last of all whole branches.
+fn overview(branches: &Branches, room: usize) -> Vec<String> {
+    let lines = |most: usize| -> Vec<String> {
+        let line = |(branch, verbs): (&&str, &Vec<(&str, &Value)>)| {
+            let leaves: Vec<_> = verbs
+                .iter()
+                .filter_map(|(name, _)| Some(name.split_once('.')?.1))
+                .collect();
+            let count = verbs.len();
+            match most {
+                0 => format!("\n{branch} ({count})"),
+                most => {
+                    let says = verb_lines::of_branch(branch, &leaves);
+                    format!("\n{branch} ({count}): {}", signature::cut(&says, most))
+                }
+            }
+        };
+        branches.iter().map(line).collect()
+    };
+    let fits = |lines: &Vec<String>| lines.iter().map(String::len).sum::<usize>() <= room;
+    let whole = (0..=BRANCH).rev().map(lines).find(fits);
+    whole.unwrap_or_else(|| {
+        // Room for the line that says how many are left out.
+        let mut left = room.saturating_sub(64);
+        let mut names = lines(0);
+        names.retain(|line| {
+            let fits = line.len() <= left;
+            left = if fits { left - line.len() } else { 0 };
+            fits
+        });
+        names
+    })
+}
+
+/// A verb's name, whether it writes, what it does, and its other marks.
+fn headed(name: &str, verb: &Value) -> String {
+    let action = if verb["writes"] == true {
+        "writes"
+    } else {
+        "reads"
+    };
+    let says = verb_lines::of_verb(name);
+    format!("{name} ({action}): {says}{}", marks(verb, &MARKS[1..]))
+}
+
+fn marks(verb: &Value, marks: &[(&str, &str)]) -> String {
+    let marks = marks.iter().filter(|(field, _)| verb[*field] == true);
+    marks.map(|(_, mark)| *mark).collect()
 }
 
 /// What a program's `help(asked)` says, or why it is refused, by the `facts` its run was handed ([`HelpFacts`]): the
@@ -218,24 +387,6 @@ fn level<'a>(mut name: &str, levels: &'a Value) -> Option<&'a str> {
     }
 }
 
-fn details(verb: &Value, detail: Option<&str>, forms: &Forms) -> String {
-    if !matches!(detail, Some("lines" | "full")) {
-        return String::new();
-    }
-    let action = if verb["writes"] == true {
-        "writes"
-    } else {
-        "reads"
-    };
-    let mut line = format!(" ({action}): {} -> {}", verb["input"], verb["output"]);
-    if detail == Some("full")
-        && let Some(schema) = input_schema(verb, forms)
-    {
-        line += &format!(" input: {schema}");
-    }
-    line
-}
-
 /// What kind of JSON value `v` is, in a word, for an error that quotes no value.
 pub fn kind_of(v: &Value) -> &'static str {
     match v {
@@ -251,10 +402,13 @@ pub fn kind_of(v: &Value) -> &'static str {
 /// The schema of the input form of `verb` (one verb of a listing `pack.list_verbs` answered), read off the form's type in
 /// `forms`; `None` when this program walked no such form.
 pub fn input_schema(verb: &Value, forms: &Forms) -> Option<Value> {
-    verb.get("input")
-        .and_then(Value::as_str)
-        .and_then(form_name)
-        .and_then(|form| forms.schema(&form))
+    schema_of(verb, "input", forms)
+}
+
+/// The same of the form that `verb` names as its `side`: `input` or `output`.
+fn schema_of(verb: &Value, side: &str, forms: &Forms) -> Option<Value> {
+    let form = verb.get(side)?.as_str().and_then(form_name)?;
+    forms.schema(&form)
 }
 
 /// Whether a form's schema is that of a form that takes nothing: a unit (null) or an object without fields (row
@@ -332,4 +486,285 @@ pub fn fields_named(args: &Value) -> String {
         " Its args are an object of the fields {}; {needed}.",
         names.join(", ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::{
+        BodyForm, ContentHash, Declaration, FieldDecl, FormDecl, FormShape, VerbDecl, Version,
+    };
+
+    /// The verbs of `packs` as the Gate lists them to a seat that holds each of them but `kept`.
+    fn listed(packs: &[Declaration], kept: &[&str]) -> Vec<Value> {
+        let verbs = packs.iter().flat_map(|pack| &pack.verbs);
+        verbs
+            .map(|verb| {
+                let granted = !kept.contains(&verb.name.as_str());
+                json!({"name": verb.name, "input": verb.input, "output": verb.output, "granted": granted})
+            })
+            .collect()
+    }
+
+    fn core_and_notes() -> [Declaration; 2] {
+        let core = core_gate::tables::core_decl().unwrap();
+        [core, pack_notes::declaration()]
+    }
+
+    fn help<'a>(list: &'a [Value], forms: &'a Forms) -> Help<'a, fn() -> Option<Value>> {
+        Help {
+            seat: Granted::of(list),
+            forms,
+            detail: || None,
+        }
+    }
+
+    #[test]
+    fn cm2_help_tier0_stays_under_4000_bytes_and_initialize_under_8000() {
+        let forms = Forms::walked(&[]);
+        let guided = |names: Vec<String>| {
+            let verb = |name: &String| json!({"name": name, "granted": true});
+            let list: Vec<Value> = names.iter().map(verb).collect();
+            help(&list, &forms).guided()
+        };
+        let known = verb_lines::BRANCHES.iter().flat_map(|(branch, _, verbs)| {
+            let name = move |(leaf, _): &(&str, &str)| format!("{branch}.{leaf}");
+            verbs.iter().map(name)
+        });
+        let known: Vec<String> = known.collect();
+        assert!(known.len() > 600, "a full catalogue: {}", known.len());
+
+        // `initialize` says the same after words of the server's own, which hosts/mcp holds to the other half of its
+        // 8,000 bytes.
+        let told = guided(known);
+        assert!(told.len() <= 4_000, "{} bytes: {told}", told.len());
+        let (_, lines) = told.split_once(" Granted verbs:\n").unwrap();
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.len(), verb_lines::BRANCHES.len(), "{told}");
+        assert!(lines.is_sorted(), "{told}");
+        for (branch, says, verbs) in verb_lines::BRANCHES {
+            let start = format!("{branch} ({}): ", verbs.len());
+            let words = lines.iter().find_map(|line| line.strip_prefix(&*start));
+            let words = words.unwrap_or_else(|| panic!("no {start:?}: {told}"));
+            let words = words.trim_end_matches('…');
+            assert!(!words.is_empty() && says.starts_with(words), "{words}");
+        }
+
+        let few = [
+            "notes.find",
+            "talk.turn.post",
+            "notes.list",
+            "later.box.read_new",
+        ];
+        let few = guided(few.map(str::to_owned).to_vec());
+        let lines = "Granted verbs:\nlater (1): box.read_new\n\
+                     notes (2): Markdown notes with history and citations\n\
+                     talk (1): Rooms, threads, and turns";
+        assert!(few.ends_with(lines), "{few}");
+        for packs in [100, 1_000] {
+            let many = guided((0..packs).map(|at| format!("pack{at}.read")).collect());
+            assert!(many.len() <= 4_000, "{} bytes: {many}", many.len());
+        }
+    }
+
+    /// The name of every field in `schema`, however deep.
+    fn every_field(schema: &Value, names: &mut Vec<String>) {
+        if let Some(fields) = schema["properties"].as_object() {
+            names.extend(fields.keys().cloned());
+        }
+        match schema {
+            Value::Object(parts) => parts.values().for_each(|part| every_field(part, names)),
+            Value::Array(parts) => parts.iter().for_each(|part| every_field(part, names)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn cm2_help_tier2_shows_ts_input_output_and_distinguishes_empty_object_from_null() {
+        let forms = Forms::walked(&[pack_notes::forms]);
+        let list = listed(&core_and_notes(), &[]);
+        let help = help(&list, &forms);
+        let told = |asked: Value| help.said(Asked::read(&asked).unwrap()).unwrap();
+
+        let find = told(json!({"path": "notes.find"}));
+        for part in [
+            "\ntype VaultId = string; // an id",
+            "\ntype Input = {\n  count?: number | null; // ",
+            "\n  words: string; // search words for the note title and text\n};\n",
+            "\ntype Output = {\n  excerpt: string;\n  note: {\n    about: VaultId[];\n",
+            "\n    status: \"Active\" | \"Sealed\" | \"Archived\";\n",
+            "await notes.find(input).",
+            "{ words: \"<text>\" }",
+        ] {
+            assert!(find.contains(part), "{part}: {find}");
+        }
+        for noise in ["notes.form.", "33 bytes", " input: {"] {
+            assert!(!find.contains(noise), "{noise}: {find}");
+        }
+        // A type of several kinds, and one that stands inside itself.
+        let set = told(json!({"path": "setting.set"}));
+        for part in [
+            "\ntype Value = unknown; // ",
+            "\n  place:\n    | \"Vault\" | { Project: VaultId } | ",
+            " | { List: Value[] }\n    | { Map: Record<string, Value> } | \"Absent\";\n",
+        ] {
+            assert!(set.contains(part), "{part}: {set}");
+        }
+
+        // No field of either form is lost on the way to its type.
+        for verb in &list {
+            let name = verb["name"].as_str().unwrap();
+            let text = told(json!({"path": name}));
+            let mut fields = Vec::new();
+            for side in ["input", "output"] {
+                every_field(&schema_of(verb, side, &forms).unwrap(), &mut fields);
+            }
+            for field in fields {
+                let typed = [": ", "?: ", ":\n", "?:\n"].map(|mark| format!("{field}{mark}"));
+                let typed = typed.iter().any(|field| text.contains(field));
+                assert!(typed, "{field} of {name}: {text}");
+            }
+        }
+
+        // The door reads `{}` as an object that needs no field, and refuses `null` there.
+        for (verb, input) in [
+            ("notes.kinds", "{}"),
+            ("notes.list", "{}"),
+            ("setting.list", "null"),
+        ] {
+            let text = told(json!({"path": verb}));
+            let call = format!("await {verb}({input}).");
+            assert!(text.contains(&call), "{call}: {text}");
+        }
+
+        let raw = told(json!({"path": "notes.find", "schema": true}));
+        let schema = input_schema(&json!({"input": "notes.form.find_args"}), &forms).unwrap();
+        let (_, shown) = raw.split_once(" input: ").unwrap();
+        assert_eq!(shown.lines().next(), Some(&*schema.to_string()));
+        assert!(raw.contains("\ntype Input = {\n"), "{raw}");
+        for off in [json!(false), Value::Null] {
+            assert_eq!(told(json!({"path": "notes.find", "schema": off})), find);
+        }
+        let wrong = Asked::read(&json!({"path": "notes.find", "schema": "true"})).err();
+        let why = "help.refused: schema is a boolean; it was given a text";
+        assert_eq!(wrong.as_deref(), Some(why));
+    }
+
+    /// A sandboxed pack brings no Rust form: `help` reads the shapes it declares, one that comes again among them.
+    #[test]
+    fn cm2_help_shows_and_finds_the_forms_a_sandboxed_pack_declares() {
+        let [asked, square] = ["chess.asked", "chess.square"].map(Name::new);
+        let record = |name: &Name, fields: [(&str, FormShape); 2]| {
+            let field = |(name, shape): (&str, FormShape)| FieldDecl {
+                name: name.into(),
+                shape,
+            };
+            FormDecl {
+                name: name.clone(),
+                shape: FormShape::Record(fields.map(field).into()),
+            }
+        };
+        let mut chess = Declaration::new(Name::new("chess"), Version::new(1, 0, 0));
+        chess.body = BodyForm::Sandboxed {
+            code: ContentHash::of(b"finish(input)"),
+        };
+        let verb = VerbDecl::read(Name::new("chess.move"), asked.clone(), asked.clone());
+        chess.verbs.push(verb);
+        let at = FormShape::Form(square.clone());
+        chess.forms = vec![
+            record(&asked, [("start", at.clone()), ("target", at)]),
+            record(
+                &square,
+                [("file", FormShape::Text), ("rank", FormShape::U8)],
+            ),
+        ];
+        let core = core_gate::tables::core_decl().unwrap();
+        let forms = Forms::of(&core, std::slice::from_ref(&chess), &[]);
+        let list = listed(&[chess], &[]);
+        let help = help(&list, &forms);
+
+        let told = help.said(Asked::Path("chess.move".to_owned())).unwrap();
+        let record = "{ start: { file: string; rank: number }; target: chess_square }";
+        for part in [
+            "\ntype chess_square = { file: string; rank: number };\n",
+            &format!("\ntype Input = {record};\ntype Output = {record};\n"),
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        let found = help.said(Asked::Search("target".to_owned())).unwrap();
+        assert!(found.contains("\nchess.move "), "{found}");
+    }
+
+    #[test]
+    fn cm2_help_explains_refusal_words_and_searches_descriptions_and_fields() {
+        let forms = Forms::walked(&[pack_notes::forms]);
+        let kept = ["grant.give_role", "notes.archive", "notes.archived.view"];
+        let list = listed(&core_and_notes(), &kept);
+        let help = help(&list, &forms);
+        let told = |path: &str| help.said(Asked::Path(path.to_owned()));
+
+        for (word, says) in refusals::REFUSALS {
+            let text = told(word).unwrap();
+            assert_eq!(
+                text,
+                format!("{word} is the word of a refusal, not a verb. {says}")
+            );
+        }
+        for word in ["gate.unknown_kind", "grant.missing_power"] {
+            assert!(refusals::meaning(word).is_some(), "{word}");
+        }
+        // A verb that is not granted reads as one that is not there, and so does a name that only begins as a word does.
+        let unknown = told("no.such").unwrap_err();
+        assert!(unknown.starts_with("help.refused: no granted verb or branch"));
+        for path in [
+            "grant.give_role",
+            "notes.archive",
+            "gate",
+            "gate.unknown",
+            "gate.unknown_kind.x",
+        ] {
+            let why = told(path).unwrap_err();
+            assert_eq!(why.replace(&format!("{path:?}"), "\"no.such\""), unknown);
+        }
+        // Were a word a verb's name too, a seat without that verb would be told of it here.
+        for (word, _) in refusals::REFUSALS {
+            let (branch, leaf) = word.split_once('.').unwrap();
+            let mut verbs = verb_lines::BRANCHES
+                .iter()
+                .filter(|(name, ..)| *name == branch);
+            let named = verbs.any(|(_, _, verbs)| verbs.iter().any(|(name, _)| *name == leaf));
+            assert!(!named, "{word} is a verb");
+        }
+
+        let found = |words: &str| -> Vec<String> {
+            let text = help.said(Asked::Search(words.to_owned())).unwrap();
+            let lines = text.lines().skip(1);
+            lines
+                .map(|line| line.split(' ').next().unwrap().to_owned())
+                .collect()
+        };
+        for (words, verb) in [
+            ("notes.find", "notes.find"),
+            // Of what it does, of its input's fields, of its output's, and of two of these at once.
+            ("remember", "notes.create"),
+            ("approved_only", "notes.list"),
+            ("excerpt", "notes.find"),
+            ("subject since", "notes.list"),
+        ] {
+            assert!(
+                found(words).contains(&verb.to_owned()),
+                "{words}: {:?}",
+                found(words)
+            );
+        }
+        for words in ["archive", "note", "role", "e"] {
+            let found = found(words);
+            assert!(
+                kept.iter().all(|kept| !found.contains(&(*kept).to_owned())),
+                "{words}: {found:?}"
+            );
+        }
+        let none = help.said(Asked::Search("zebra".to_owned())).unwrap();
+        assert!(none.starts_with("No granted verb matches \"zebra\"; your top branches are: "));
+    }
 }

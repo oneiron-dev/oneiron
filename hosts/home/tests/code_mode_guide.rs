@@ -89,7 +89,11 @@ fn what_the_guide_says_is_so() {
     let verb = "const called = notes.find({ words: 'plan' }); finish(`${typeof called.then} ${(await called).length}`);";
     assert_eq!(finished(&mut mcp, verb), "function 1");
 
-    // The calls of `help` it names, as it writes them.
+    // Its list is of the branches. The calls of `help` it names, as it writes them.
+    assert!(
+        guide.contains("\nnotes (") && !guide.contains("\nnotes."),
+        "{guide}"
+    );
     let named = guide
         .lines()
         .find(|line| line.starts_with("`help` lists"))
@@ -98,7 +102,21 @@ fn what_the_guide_says_is_so() {
         .split("`help ")
         .skip(1)
         .map(|call| serde_json::from_str(call.split_once('`').unwrap().0).unwrap());
-    assert!(help(&mut mcp, asked.next().unwrap()).contains("\"words\""));
+    let mut one: Value = asked.next().unwrap();
+    let types = help(&mut mcp, one.clone());
+    assert!(
+        types.contains("\n  words: string;") && !types.contains("\"words\""),
+        "{types}"
+    );
+    one["schema"] = json!(true);
+    assert!(help(&mut mcp, one).contains("\"words\""));
+    let branch = help(&mut mcp, json!({"path": "notes"}));
+    let mut verbs = branch.lines().skip(1);
+    assert!(verbs.all(|line| line.starts_with("notes.")), "{branch}");
+    assert!(
+        branch.contains("\nnotes.find ") && branch.contains("\nnotes.create "),
+        "{branch}"
+    );
     let found = help(&mut mcp, asked.next().unwrap());
     assert!(
         found.contains("\nnotes.find") && found.contains("\nnotes.create"),

@@ -159,7 +159,7 @@ finish(JSON.stringify({ count: all.length, hasPlan: kinds.some((k) => k.kind ===
 const one = await help("notes.find");
 finish(JSON.stringify({
   hasGuide: all.includes("Code Mode:"),
-  hasWords: one.includes("\"words\"")
+  hasWords: one.includes("words")
 }));"#,
     );
     let helped: Value = serde_json::from_str(&helped).expect("help JSON");

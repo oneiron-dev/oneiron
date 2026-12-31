@@ -172,7 +172,7 @@ impl Yard {
 /// Before the guide's program, in the same run: what `help` gives of each form.
 const READS_THE_FORMS: &str = r#"const forms = {};
 for (const path of ["agentdef.list", "dispatch.spawn", "agentdef.save"]) {
-  const shown = await help(path);
+  const shown = await help({ path, schema: true });
   const [form] = shown.slice(shown.indexOf(" input: ") + 8).split("\n");
   forms[path] = JSON.parse(form).properties;
 }

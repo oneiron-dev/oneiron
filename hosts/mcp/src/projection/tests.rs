@@ -729,6 +729,7 @@ fn help_is_listed_beside_a_short_execute_alone() {
         let takes = &help["inputSchema"];
         assert_eq!(takes["properties"]["path"]["type"], "string");
         assert_eq!(takes["properties"]["search"]["type"], "string");
+        assert_eq!(takes["properties"]["schema"]["type"], "boolean");
         assert!(
             takes.get("required").is_none(),
             "both are optional: {takes}"
@@ -794,6 +795,9 @@ fn help_is_listed_beside_a_short_execute_alone() {
                 all.contains("notes.find") && !all.contains("notes.archive"),
                 "{all}"
             );
+            // A program's help lists the branches; that of `call` lists the verbs.
+            assert_eq!(all.contains("\nnotes (2): "), code_mode, "{all}");
+            assert_eq!(all.contains("\nnotes.create\n"), !code_mode, "{all}");
             // What is not listed is no tool, in the words of any other name.
             let asked = |name| {
                 let params = json!({"name": name, "arguments": {}});
@@ -847,7 +851,7 @@ fn a_tools_list_never_hides_code_mode_and_only_chooses_the_verbs_beside_it() {
             assert_eq!(door.run()["verb"], "codemode.execute");
             let (failed, guide) = text(&call(&server, speak, "help", json!({})));
             assert!(
-                !failed && guide.contains("notes.find") && guide.contains("memory.search"),
+                !failed && guide.contains("\nnotes (2): ") && guide.contains("\nmemory (1): "),
                 "{guide}"
             );
             assert!(
@@ -1098,11 +1102,22 @@ fn help_shows_the_verbs_granted_and_no_other() {
     for speak in BOTH {
         let help = |arguments: Value| text(&call(&server, speak, "help", arguments));
         let (failed, all) = help(json!({}));
-        assert!(!failed && all.contains("Granted verbs:\ncodemode.execute\n"));
+        let (_, listing) = all.split_once("Granted verbs:\n").unwrap();
+        let starts = [
+            "codemode (2): ",
+            "memory (1): ",
+            "notes (2): ",
+            "notes.find (reads): ",
+            "notesy (1): ",
+        ];
+        let listing: Vec<&str> = listing.lines().collect();
         assert!(
-            all.contains("\nnotes.find (reads): "),
-            "as the setting says: {all}"
+            !failed && listing.len() == starts.len(),
+            "a line a branch, and one the setting asks for: {all}"
         );
+        for (line, start) in listing.iter().zip(starts) {
+            assert!(line.len() > start.len() && line.starts_with(start), "{all}");
+        }
         assert!(
             setup.ends_with(&all),
             "one text at the start and here: {setup}"
@@ -1111,6 +1126,7 @@ fn help_shows_the_verbs_granted_and_no_other() {
             json!({"path": null, "search": " "}),
             json!({"args": {}}),
             json!({"place": {}}),
+            json!({"schema": true}),
         ] {
             assert_eq!(help(nothing), (false, all.clone()));
         }
@@ -1150,6 +1166,13 @@ fn help_shows_the_verbs_granted_and_no_other() {
             assert_eq!(lines(&text), found, "{asked}: {text}");
         }
 
+        // The word of a refusal is told, granted or not.
+        let (failed, word) = help(json!({"path": "grant.missing_power"}));
+        assert!(
+            !failed && word.starts_with("grant.missing_power is "),
+            "{word}"
+        );
+
         // A verb the Grant does not give is refused in the words of one that is not there.
         let tops = "codemode, memory, notes, notesy";
         for path in [
@@ -1175,6 +1198,7 @@ fn help_shows_the_verbs_granted_and_no_other() {
             (json!({"path": "notes", "search": "find"}), "only one"),
             (json!({"path": 5}), "path"),
             (json!({"search": ["find"]}), "search"),
+            (json!({"path": "notes", "schema": "true"}), "schema"),
         ] {
             let answer = call(&server, speak, "help", wrong);
             let (failed, why) = text(&answer);
@@ -1196,6 +1220,30 @@ fn help_shows_the_verbs_granted_and_no_other() {
             !asked.is_empty() && asked.iter().all(reads),
             "help only reads: {asked:?}"
         );
+    }
+}
+
+/// The instructions are the server's own words, at their longest here, and then the guide and the branches, as many as a
+/// vault may run.
+#[test]
+fn initialize_stays_under_8000_bytes_with_every_pack_granted() {
+    let mut listing = verbs();
+    let list = listing.as_array_mut().unwrap();
+    let names = (0..700).map(|at| format!("pack{}.read{at}", at % 100));
+    for name in names.chain(["talk.turn.post".to_owned()]) {
+        list.push(
+            json!({"name": name, "owner": "a", "power": "a.power", "writes": false,
+                         "input": "a.form.input", "output": "a.form.output", "granted": true}),
+        );
+    }
+    let door = Door::new(listing, Value::Null);
+    let server = door.server();
+    for scope in [&[][..], &["notes"]] {
+        let replies = Replies::new(100_000).with_exposed_tools(scope.iter().copied());
+        let setup = said(&server, &replies, &legacy("initialize", json!({})));
+        let setup = setup["result"]["instructions"].as_str().unwrap();
+        assert!(setup.contains("ASKS the Owner") && setup.contains("\npack99 (7)"));
+        assert!(setup.len() <= 8_000, "{} bytes: {setup}", setup.len());
     }
 }
 
@@ -1254,13 +1302,18 @@ fn help_exact_path_refuses_when_input_schema_was_not_walked() {
     // It walked the core's forms alone, so the form of a pack's verb is a name to it and no more.
     let server = door.server();
     for speak in BOTH {
-        let help = |path: &str| call(&server, speak, "help", json!({"path": path}));
-        let answer = help("notes.find");
-        let why = "help.refused: input schema for notes.find (notes.form.find) is not available in \
-                   this server's walked forms";
-        assert_eq!(text(&answer), (true, why.to_owned()));
-        let error = &answer["result"]["structuredContent"]["error"];
-        assert_eq!(*error, json!({"word": "help.refused", "message": why}));
+        let help = |path: &str, schema: Value| {
+            let asked = json!({"path": path, "schema": schema});
+            call(&server, speak, "help", asked)
+        };
+        for schema in [json!(null), json!(true)] {
+            let answer = help("notes.find", schema);
+            let why = "help.refused: input schema for notes.find (notes.form.find) is not available \
+                       in this server's walked forms";
+            assert_eq!(text(&answer), (true, why.to_owned()));
+            let error = &answer["result"]["structuredContent"]["error"];
+            assert_eq!(*error, json!({"word": "help.refused", "message": why}));
+        }
 
         // A walked form is told whole, and so is one that takes nothing.
         for (verb, form, input, fields) in [
@@ -1272,22 +1325,36 @@ fn help_exact_path_refuses_when_input_schema_was_not_walked() {
             ),
             ("pack.list_catalogue", "pack.nothing", "null", ""),
         ] {
-            let (failed, whole) = text(&help(verb));
-            assert!(!failed, "{whole}");
             let form = host_node::forms::form_name(form).unwrap();
             let schema = server.forms.schema(&form).unwrap();
-            for part in [
-                format!(" input: {schema}\n"),
-                format!("await {verb}({input})."),
-                format!("__callVerb(\"{verb}\", {input}).{fields}"),
+            let raw = format!(" input: {schema}\n");
+            for (asked, shown) in [
+                (json!(null), false),
+                (json!(false), false),
+                (json!(true), true),
             ] {
-                assert!(whole.contains(&part), "{part} is told: {whole}");
+                let (failed, whole) = text(&help(verb, asked));
+                assert!(!failed, "{whole}");
+                for part in [
+                    "\ntype Input = ".to_owned(),
+                    "\ntype Output = ".to_owned(),
+                    format!("await {verb}({input})."),
+                    format!("__callVerb(\"{verb}\", {input}).{fields}"),
+                ] {
+                    assert!(whole.contains(&part), "{part} is told: {whole}");
+                }
+                assert_eq!(
+                    whole.contains(&raw),
+                    shown,
+                    "only when it is asked for: {whole}"
+                );
+                assert_eq!(whole.contains(" input: {"), shown, "{whole}");
             }
         }
 
         // The schema holds the names of the fields too, and so do the words of which are required. The
         // listing between the two names each field itself.
-        let (_, whole) = text(&help("memory.search"));
+        let (_, whole) = text(&help("memory.search", json!(true)));
         let (_, listing) = whole
             .split_once(" Its args are an object of the fields ")
             .unwrap();
