@@ -342,3 +342,199 @@ fn cm3_fenced_js_deep_oneiron_proxy_and_consistent_id_view() {
         );
     }
 }
+
+#[test]
+fn cm3_fix_hold_callback_map_preserves_model_view_and_explicit_overrides() {
+    use host_node::fenced_js::QuickJs;
+    use std::sync::Arc;
+
+    let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| Some("m1".into())));
+    let run_case = |code: &str, expected_verbs: &[&'static str]| -> serde_json::Value {
+        let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+        let mut js = fence.load(code.as_bytes(), b"", &mut fuel).unwrap();
+        let mut answer = None;
+        for &verb in expected_verbs {
+            match js.step(answer, &mut fuel) {
+                GuestStep::Import { import, .. } => assert_eq!(import, Name::new(verb)),
+                other => panic!(
+                    "expected import {verb}, got {other:?}: {:?}",
+                    js.trap_text()
+                ),
+            }
+            answer = Some(ImportAnswer::Answered {
+                output: br#""whole""#.to_vec(),
+            });
+        }
+        match js.step(answer, &mut fuel) {
+            GuestStep::Done { output } => serde_json::from_slice(&output).unwrap(),
+            other => panic!("expected done, got {other:?}: {:?}", js.trap_text()),
+        }
+    };
+
+    let find = "notes.find";
+    let page = "artifacts.page.read";
+
+    // model_ids: true run — Array.prototype.map passes numeric indices (0, 1) as the second
+    // argument `view`; non-view values must fall back to `__defaultView` ("model"), while
+    // explicit "whole" and "model" overrides stay honored.
+    let model_run = r#"const find = async (x) => globalThis.__callVerb("notes.find", x, "model");
+        var __codeModePreamble = 2; await (async () => {
+            const items = [{words: "a"}, {words: "b"}];
+            const direct = await oneiron.notes.find({words: "a"});
+            const mappedProxy = await Promise.all(items.map(oneiron.notes.find));
+            const mappedPages = await Promise.all(items.map(pages.preview));
+            const fallbackNonViews = [
+                await oneiron.notes.find({words: "a"}, 0),
+                await oneiron.notes.find({words: "a"}, null),
+                await oneiron.notes.find({words: "a"}, {}),
+                await oneiron.notes.find({words: "a"}, "other"),
+            ];
+            const explicitWhole = [
+                await oneiron.notes.find({words: "a"}, "whole"),
+                await pages.preview({words: "a"}, "whole"),
+                await oneiron.call("notes.find", {words: "a"}, "whole"),
+            ];
+            const explicitModel = await oneiron.notes.find({words: "a"}, "model");
+            finish({
+                direct, mappedProxy, mappedPages, fallbackNonViews, explicitWhole, explicitModel,
+            });
+        })();"#;
+    let model_result = run_case(
+        model_run,
+        &[
+            find, find, find, page, page, find, find, find, find, find, page, find, find,
+        ],
+    );
+    assert_eq!(model_result["direct"], "m1");
+    assert_eq!(model_result["mappedProxy"], serde_json::json!(["m1", "m1"]));
+    assert_eq!(model_result["mappedPages"], serde_json::json!(["m1", "m1"]));
+    assert_eq!(
+        model_result["fallbackNonViews"],
+        serde_json::json!(["m1", "m1", "m1", "m1"])
+    );
+    assert_eq!(
+        model_result["explicitWhole"],
+        serde_json::json!(["whole", "whole", "whole"])
+    );
+    assert_eq!(model_result["explicitModel"], "m1");
+
+    // model_ids: false (whole) run — map callbacks and invalid views stay "whole",
+    // while explicit "model" override returns short model IDs.
+    let whole_run = r#"const find = async (x) => globalThis.__callVerb("notes.find", x);
+        var __codeModePreamble = 2; await (async () => {
+            const items = [{words: "a"}, {words: "b"}];
+            const mappedProxy = await Promise.all(items.map(oneiron.notes.find));
+            const fallbackOther = await oneiron.notes.find({words: "a"}, "other");
+            const explicitModel = [
+                await oneiron.notes.find({words: "a"}, "model"),
+                await pages.preview({words: "a"}, "model"),
+                await oneiron.call("notes.find", {words: "a"}, "model"),
+            ];
+            finish({mappedProxy, fallbackOther, explicitModel});
+        })();"#;
+    let whole_result = run_case(whole_run, &[find, find, find, find, page, find]);
+    assert_eq!(
+        whole_result["mappedProxy"],
+        serde_json::json!(["whole", "whole"])
+    );
+    assert_eq!(whole_result["fallbackOther"], "whole");
+    assert_eq!(
+        whole_result["explicitModel"],
+        serde_json::json!(["m1", "m1", "m1"])
+    );
+}
+
+#[test]
+fn cm3_fix_hold_all_recursion_forms_are_catchable_and_recover() {
+    let mut js = guest(
+        r#"
+        function catchOverflow(fn) {
+            try {
+                fn();
+                return "no-throw";
+            } catch (e) {
+                return `${e.name}: ${e.message}`;
+            }
+        }
+        // 1. Direct self-recursion
+        function direct(n) { return 1 + direct(n + 1); }
+        // 2. Object method and class method recursion
+        const obj = { f(n) { return 1 + obj.f(n + 1); } };
+        class Walker { walk(n) { return 1 + this.walk(n + 1); } }
+        // 3. Mutual recursion (concise arrow bodies)
+        const a = n => b(n + 1), b = n => a(n + 1);
+        // 4. Post-declaration assigned function
+        let assigned;
+        assigned = n => 1 + assigned(n + 1);
+        // Nested concise arrows and bounded recursion after catching overflows
+        const add = x => y => x + y;
+        function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); }
+
+        const results = {
+            direct: catchOverflow(() => direct(0)),
+            method: catchOverflow(() => obj.f(0)),
+            classMethod: catchOverflow(() => new Walker().walk(0)),
+            mutual: catchOverflow(() => a(0)),
+            assigned: catchOverflow(() => assigned(0)),
+            recoveredSum: sum(200),
+            nestedArrow: add(19)(23),
+        };
+        finish(results);
+        "#,
+    );
+    let GuestStep::Done { output } = js.step(None, &mut 0) else {
+        panic!("recursion test failed: {:?}", js.trap_text());
+    };
+    let r: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    for form in ["direct", "method", "classMethod", "mutual", "assigned"] {
+        assert_eq!(
+            r[form], "InternalError: stack overflow",
+            "form {form} failed: {r}"
+        );
+    }
+    assert_eq!(r["recoveredSum"], 20100, "{r}");
+    assert_eq!(r["nestedArrow"], 42, "{r}");
+
+    // TypeScript typed class method recursion is caught cleanly after TS stripping.
+    let mut ts = guest(
+        r#"
+        class TypedWalker {
+            walk(n: number): number { return 1 + this.walk(n + 1); }
+        }
+        try {
+            new TypedWalker().walk(0);
+            finish("no-throw");
+        } catch (e) {
+            finish(String(e));
+        }
+        "#,
+    );
+    assert_eq!(
+        ts.step(None, &mut 0),
+        GuestStep::Done {
+            output: b"InternalError: stack overflow".to_vec()
+        }
+    );
+
+    // Line numbers in thrown errors and stack traces remain accurate (zero added newlines).
+    let thrown = trapped(
+        guest(concat!(
+            "function helper(n) {\n",
+            "    return n > 0 ? helper(n - 1) : 0;\n",
+            "}\n",
+            "const inc = x => x + 1;\n",
+            "class Box {\n",
+            "    boom() {\n",
+            "        throw new RangeError('exact line');\n",
+            "    }\n",
+            "}\n",
+            "helper(inc(1));\n",
+            "new Box().boom();",
+        )),
+        None,
+    );
+    assert!(
+        thrown.starts_with("RangeError: exact line (at line 7:"),
+        "{thrown}"
+    );
+}

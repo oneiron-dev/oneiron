@@ -264,7 +264,8 @@ const __sites = new WeakMap();
 const __callVerb = async function(verb, args, view) {
     "use strict";
     const site = new Error();
-    try { return await __send(verb, args, view ?? __defaultView); }
+    const resolvedView = view === "model" || view === "whole" ? view : __defaultView;
+    try { return await __send(verb, args, resolvedView); }
     catch (e) {
         if (e instanceof Denied) {
             e.verb = verb;
@@ -369,28 +370,155 @@ struct Request {
 // This component was built with -DEMSCRIPTEN (build.py). Raising the Wasm
 // stack alone lets recursive JS exhaust the component's linear C stack:
 // Wasmtime then reports an out-of-bounds access, outside any JS catch. Bound
-// direct recursion in the guest instead. A counter around the call (not the
-// returned promise) counts only active synchronous frames, including throws.
-const STACK_GUARD: &str = r#"const __checkedCall = (() => {
-    let depth = 0;
-    return fn => (...args) => {
-        if (depth >= 256) throw new InternalError("stack overflow");
-        depth++;
-        try {
-            return fn(...args);
-        } finally {
-            depth--;
-        }
-    };
-})();"#;
+// all JS/TS function, method and arrow recursion in the guest via a shared
+// depth counter instead, keeping line numbers unchanged (zero added newlines).
+const STACK_DEPTH_DECL: &str = "let __stackDepth=0;const __MAX_STACK_DEPTH=256;";
+const STACK_CHECK_ENTER: &str = concat!(
+    "if(__stackDepth>=__MAX_STACK_DEPTH)",
+    "throw new InternalError(\"stack overflow\");",
+    "__stackDepth++;try{",
+);
+const STACK_CHECK_ENTER_SEMI: &str = concat!(
+    ";if(__stackDepth>=__MAX_STACK_DEPTH)",
+    "throw new InternalError(\"stack overflow\");",
+    "__stackDepth++;try{",
+);
+const STACK_CHECK_EXIT: &str = "}finally{__stackDepth--;}";
+const STACK_CHECK_EXPR_ENTER: &str = concat!(
+    "{if(__stackDepth>=__MAX_STACK_DEPTH)",
+    "throw new InternalError(\"stack overflow\");",
+    "__stackDepth++;try{return (",
+);
+const STACK_CHECK_EXPR_EXIT: &str = ");}finally{__stackDepth--;}}";
 
-fn recursive_calls(js: &str) -> Vec<oxc_span::Span> {
+struct GuardInsert {
+    offset: usize,
+    is_close: bool,
+    partner: usize,
+    text: &'static str,
+}
+
+fn push_guard_pair(
+    inserts: &mut Vec<GuardInsert>,
+    open_offset: usize,
+    close_offset: usize,
+    open_text: &'static str,
+    close_text: &'static str,
+) {
+    inserts.push(GuardInsert {
+        offset: open_offset,
+        is_close: false,
+        partner: close_offset,
+        text: open_text,
+    });
+    inserts.push(GuardInsert {
+        offset: close_offset,
+        is_close: true,
+        partner: open_offset,
+        text: close_text,
+    });
+}
+
+fn push_block_guard(
+    inserts: &mut Vec<GuardInsert>,
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    after_directives: Option<usize>,
+) {
+    if end < start + 2 || bytes.get(start) != Some(&b'{') || bytes.get(end - 1) != Some(&b'}') {
+        return;
+    }
+    let close_offset = end - 1;
+    let (open_offset, open_text) = match after_directives {
+        Some(after) if after <= close_offset => {
+            let text = if after > start && bytes.get(after - 1) == Some(&b';') {
+                STACK_CHECK_ENTER
+            } else {
+                STACK_CHECK_ENTER_SEMI
+            };
+            (after, text)
+        }
+        Some(_) => return,
+        None => (start + 1, STACK_CHECK_ENTER),
+    };
+    push_guard_pair(
+        inserts,
+        open_offset,
+        close_offset,
+        open_text,
+        STACK_CHECK_EXIT,
+    );
+}
+
+fn mark_enclosing_func(
+    nodes: &oxc_semantic::AstNodes<'_>,
+    node_id: oxc_semantic::NodeId,
+    active: &mut std::collections::HashSet<oxc_semantic::NodeId>,
+) {
+    for ancestor_id in nodes.ancestor_ids(node_id) {
+        let ancestor = nodes.kind(ancestor_id);
+        if ancestor.as_function().is_some() || ancestor.as_arrow_function_expression().is_some() {
+            active.insert(ancestor_id);
+            break;
+        }
+    }
+}
+
+fn analyze_call_sites(
+    nodes: &oxc_semantic::AstNodes<'_>,
+) -> (bool, std::collections::HashSet<oxc_semantic::NodeId>) {
+    // A program without objects, classes, computed members, assignments, or
+    // Proxy/legacy accessor hooks cannot install getters, setters, proxies, or
+    // coercion hooks; in such a program a leaf function with no call/operator
+    // cannot invoke any JS code and needs no guard (keeping column-sensitive
+    // stack probes untouched).
+    let mut has_dynamic_hooks = false;
+    let mut active_funcs = std::collections::HashSet::new();
+    for node in nodes.iter() {
+        let kind = node.kind();
+        let dynamic = kind.as_object_expression().is_some()
+            || kind.as_class().is_some()
+            || kind.as_computed_member_expression().is_some()
+            || kind.as_assignment_expression().is_some()
+            || kind.as_identifier_reference().is_some_and(|id| {
+                matches!(
+                    id.name.as_str(),
+                    "Proxy" | "__defineGetter__" | "__defineSetter__"
+                )
+            })
+            || kind.as_identifier_name().is_some_and(|id| {
+                matches!(id.name.as_str(), "__defineGetter__" | "__defineSetter__")
+            });
+        has_dynamic_hooks |= dynamic;
+        let can_invoke = kind.as_call_expression().is_some()
+            || kind.as_new_expression().is_some()
+            || kind.as_tagged_template_expression().is_some()
+            || kind.as_unary_expression().is_some()
+            || kind.as_binary_expression().is_some()
+            || kind.as_assignment_expression().is_some()
+            || kind.as_update_expression().is_some()
+            || kind.as_template_literal().is_some()
+            || kind.as_for_of_statement().is_some()
+            || kind.as_for_in_statement().is_some()
+            || kind.as_spread_element().is_some()
+            || kind.as_with_statement().is_some()
+            || kind.as_await_expression().is_some();
+        if can_invoke {
+            mark_enclosing_func(nodes, node.id(), &mut active_funcs);
+        }
+    }
+    (has_dynamic_hooks, active_funcs)
+}
+
+fn recursion_guards(js: &str) -> Vec<GuardInsert> {
     use oxc_allocator::Allocator;
     use oxc_parser::{ParseOptions, Parser};
     use oxc_semantic::SemanticBuilder;
     use oxc_span::{GetSpan, SourceType};
 
-    if !js.contains("function") && !js.contains("=>") {
+    let has_callable = js.contains("=>") || (js.contains('(') && js.contains('{'));
+    if !has_callable {
         return Vec::new();
     }
     let arena = Allocator::default();
@@ -407,38 +535,81 @@ fn recursive_calls(js: &str) -> Vec<oxc_span::Span> {
         .with_build_nodes(true)
         .build(&parsed.program)
         .semantic;
-    // Only rewrite a callee that resolves to its own enclosing declaration.
-    // In particular, don't match names in comments, strings or other scopes.
-    tree.nodes()
-        .iter()
-        .filter_map(|node| {
-            let call = node.kind().as_call_expression()?;
-            let id = call.callee.get_identifier_reference()?;
-            let reference = tree.scoping().get_reference(id.reference_id.get()?);
-            let decl = tree.symbol_declaration(reference.symbol_id()?).kind();
-            decl.span().contains_inclusive(call.span).then_some(id.span)
-        })
-        .collect()
+    let nodes = tree.nodes();
+    let (has_dynamic_hooks, active_funcs) = analyze_call_sites(nodes);
+    let bytes = js.as_bytes();
+    let mut inserts = Vec::new();
+
+    for node in nodes.iter() {
+        let kind = node.kind();
+        let needs_guard = has_dynamic_hooks || active_funcs.contains(&node.id());
+        if let Some(func) = kind.as_function() {
+            if func.generator || !needs_guard {
+                continue;
+            }
+            let Some(body) = func.body.as_deref().filter(|b| !b.statements.is_empty()) else {
+                continue;
+            };
+            let after = body.directives.last().map(|d| d.span.end as usize);
+            push_block_guard(
+                &mut inserts,
+                bytes,
+                body.span.start as usize,
+                body.span.end as usize,
+                after,
+            );
+        } else if let Some(arrow) = kind.as_arrow_function_expression() {
+            if !needs_guard {
+                continue;
+            }
+            if let Some(body) = arrow.body.as_function_body() {
+                if !body.statements.is_empty() {
+                    let after = body.directives.last().map(|d| d.span.end as usize);
+                    push_block_guard(
+                        &mut inserts,
+                        bytes,
+                        body.span.start as usize,
+                        body.span.end as usize,
+                        after,
+                    );
+                }
+            } else if let Some(expr) = arrow.get_expression() {
+                let inner = expr.without_parentheses();
+                if !inner.is_literal() && !inner.is_undefined() {
+                    let span = expr.span();
+                    push_guard_pair(
+                        &mut inserts,
+                        span.start as usize,
+                        span.end as usize,
+                        STACK_CHECK_EXPR_ENTER,
+                        STACK_CHECK_EXPR_EXIT,
+                    );
+                }
+            }
+        }
+    }
+    inserts
 }
 
-fn guard_recursion(js: String) -> String {
-    let mut callees = recursive_calls(&js);
-    if callees.is_empty() {
-        return js;
+fn guard_recursion(js: String) -> (String, &'static str) {
+    let mut inserts = recursion_guards(&js);
+    if inserts.is_empty() {
+        return (js, "");
     }
-    // Keep line numbers for the loader's diagnostics and source maps.
-    callees.sort_unstable_by_key(|span| span.start);
-    let mut guarded = STACK_GUARD.replace('\n', " ");
-    let mut start = 0;
-    for span in callees {
-        guarded.push_str(&js[start..span.start as usize]);
-        guarded.push_str("__checkedCall(");
-        guarded.push_str(span.source_text(&js));
-        guarded.push(')');
-        start = span.end as usize;
+    // Keep line numbers for the loader's diagnostics and source maps. Sort by
+    // byte offset; at identical offsets, opens precede closes, and inner closes
+    // (larger open offset) precede outer closes.
+    inserts.sort_unstable_by_key(|ins| (ins.offset, ins.is_close, std::cmp::Reverse(ins.partner)));
+    let extra: usize = inserts.iter().map(|ins| ins.text.len()).sum();
+    let mut guarded = String::with_capacity(js.len() + extra);
+    let mut cursor = 0;
+    for ins in inserts {
+        guarded.push_str(&js[cursor..ins.offset]);
+        guarded.push_str(ins.text);
+        cursor = ins.offset;
     }
-    guarded.push_str(&js[start..]);
-    guarded
+    guarded.push_str(&js[cursor..]);
+    (guarded, STACK_DEPTH_DECL)
 }
 
 fn sdk(source: &str) -> String {
@@ -458,14 +629,14 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
     let mut syntax = None;
     let (code, args) = match core_gate::call::sandboxed_input(input) {
         Some((verb, args)) => {
-            let js = guard_recursion(compile_ts_to_js(source, "verb.ts")?);
+            let (js, depth) = guard_recursion(compile_ts_to_js(source, "verb.ts")?);
             let name = serde_json::to_string(verb.as_str())?;
             let sdk = sdk(source);
             // Keep the verb's `var` bindings out of the SDK's scope. Open the
             // function on the base line so its first source line is still 1.
             let code = format!(
                 "{sdk}const verb = {name};\n\
-                 {BEGIN} return await (async () => {{\n{js}\n}})();{CATCH}"
+                 {depth}{BEGIN} return await (async () => {{\n{js}\n}})();{CATCH}"
             );
             (code, args)
         }
@@ -479,9 +650,11 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
                 }
                 source.to_owned()
             });
-            let mut js = guard_recursion(js);
+            let (mut js, depth) = guard_recursion(js);
             if act || js.contains("pages") || js.contains("oneiron.") {
-                js = format!("{}{BEGIN}\n{js}{CATCH}", sdk(source));
+                js = format!("{}{depth}{BEGIN}\n{js}{CATCH}", sdk(source));
+            } else if !depth.is_empty() {
+                js = format!("{depth}{js}");
             }
             (js, input)
         }
