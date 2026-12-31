@@ -46,6 +46,8 @@ pub const REVISE: Name = Name::new("project.revise");
 pub const RENAME: Name = Name::new("project.rename");
 pub const SET_SYMBOL: Name = Name::new("project.set_symbol");
 pub const SET_FACE: Name = Name::new("project.set_face");
+pub const SET_GOAL_SPEC: Name = Name::new("project.set_goal_spec");
+pub const READ_GOAL_SPEC: Name = Name::new("project.read_goal_spec");
 pub const ARCHIVE: Name = Name::new("project.archive");
 pub const RESTORE: Name = Name::new("project.restore");
 pub const READ_SEATS: Name = Name::new("project.read_seats");
@@ -68,6 +70,9 @@ const F_REVISION_ID: Name = Name::new("project.revision_id");
 const F_RENAME: Name = Name::new("project.rename_input");
 const F_SET_SYMBOL: Name = Name::new("project.set_symbol_input");
 const F_SET_FACE: Name = Name::new("project.set_face_input");
+const F_SET_GOAL_SPEC: Name = Name::new("project.set_goal_spec_input");
+const F_GOAL_SPEC_SEEN: Name = Name::new("project.goal_spec_seen");
+const F_GOAL_SPEC_OPT: Name = Name::new("project.goal_spec_seen_opt");
 const F_SEATS: Name = Name::new("project.seats");
 const F_PARENT_CHAIN: Name = Name::new("project.parent_chain");
 const F_CHILDREN: Name = Name::new("project.children");
@@ -85,6 +90,14 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: shown_decl(RENAME, F_RENAME), run: rename },
         CoreVerb { decl: shown_decl(SET_SYMBOL, F_SET_SYMBOL), run: set_symbol },
         CoreVerb { decl: shown_decl(SET_FACE, F_SET_FACE), run: set_face },
+        CoreVerb {
+            decl: edit_decl(SET_GOAL_SPEC, F_SET_GOAL_SPEC, F_GOAL_SPEC_SEEN),
+            run: set_goal_spec,
+        },
+        CoreVerb {
+            decl: read(READ_GOAL_SPEC, F_PROJECT_ID, F_GOAL_SPEC_OPT),
+            run: read_goal_spec,
+        },
         CoreVerb { decl: archive_decl(), run: archive },
         CoreVerb { decl: restore_decl(), run: restore },
         CoreVerb { decl: read_seats_decl(), run: read_seats },
@@ -139,13 +152,16 @@ fn revise_decl() -> VerbDecl {
     }
 }
 fn shown_decl(verb: Name, input: Name) -> VerbDecl {
+    edit_decl(verb, input, F_PROJECT_ID)
+}
+fn edit_decl(verb: Name, input: Name, output: Name) -> VerbDecl {
     VerbDecl {
         place: PlaceFrom::Input,
         power: powers::WORK,
         ..VerbDecl::write(
             verb.clone(),
             input,
-            F_PROJECT_ID,
+            output,
             classes::REVERSIBLE_WORK,
             Undo::ByVerb { verb },
             &[super::memory::EFFECT_CONTENT],
@@ -242,6 +258,13 @@ pub struct SetSymbolInput {
 pub struct SetFaceInput {
     pub project: ProjectId,
     pub face: Option<core_project::Face>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetGoalSpecInput {
+    pub project: ProjectId,
+    pub spec: core_project::GoalSpecDraft,
+    pub expected_revision: Option<u64>,
 }
 
 /// The input of a verb that takes nothing but its frame.
@@ -521,6 +544,39 @@ pub fn set_face_with_files(
         },
     )?;
     Ok(answer(&a.project, batch))
+}
+
+fn set_goal_spec(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let decl = edit_decl(SET_GOAL_SPEC, F_SET_GOAL_SPEC, F_GOAL_SPEC_SEEN);
+    let a: SetGoalSpecInput = args(&decl, cx, input)?;
+    let person = editor(cx, view, a.project, facts)?;
+    let (seen, batch) = core_project::moves::set_goal_spec(
+        view,
+        a.project,
+        a.spec,
+        a.expected_revision,
+        person,
+        &handed(facts),
+        cx.at,
+    )?;
+    Ok(answer(&seen, batch))
+}
+
+fn read_goal_spec(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let decl = read(READ_GOAL_SPEC, F_PROJECT_ID, F_GOAL_SPEC_OPT);
+    let project = args(&decl, cx, input)?;
+    let reached = crate::core_body::within_reach(cx, view, facts, decl.power);
+    Ok(read_answer(&core_project::read_goal_spec(&reached, project)))
 }
 
 fn set_status(
@@ -906,6 +962,51 @@ mod tests {
         assert_eq!(closed.word, core_project::words::CARD_CLOSED);
     }
 
+    // Keep the core_body::project test path even though the verbs live under part_a.
+    mod core_body {
+        mod project {
+            use super::super::*;
+
+            #[test]
+            fn b10_goal_spec_verbs_enforce_reach_and_do_not_leak_across_places() {
+                use core_project::{GoalAxisKind, GoalAxisSpec, GoalSpecDraft, GoalSpecSeen};
+                let (mut b, ana, root) = with_root();
+                let reader = b.person("reader", PersonKind::Human);
+                let elsewhere = Place::whole_world(id("another world"));
+                let input = SetGoalSpecInput {
+                    project: root,
+                    spec: GoalSpecDraft {
+                        summary: "grow beans".into(),
+                        why: None,
+                        axes: vec![GoalAxisSpec {
+                            name: "yield".into(),
+                            kind: GoalAxisKind::Primary,
+                            unit: None,
+                            target: None,
+                        }],
+                        preferences: vec![],
+                    },
+                    expected_revision: Some(0),
+                };
+                let denied = b.call(&SET_GOAL_SPEC, ana, elsewhere, &input).unwrap_err();
+                assert_eq!(denied.word, words::OUTSIDE_THE_PLACE);
+                let set: GoalSpecSeen =
+                    output(&b.call(&SET_GOAL_SPEC, ana, world(), &input).unwrap());
+                let within: Option<GoalSpecSeen> =
+                    output(&b.call(&READ_GOAL_SPEC, ana, world(), &root).unwrap());
+                assert_eq!(within, Some(set));
+
+                let missing = ProjectId(id("no such project"));
+                let hidden = b.call(&READ_GOAL_SPEC, reader, elsewhere, &root).unwrap();
+                let absent = b
+                    .call(&READ_GOAL_SPEC, reader, elsewhere, &missing)
+                    .unwrap();
+                assert_eq!(hidden.output, absent.output);
+                assert_eq!(output::<Option<GoalSpecSeen>>(&hidden), None);
+            }
+        }
+    }
+
     /// Loss A2: a reader whose reach does not cover a project gets the exact same bytes as for a
     /// non-existent project from both `project.read` and `project.read_children`, whether the
     /// project is active or archived.
@@ -967,6 +1068,9 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<RenameInput>(F_RENAME);
     w.form::<SetSymbolInput>(F_SET_SYMBOL);
     w.form::<SetFaceInput>(F_SET_FACE);
+    w.form::<SetGoalSpecInput>(F_SET_GOAL_SPEC);
+    w.form::<core_project::GoalSpecSeen>(F_GOAL_SPEC_SEEN);
+    w.form::<Option<core_project::GoalSpecSeen>>(F_GOAL_SPEC_OPT);
     // A project beyond the caller's reach reads as none (`core_project::read_seats`).
     w.form::<Option<core_project::Seats>>(F_SEATS);
     w.form::<core_scope::ParentChain>(F_PARENT_CHAIN);

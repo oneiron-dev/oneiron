@@ -216,6 +216,12 @@ pub const WHO_MAY_REVISE: &[MayRevise] = &[
         why: "only the project's lead or board may rename it",
     },
     MayRevise {
+        by: ProjectMove::SetGoalSpec,
+        who: Who::Board,
+        refused: words::GOAL_SPEC_BOARD_ONLY,
+        why: "only the project's board may set or revise its structured goal spec",
+    },
+    MayRevise {
         by: ProjectMove::Archive,
         who: Who::Lead,
         refused: words::RENAME_LEAD_OR_BOARD_ONLY,

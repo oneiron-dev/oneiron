@@ -42,6 +42,8 @@ pub enum ProjectMove {
     /// Changes to the project's other shown facts, under the rename rule.
     SetSymbol,
     SetFace,
+    /// Sets or revises the board's structured goal on the project entity.
+    SetGoalSpec,
     /// Archives a started project (status only on its entity; no signed revision).
     Archive,
     /// Restores an archived project to active (status only on its entity; no signed revision).
@@ -77,6 +79,7 @@ pub static PROJECT_LIFE: Life<ProjectState, ProjectMove> = Life {
         Row { from: S::Started, by: M::Rename, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::SetSymbol, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::SetFace, to: S::Started, keeps: &[] },
+        Row { from: S::Started, by: M::SetGoalSpec, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::Archive, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::Restore, to: S::Started, keeps: &[] },
     ],

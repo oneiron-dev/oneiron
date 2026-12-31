@@ -1868,6 +1868,8 @@ pub static UNITS: &[FormUnits] = &[
         "program.form.runs_seen",
         &[("millis", MILLISECONDS), ("seconds", SECONDS)],
     ),
+    ("project.goal_spec_seen", &[("updated_at", UNIX_MS)]),
+    ("project.goal_spec_seen_opt", &[("updated_at", UNIX_MS)]),
     (
         "project.revised",
         &[("Signed.body.at", UNIX_MS), ("Unsigned.at", UNIX_MS)],

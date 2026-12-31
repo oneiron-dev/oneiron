@@ -10,8 +10,8 @@ use crate::fold::InForce;
 use crate::graph::{Link, Links, ancestors, chain_from_links};
 use crate::revision::{GoalRecord, RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{
-    FIELD_FACE, FIELD_SYMBOL, Face, FaceSeen, KIND_PROJECT, ProjectId, ProjectStatus, Seats,
-    TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words,
+    FIELD_FACE, FIELD_GOAL_SPEC, FIELD_SYMBOL, Face, FaceSeen, GoalSpecSeen, KIND_PROJECT,
+    ProjectId, ProjectStatus, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words,
 };
 use core_base::fingerprint::Id;
 use core_people::PersonId;
@@ -155,6 +155,17 @@ fn number_only(face: Face) -> Option<FaceSeen> {
         Face::Number(n) => Some(FaceSeen::Number(n)),
         Face::File { .. } => None,
     }
+}
+
+/// A missing, unreadable or misplaced goal tells the reader nothing.
+pub fn read_goal_spec(view: &dyn View, project: ProjectId) -> Option<GoalSpecSeen> {
+    read_in_force(view, project)?;
+    let (row, body) = read_entity(view, &EntityId(project.0))?;
+    if row.kind != KIND_PROJECT || body.kind != KIND_PROJECT {
+        return None;
+    }
+    let seen = GoalSpecSeen::from_field(body.fields.get(FIELD_GOAL_SPEC)?).ok()?;
+    (seen.project == project).then_some(seen)
 }
 
 /// One project by its id, if this view can read its state in force.

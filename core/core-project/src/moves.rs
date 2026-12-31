@@ -18,9 +18,9 @@ use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
 };
 use crate::{
-    FIELD_FACE, FIELD_STATUS, FIELD_SYMBOL, Face, KIND_CARD, KIND_IN_FORCE, KIND_PROJECT,
-    KIND_REVISION, KIND_ROOT, ProjectId, ProjectStatus, Seats, TABLE_CARD, normalized, powers,
-    project_kind, words,
+    FIELD_FACE, FIELD_GOAL_SPEC, FIELD_STATUS, FIELD_SYMBOL, Face, GoalSpecDraft, GoalSpecSeen,
+    KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, ProjectStatus,
+    Seats, TABLE_CARD, normalized, powers, project_kind, words,
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
@@ -393,20 +393,19 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
     Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
 }
 
-/// Checks that `project` is started (not forked), `by` is in the vault and stands as the
-/// project's lead or at board rank under the exact rule of [`ProjectMove::Rename`], and returns
-/// the project's entity row, body, and writer context.
+/// Checks that `project` is started (not forked) and `by` is in the vault with the rank
+/// required for this change. Returns the project's entity row, body and writer context.
 fn project_entity_for_edit(
     view: &dyn View,
     project: ProjectId,
-    move_kind: ProjectMove,
+    change: ProjectMove,
     by: PersonId,
     handed: &Handed,
     at: Moment,
 ) -> Result<(core_rows::store::Row, EntityBody, WriteContext), Refusal> {
     let f = read_in_force(view, project).ok_or_else(unknown_project)?;
     let head = started_head(&f)?;
-    PROJECT_LIFE.go(f.state, move_kind, ProjectState::Started)?;
+    PROJECT_LIFE.go(f.state, change, ProjectState::Started)?;
     let in_force = read_revision(view, project, head).ok_or_else(unknown_project)?;
     let kind = handed
         .people
@@ -421,7 +420,7 @@ fn project_entity_for_edit(
     let mut at_head = handed.clone();
     at_head.through_parent = through_parent(view, in_force.body.seats.parents.iter().copied());
     let rank = rank_at(&in_force.body, by, &at_head);
-    may(ProjectMove::Rename, rank, handed.owners.contains(&by))?;
+    may(change, rank, handed.owners.contains(&by))?;
     let row = view
         .get(&RowKey::by_id(TABLE_ENTITY, project.0))
         .filter(|row| row.kind == KIND_PROJECT)
@@ -535,6 +534,64 @@ pub fn set_face(
         }
         Ok(pins)
     })
+}
+
+/// Every board edit advances the goal revision and the entity's version, even if the
+/// text is unchanged. Revision zero denotes a goal that has not been set yet.
+pub fn set_goal_spec(
+    view: &dyn View,
+    project: ProjectId,
+    spec: GoalSpecDraft,
+    expected_revision: Option<u64>,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<(GoalSpecSeen, Batch), Refusal> {
+    let (row, mut entity, cx) =
+        project_entity_for_edit(view, project, ProjectMove::SetGoalSpec, by, handed, at)?;
+    let spec = spec.normalize_and_validate()?;
+    let previous = if let Some(raw) = entity.fields.get(FIELD_GOAL_SPEC) {
+        let prev = GoalSpecSeen::from_field(raw)?;
+        if prev.project != project {
+            return Err(Refusal::new(
+                words::ROW_UNREADABLE,
+                "the stored goal spec belongs to another project",
+            ));
+        }
+        prev.revision
+    } else {
+        0
+    };
+    if expected_revision.is_some_and(|expected| expected != previous) {
+        return Err(Refusal::new(
+            words::GOAL_SPEC_REVISION_MISMATCH,
+            "the project's goal spec is not at the expected revision",
+        ));
+    }
+    let revision = previous.checked_add(1).ok_or_else(|| {
+        Refusal::new(words::GOAL_SPEC_INVALID, "the goal revision cannot advance")
+    })?;
+    let seen = GoalSpecSeen {
+        project,
+        revision,
+        summary: spec.summary,
+        why: spec.why,
+        axes: spec.axes,
+        preferences: spec.preferences,
+        updated_by: by,
+        updated_at: at,
+    };
+    entity.fields.insert(FIELD_GOAL_SPEC.into(), seen.to_field()?);
+    let batch = core_memory::put_entity(
+        view,
+        &project_kind(),
+        &cx,
+        EntityId(project.0),
+        row.place,
+        &entity,
+        &[],
+    )?;
+    Ok((seen, batch))
 }
 
 /// Sets the status of `project` on its entity (`memory.entity`, under `EntityId(project.0)`),

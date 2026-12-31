@@ -1507,3 +1507,188 @@ proptest::proptest! {
         prop_assert_eq!(text.unwrap_err().word, refused.unwrap_or(words::SYMBOL_TOO_LONG));
     }
 }
+
+fn goal_draft() -> GoalSpecDraft {
+    GoalSpecDraft {
+        summary: " Improve predictions ".into(),
+        why: Some(" Reduce mistakes ".into()),
+        axes: vec![
+            GoalAxisSpec {
+                name: " Accuracy ".into(),
+                kind: GoalAxisKind::Primary,
+                unit: Some(" % ".into()),
+                target: Some(" >= 95 ".into()),
+            },
+            GoalAxisSpec {
+                name: "Latency".into(),
+                kind: GoalAxisKind::Cost,
+                unit: Some("ms".into()),
+                target: None,
+            },
+        ],
+        preferences: vec![GoalPreference {
+            prefer: " Accuracy".into(),
+            over: "Latency ".into(),
+            when: Some(" offline ".into()),
+            note: Some(" No deadline ".into()),
+        }],
+    }
+}
+
+#[test]
+fn b10_goal_spec_board_sets_and_advances_monotonic_revision_while_lead_and_member_are_refused() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let parent = plan("parent", &[root], Some("cat"), &["bob"], &[]);
+    let parent = start(&v, &mut [&mut m], parent);
+    let child = plan("child", &[parent], Some("lou"), &["nia"], &["mia"]);
+    let p = start(&v, &mut [&mut m], child);
+    let set = |m: &Machine, who, expected| {
+        set_goal_spec(
+            &m.view(),
+            p,
+            goal_draft(),
+            expected,
+            person(who),
+            &v.handed(),
+            Moment(8),
+        )
+    };
+    let before = read_project(&m.view(), p);
+    let signed = history(&m.view(), p);
+    assert_eq!(read_goal_spec(&m.view(), p), None);
+    for who in ["lou", "mia"] {
+        assert_eq!(
+            set(&m, who, None).unwrap_err().word,
+            words::GOAL_SPEC_BOARD_ONLY
+        );
+    }
+    // Even identical content advances the revision. The parent lead and board rank as board.
+    for (previous, who) in [(0, "nia"), (1, "cat"), (2, "bob"), (3, "ann")] {
+        let (seen, batch) = set(&m, who, Some(previous)).unwrap();
+        m.apply(batch);
+        assert_eq!(seen.revision, previous + 1);
+        assert_eq!(seen.updated_by, person(who));
+        assert_eq!(seen.updated_at, Moment(8));
+        assert_eq!(read_goal_spec(&m.view(), p), Some(seen));
+        let stale = set(&m, who, Some(previous)).unwrap_err();
+        assert_eq!(stale.word, words::GOAL_SPEC_REVISION_MISMATCH);
+    }
+    assert_eq!(read_project(&m.view(), p), before);
+    assert_eq!(history(&m.view(), p), signed);
+
+    let a = change(&v, &m, p, "nia", |r| r.seats.members.push(person("dan")));
+    let b = change(&v, &m, p, "bob", |r| r.seats.members.push(person("eve")));
+    m.apply(revise(&m.view(), &a, &v.handed()).unwrap());
+    m.apply(receive(&m.view(), &b, &v.handed()).unwrap());
+    assert_eq!(set(&m, "ann", None).unwrap_err().word, words::FORKED);
+}
+
+#[test]
+fn b10_goal_spec_validation_rejects_empty_missing_primary_duplicate_axes_and_bad_preferences() {
+    let draft = goal_draft().normalize_and_validate().unwrap();
+    assert_eq!(draft.summary, "Improve predictions");
+    assert_eq!(draft.why.as_deref(), Some("Reduce mistakes"));
+    assert_eq!(draft.axes[0].name, "Accuracy");
+    assert_eq!(draft.axes[0].unit.as_deref(), Some("%"));
+    assert_eq!(draft.axes[0].target.as_deref(), Some(">= 95"));
+    let pref = &draft.preferences[0];
+    assert_eq!(pref.prefer, "Accuracy");
+    assert_eq!(pref.over, "Latency");
+    assert_eq!(pref.when.as_deref(), Some("offline"));
+    assert_eq!(pref.note.as_deref(), Some("No deadline"));
+
+    let reject = |edit: fn(&mut GoalSpecDraft)| {
+        let mut bad = goal_draft();
+        edit(&mut bad);
+        let refusal = bad.normalize_and_validate().unwrap_err();
+        assert_eq!(refusal.word, words::GOAL_SPEC_INVALID);
+    };
+    reject(|d| d.summary = "  ".into());
+    reject(|d| d.summary = "é".repeat(2049));
+    reject(|d| d.why = Some(String::new()));
+    reject(|d| d.why = Some("x".repeat(4097)));
+    reject(|d| d.axes.clear());
+    reject(|d| d.axes[0].kind = GoalAxisKind::Floor);
+    reject(|d| {
+        d.axes.push(GoalAxisSpec {
+            name: " ".into(),
+            ..d.axes[1].clone()
+        })
+    });
+    reject(|d| d.axes[0].unit = Some(" ".into()));
+    reject(|d| d.axes[0].target = Some("x".repeat(257)));
+    reject(|d| d.axes.push(d.axes[0].clone()));
+    reject(|d| {
+        d.axes.push(GoalAxisSpec {
+            name: "accuracy".into(),
+            ..d.axes[0].clone()
+        })
+    });
+    reject(|d| d.preferences[0].prefer = "accuracy".into());
+    reject(|d| d.preferences[0].over = "unknown".into());
+    reject(|d| d.preferences[0].over = "Accuracy".into());
+    reject(|d| d.preferences[0].when = Some(" ".into()));
+    reject(|d| d.preferences[0].note = Some("x".repeat(513)));
+    reject(|d| {
+        d.preferences.push(GoalPreference {
+            when: Some("offline".into()),
+            note: None,
+            ..d.preferences[0].clone()
+        });
+    });
+    reject(|d| {
+        for i in 2..65 {
+            d.axes.push(GoalAxisSpec {
+                name: i.to_string(),
+                ..d.axes[1].clone()
+            });
+        }
+    });
+    reject(|d| {
+        for i in 1..65 {
+            d.preferences.push(GoalPreference {
+                when: Some(i.to_string()),
+                ..d.preferences[0].clone()
+            });
+        }
+    });
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+
+    #[test]
+    fn b10_goal_spec_only_advances_from_an_intact_local_revision(previous in 1u64..u64::MAX) {
+        use core_rows::memory::{entity_draft, read_entity};
+        let v = Vault::new();
+        let mut m = Machine::new("root");
+        let p = rooted(&v, &mut [&mut m]);
+        let id = EntityId(p.0);
+        let (row, body) = read_entity(&m.view(), &id).unwrap();
+        let install = |m: &mut Machine, raw: String| {
+            let stored = body.clone().with(FIELD_GOAL_SPEC, raw);
+            m.apply(Batch::new().put(entity_draft(id, row.place, &stored)));
+        };
+        let set = |m: &Machine| {
+            set_goal_spec(&m.view(), p, goal_draft(), None, person("ann"), &v.handed(), Moment(8))
+        };
+        let (mut seen, _) = set(&m).unwrap();
+        seen.revision = previous;
+        let raw = seen.to_field().unwrap();
+        install(&mut m, raw.clone());
+        proptest::prop_assert_eq!(set(&m).unwrap().0.revision, previous + 1);
+        seen.revision = u64::MAX;
+        install(&mut m, seen.to_field().unwrap());
+        proptest::prop_assert_eq!(set(&m).unwrap_err().word, words::GOAL_SPEC_INVALID);
+
+        seen.project = ProjectId::of(&[b"other"]);
+        for bad in ["gg".into(), "ff".into(), format!("{raw}0"), format!("{raw}00"),
+                    seen.to_field().unwrap()] {
+            install(&mut m, bad);
+            proptest::prop_assert_eq!(read_goal_spec(&m.view(), p), None);
+            proptest::prop_assert_eq!(set(&m).unwrap_err().word, words::ROW_UNREADABLE);
+        }
+    }
+}

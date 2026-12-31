@@ -238,3 +238,62 @@ fn a_rename_after_a_set_keeps_both() {
     assert!(found("slipway"));
     assert!(!found("moonreed"));
 }
+
+#[test]
+fn b10_goal_spec_revision_change_moves_project_entity_version_and_closes_experiment_campaign() {
+    let home = Projects::with(&["experiment", "skills"]);
+    let lead = home.stand_in("tern");
+    let p = home.starts("orchard", "sort fruit", &lead, &[&home.root()]);
+    home.member_at(&lead, &p.place);
+    let set = |target: &str, expected: Option<u64>| {
+        json!({
+            "project": p.id, "expected_revision": expected,
+            "spec": {
+                "summary": "Identify ripe pears", "why": null,
+                "axes": [{"name": "accuracy", "kind": "primary", "unit": "%", "target": target}],
+                "preferences": []
+            }
+        })
+    };
+    let first = home.owner_at(&p.place, "project.set_goal_spec", set(">= 90", None));
+    assert_eq!(first["revision"], 1);
+    let version = || home.owner("memory.read_row", entity_key(&p))["version"].clone();
+    let pinned = version();
+    assert!(!pinned.is_null());
+    let update = set(">= 95", Some(1));
+    let denied = home.call_as(&lead, &p.place, "project.set_goal_spec", update.clone());
+    assert_eq!(word(&denied), "project.goal_spec_board_only");
+    assert_eq!(version(), pinned);
+
+    let file = "---\nname: fruit\ndescription: Sort pears by ripeness.\n---\nLook at the colour.\n";
+    let save = json!({"file": file, "files": [], "protected": false, "shipped_by": null});
+    let skill = home.owner_at(&p.place, "skills.save", save);
+    let thing = RowKey::by_id(TABLE_ENTITY, read(&skill["skill"]));
+    let axis = &first["axes"][0];
+    let open = json!({
+        "target": {"filler": "skills", "thing": thing},
+        "goal": entity_key(&p), "goal_revision": first["revision"],
+        "axes": [{"name": axis["name"], "kind": axis["kind"], "from": "Cases"}],
+        "incumbent": core_pack_api::ContentHash::of(file.as_bytes()).0,
+        "scorer": "Digest", "axis_filler": null, "replaces": null
+    });
+    let opened = home.owner_at(&p.place, "experiment.open", open);
+    let select = || {
+        let campaign = json!({"campaign": opened["campaign"]});
+        home.owner_at(&p.place, "experiment.select", campaign)
+    };
+    let running = select();
+    assert_eq!(running["campaign"]["state"], "Running");
+    assert_eq!(running["goal"], entity_key(&p));
+    assert_eq!(running["goal_revision"], 1);
+
+    let second = home.owner_at(&p.place, "project.set_goal_spec", update);
+    assert_eq!(second["revision"], 2);
+    assert_ne!(version(), pinned);
+    assert_eq!(
+        home.owner_at(&p.place, "project.read_goal_spec", p.id.clone()),
+        second
+    );
+    home.owner_at(&p.place, "experiment.advance", json!({}));
+    assert_eq!(select()["campaign"]["state"], "Closed");
+}

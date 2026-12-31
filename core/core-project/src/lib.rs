@@ -35,6 +35,7 @@ use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
 pub mod fold;
+pub mod goal_spec;
 pub mod graph;
 pub mod life;
 pub mod moves;
@@ -45,8 +46,11 @@ pub mod revision;
 mod tests;
 
 pub use fold::{Fork, Handed, InForce, MayRevise, Owners, Rank, WHO_MAY_REVISE, Who, in_force};
+pub use goal_spec::{GoalAxisKind, GoalAxisSpec, GoalPreference, GoalSpecDraft, GoalSpecSeen};
 pub use life::{INVARIANTS, PROJECT_LIFE, ProjectMove, ProjectState};
-pub use read::{ProjectSeen, parent_chain, read_in_force, read_project, read_seats, roster};
+pub use read::{
+    ProjectSeen, parent_chain, read_goal_spec, read_in_force, read_project, read_seats, roster,
+};
 pub use revision::{CardId, GoalRecord, Proof, Revision, RevisionId, RevisionKind, SignedRevision, Slice};
 
 core_base::typed_id!(
@@ -113,6 +117,8 @@ pub use core_decls::people::{Face, FaceSeen};
 pub use core_rows::memory::{FIELD_SYMBOL, KIND_PROJECT};
 /// A face kept in the same field form as a person's.
 pub const FIELD_FACE: &str = "face";
+/// The board's structured goal, kept outside the project's signed seat revisions.
+pub const FIELD_GOAL_SPEC: &str = "goal_spec";
 
 pub const KEY_SYMBOL_MAX_BYTES: Name = Name::new("project.symbol_max_bytes");
 pub const SYMBOL_MAX_BYTES_DEFAULT: i64 = 64;
@@ -204,6 +210,9 @@ pub mod words {
     pub const RESOLUTION_BOARD_ONLY: Name = Name::new("project.resolution_board_only");
     pub const SEAL_OWNER_ONLY: Name = Name::new("project.seal_owner_only");
     pub const SYMBOL_TOO_LONG: Name = Name::new("project.symbol_too_long");
+    pub const GOAL_SPEC_BOARD_ONLY: Name = Name::new("project.goal_spec_board_only");
+    pub const GOAL_SPEC_INVALID: Name = Name::new("project.goal_spec_invalid");
+    pub const GOAL_SPEC_REVISION_MISMATCH: Name = Name::new("project.goal_spec_revision_mismatch");
     pub const RENAME_LEAD_OR_BOARD_ONLY: Name =
         Name::new("project.rename_lead_or_board_only");
     pub const CYCLE: Name = Name::new("project.cycle");
@@ -238,6 +247,7 @@ pub mod words {
         NOT_ON_HEAD, NO_CHANGE, RESOLUTION_MUST_SEE_EVERY_BRANCH, SEAL_NEEDED, SEAL_MUST_SEE_EVERY_SEAL, DID_NOT_INSTALL,
         ROW_UNREADABLE,
         RENAME_LEAD_OR_BOARD_ONLY, SYMBOL_TOO_LONG,
+        GOAL_SPEC_BOARD_ONLY, GOAL_SPEC_INVALID, GOAL_SPEC_REVISION_MISMATCH,
     ];
 }
 

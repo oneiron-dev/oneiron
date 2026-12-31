@@ -1437,6 +1437,10 @@ pub(super) const BRANCHES: &[Branch] = &[
             ("read", "Read one project: name, goal, lead and status"),
             ("read_children", "List the projects under a project"),
             (
+                "read_goal_spec",
+                "Read a project's structured goal axes, revision, and preferences",
+            ),
+            (
                 "read_parent_chain",
                 "List the projects a project stands under",
             ),
@@ -1449,6 +1453,10 @@ pub(super) const BRANCHES: &[Branch] = &[
             ("restore", "Bring an archived project back"),
             ("revise", "Change a project: its goal, seats or place"),
             ("set_face", "Set the face of a project"),
+            (
+                "set_goal_spec",
+                "Set or revise a project's structured goal axes and preferences",
+            ),
             ("set_symbol", "Set the symbol of a project"),
             ("start", "Start a proposed project; it gets a home room"),
         ],
