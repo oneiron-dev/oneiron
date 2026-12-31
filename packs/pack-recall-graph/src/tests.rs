@@ -605,3 +605,72 @@ fn fix_hold_temporal_polarity_word_boundaries() {
         TemporalPolarity::Neutral
     );
 }
+
+#[test]
+fn unicode_typo_char_floor_blocks_short_multibyte_false_matches_in_dfr_and_subword() {
+    let texts = docs(&["東京", "사람", "код", "кота", "北京市区"]);
+    let lem = LemmaSpanIndex::build(&texts);
+    let sub = SubwordMorphIndex::build(&texts);
+    let dfr = DfrRareAnchorIndex::build(&texts, &lem);
+
+    for query in ["北京", "사과", "кот", "北京市", "кода"] {
+        assert!(
+            dfr.search_with_signals(query, &lem, &sub, 20).0.is_empty(),
+            "DFR should not fuzzy-match short multibyte query {query:?}"
+        );
+        assert!(
+            sub.search(query, 20).is_empty(),
+            "Subword should not fuzzy-match short multibyte query {query:?}"
+        );
+        assert!(
+            lem.search_lemma_fuzzy(query, 20).is_empty(),
+            "Lemma should not fuzzy-match short multibyte query {query:?}"
+        );
+    }
+
+    for (expected_doc, query) in [(0, "東京"), (1, "사람"), (2, "код")] {
+        for (arm, hits) in [
+            ("DFR", dfr.search_with_signals(query, &lem, &sub, 20).0),
+            ("Subword", sub.search(query, 20)),
+            ("Lemma", lem.search_lemma_fuzzy(query, 20)),
+        ] {
+            assert_eq!(
+                hits.len(),
+                1,
+                "{arm} exact query {query:?} should hit one doc: {hits:?}"
+            );
+            assert_eq!(hits[0].0, expected_doc, "{arm} exact query {query:?}");
+            assert!(
+                hits[0].1.is_finite() && hits[0].1 > 0.0,
+                "{arm} exact query {query:?} should have positive finite score: {hits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unicode_typo_char_floor_preserves_long_unicode_and_ascii_typo_rescue() {
+    let texts = docs(&["market", "αβγδε"]);
+    let lem = LemmaSpanIndex::build(&texts);
+    let sub = SubwordMorphIndex::build(&texts);
+    let dfr = DfrRareAnchorIndex::build(&texts, &lem);
+
+    for (query, expected_doc) in [("界arket", 0), ("αβγδζ", 1), ("markte", 0)] {
+        for (arm, hits) in [
+            ("DFR", dfr.search_with_signals(query, &lem, &sub, 20).0),
+            ("Subword", sub.search(query, 20)),
+            ("Lemma", lem.search_lemma_fuzzy(query, 20)),
+        ] {
+            assert_eq!(
+                hits.len(),
+                1,
+                "{arm} typo query {query:?} should rescue one doc: {hits:?}"
+            );
+            assert_eq!(hits[0].0, expected_doc, "{arm} typo query {query:?}");
+            assert!(
+                hits[0].1.is_finite() && hits[0].1 > 0.0,
+                "{arm} typo query {query:?} should have positive finite score: {hits:?}"
+            );
+        }
+    }
+}

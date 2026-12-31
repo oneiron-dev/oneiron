@@ -225,7 +225,7 @@ impl SubwordMorphIndex {
                         *matched_stem_idf.entry(doc_id).or_insert(0.0) += idf * q_wt;
                     }
                 }
-            } else if st.len() >= 5 {
+            } else if st.chars().count() >= 5 {
                 // Edit-1 fallback over active stems for typo resilience
                 for (cand_st, plist) in &self.stem_postings {
                     if within_edit_distance_1(st, cand_st)

@@ -111,7 +111,7 @@ impl LemmaSpanIndex {
         vocab.sort();
         let mut tri_to_vocab: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (vi, w) in vocab.iter().enumerate() {
-            if w.len() >= 4 {
+            if w.chars().count() >= 4 {
                 let mut seen = BTreeSet::new();
                 for tri in trigrams(w) {
                     if seen.insert(tri) {
@@ -251,7 +251,7 @@ impl LemmaSpanIndex {
             } else {
                 // First try morphological root fallback, then Damerau-Levenshtein-1 typo repair
                 let mut found_fuzzy = false;
-                if lem.len() >= 4 {
+                if lem.chars().count() >= 4 {
                     let mut candidates = BTreeSet::new();
                     for tri in trigrams(lem) {
                         if let Some(vids) = self.tri_to_vocab.get(tri) {
