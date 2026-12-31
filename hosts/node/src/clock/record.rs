@@ -19,7 +19,7 @@ mod native_record;
 #[allow(unused_imports)]
 pub use native_record::{NativeState, NativeStep};
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
     pub(crate) session: String,
     pub(crate) call: String,
@@ -654,7 +654,7 @@ impl Store {
 
     #[allow(dead_code)]
     pub(crate) fn would_admit(&self, req: &Request, now: &Time) -> Result<bool> {
-        Ok(self.block(req, now)?.is_none())
+        Ok(self.block(req, now, None)?.is_none())
     }
 
     pub(crate) fn admit(&mut self, req: &Request, now: Time) -> Result<Decision> {
@@ -667,7 +667,7 @@ impl Store {
         now: Time,
         control: Option<(&str, u64)>,
     ) -> Result<Decision> {
-        self.admit_as(req, now, control, None)
+        self.admit_as(req, now, control, None, None)
     }
 
     /// The second attempt at a held input, admitted as any other but with no second take: from here it is won.
@@ -679,7 +679,33 @@ impl Store {
         now: Time,
         control: (&str, u64),
     ) -> Result<Decision> {
-        self.admit_as(req, now, Some(control), Some(held))
+        self.admit_as(req, now, Some(control), Some(held), None)
+    }
+
+    pub(super) fn admit_inbox(
+        &mut self,
+        req: &Request,
+        now: Time,
+        control: (&str, u64),
+        cursor: Value,
+        at: u64,
+    ) -> Result<Decision> {
+        self.admit_as(req, now, Some(control), None, Some((cursor, at)))
+    }
+
+    /// Only an inbox intent can prove who won after a lost answer. Never replay a start.
+    pub(super) fn pending_inbox(&mut self) -> Result<Option<(Request, bool)>> {
+        self.check()?;
+        let won = self.last()["kind"] == "won";
+        if !won && self.last()["kind"] != "intent" {
+            self.recover(None)?;
+            return Ok(None);
+        }
+        let intent = self.phases().nth(usize::from(won)).ok_or_else(invalid)?;
+        require(intent["cursor"].is_array() && intent["session"] == self.last()["session"])?;
+        let request = Request::deserialize(intent)?;
+        self.phase = if won { Phase::Won } else { Phase::Taking };
+        Ok(Some((request, won)))
     }
 
     fn admit_as(
@@ -688,6 +714,7 @@ impl Store {
         now: Time,
         control: Option<(&str, u64)>,
         held: Option<&Held>,
+        inbox: Option<(Value, u64)>,
     ) -> Result<Decision> {
         self.check()?;
         require(self.phase == Phase::Ready || (req.busy && self.phase == Phase::Started))?;
@@ -696,7 +723,7 @@ impl Store {
         event["boot_id"] = json!(now.boot_id);
         event["elapsed_ms"] = json!(now.elapsed_ms);
         event["wall_ms"] = json!(now.wall_ms);
-        if let Some(block) = self.block(req, &now)? {
+        if let Some(block) = self.block(req, &now, inbox.as_ref().map(|(_, at)| *at))? {
             block.describe(&mut event);
             if !same_block(self.clock_events().next().unwrap_or(&Value::Null), &event) {
                 let phase = std::mem::replace(&mut self.phase, Phase::Failed);
@@ -713,6 +740,10 @@ impl Store {
             self.release(held, &mut event)?;
             self.append(event, Phase::Won)?;
             return Ok(Decision::Admit);
+        }
+        if let Some((cursor, at)) = inbox {
+            event["cursor"] = cursor;
+            event["inbox_at"] = json!(at);
         }
         let replay = self.events().iter().any(|e| {
             (e["kind"] == "intent" && (e["session"] == req.session || e["call"] == req.call))
@@ -824,9 +855,15 @@ impl Store {
             retry if retry["kind"] == "retry" => retry,
             _ => self.phases().nth(1).ok_or_else(invalid)?,
         };
-        require(intent["boot_id"] == now.boot_id)?;
-        require(now.elapsed_ms >= intent["elapsed_ms"].as_u64().ok_or_else(invalid)?)?;
         let mut start = self.last().clone();
+        if intent["cursor"].is_array() {
+            // A vault win can survive a reboot. Use the vault's admission date for inbox spacing.
+            start["cursor"] = intent["cursor"].clone();
+            start["inbox_at"] = intent["inbox_at"].clone();
+        } else {
+            require(intent["boot_id"] == now.boot_id)?;
+            require(now.elapsed_ms >= intent["elapsed_ms"].as_u64().ok_or_else(invalid)?)?;
+        }
         start["kind"] = json!("start");
         start["boot_id"] = json!(now.boot_id);
         start["elapsed_ms"] = json!(now.elapsed_ms);
@@ -895,6 +932,11 @@ impl Store {
             }
             _ => self.phase == Phase::Started && !(code.is_some() && signal.is_some()),
         })?;
+        // An inbox take is owed until release. Leave the sealed win pending on a pre-start stop.
+        if self.phase == Phase::Won && self.phases().nth(1).is_some_and(|e| e["cursor"].is_array())
+        {
+            return Ok(());
+        }
         self.check_native_end(session, outcome, turn)?;
         let mut end = json!({"kind":"end", "session":session, "outcome":outcome,
             "code":code, "signal":signal, "elapsed_ms":elapsed_ms, "turn":turn});
@@ -1010,7 +1052,7 @@ impl Store {
             .collect()
     }
 
-    fn block(&self, req: &Request, now: &Time) -> Result<Option<Block>> {
+    fn block(&self, req: &Request, now: &Time, inbox_at: Option<u64>) -> Result<Option<Block>> {
         if req.busy {
             return Ok(Some(Block {
                 rule: Decision::Busy,
@@ -1021,8 +1063,11 @@ impl Store {
         }
         // Never subtract wall clocks. Across boots only this boot's uptime is proved.
         // Treat earlier starts as at boot zero, even if wall time jumped forward.
+        let elapsed = inbox_at.unwrap_or(now.elapsed_ms);
         let at = |e: &Value| {
-            if e["boot_id"] == now.boot_id {
+            if let Some(now) = inbox_at {
+                e["inbox_at"].as_u64().unwrap_or(now)
+            } else if e["boot_id"] == now.boot_id {
                 e["elapsed_ms"].as_u64().unwrap()
             } else {
                 0
@@ -1037,7 +1082,7 @@ impl Store {
         let gap = req.gap_s.checked_mul(1000).ok_or_else(invalid)?;
         let mut spacing = starts.clone().filter(|e| billed(e) || e["of"].is_string());
         if let Some(last) = spacing.next().map(at) {
-            let age = now.elapsed_ms.saturating_sub(last);
+            let age = elapsed.saturating_sub(last);
             if age < gap {
                 return Ok(Some(Block {
                     rule: Decision::Gap,
@@ -1050,7 +1095,7 @@ impl Store {
         let recent: Vec<_> = starts
             .filter(billed)
             .map(at)
-            .filter(|s| now.elapsed_ms.saturating_sub(*s) < HOUR_MS)
+            .filter(|s| elapsed.saturating_sub(*s) < HOUR_MS)
             .collect();
         let proposed = recent.len() as u64 + 1;
         if proposed <= req.per_hour {

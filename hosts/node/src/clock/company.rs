@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+#[derive(Clone)]
 pub(crate) struct BoxTurn {
     pub program: PathBuf,
     pub harness: PathBuf,
@@ -111,6 +112,44 @@ impl BoxTurn {
         let workspace = File::open(&self.new)?;
         workspace.try_lock()?;
         let key = door::OwnKey::open(&self.lead_key).map_err(anyhow::Error::msg)?;
+        // All paths and the home binding above stay those of the installed kit.
+        // Only a clock's own inbox session may answer elsewhere, and only a turn
+        // the same key can still read. The hook, relay and readback move together.
+        if run.conversation.is_some()
+            && let Some(target) = host_node::clock::inbox::reply_target(&self.session, &self.task)?
+        {
+            let routed = Self {
+                room: target.room.to_hex(),
+                place: json!(target.place).to_string(),
+                thread: target.thread.map(|id| id.to_hex()),
+                answers: target.thread.and(target.message).map(|id| id.to_hex()),
+                ..self.clone()
+            };
+            let args = json!({"room":target.room, "turn":target.turn});
+            let read = routed.read_as_lead(&key, "talk.read.turn", args)?;
+            let turn = &read["turn"];
+            let thread = &turn["row"]["thread"];
+            ensure!(
+                target.place.is_inside(&serde_json::from_str(&self.place)?)
+                    && turn["turn"] == json!(target.turn)
+                    && turn["row"]["room"] == routed.room
+                    && (*thread == json!(target.thread)
+                        || (thread.is_null() && target.thread == Some(target.turn)))
+                    && turn["messages"][0]["message"] == json!(target.message),
+                "different inbox turn"
+            );
+            return routed.start(key, run, allow, exit);
+        }
+        self.start(key, run, allow, exit)
+    }
+
+    fn start(
+        &self,
+        key: door::OwnKey,
+        run: &mut Run<'_>,
+        allow: &mut dyn FnMut() -> bool,
+        exit: &mut Option<ExitStatus>,
+    ) -> Result<String> {
         ensure!(
             !hook::still_open(&self.lead_key, &self.session),
             "live session"

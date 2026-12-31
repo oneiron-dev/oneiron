@@ -1,4 +1,7 @@
 //! One foreground controller per execution lane (vault, world, lead, room).
+//! With `inbox: true`, omit `carrier` and `carrier_key`: the lead reads and takes
+//! its own dispatch wakes. The room and place still bind the home kit and Owner
+//! controls; all shown rooms share one execution lane and one harness session.
 //! The operator quiesces the old loop, reviews the first due reason and fixes HOME
 //! before arming. To hand back: pause, wait for cleanup and end, stop this process,
 //! then disarm.
@@ -46,6 +49,7 @@
 mod boxed_turn;
 mod definition;
 mod guard;
+pub mod inbox;
 mod lanes;
 mod record;
 mod supervisor;
@@ -163,10 +167,15 @@ pub struct Profile {
     #[serde(default)]
     pub reply_in_thread: bool,
     pub lead: String,
+    /// Read this resident's dispatch inbox. The home room is the fallback for non-room causes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub carrier: String,
     pub seats: PathBuf,
     #[serde(default)]
     pub receivers: Vec<handoff::Receiver>,
+    #[serde(default)]
     pub carrier_key: PathBuf,
     pub new: PathBuf,
     pub lead_key: PathBuf,
@@ -464,12 +473,24 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
         }
     })?;
     valid(
-        [&p.vault, &p.room, &p.lead, &p.carrier]
+        [&p.vault, &p.room, &p.lead]
             .into_iter()
             .chain(&p.definition)
             .all(|s| id(s)),
     )?;
-    valid(p.lead != p.carrier)?;
+    if p.inbox {
+        valid(
+            p.carrier.is_empty()
+                && p.carrier_key.as_os_str().is_empty()
+                && p.rooms.is_none()
+                && p.lane_of.is_none()
+                && p.gate.is_none()
+                && p.decide.is_none()
+                && p.receivers.is_empty(),
+        )?;
+    } else {
+        valid(id(&p.carrier) && p.lead != p.carrier)?;
+    }
     valid(!(p.native.is_some() && p.harness_hold == HarnessHold::House))?;
     if let Some(set) = &p.rooms {
         valid(
@@ -505,16 +526,23 @@ impl Profile {
             && self.harness_hold == HarnessHold::Boxed
     }
 
+    fn folders(&self) -> impl Iterator<Item = &PathBuf> {
+        [&self.new, &self.lead_key]
+            .into_iter()
+            .chain((!self.inbox).then_some(&self.carrier_key))
+    }
+
     fn paths(&self, profile_path: &Path) -> ClockResult<()> {
-        for dir in [&self.new, &self.carrier_key, &self.lead_key] {
+        for dir in self.folders() {
             valid(dir.is_absolute() && dir.is_dir())?;
         }
         let new = canon_profile(&self.new)?;
-        let carrier_key = canon_profile(&self.carrier_key)?;
         let lead_key = canon_profile(&self.lead_key)?;
-        valid(!profile_path.starts_with(&new))?;
-        valid(disjoint(&carrier_key, &lead_key))?;
-        valid(disjoint(&carrier_key, &new) && disjoint(&lead_key, &new))?;
+        valid(!profile_path.starts_with(&new) && disjoint(&lead_key, &new))?;
+        if !self.inbox {
+            let carrier_key = canon_profile(&self.carrier_key)?;
+            valid(disjoint(&carrier_key, &lead_key) && disjoint(&carrier_key, &new))?;
+        }
         valid(
             self.seats.is_absolute()
                 && fs::metadata(&self.seats).is_ok_and(|m| m.file_type().is_socket()),
@@ -528,11 +556,14 @@ impl Profile {
 
     fn store(&self) -> ClockResult<Store> {
         let home = PathBuf::from(env::var_os("HOME").ok_or(Unavailable)?);
-        let home = protected_home(&home)?;
-        let base = home.join(".oneiron");
+        self.store_in(&home)
+    }
+
+    fn store_in(&self, home: &Path) -> ClockResult<Store> {
+        let base = protected_home(home)?.join(".oneiron");
         let root = base.join("clock");
         let state = root.join(&self.vault).join(self.place.world.to_hex());
-        for dir in [&self.new, &self.lead_key, &self.carrier_key] {
+        for dir in self.folders() {
             let canon = dir.canonicalize()?;
             if !disjoint(&state, &canon) {
                 return Err(Unavailable);
@@ -556,7 +587,12 @@ impl Profile {
     fn open_lane(&self, root: &Path) -> ClockResult<Store> {
         record::create_dir(&root.join(&self.vault))?;
         let world = self.place.world.to_hex();
-        Store::open_lane(root, &self.vault, &world, &self.lead, &self.room).map_err(|e| {
+        let lane = if self.inbox {
+            "dispatch.inbox"
+        } else {
+            &self.room
+        };
+        Store::open_lane(root, &self.vault, &world, &self.lead, lane).map_err(|e| {
             if e.kind() == io::ErrorKind::WouldBlock {
                 Busy
             } else {
@@ -609,11 +645,21 @@ impl Profile {
 
     fn installed(&self) -> ClockResult<()> {
         let lead_signer = OwnKey::open(&self.lead_key).map_err(|_| InvalidProfile)?;
-        let carrier_signer = OwnKey::open(&self.carrier_key).map_err(|_| InvalidProfile)?;
-        valid(lead_signer.public() != carrier_signer.public())?;
-        let lead = self.made(&self.lead_key, &self.lead, "lead")?;
-        let carrier = self.made(&self.carrier_key, &self.carrier, "carrier")?;
-        valid(lead == carrier)?;
+        if self.inbox {
+            let key = canon_profile(&self.lead_key)?;
+            valid(!key.with_added_extension("removed").try_exists()?)?;
+            if key.with_added_extension("made").try_exists()?
+                || self.harness_hold == HarnessHold::House
+            {
+                self.made(&self.lead_key, &self.lead, "lead")?;
+            }
+        } else {
+            let carrier_signer = open_key(&self.carrier_key)?;
+            valid(lead_signer.public() != carrier_signer.public())?;
+            let lead = self.made(&self.lead_key, &self.lead, "lead")?;
+            let carrier = self.made(&self.carrier_key, &self.carrier, "carrier")?;
+            valid(lead == carrier)?;
+        }
         if self.native.is_some() {
             return native::installed(self);
         }
@@ -639,16 +685,20 @@ impl Profile {
     }
 
     fn prove_lead(&self) -> ClockResult<bool> {
-        if self.native.is_some() {
+        if self.native.is_some() || self.inbox {
             return Ok(native::shown(self, false)?.lead);
         }
-        let probe = ask(&self.seats, "call", &json!({}))?;
-        valid(probe["error"]["data"]["word"] == "host.door_not_the_owners_side")?;
-        let status = ask(&self.seats, "status", &json!({}))?;
-        valid(status["result"]["vault"] == self.vault)?;
+        self.check_door()?;
         let name = fresh_name();
         let reply = self.call(&self.lead_key, ROOM, self.room_args(), &name)?;
         self.reads_room(&name, &reply)
+    }
+
+    fn check_door(&self) -> ClockResult<()> {
+        let probe = ask(&self.seats, "call", &json!({}))?;
+        valid(probe["error"]["data"]["word"] == "host.door_not_the_owners_side")?;
+        let status = ask(&self.seats, "status", &json!({}))?;
+        valid(status["result"]["vault"] == self.vault)
     }
 
     fn room_args(&self) -> Value {
@@ -888,7 +938,7 @@ impl Profile {
 
     fn read(&self, prove: bool) -> ClockResult<Option<Wake>> {
         self.installed()?;
-        if prove && self.native.is_some() {
+        if self.inbox || (prove && self.native.is_some()) {
             let shown = native::shown(self, true)?;
             return Ok(shown.wake.filter(|_| shown.lead));
         }
@@ -945,6 +995,10 @@ impl Profile {
     }
 
     fn continuing(&self, c: &Control) -> Option<Wake> {
+        // Only a carrier can sweep the company's handoffs after a boxed turn.
+        if self.inbox {
+            return None;
+        }
         let w = self.fresh(self.native.is_some()).ok()??;
         (w.live()?.stop_revision == c.stop_revision && !stopping()).then_some(w)
     }
@@ -1081,6 +1135,9 @@ impl Profile {
             }
         }
         let mut store = self.store()?;
+        if self.inbox {
+            return inbox::serve(self, profile_arg, &mut store, host);
+        }
         store.recover(None)?;
         if let Some(host) = host.as_deref_mut() {
             valid(host.proves(native::Stage::Arming, self, None)?)?;
@@ -1397,6 +1454,9 @@ impl Profile {
     }
 
     fn carried(&self, store: &Store) -> ClockResult<Vec<String>> {
+        if self.inbox {
+            return Ok(Vec::new());
+        }
         let scope = self.validated_scope.as_ref().ok_or(InvalidProfile)?;
         let holds = scope.outstanding(store.events()).map_err(|_| Unavailable)?;
         let line = |hold: &returns::CarryHold| format!("Carrying held: cap ({})", hold.suspension);
@@ -1456,8 +1516,11 @@ impl Profile {
         reason: &str,
         resolved: &ResolvedEntry,
     ) -> ClockResult<()> {
-        let t = self.turn(session, reason, resolved.reply.as_ref());
-        if let Some(open) = self.session_opening(&t)? {
+        let mut t = self.turn(session, reason, resolved.reply.as_ref());
+        self.route(&mut t)?;
+        let mut at = self.clone();
+        at.place = place(&t.place)?;
+        if let Some(open) = at.session_opening(&t)? {
             let id = open["turn"].as_str().ok_or(Unavailable)?;
             turn::end_stopped(
                 &t,
@@ -1478,10 +1541,16 @@ impl Profile {
         reason: &str,
         resolved: &ResolvedEntry,
     ) -> ClockResult<guard::Spec> {
+        let mut turn = self.turn(session, reason, resolved.reply.as_ref());
+        // The boxed runner must first authenticate its unmodified home kit.
+        // It routes the hook and relay together after that check, under the key lock.
+        if !self.uses_box() {
+            self.route(&mut turn)?;
+        }
         let payload = RunnerInput {
             harness_protocol: self.harness_protocol,
             harness_hold: self.harness_hold,
-            turn: self.turn(session, reason, resolved.reply.as_ref()),
+            turn,
             launch: turn::TurnLaunch {
                 model: resolved.start.model.clone(),
                 opening_lines: resolved.opening_lines.clone(),
@@ -1491,7 +1560,11 @@ impl Profile {
         };
         let mut args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
         let program = if args.len() == 3 && args[0] == "host" && args[1] == "clock" {
-            env::current_exe()?
+            env::current_exe().inspect_err(|e| {
+                if self.inbox {
+                    eprintln!("clock.inbox: cannot locate the clock executable: {e}");
+                }
+            })?
         } else {
             args = vec![
                 "host".into(),
@@ -1502,7 +1575,7 @@ impl Profile {
         };
         Ok(guard::Spec {
             program,
-            cwd: self.new.clone(),
+            cwd: payload.turn.new.clone(),
             // Re-exec the same command; no additional command or argument can
             // ask for a single turn. Only the watcher arranges the private gate.
             args,
@@ -1643,6 +1716,11 @@ impl Profile {
         let store = watch.store.into_inner().unwrap();
         if released.is_none() {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
+            if self.inbox
+                && let Err(e) = &outcome
+            {
+                eprintln!("clock.inbox: runner not released, batch still pending: {e}");
+            }
             outcome?;
             return Ok(());
         }
@@ -1660,7 +1738,11 @@ impl Profile {
             boxed_turn::finish(self, store, c, &req.session, outcome, ended)?;
             return closed;
         }
-        let swept = handoff::after_turn(self, store, c);
+        let swept = if self.inbox {
+            Ok(())
+        } else {
+            handoff::after_turn(self, store, c)
+        };
         finish(store, &req.session, outcome, ended)?;
         swept.and(closed)
     }

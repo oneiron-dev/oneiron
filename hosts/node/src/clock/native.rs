@@ -73,6 +73,7 @@ pub struct NativeTicket {
     pub place: Place,
     pub room: String,
     pub lead: String,
+    #[serde(default)]
     pub carrier: String,
     pub role: String,
     pub entries: Vec<String>,
@@ -763,11 +764,10 @@ fn is_lower_hex_64(s: &str) -> bool {
 }
 
 fn forbidden_roots(p: &Profile) -> ClockResult<Vec<PathBuf>> {
-    let mut roots = vec![
-        canon_profile(&p.new)?,
-        canon_profile(&p.lead_key)?,
-        canon_profile(&p.carrier_key)?,
-    ];
+    let mut roots = p
+        .folders()
+        .map(|dir| canon_profile(dir))
+        .collect::<ClockResult<Vec<_>>>()?;
     if let Some(home_os) = env::var_os("HOME") {
         let home_path = PathBuf::from(home_os);
         if let Ok(home_canon) = home_path.canonicalize() {
@@ -1003,7 +1003,9 @@ pub(super) fn validate(p: &Profile) -> ClockResult<Option<ValidatedNative>> {
     };
     let entries = p.entries.as_deref().ok_or(InvalidProfile)?;
     valid(!entries.is_empty())?;
-    check_made_if_present(p)?;
+    if !p.inbox {
+        check_made_if_present(p)?;
+    }
     let roots = forbidden_roots(p)?;
     let ticket = read_protected_file(&reference.ticket, &roots)?;
     let resident = read_protected_file(&reference.resident, &roots)?;
@@ -1122,7 +1124,9 @@ pub(super) fn installed(p: &Profile) -> ClockResult<()> {
     let Some(pinned) = &p.validated_native else {
         return Err(InvalidProfile);
     };
-    check_made_identities(p)?;
+    if !p.inbox {
+        check_made_identities(p)?;
+    }
     let fresh = validate(p)?.ok_or(InvalidProfile)?;
     valid(fresh == *pinned)
 }
@@ -1247,6 +1251,10 @@ impl Question {
             Ok::<_, super::ClockError>(fresh_proofs_as(&p.seats, &key, reads)?)
         };
         let the_wake = (READ, p.wake_args(None));
+        if p.inbox {
+            p.check_door()?;
+            return Ok(Self::of(p, [the_wake], proofs(&p.lead_key, 1)?));
+        }
         if p.native.is_none() {
             return Ok(Self::of(p, [the_wake], proofs(&p.carrier_key, 1)?));
         }
@@ -1296,6 +1304,13 @@ impl Question {
         let asked = Instant::now();
         let answers = ask_calls(&p.seats, &self.calls)?;
         let names = &self.names;
+        if p.inbox {
+            return Ok(Shown {
+                at: judged(&answers[0], asked),
+                lead: true,
+                wake: Some(p.inbox_policy(&names[0], &answers[0])?),
+            });
+        }
         if p.native.is_none() {
             return Ok(Shown {
                 at: judged(&answers[0], asked),
@@ -1712,7 +1727,7 @@ pub(super) fn run_within(
         return Ok(());
     };
     store.check()?;
-    let swept = if live_at_end {
+    let swept = if live_at_end && !p.inbox {
         handoff::after_turn(p, store, c)
     } else {
         Ok(())
