@@ -461,7 +461,7 @@ fn archive_and_restore_leave_history_seats_and_rooms_the_same() {
     });
     let extra_room = home.room_at(&extra_place, &[&lead]).id;
     home.owner_at(
-        &extra_place,
+        &p.place,
         "scope.link_room_project",
         json!({"room": extra_room, "project": p.id}),
     );
