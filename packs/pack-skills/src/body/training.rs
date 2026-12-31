@@ -62,7 +62,9 @@ fn one_of<'a>(
             if !visited.insert(id) {
                 continue;
             }
-            let one = by_id.get(&id).ok_or_else(no_such_skill)?;
+            let Some(one) = by_id.get(&id) else {
+                continue;
+            };
             marked |= one.tier == Some(true);
             pending.extend(predecessors(one));
         }

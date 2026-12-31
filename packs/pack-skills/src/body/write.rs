@@ -172,7 +172,7 @@ struct Birth {
     text: String,
     files: Vec<FilePart>,
     written_from: Vec<RowKey>,
-    /// The tier mark this birth brings: a person's `protected: true` at a save, or the tier of a fork's parent.
+    /// The tier mark this birth brings: a person's `protected: true` at a save, or the tier of a fork's parents.
     mark: Option<bool>,
     origin: Origin,
     parent: Option<Id>,
@@ -227,12 +227,16 @@ pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
 /// declared again in it.
 pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let parent = act.version(args.parent).ok_or_else(no_such_skill)?;
-    if let Some(second_id) = args.also {
-        if second_id == args.parent {
-            return refuse(words::INPUT_UNREADABLE, "a fork cannot name the same parent twice");
+    let second = match args.also {
+        Some(second_id) if second_id == args.parent => {
+            return refuse(
+                words::INPUT_UNREADABLE,
+                "a fork cannot name the same parent twice",
+            );
         }
-        act.stored(second_id).ok_or_else(no_such_skill)?;
-    }
+        Some(second_id) => Some(act.version(second_id).ok_or_else(no_such_skill)?),
+        None => None,
+    };
     if args.name == parent.name {
         return refuse(words::FORK_KEEPS_NAME, "a fork takes a name of its own; the parent keeps its name");
     }
@@ -246,14 +250,21 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     };
     let text = fork_instruction_text(&text, &args.name, &args.version, &parent.surface())
         .or_else(|_| refuse(words::FILE_UNREADABLE, "the frontmatter of the fork's SKILL.md does not read"))?;
-    // The fork keeps the tier of its parent's name: a protected skill's fork is protected.
+    // The fork keeps the tier of its parents' names: a fork of any protected parent is protected.
+    let mark = if parent.tier == Some(true)
+        || second.as_ref().is_some_and(|one| one.tier == Some(true))
+    {
+        Some(true)
+    } else {
+        parent.tier
+    };
     let (saved, batch, word) = birth(
         act,
         Birth {
             text,
             files,
             written_from: Vec::new(),
-            mark: parent.tier,
+            mark,
             origin: Origin::Written,
             parent: Some(parent.id),
             also: args.also,

@@ -739,3 +739,75 @@ fn two_versions_compare_equal_when_only_their_name_and_version_label_differ() {
     let changed = fork.replace("Train it.", "Train it twice.");
     assert_ne!(bytes(&changed, program("rate = 1")), of_the_parent);
 }
+
+#[test]
+fn up7_fix_hold_one_of_tolerates_erased_pre_root_and_skips_unrelated_missing_candidate() {
+    let of = |n: u8| id(&format!("version {n}"));
+    let key = |n: u8| skill_key(of(n));
+    let make_v2 = || {
+        let mut v = version(2, None, None);
+        v.meta.continues = Some(of(1));
+        v
+    };
+    let make_v3 = || {
+        let mut v = version(3, None, None);
+        v.meta.continues = Some(of(2));
+        v
+    };
+
+    // (a) v1 is missing, v2 continues v1 (root), v3 continues v2 -> linked and one_of succeed.
+    let chain_only = [make_v2(), make_v3()];
+    let root_found = one_of(&chain_only, &key(2), by_hash([2; 32]))
+        .expect("root succeeds even when pre-root v1 is erased");
+    assert_eq!(root_found.id, of(2));
+    let v3_found = one_of(&chain_only, &key(2), by_hash([3; 32]))
+        .expect("descendant succeeds even when pre-root v1 is erased");
+    assert_eq!(v3_found.id, of(3));
+    let make_v3_req = MakeRequest {
+        campaign: id("campaign"),
+        thing: key(2),
+        parents: vec![[2; 32]],
+        change: Some(key(3)),
+    };
+    assert_eq!(
+        linked(&chain_only, &make_v3_req).map_err(|r| r.word),
+        Ok(([3; 32], key(3)))
+    );
+
+    // (b) An unrelated candidate with the same hash and a missing parent placed BEFORE v3 is skipped.
+    let mut unrelated = version(10, Some(99), None);
+    unrelated.meta.hash = hex(&[3; 32]);
+    let prot = version(20, None, Some(true));
+    let mut merged = version(21, Some(2), None);
+    merged.meta.also = Some(hex(&of(20).to_stored()));
+    let grandchild = version(22, Some(21), None);
+
+    let versions = [unrelated, make_v2(), make_v3(), prot, merged, grandchild];
+    let picked = one_of(&versions, &key(2), by_hash([3; 32]))
+        .expect("unrelated candidate with missing parent must be skipped");
+    assert_eq!(picked.id, of(3));
+    assert_eq!(
+        linked(&versions, &make_v3_req).map_err(|r| r.word),
+        Ok(([3; 32], key(3)))
+    );
+
+    // (c) A visible ancestor via `also` marked protected is still refused with PROTECTED.
+    let err_merge = one_of(&versions, &key(2), by_hash([21; 32]))
+        .err()
+        .expect("merge with protected also ancestor must be refused");
+    assert_eq!(err_merge.word, words::PROTECTED);
+    let make_merge_req = MakeRequest {
+        campaign: id("campaign"),
+        thing: key(2),
+        parents: vec![[2; 32]],
+        change: Some(key(21)),
+    };
+    assert_eq!(
+        linked(&versions, &make_merge_req).map_err(|r| r.word),
+        Err(words::PROTECTED)
+    );
+    let err_grandchild = one_of(&versions, &key(2), by_hash([22; 32]))
+        .err()
+        .expect("descendant of merge with protected also ancestor must be refused");
+    assert_eq!(err_grandchild.word, words::PROTECTED);
+}

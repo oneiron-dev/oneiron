@@ -251,6 +251,7 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     let ancestor = |version: &Version| Ancestor {
         imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk),
         parent: version.parent(),
+        also: version.also(),
     };
     let tier = callable_tier(&version.id, ancestor(&version), |id| act.stored(*id).map(|parent| ancestor(&parent)))
         .map_err(|fault| Refusal::new(words::NOT_CALLABLE, format!("the ancestry of this callable does not read: {fault:?}")))?;
