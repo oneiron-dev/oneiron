@@ -461,19 +461,49 @@ fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Re
             return bad(format!("a person arms it under {arming}, and its call to {verb} is judged under {}", own.power));
         }
     }
-    if verb == &job.name || (under_own(&own_prefixes(decl), verb) && !decl.verbs.iter().any(|v| &v.name == verb)) {
+    let prefixes = own_prefixes(decl);
+    if verb == &job.name
+        || (under_own(&prefixes, verb) && !decl.verbs.iter().any(|v| &v.name == verb))
+    {
         return bad(format!("it calls {verb}, which no verb of the pack declares"));
     }
     for arg in args {
         match arg {
-            ArgSource::FilePin(path) if !decl.files.iter().any(|f| &f.path == path) => return bad(format!("its call names the file {path}, which the pack does not declare")),
+            ArgSource::Literal(_)
+            | ArgSource::Subject
+            | ArgSource::Place
+            | ArgSource::FiringRow => {}
+            ArgSource::FilePin(path) | ArgSource::FilePinRow { path, .. } => {
+                if !decl.files.iter().any(|f| &f.path == path) {
+                    return bad(format!(
+                        "its call names the file {path}, which the pack does not declare"
+                    ));
+                }
+                if let ArgSource::FilePinRow { table, .. } = arg
+                    && !under_own(&prefixes, table)
+                {
+                    return bad(format!("its call names the table {table} outside the pack"));
+                }
+            }
             ArgSource::Setting(key) => match own_key(key) {
                 Some(k) if k.set_by != SetBy::Normal => return bad(format!("its call reads the risky key {key}")),
                 Some(k) if matches!(k.value_type, ValueType::Bool | ValueType::Int | ValueType::Text | ValueType::Name) => {}
                 _ => return bad(format!("its call reads {key}, which is not a Bool, Int, Text or Name key the pack declares")),
             },
-            ArgSource::Agent(name) if !decl.agents.iter().any(|a| &a.name == name) => return bad(format!("its call names the agent {name}, which the pack does not bring")),
-            _ => {}
+            ArgSource::FiringMomentPlusSetting(key) | ArgSource::SettingU32(key) => {
+                if !own_key(key).is_some_and(|k| {
+                    k.set_by == SetBy::Normal && k.value_type == ValueType::Int
+                }) {
+                    return bad(format!("its call needs a normal Int key of its own, not {key}"));
+                }
+            }
+            ArgSource::Agent(name) => {
+                if !decl.agents.iter().any(|a| &a.name == name) {
+                    return bad(format!(
+                        "its call names the agent {name}, which the pack does not bring"
+                    ));
+                }
+            }
         }
     }
     Ok(())

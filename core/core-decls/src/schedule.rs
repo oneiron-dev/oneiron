@@ -148,9 +148,16 @@ pub enum ArgSource {
     /// key holds the target field's own unit (a share in thousandths where the verb takes thousandths); the core
     /// converts nothing.
     Setting(Name),
-    /// The id (`Id`) of the agent the pack brings under this name, once admitted (need G30); a firing before the
-    /// admission is refused.
+    /// The id (`Id`) of the agent the pack brings under this name, while admitted (need G30).
     Agent(Name),
+    /// The Run work row of this occurrence, the same on a retry and distinct at the next firing.
+    FiringRow,
+    /// A row under the pack's own prefix, keyed by the hash of its declared file in force.
+    FilePinRow { table: Name, path: String },
+    /// The recording moment plus nonnegative milliseconds from a normal Int key.
+    FiringMomentPlusSetting(Name),
+    /// A normal Int key in range, encoded as an unsigned `u32` rather than a signed `i64`.
+    SettingU32(Name),
 }
 
 /// The declaration of one job.
@@ -314,7 +321,9 @@ impl JobDecl {
         keys.extend(self.switch.iter().cloned());
         if let Some(JobAction::Call { args, .. }) = &self.action {
             keys.extend(args.iter().filter_map(|a| match a {
-                ArgSource::Setting(key) => Some(key.clone()),
+                ArgSource::Setting(key)
+                | ArgSource::FiringMomentPlusSetting(key)
+                | ArgSource::SettingU32(key) => Some(key.clone()),
                 _ => None,
             }));
         }
@@ -479,6 +488,29 @@ mod tests {
         let watch = JobDecl::new(DIGEST, When::PerArming).at_its_subject().runs_armers_program();
         assert!(watch.runs_armers_program);
         assert_eq!(form::decode::<JobDecl>(&form::encode(&watch).unwrap()), Ok(watch));
+    }
+
+    #[test]
+    fn job_agent_b1_wake_sources_round_trip_and_name_their_setting_keys() {
+        const MODEL: Name = Name::new("notes.model");
+        const WRAP: Name = Name::new("notes.wrap_ms");
+        const SHARE: Name = Name::new("notes.share");
+        let args = vec![
+            ArgSource::FiringRow,
+            ArgSource::FilePinRow {
+                table: Name::new("notes.recipe"),
+                path: "recipes/issues.md".into(),
+            },
+            ArgSource::FiringMomentPlusSetting(WRAP),
+            ArgSource::Setting(MODEL),
+            ArgSource::SettingU32(SHARE),
+        ];
+        for source in &args {
+            let stored = form::encode(source).unwrap();
+            assert_eq!(form::decode::<ArgSource>(&stored).unwrap(), *source);
+        }
+        let job = JobDecl::new(DIGEST, When::PerArming).calls(Name::new("dispatch.wake"), args);
+        assert_eq!(job.keys(), [WRAP, MODEL, SHARE]);
     }
 
     #[test]

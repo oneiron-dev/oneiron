@@ -361,3 +361,176 @@ struct Started {
     #[allow(dead_code)]
     home_room: Id,
 }
+
+#[path = "../../tests/laboratory/mod.rs"]
+mod laboratory;
+
+use core_decls::schedule::DAY_MS;
+use core_pack_api::AgentBrought;
+use laboratory::{Lab, pack_of};
+use std::sync::Mutex;
+
+const AGENT: Name = Name::new("clock.watcher");
+const RECIPES: Name = Name::new("clock.recipe");
+const WRAP_MS: Name = Name::new("clock.wrap_ms");
+const SHARE: Name = Name::new("clock.share");
+const OFFSET: u64 = 15_000;
+const FIRST_SHARE: u32 = 250;
+
+type Wake = (Id, RowKey, RowKey, Moment, u32);
+
+fn wake_sources() -> Vec<ArgSource> {
+    vec![
+        ArgSource::Agent(AGENT),
+        ArgSource::FiringRow,
+        ArgSource::FilePinRow { table: RECIPES, path: RECIPE.into() },
+        ArgSource::FiringMomentPlusSetting(WRAP_MS),
+        ArgSource::SettingU32(SHARE),
+    ]
+}
+
+#[test]
+fn job_agent_b1_postcard_source_tags_extend_the_original_six() {
+    let old = [
+        ArgSource::Literal(vec![1]),
+        ArgSource::Subject,
+        ArgSource::Place,
+        ArgSource::FilePin(RECIPE.into()),
+        ArgSource::Setting(MODEL),
+        ArgSource::Agent(AGENT),
+    ];
+    let sources = old.into_iter().chain(wake_sources().into_iter().skip(1));
+    for (tag, source) in sources.enumerate() {
+        assert_eq!(postcard::to_allocvec(&source).unwrap()[0], tag as u8);
+    }
+}
+
+fn watcher() -> AgentBrought {
+    AgentBrought {
+        name: AGENT,
+        label: "The watcher".into(),
+        definition: "Listen for the daily chime".into(),
+        grant: Default::default(),
+    }
+}
+
+/// Only the bell has a body. Leave the first firing, due at install, to the test.
+fn daily_wake() -> (Lab, Arc<Mutex<Vec<Wake>>>) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let received = calls.clone();
+    let receiver = pack_of(bell(), move |run| {
+        assert_eq!(run.verb, &RING);
+        received.lock().unwrap().push(run.args::<Wake>());
+        Ok(Answer::default())
+    });
+    let job = JobDecl::new(CHIME, When::Every { period_ms: DAY_MS })
+        .under_power(RING)
+        .may_be_taken_again()
+        .calls(RING, wake_sources());
+    let mut clock = clock_with(job);
+    clock.agents.push(watcher());
+    for (key, n) in [(WRAP_MS, OFFSET as i64), (SHARE, i64::from(FIRST_SHARE))] {
+        let rule = CompareRule::SmallerIsStricter;
+        clock.keys.push(KeyDecl::new(key, Value::Int(n), Value::Int(0), rule));
+    }
+    // The build must carry the clock's keys, but no body for it reaches the Gate.
+    let build = pack_of(clock.clone(), |_| unreachable!("the clock has no body"));
+    let mut lab = Lab::with_packs(vec![receiver.clone()])
+        .reopen_without_bodies(vec![receiver, build], &[CLOCK]);
+    lab.install_without_tick(&clock);
+    (lab, calls)
+}
+
+/// A bodyless pack cannot make the nested tap call. Use People's own admission and the
+/// laboratory's Owner to supply its person row and signed act, never a change to the fold.
+fn admit_watcher(lab: &mut Lab) -> core_people::PersonId {
+    let agent = watcher();
+    let owner = CLOCK;
+    let seed: [&[u8]; 3] = [
+        owner.as_str().as_bytes(),
+        agent.name.as_str().as_bytes(),
+        &agent.digest().0,
+    ];
+    let admitted = core_people::invitation::admit_brought(
+        &lab.gate.folded.people,
+        lab.owner,
+        &agent.label,
+        &seed,
+        vault_place(),
+        true,
+    )
+    .unwrap();
+    let act = admitted.admission.unwrap();
+    lab.plant(admitted.batch);
+    lab.this_machine_signs(act.kind, act.payload);
+    admitted.person
+}
+
+fn next_cause(lab: &Lab) -> RowKey {
+    let key = core_schedule::DueKey::new(CHIME, None);
+    let row = lab.rows().get(&key.row_key()).unwrap();
+    let due = core_schedule::DueRow::from_row(&row).unwrap();
+    let work = core_run::work_of_occurrence(&key, due.next_due());
+    RowKey::by_id(core_run::TABLE_WORK, work.0)
+}
+
+fn refused_wake(lab: &mut Lab, source: Name) {
+    let report = lab.tick();
+    assert!(
+        report.refused.iter().any(|r| {
+            r.word == core_schedule::words::CALL_NOT_DECLARED
+                && r.to_string().contains(source.as_str())
+        }),
+        "{:?}", report.refused
+    );
+}
+
+#[test]
+fn job_agent_b1_bodyless_pack_daily_job_wakes_admitted_agent_with_distinct_causes_recipe_wrap_and_share() {
+    use crate::core_body::part_b::people::{PUT_OUT, PutOutArgs};
+    use core_people::acts::PutOutHow;
+
+    let (mut lab, calls) = daily_wake();
+    refused_wake(&mut lab, AGENT);
+    assert!(calls.lock().unwrap().is_empty());
+    let person = admit_watcher(&mut lab);
+    let recipe = RowKey::new(RECIPES, ContentHash::of(RECIPE_BYTES).0.to_vec());
+    let day1 = lab.clock + DAY_MS;
+    let day2 = day1 + DAY_MS;
+    let wake = |lab: &mut Lab, day, share| {
+        let cause = next_cause(lab);
+        // The wake uses the recording clock, not the authority clock or the due time.
+        lab.clock = day;
+        let times = Times { recording: Moment(day), authority: Moment(day + 1) };
+        let report = lab.gate.tick(times, TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let expected = (person.0, cause.clone(), recipe.clone(), Moment(day + OFFSET), share);
+        let received = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(received, [expected]);
+        cause
+    };
+    let first = wake(&mut lab, day1, FIRST_SHARE);
+    lab.set(SHARE, Value::Int(i64::from(u32::MAX)));
+    let second = wake(&mut lab, day2, u32::MAX);
+    assert_ne!(first, second);
+
+    lab.owner(PUT_OUT, &PutOutArgs { person, how: PutOutHow::Remove });
+    lab.clock = day2 + DAY_MS;
+    refused_wake(&mut lab, AGENT);
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn job_agent_b1_out_of_range_setting_for_wrap_or_share_refuses_cleanly() {
+    let (mut lab, calls) = daily_wake();
+    admit_watcher(&mut lab);
+    lab.set(WRAP_MS, Value::Int(-1));
+    refused_wake(&mut lab, WRAP_MS);
+    lab.set(WRAP_MS, Value::Int(0));
+    for n in [-1, i64::from(u32::MAX) + 1] {
+        lab.set(SHARE, Value::Int(n));
+        lab.clock += DAY_MS;
+        refused_wake(&mut lab, SHARE);
+    }
+    assert!(calls.lock().unwrap().is_empty());
+}

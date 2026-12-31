@@ -64,7 +64,13 @@ fn input(call: &Call<'_>, sources: &[ArgSource]) -> Result<Vec<u8>, WhyOmitted> 
             ArgSource::Literal(bytes) => input.extend_from_slice(bytes),
             ArgSource::Subject => input.extend(encoded(&call.cx.for_whom.id)),
             ArgSource::Place => input.extend(encoded(&call.cx.place)),
-            ArgSource::FilePin(_) | ArgSource::Setting(_) | ArgSource::Agent(_) => {
+            ArgSource::FilePin(_)
+            | ArgSource::Setting(_)
+            | ArgSource::Agent(_)
+            | ArgSource::FiringRow
+            | ArgSource::FilePinRow { .. }
+            | ArgSource::FiringMomentPlusSetting(_)
+            | ArgSource::SettingU32(_) => {
                 return Err(WhyOmitted::Unreadable);
             }
         }

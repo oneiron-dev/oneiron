@@ -830,7 +830,7 @@ fn give_back_taken(gate: &Gate, view: &dyn View, act: Id, hold: Option<&FiringHo
 /// the verb the job is run as pays from (for "the line of its place", Line's lookup) and in that verb's quote.
 /// Refused when no line is found, when the line's payer must be asked, and when that verb holds nothing.
 fn paid_hold(gate: &mut Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId, times: Times) -> Result<FiringHold, Refusal> {
-    let (req, origin) = firing_call(gate, item, job, act, work)?;
+    let (req, origin) = firing_call(gate, item, job, act, work, times.recording)?;
     let taken_now = crate::call::hold_before(gate, req, origin, times)?;
     let row = core_line::read_hold_row(&gate.store.snapshot(), &core_line::HeldFor::Act(act).hold_id()).ok_or_else(|| {
         Refusal::new(core_run::words::HOLD_NOT_HELD, format!("the job {} is declared paid, and the verb it is run as holds nothing on a line", job.name))
@@ -849,15 +849,17 @@ fn owner_of(gate: &Gate, job: &JobDecl) -> Name {
 /// the Gate's place of the vault's own rows. The verb the job is run as says where its place is
 /// read from: the call, or the frame of its input, which then carries the same place (a frame
 /// with no place is refused for such a verb before it is judged).
-fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> Result<(CallReq, Origin), Refusal> {
+fn firing_call(
+    gate: &Gate,
+    item: &DueItem,
+    job: &JobDecl,
+    act: Id,
+    work: WorkId,
+    now: Moment,
+) -> Result<(CallReq, Origin), Refusal> {
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
     let owner = owner_of(gate, job);
-    // Need G81: a job a body armed for a row is handed that row's key (`core_pack_api::armed_about`).
-    let args = match (&job.action, &item.about) {
-        (Some(core_decls::schedule::JobAction::Call { verb, args }), _) => declared_call_input(gate, item, job, &owner, verb, args, &place)?,
-        (None, Some(about)) => postcard::to_allocvec(about).expect("a row's key encodes: a name and bytes"),
-        (None, None) => item.cursor.clone().unwrap_or_default(),
-    };
+    let args = declared_call_input(gate, item, job, &owner, &place, work, now)?;
     Ok(job_call(gate, job, owner, place, CallId(act), args, work))
 }
 
@@ -866,9 +868,31 @@ fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId
 /// the job declares a power that is not the target's own (the firing is judged under the target's declaration), when
 /// the target can make money leave and the job is not declared paid, and when a source cannot be filled. A Setting is
 /// read at the firing's place; nothing of it is kept in the due row.
-fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name, verb: &Name, args: &[core_decls::schedule::ArgSource], place: &core_rows::scope::Place) -> Result<Vec<u8>, Refusal> {
-    use core_decls::schedule::ArgSource;
-    let refused = |why: String| Refusal::new(core_schedule::words::CALL_NOT_DECLARED, format!("the job {} of {owner}: {why}", job.name));
+fn declared_call_input(
+    gate: &Gate,
+    item: &DueItem,
+    job: &JobDecl,
+    owner: &Name,
+    place: &core_rows::scope::Place,
+    work: WorkId,
+    now: Moment,
+) -> Result<Vec<u8>, Refusal> {
+    use core_decls::schedule::{ArgSource, JobAction};
+    use core_decls::setting::Value;
+
+    let Some(JobAction::Call { verb, args }) = &job.action else {
+        // G81: a body's job runs with the key of the row it was armed for, or its cursor.
+        return Ok(match &item.about {
+            Some(about) => encode(about),
+            None => item.cursor.clone().unwrap_or_default(),
+        });
+    };
+    let refused = |why: String| {
+        Refusal::new(
+            core_schedule::words::CALL_NOT_DECLARED,
+            format!("the job {} of {owner}: {why}", job.name),
+        )
+    };
     let target = gate.verbs.get(verb).ok_or_else(|| refused(format!("it calls {verb}, which is not in the table of verbs here")))?;
     if job.power.as_ref().is_some_and(|p| p != &target.entry.decl.power) {
         return Err(refused(format!("it declares the power {:?} and {verb} is judged under {}", job.power, target.entry.decl.power)));
@@ -877,31 +901,87 @@ fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name,
         return Err(refused(format!("{verb} can make money leave and the job is not declared paid")));
     }
     let view = gate.store.snapshot();
+    let file_pin = |path: &str| {
+        let row = core_pack::catalogue::read_row(&view, owner)?;
+        core_pack::files::file_in_force(owner, row.as_ref(), path).map(|pin| pin.file.hash)
+    };
+    let setting = |key: &Name| {
+        let at = core_setting::ReadAt {
+            chain: chain_of(&view, *place)?,
+            ..core_setting::ReadAt::vault()
+        };
+        core_setting::value_in_force(&view, &gate.tables.keys, key, &at).map(|v| v.value)
+    };
     let mut input = Vec::new();
     for arg in args {
         let field = match arg {
             ArgSource::Literal(bytes) => bytes.clone(),
             ArgSource::Subject => encode(&item.key.subject.ok_or_else(|| refused("its call takes the arming's subject, and this arming names none".into()))?),
             ArgSource::Place => encode(place),
-            // The pin in force's file, on the catalogue row as it stands at the firing (Pack's one lookup).
-            ArgSource::FilePin(path) => encode(&core_pack::files::file_in_force(owner, core_pack::catalogue::read_row(&view, owner)?.as_ref(), path)?.file.hash),
-            ArgSource::Setting(key) => {
-                let at = core_setting::ReadAt { chain: chain_of(&view, *place)?, ..core_setting::ReadAt::vault() };
-                let value = core_setting::value_in_force(&view, &gate.tables.keys, key, &at)?.value;
-                match value {
-                    core_decls::setting::Value::Bool(b) => encode(&b),
-                    core_decls::setting::Value::Int(i) => encode(&i),
-                    core_decls::setting::Value::Text(t) => encode(&t),
-                    core_decls::setting::Value::Name(n) => encode(&n),
-                    other => return Err(refused(format!("the key {key} holds {other:?}, which a call cannot take"))),
-                }
+            ArgSource::FilePin(path) => encode(&file_pin(path)?),
+            ArgSource::FilePinRow { table, path } => {
+                encode(&RowKey::new(table.clone(), file_pin(path)?.0.to_vec()))
             }
-            // TRIAL[cw-c-jobs-1]: the admission of an agent a bodyless pack brings is need G30 (the next slice); until it lands no firing has an admitted agent to name.
-            ArgSource::Agent(name) => return Err(refused(format!("the agent {name} is not admitted (need G30)"))),
+            ArgSource::Setting(key) => match setting(key)? {
+                Value::Bool(b) => encode(&b),
+                Value::Int(i) => encode(&i),
+                Value::Text(t) => encode(&t),
+                Value::Name(n) => encode(&n),
+                other => {
+                    return Err(refused(format!(
+                        "the key {key} holds {other:?}, which a call cannot take"
+                    )));
+                }
+            },
+            ArgSource::Agent(name) => encode(&firing_agent(gate, &view, owner, name)?.0),
+            ArgSource::FiringRow => encode(&RowKey::by_id(core_run::TABLE_WORK, work.0)),
+            ArgSource::FiringMomentPlusSetting(key) => {
+                let ms = setting(key)?
+                    .as_int()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .ok_or_else(|| refused(format!("{key} must hold nonnegative milliseconds")))?;
+                encode(&Moment(now.0.saturating_add(ms)))
+            }
+            ArgSource::SettingU32(key) => {
+                let n = setting(key)?
+                    .as_int()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| refused(format!("{key} must hold an Int in the u32 range")))?;
+                encode(&n)
+            }
         };
         input.extend_from_slice(&field);
     }
     Ok(input)
+}
+
+/// The same identity as Pack's tap, from the definition in force, never from a label or an old pin.
+fn firing_agent(
+    gate: &Gate,
+    view: &dyn View,
+    owner: &Name,
+    name: &Name,
+) -> Result<core_people::PersonId, Refusal> {
+    let absent = || {
+        Refusal::new(
+            core_schedule::words::CALL_NOT_DECLARED,
+            format!("the agent {name} is not admitted"),
+        )
+    };
+    let (_, row) = core_pack::catalogue::read_row(view, owner)?
+        .filter(|(_, row)| row.state == core_pack::PackState::Active)
+        .ok_or_else(absent)?;
+    let pin = row.pin_in_force().ok_or_else(absent)?;
+    let decl = row.declaration(&pin.hash).map_err(|_| absent())?;
+    let brought = decl.agents.iter().find(|a| &a.name == name).ok_or_else(absent)?;
+    let seed: [&[u8]; 3] = [
+        owner.as_str().as_bytes(),
+        brought.name.as_str().as_bytes(),
+        &brought.digest().0,
+    ];
+    let person = core_people::PersonId::of(&seed);
+    // A person put out still has a standing: Out.
+    gate.folded.people.is_in(&person).then_some(person).ok_or_else(absent)
 }
 
 /// One field in the positional stored form a verb's input is read in.
@@ -977,7 +1057,7 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
             None => return nothing_asked(Fired::Ended(EndHow::Done)),
         }
     } else {
-        match firing_call(gate, item, job, act, work) {
+        match firing_call(gate, item, job, act, work, pass.times.recording) {
             Ok((req, origin)) => crate::call::run_step(gate, req, origin, pass.times),
             Err(r) => {
                 let cause = r.word.clone();
