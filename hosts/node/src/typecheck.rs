@@ -1,5 +1,10 @@
 //! TypeScript feedback for code mode. Only the separately supplied JavaScript runs
 //! in the local runner; the checker's answer never decides whether to start it.
+//!
+//! A program is checked as the ES module it is, beside the SDK of `contracts/sdk` and
+//! the caller's own declarations. Handed the host's forms
+//! ([`CodeModeChecker::with_forms`]), the checker also knows what each verb takes and
+//! gives: its types are read off the forms the door reads.
 
 #[cfg(not(target_os = "macos"))]
 use crate::child::LANDLOCK_RUN_FENCE;
@@ -8,14 +13,20 @@ use crate::child::SEATBELT_RUN_FENCE;
 use crate::child::{
     CHILD_OUT_OF_BUDGET, ChildBudget, ChildPolicy, ChildSpec, Fence, PinnedBuild, Supervisor,
 };
-use crate::{fenced_code::PYTHON, sandbox_run};
+use crate::forms::Forms;
+use crate::ts_compile::compile_ts_to_js;
+use crate::{fenced_code::PYTHON, sandbox_run, shape};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::types::LocalRunner;
 use core_pack_api::runner::FENCE_JS_IN_PROGRAM;
 use core_pack_api::{ContentHash, RunnerInstance, RunnerStart, RunnerStep};
+use core_rows::scope::Place;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use std::{env, fmt, fs, io};
 
@@ -109,7 +120,11 @@ const MAX_TYPE_DIAGNOSTICS: usize = 64;
 
 pub struct CodeModeChecker {
     checker: FencedTsrs,
+    /// The host's forms, and the names of each verb's input and output form.
+    forms: Option<(Arc<Forms>, VerbForms)>,
 }
+
+type VerbForms = BTreeMap<String, (Name, Name)>;
 
 impl CodeModeChecker {
     pub fn native() -> Self {
@@ -119,7 +134,18 @@ impl CodeModeChecker {
     pub fn with_binary(path: impl Into<PathBuf>) -> Self {
         Self {
             checker: FencedTsrs::with_binary(path, CHECKER_TIMEOUT),
+            forms: None,
         }
+    }
+
+    /// Checks a call of each of these verbs (its name, its input form, its output form) by the
+    /// types of its forms. Without them a verb takes and gives what the request declares.
+    pub fn with_forms(mut self, forms: Arc<Forms>, verb_forms: Vec<(Name, Name, Name)>) -> Self {
+        let by_verb = verb_forms
+            .into_iter()
+            .map(|(verb, input, output)| (String::from(verb), (input, output)));
+        self.forms = Some((forms, by_verb.collect()));
+        self
     }
 
     /// Reads `sandbox.unproven_fence.disclaim_responsibility` from `speakers` (default OFF).
@@ -211,13 +237,193 @@ impl core_gate::host::LocalPort for CodeModeChecker {
                 "the checker request does not read as its form",
             ));
         };
+        let typed = self.forms.as_ref().map(|(forms, verbs)| {
+            enrich_declarations_with_forms(request.declarations_dts, forms, verbs)
+        });
         let feedback = self.checker.check_typescript(
             TypecheckMode::Feedback,
-            request.declarations_dts,
+            typed.as_deref().unwrap_or(request.declarations_dts),
             request.program_ts,
         );
         Ok(postcard::to_allocvec(&TypeDiagnostics::from(feedback))
             .expect("the checker answer is plain data"))
+    }
+}
+
+/// How a caller's surface declares a verb: the listing it is made of names the forms and does
+/// not describe them.
+const UNTYPED: &str = "(input: unknown): Promise<unknown>";
+
+/// `declarations` with the types of its forms on each of `verbs` it declares, and all else as it
+/// came. A verb is declared as a function inside the namespaces of its dotted name.
+fn enrich_declarations_with_forms(declarations: &str, forms: &Forms, verbs: &VerbForms) -> String {
+    let mut typed = String::new();
+    // The open braces, each with the name of the namespace it opens.
+    let mut inside: Vec<Option<&str>> = Vec::new();
+    for part in declarations.split_inclusive(UNTYPED) {
+        let Some(head) = part.strip_suffix(UNTYPED) else {
+            typed += part;
+            break;
+        };
+        for (at, brace) in head.match_indices(['{', '}']) {
+            if brace == "}" {
+                inside.pop();
+                continue;
+            }
+            let mut before = head[..at].split_whitespace().rev();
+            let name = before.next();
+            inside.push(name.filter(|_| before.next() == Some("namespace")));
+        }
+        let function = head.split_whitespace().next_back();
+        let path: Vec<&str> = inside.iter().flatten().copied().chain(function).collect();
+        typed += head;
+        match verbs.get(&path.join(".")) {
+            Some((input, output)) => typed += &signature(forms, input, output),
+            None => typed += UNTYPED,
+        }
+    }
+    typed
+}
+
+/// How a verb of these forms is called. An input that may be null may be left out: the guest
+/// hands it on as null.
+fn signature(forms: &Forms, input: &Name, output: &Name) -> String {
+    let [input, output] = [input, output].map(|form| ts_type_for_form(forms, form));
+    let optional = if input.ends_with("null") { "?" } else { "" };
+    format!("(input{optional}: {input}): Promise<{output}>")
+}
+
+/// One segment of dotted names: the call of the verb that ends at it, and the segments below it.
+#[derive(Default)]
+struct Segment<'a> {
+    call: Option<String>,
+    below: BTreeMap<&'a str, Segment<'a>>,
+}
+
+impl fmt::Display for Segment<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("{ ")?;
+        if let Some(call) = &self.call {
+            write!(f, "{call}; ")?;
+        }
+        for (name, segment) in &self.below {
+            write!(f, "readonly {name:?}: {segment}; ")?;
+        }
+        f.write_str("}")
+    }
+}
+
+/// The declarations of `verbs` (each its name, its input form, its output form) by the types of
+/// their forms. Below the first segment of a name every segment is a quoted property, so
+/// `memory.delete` is declared as any other is. A first segment that no program can bind
+/// (`linux-scope`) is left out: no program reaches a verb by it.
+pub fn declarations_for_verbs(forms: &Forms, verbs: &[(Name, Name, Name)]) -> String {
+    let mut root = Segment::default();
+    for (verb, input, output) in verbs {
+        let segment = verb
+            .as_str()
+            .split('.')
+            .fold(&mut root, |at, name| at.below.entry(name).or_default());
+        segment.call = Some(signature(forms, input, output));
+    }
+    let binds = |name: &str| compile_ts_to_js(&format!("const {name} = 0;"), "name.ts").is_ok();
+    let bound = root.below.iter().filter(|(name, _)| binds(name));
+    bound
+        .map(|(name, segment)| format!("declare const {name}: {segment};\n"))
+        .collect()
+}
+
+/// More levels than any form has (24 on 31 Dec 2026): what lies deeper is `unknown`.
+const MAX_TYPE_LEVELS: usize = 32;
+
+/// A place as its form tells it. Where a form holds one, the door also takes and shows the short
+/// reference a model knows it by, `sp2` ([`Forms::with_model_places`]).
+static PLACE: LazyLock<Value> = LazyLock::new(shape::schema::<Place>);
+
+/// The TypeScript type of the JSON of the form `form_name`, as a program hands it to a verb and
+/// is handed it. What the form's schema does not tell is `unknown`: a form this host did not
+/// walk, and a type that comes again inside itself.
+pub fn ts_type_for_form(forms: &Forms, form_name: &Name) -> String {
+    if let Some(schema) = forms.type_schema(form_name) {
+        return ts_type(schema, MAX_TYPE_LEVELS);
+    }
+    // A form of bytes has no type of its own; its schema says how bytes are written.
+    let bytes = forms.schema(form_name).unwrap_or_default();
+    ts_type(&bytes, MAX_TYPE_LEVELS)
+}
+
+/// The type of what `schema` tells of, one of [`shape`]'s, at most `levels` deep.
+fn ts_type(schema: &Value, levels: usize) -> String {
+    let Some(levels) = levels.checked_sub(1) else {
+        return "unknown".into();
+    };
+    let list = |word: &str| schema.get(word).and_then(Value::as_array);
+    let joined = |schemas: &[Value], between: &str| {
+        let types: Vec<_> = schemas.iter().map(|each| ts_type(each, levels)).collect();
+        types.join(between)
+    };
+    if let Some(choices) = list("anyOf").or_else(|| list("oneOf")) {
+        return joined(choices, " | ");
+    }
+    if let Some(words) = list("enum") {
+        let words: Vec<_> = words.iter().map(Value::to_string).collect();
+        return words.join(" | ");
+    }
+    match schema["type"].as_str() {
+        Some(plain @ ("string" | "boolean" | "null")) => plain.into(),
+        Some("integer" | "number") => "number".into(),
+        Some("array") => match list("prefixItems") {
+            Some(items) => format!("[{}]", joined(items, ", ")),
+            None => match ts_type(&schema["items"], levels) {
+                item if item.contains(" | ") => format!("({item})[]"),
+                item => format!("{item}[]"),
+            },
+        },
+        Some("object") => match schema["properties"].as_object() {
+            Some(fields) => object_type(schema, fields, levels),
+            None => {
+                let value = ts_type(&schema["additionalProperties"], levels);
+                format!("Record<string, {value}>")
+            }
+        },
+        _ => "unknown".into(),
+    }
+}
+
+/// The type of an object with these `fields`: one the form reads without may be left out.
+fn object_type(schema: &Value, fields: &Map<String, Value>, levels: usize) -> String {
+    if fields.is_empty() {
+        return "Record<string, never>".into();
+    }
+    // The door writes a row's body in its kind's own form ([`Forms::output`]), and no schema
+    // tells which that is: a program may read anything off it.
+    let row = ["kind", "place", "stamp", "body"];
+    let row = row.iter().all(|name| fields.contains_key(*name));
+    let needed = schema["required"].as_array();
+    let needed = |name: &String| needed.is_some_and(|names| names.iter().any(|own| own == name));
+    let types = fields.iter().map(|(name, field)| {
+        let optional = if needed(name) { "" } else { "?" };
+        let field = match name.as_str() {
+            "body" if row => "any".into(),
+            _ => ts_type(field, levels),
+        };
+        format!("readonly {}{optional}: {field}", property(name))
+    });
+    let object = format!("{{ {} }}", types.collect::<Vec<_>>().join("; "));
+    if *schema == *PLACE {
+        object + " | string"
+    } else {
+        object
+    }
+}
+
+/// The name of a field as a type writes it: quoted where it is no identifier.
+fn property(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphabetic() || c == '_';
+    if name.starts_with(plain) && name.chars().all(|c| plain(c) || c.is_ascii_digit()) {
+        name.into()
+    } else {
+        json!(name).to_string()
     }
 }
 
@@ -297,12 +503,38 @@ fn new_directory() -> io::Result<PathBuf> {
     Ok(run)
 }
 
+/// What a program has beside its verbs, as the contract tells pack authors too.
+const ONEIRON_SDK_DTS: &str = include_str!("../../../contracts/sdk/oneiron.d.ts");
+
+/// The SDK less each global of one line that `declarations` declares itself. TypeScript refuses a
+/// second `const` of a name even where the types agree, and of a function declared twice it no
+/// longer tells what is wrong with a call.
+fn sdk_beside(declarations: &str) -> String {
+    let own: BTreeSet<&str> = globals(declarations).collect();
+    let kept =
+        |line: &&str| !line.ends_with(";\n") || !globals(line).any(|name| own.contains(name));
+    ONEIRON_SDK_DTS.split_inclusive('\n').filter(kept).collect()
+}
+
+/// The names that `declarations` declares for the whole project.
+fn globals(declarations: &str) -> impl Iterator<Item = &str> {
+    declarations.split("declare ").skip(1).filter_map(|rest| {
+        let (_kind, name) = rest.split_once(' ')?;
+        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+    })
+}
+
 fn write_project(run: &Path, declarations: &str, program: &str) -> io::Result<()> {
+    // As a module a program may await at its top, and its own names are not the globals'.
     let config = r#"{
-        "compilerOptions": {"target":"ES2022", "types":[]},
-        "files": ["code-mode.d.ts", "program.ts"]
+        "compilerOptions": {
+            "target":"ES2022", "module":"ES2022", "moduleDetection":"force", "types":[]
+        },
+        "files": ["oneiron-sdk.d.ts", "code-mode.d.ts", "program.ts"]
     }"#;
     fs::write(run.join("tsconfig.json"), config)?;
+    fs::write(run.join("oneiron-sdk.d.ts"), sdk_beside(declarations))?;
     fs::write(run.join("code-mode.d.ts"), declarations)?;
     fs::write(run.join("program.ts"), program)
 }
@@ -531,6 +763,16 @@ mod tests {
             parse_answer("1\nchecker crashed"),
             Err(CheckerStatus::Failed { .. })
         ));
+    }
+
+    #[test]
+    fn cm4_real_ts_types_cut_a_schema_deeper_than_any_form() {
+        let deep = (0..100).fold(
+            json!({"type": "string"}),
+            |item, _| json!({"type": "array", "items": item}),
+        );
+        let cut = format!("unknown{}", "[]".repeat(MAX_TYPE_LEVELS));
+        assert_eq!(ts_type(&deep, MAX_TYPE_LEVELS), cut);
     }
 
     #[cfg(target_os = "linux")]

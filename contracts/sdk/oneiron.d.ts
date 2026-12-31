@@ -7,8 +7,8 @@ declare namespace Oneiron {
     type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
     /** UTF-8 arguments, without the Gate's authority frame. */
     type Input = string;
-    /** Strings pass through. Other values are written as JSON. */
-    type Output = Json;
+    /** Strings pass through. Other values are written as JSON, a verb's typed answer among them. */
+    type Output = unknown;
     type VerbHandler = (input: Input, verb: string) => Promise<void>;
 
     interface Refusal extends Error {
@@ -33,6 +33,8 @@ declare const input: Oneiron.Input;
 declare const verb: string;
 /** Last call wins. Without finish, the guest's console output is its answer. */
 declare function finish(value: Oneiron.Output): void;
+/** Present only in Code Mode: the guide and the caller's verbs, one verb's fields, or the verbs some words find. */
+declare function help(asked?: string | { path?: string; search?: string }): Promise<string>;
 
 declare class Denied extends Error implements Oneiron.Refusal {
     constructor(word: string, message: string);
