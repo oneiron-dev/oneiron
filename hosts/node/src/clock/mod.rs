@@ -1148,7 +1148,7 @@ impl Profile {
     ) -> ClockResult<()> {
         if self.native.is_none() {
             if pending.is_none() && read.stop_turn.is_some() && read.due().is_none() {
-                *pending = self.take_stop(&read)?;
+                *pending = self.take_stop(store, &read)?;
             }
             // An input held for capacity comes before any new work.
             if let Some(held) = store.held(&self.lead)? {
@@ -1250,30 +1250,44 @@ impl Profile {
         }
     }
 
-    fn take_stop(&self, read: &Wake) -> ClockResult<Option<PendingTake>> {
+    fn take_stop(&self, store: &mut Store, read: &Wake) -> ClockResult<Option<PendingTake>> {
         let Some(mut req) = read.request(self, false) else {
             return Ok(None);
         };
-        let (Reply::Done(wake, receipt), sampled) =
-            self.ask_take(&req.call, read.entry.as_deref())?
-        else {
-            return Ok(None);
-        };
-        if !wake.taken || (wake.taken_reason() == Some("owner stop") && wake.turns.is_empty()) {
-            return Ok(None);
+        match self.ask_take(&req.call, read.entry.as_deref()) {
+            Ok((Reply::Refused, _)) => Ok(None),
+            Ok((Reply::Done(wake, _), _))
+                if !wake.taken
+                    || (wake.taken_reason() == Some("owner stop") && wake.turns.is_empty()) =>
+            {
+                Ok(None)
+            }
+            Ok((Reply::Done(wake, receipt), sampled))
+                if wake.taken
+                    && req.prior_takes.checked_add(1) == Some(wake.takes)
+                    && (read.entry.is_none() || wake.entry == read.entry) =>
+            {
+                // The take also spent a question. Submit that exact batch, not a new read.
+                let Some(reason) = wake.taken_reason().map(str::to_owned) else {
+                    store.recover(None)?;
+                    return Ok(None);
+                };
+                req.reason = reason;
+                if let Some(token) = wake.live().and_then(|c| c.due_token.as_ref()) {
+                    req.due_token.clone_from(token);
+                }
+                Ok(Some(PendingTake {
+                    req,
+                    wake,
+                    receipt,
+                    sampled,
+                }))
+            }
+            _ => {
+                store.recover(None)?;
+                Ok(None)
+            }
         }
-        // The take also spent a question. Submit that exact batch, not a new read.
-        valid(req.prior_takes.checked_add(1) == Some(wake.takes) && wake.entry == read.entry)?;
-        req.reason = wake.taken_reason().ok_or(Unavailable)?.to_owned();
-        if let Some(token) = wake.live().and_then(|c| c.due_token.as_ref()) {
-            req.due_token.clone_from(token);
-        }
-        Ok(Some(PendingTake {
-            req,
-            wake,
-            receipt,
-            sampled,
-        }))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -3204,6 +3218,395 @@ read -r may <&3
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn take_stop_fix_hold_bare_stop_racing_model_entry_wake_is_kept_and_resolved() {
+        let seat = Seat::new("on a turn in the room: active");
+        let race_door_path = seat.dir.path().join("race-door");
+        let carrier = seat.profile.carrier.clone();
+        let place = seat.profile.place;
+        let door = TestDoor::open(&race_door_path, move |verb, call| {
+            let name = call["call"].as_str().unwrap_or_default();
+            let receipt = json!({
+                "id": test_id(0x21),
+                "actor": {"kind": "Person", "id": carrier},
+                "verb": verb,
+                "place": place,
+                "call": CallId::of(&[name.as_bytes()]).id(),
+            });
+            let output = if verb == TAKE {
+                json!({
+                    "line": "taken: an answer in the room",
+                    "taken": true,
+                    "takes": 2,
+                    "rows": 1,
+                    "entry": "deep",
+                    "turns": [{"turn": "q-1", "thread": "root-1", "message": "msg-1"}],
+                    "clock": {
+                        "gap_s": 1,
+                        "per_hour": 10,
+                        "deadline_s": 30,
+                        "stop_revision": "rev-1",
+                        "due_token": "tok-race",
+                    },
+                })
+            } else {
+                json!({
+                    "line": "on a turn in the room: active",
+                    "taken": false,
+                    "takes": 2,
+                    "rows": 1,
+                    "clock": {
+                        "gap_s": 1,
+                        "per_hour": 10,
+                        "deadline_s": 30,
+                        "stop_revision": "rev-1",
+                        "due_token": null,
+                    },
+                })
+            };
+            Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
+        });
+
+        let led_here = |file: &Path| -> Value {
+            let [was, is] = [&seat.profile.seats, &race_door_path].map(|p| p.to_str().unwrap());
+            let text = fs::read_to_string(file).unwrap().replace(was, is);
+            serde_json::from_str(&text).unwrap()
+        };
+        let kit = seat.profile.new.join(".mcp.json");
+        write_private(&kit, &led_here(&kit).to_string(), 0o600);
+        let mut raw_profile = led_here(&seat.profile_path);
+        raw_profile["entries"] = json!([
+            {"name": "default", "when": "Routine", "args": ["--model", "model-default"]},
+            {"name": "deep", "when": "Complex", "args": ["--model", "model-deep"]},
+        ]);
+        write_private(&seat.profile_path, &raw_profile.to_string(), 0o600);
+        let profile = read_profile(&seat.profile_path).unwrap();
+
+        let input_path = seat.dir.path().join("input.json");
+        let ran_path = seat.dir.path().join("ran");
+        write_private(
+            &seat.dir.path().join("program"),
+            &format!(
+                "#!/bin/sh\ncat > '{}'\n: > '{}'\n",
+                input_path.display(),
+                ran_path.display()
+            ),
+            0o700,
+        );
+
+        let mut store = seat.store();
+        let now = time().unwrap();
+        let earlier = || Time {
+            elapsed_ms: now.elapsed_ms.saturating_sub(5_000),
+            wall_ms: now.wall_ms.saturating_sub(5_000),
+            boot_id: now.boot_id.clone(),
+        };
+        let prior_req = wake(DUE).request(&profile, false).unwrap();
+        assert_eq!(store.admit(&prior_req, earlier()).unwrap(), Decision::Admit);
+        store
+            .won(&prior_req.session, 1, &test_id(0x20).to_hex(), "prior")
+            .unwrap();
+        store
+            .start_with(&prior_req.session, earlier(), &StartEntry::default())
+            .unwrap();
+        store
+            .finish(
+                &prior_req.session,
+                "complete",
+                Some(0),
+                None,
+                Some(10),
+                Some(&test_id(0x19).to_hex()),
+            )
+            .unwrap();
+
+        // Bare /stop (`entry == None`) races a real wake carrying `entry == Some("deep")` while cap holds it.
+        let mut read = wake("nothing due");
+        read.takes = 1;
+        read.stop_turn = Some("stop-turn-1".into());
+        read.entry = None;
+        read.clock.as_deref_mut().unwrap().per_hour = 1;
+
+        let mut pending = None;
+        assert_eq!(
+            profile.tick_with(&seat.profile_path, &mut store, read, None, &mut pending),
+            Ok(())
+        );
+        let taken = pending
+            .as_ref()
+            .expect("racing wake must stay in pending while held by cap");
+        assert_eq!(taken.wake.entry.as_deref(), Some("deep"));
+        assert_eq!(taken.wake.takes, 2);
+        assert_eq!(taken.req.reason, "an answer in the room");
+        assert_eq!(taken.req.due_token, "tok-race");
+        assert_eq!(taken.wake.turns.len(), 1);
+        let takes = door.told(TAKE);
+        assert_eq!(takes.len(), 1);
+        assert!(takes[0]["args"].get("expect_entry").is_none());
+        assert!(!ran_path.exists());
+
+        // Once capacity opens, the preserved batch runs with the racing wake's model entry without re-taking.
+        let mut next_read = wake("nothing due");
+        next_read.takes = 2;
+        next_read.clock.as_deref_mut().unwrap().per_hour = 10;
+        assert_eq!(
+            profile.tick_with(
+                &seat.profile_path,
+                &mut store,
+                next_read,
+                None,
+                &mut pending
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+        assert_eq!(door.told(TAKE).len(), 1);
+        assert!(ran_path.exists());
+
+        let intent = store
+            .events()
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "intent")
+            .unwrap();
+        let won = store
+            .events()
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "won")
+            .unwrap();
+        let start = store
+            .events()
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "start")
+            .unwrap();
+        assert_eq!(intent["due_token"], "tok-race");
+        assert_eq!(won["takes"], 2);
+        assert_eq!(won["reason"], "an answer in the room");
+        assert_eq!(start["requested"], "deep");
+        assert_eq!(start["entry"], "deep");
+        assert_eq!(start["model"], "model-deep");
+        assert_eq!(start["source"], "profile");
+
+        let runner_input: RunnerInput =
+            serde_json::from_slice(&fs::read(&input_path).unwrap()).unwrap();
+        assert_eq!(runner_input.launch.model.as_deref(), Some("model-deep"));
+        assert_eq!(runner_input.turn.task, "an answer in the room");
+        assert_eq!(runner_input.turn.thread.as_deref(), Some("root-1"));
+        assert_eq!(runner_input.turn.answers.as_deref(), Some("msg-1"));
+    }
+
+    #[test]
+    fn take_stop_fix_hold_transport_error_and_mismatch_recover_without_killing_clock() {
+        let seat = Seat::new("nothing due");
+        let bare_stop = |entry: Option<&str>| {
+            let mut w = wake("nothing due");
+            w.stop_turn = Some("stop-turn-1".into());
+            w.entry = entry.map(str::to_owned);
+            w
+        };
+        let open_intent = |dir_name: &str| {
+            let root = seat.dir.path().join(dir_name);
+            fs::create_dir(&root).unwrap();
+            fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            let world = seat.profile.place.world.to_hex();
+            let mut store = Store::open(&root, &seat.profile.vault, &world).unwrap();
+            let req = wake(DUE).request(&seat.profile, false).unwrap();
+            assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
+            assert_eq!(store.events().last().unwrap()["kind"], "intent");
+            store
+        };
+
+        // (a1) Transport error (`Unavailable`) recovers cleanly on both ready and open-intent stores.
+        let mut offline_profile = seat.profile.clone();
+        offline_profile.seats = seat.dir.path().join("missing-door");
+        let mut ready_store = seat.store();
+        let mut pending = None;
+        assert_eq!(
+            offline_profile.tick_with(
+                &seat.profile_path,
+                &mut ready_store,
+                bare_stop(None),
+                None,
+                &mut pending,
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+
+        let mut transport_store = open_intent("store-transport");
+        assert_eq!(
+            offline_profile.tick_with(
+                &seat.profile_path,
+                &mut transport_store,
+                bare_stop(None),
+                None,
+                &mut pending,
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+        let last = transport_store.events().last().unwrap();
+        assert_eq!(
+            (&last["kind"], &last["resolved"]),
+            (&json!("uncertain"), &json!(false))
+        );
+
+        // Door for `Reply::Uncertain`, entry mismatch, takes mismatch, and missing taken reason.
+        let mode: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let door_mode = mode.clone();
+        let carrier = seat.profile.carrier.clone();
+        let place = seat.profile.place;
+        let test_door_path = seat.dir.path().join("fault-door");
+        let door = TestDoor::open(&test_door_path, move |verb, call| {
+            if verb != TAKE {
+                return Some(json!({}));
+            }
+            let Some(output) = door_mode.lock().unwrap().clone() else {
+                return Some(json!({"result": {"answer": "pending"}}));
+            };
+            let name = call["call"].as_str().unwrap_or_default();
+            let receipt = json!({
+                "id": test_id(0x31),
+                "actor": {"kind": "Person", "id": carrier},
+                "verb": verb,
+                "place": place,
+                "call": CallId::of(&[name.as_bytes()]).id(),
+            });
+            Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
+        });
+
+        let mut profile = seat.profile.clone();
+        profile.seats = test_door_path;
+
+        // (a2) `Reply::Uncertain` recovers cleanly without propagating an error.
+        let mut uncertain_store = open_intent("store-uncertain");
+        assert_eq!(
+            profile.tick_with(
+                &seat.profile_path,
+                &mut uncertain_store,
+                bare_stop(None),
+                None,
+                &mut pending,
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+        let last = uncertain_store.events().last().unwrap();
+        assert_eq!(
+            (&last["kind"], &last["resolved"]),
+            (&json!("uncertain"), &json!(false))
+        );
+
+        // (b1) Entry mismatch when `read.entry == Some("entry-a")` and `wake.entry == Some("entry-b")`.
+        *mode.lock().unwrap() = Some(json!({
+            "line": "taken: an answer in the room",
+            "taken": true,
+            "takes": 1,
+            "rows": 1,
+            "entry": "entry-b",
+            "turns": [{"turn": "q-1"}],
+            "clock": {
+                "gap_s": 1,
+                "per_hour": 10,
+                "deadline_s": 30,
+                "stop_revision": "rev-1",
+                "due_token": "tok-1",
+            },
+        }));
+        let mut entry_store = open_intent("store-entry-mismatch");
+        assert_eq!(
+            profile.tick_with(
+                &seat.profile_path,
+                &mut entry_store,
+                bare_stop(Some("entry-a")),
+                None,
+                &mut pending,
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+        let last = entry_store.events().last().unwrap();
+        assert_eq!(
+            (&last["kind"], &last["resolved"]),
+            (&json!("uncertain"), &json!(false))
+        );
+        assert_eq!(
+            door.told(TAKE).last().unwrap()["args"]["expect_entry"],
+            "entry-a"
+        );
+
+        // (b2) Unexpected `wake.takes != prior_takes + 1`.
+        *mode.lock().unwrap() = Some(json!({
+            "line": "taken: an answer in the room",
+            "taken": true,
+            "takes": 3,
+            "rows": 1,
+            "entry": null,
+            "turns": [{"turn": "q-1"}],
+            "clock": {
+                "gap_s": 1,
+                "per_hour": 10,
+                "deadline_s": 30,
+                "stop_revision": "rev-1",
+                "due_token": "tok-1",
+            },
+        }));
+        let mut takes_store = open_intent("store-takes-mismatch");
+        assert_eq!(
+            profile.tick_with(
+                &seat.profile_path,
+                &mut takes_store,
+                bare_stop(None),
+                None,
+                &mut pending,
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+        let last = takes_store.events().last().unwrap();
+        assert_eq!(
+            (&last["kind"], &last["resolved"]),
+            (&json!("uncertain"), &json!(false))
+        );
+
+        // (b3) Missing/blank `taken_reason()` also recovers cleanly.
+        *mode.lock().unwrap() = Some(json!({
+            "line": "taken:   ",
+            "taken": true,
+            "takes": 1,
+            "rows": 1,
+            "entry": null,
+            "turns": [{"turn": "q-1"}],
+            "clock": {
+                "gap_s": 1,
+                "per_hour": 10,
+                "deadline_s": 30,
+                "stop_revision": "rev-1",
+                "due_token": "tok-1",
+            },
+        }));
+        let mut reason_store = open_intent("store-missing-reason");
+        assert_eq!(
+            profile.tick_with(
+                &seat.profile_path,
+                &mut reason_store,
+                bare_stop(None),
+                None,
+                &mut pending,
+            ),
+            Ok(())
+        );
+        assert!(pending.is_none());
+        let last = reason_store.events().last().unwrap();
+        assert_eq!(
+            (&last["kind"], &last["resolved"]),
+            (&json!("uncertain"), &json!(false))
         );
     }
 }

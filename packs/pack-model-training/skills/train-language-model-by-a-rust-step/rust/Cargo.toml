@@ -1,0 +1,29 @@
+# The training program of the recipe `train-language-model-by-a-rust-step`: a Rust binary that owns the whole
+# training step on a card (forward, backward, optimizer) as a list of small kernels.
+#
+# It stands OUTSIDE the root workspace, with a [workspace] and a Cargo.lock of its own (as components/cuda-kernels
+# stands): the tree's normal build never builds it, no manifest of the tree names it, and the tree builds where this
+# recipe's folder is absent. It takes the tree's one host crate for CUDA by path and loads, at run time, the kernels
+# kept as built text in components/cuda-kernels/built/. It needs no kernel toolchain and no compiler where it runs.
+[package]
+name = "rust-step"
+description = "Trains row 3's small transformer by a Rust step on a card: a list of small kernels, loaded built, launched through leaf-cuda."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+doctest = false
+
+[dependencies]
+leaf-cuda = { path = "../../../../../leaves/leaf-cuda" }
+# The settings, the pins, config.json and the header of model.safetensors are JSON.
+serde_json = "1"
+# The pins of the data and the hashes of the result's files are SHA-256.
+sha2 = "0.10"
+
+# The CPU reference of the step is plain loops: optimized, its tests take seconds where they would take minutes.
+[profile.dev]
+opt-level = 2

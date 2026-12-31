@@ -1,0 +1,12 @@
+[
+ {
+  "name": "shard-0.bin",
+  "bytes": 2200,
+  "sha256": "99a8c7eb3e709c3c7dc9977511d93f808e89a43a9d41336a92dc35a88f041f5d"
+ },
+ {
+  "name": "shard-1.bin",
+  "bytes": 2200,
+  "sha256": "8d0cce3a72e40fd800a49844b57baaf4437fad2aab29859da2811408c35f3162"
+ }
+]
