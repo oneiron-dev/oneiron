@@ -6,7 +6,8 @@
 use super::{draft, effects, needs_root, output, read, write};
 use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
 use core_decls::grant::Holder;
-use core_rows::scope::Moment;
+use core_grant::{Reach, ReachRule};
+use core_rows::scope::{Moment, Place};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo};
@@ -324,7 +325,9 @@ pub fn fold_receipt_walk<T>(
 
 #[path = "record_filter.rs"]
 mod record_filter;
-pub use record_filter::{ReceiptsCountedPage, ReceiptsFilterAsk};
+pub use record_filter::{
+    ReceiptMeta, ReceiptsCountedPage, ReceiptsFilterAsk, ReceiptsMetaPage, ReceiptsScopedAsk,
+};
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let gone = [Loss::DataWithNoCopy];
@@ -405,36 +408,164 @@ fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFac
     Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
 }
 
-/// `vault.receipts` (q183, the trial's record): the Owner lists the vault's receipts by time. Given `from` and `to`
+/// A receipt page has no walk at all until at least one reach has been proved.
+enum ReceiptScope<'a> {
+    Vault,
+    Reach(ReceiptReach<'a>),
+}
+
+struct ReceiptReach<'a> {
+    within: crate::core_body::WithinReach<'a>,
+    facts: &'a CoreFacts<'a>,
+    holders: Vec<Holder>,
+}
+
+impl<'a> ReceiptScope<'a> {
+    fn standing(
+        cx: &'a ActContext,
+        view: &'a dyn View,
+        facts: &'a CoreFacts<'a>,
+        basis: Option<core_grant::GrantId>,
+    ) -> Option<Self> {
+        // A nested call carries the first actor. The calling pack must also hold the
+        // power: a call by an Owner through a pack is not a direct Owner read.
+        let mut holders = vec![cx.actor];
+        if cx.for_whom != cx.actor {
+            holders.push(cx.for_whom);
+        }
+        if let Some(pack) = facts.called_by {
+            holders.push(core_decls::grant::pack_holder(pack));
+        }
+        let reach = ReceiptReach {
+            within: crate::core_body::within_reach(cx, view, facts, powers::VAULT_RECEIPTS),
+            facts,
+            holders,
+        };
+        let grants = &facts.folded.grant;
+        if reach.holds(view, &Reach::Vault, &core_scope::ParentChain::default()) {
+            // Only take the unfiltered walk when the Gate's own Grant reaches the vault.
+            let vault = basis
+                .and_then(|id| grants.grant(&id))
+                .is_some_and(|(g, _)| g.reach == Reach::Vault && !g.kind.is_proposal());
+            return Some(if vault { Self::Vault } else { Self::Reach(reach) });
+        }
+        // The Gate tests this optional power at Vault, so a place Grant may have
+        // entered on plain READ. Look for a common place without touching the record.
+        let at = reach
+            .holders
+            .iter()
+            .flat_map(|h| grants.standing_of(h))
+            .filter_map(|g| match g.reach {
+                Reach::At(p) if !g.kind.is_proposal() => Some(p),
+                _ => None,
+            });
+        let any = at
+            .chain(grants.role_power_places())
+            .any(|p| reach.holds(view, &Reach::At(p), &receipt_chain(view, &p)));
+        any.then_some(Self::Reach(reach))
+    }
+
+    fn admits(&self, view: &dyn View, place: &Place, filter: Option<&Place>) -> bool {
+        if filter.is_none() && matches!(self, Self::Vault) {
+            return true;
+        }
+        let chain = receipt_chain(view, place);
+        let at = Reach::At(*place);
+        if filter.is_some_and(|p| !Reach::At(*p).reaches(&at, &chain)) {
+            return false;
+        }
+        match self {
+            Self::Vault => true,
+            Self::Reach(reach) => reach.holds(view, &at, &chain),
+        }
+    }
+}
+
+fn receipt_chain(view: &dyn View, place: &Place) -> core_scope::ParentChain {
+    crate::core_body::chain_at(view, place)
+        .unwrap_or_else(|_| core_scope::ParentChain::alone(*place))
+}
+
+impl ReceiptReach<'_> {
+    fn holds(&self, view: &dyn View, at: &Reach, chain: &core_scope::ParentChain) -> bool {
+        // WithinReach alone assumes the call place was authorized for this power.
+        // Here READ can admit the call, so require a standing, non-proposal basis
+        // for every holder even there, before counting upkeep or looking at lines.
+        if !self.within.covers_reach(at) {
+            return false;
+        }
+        let f = self.facts.folded;
+        let core_grant::Verdict::Yes(allowed) =
+            core_gate_read::judge::judge_all_with_table_max_hops_folded(
+                f,
+                &self.facts.tables.keys,
+                &self.holders,
+                &powers::VAULT_RECEIPTS,
+                at,
+                f.role_table(),
+                chain,
+                self.facts.times.authority,
+            )
+        else {
+            return false;
+        };
+        let pause = crate::core_body::pause_after_in_force(view, self.facts.tables, chain);
+        allowed.under.iter().all(|u| match u.basis {
+            core_grant::Basis::Owner(_) => self.facts.called_by.is_some(),
+            core_grant::Basis::Grant(id) => f.grant.grant(&id).is_some_and(|(g, _)| {
+                !g.kind.is_proposal()
+                    && core_gate_read::judge::grant_chain_not_paused_with_view(
+                        f,
+                        view,
+                        g,
+                        &pause,
+                        self.facts.times.recording,
+                    )
+                    .is_ok()
+            }),
+            _ => false,
+        })
+    }
+}
+
+/// `vault.receipts` (q183, the trial's record): list the visible receipts by time. Given `from` and `to`
 /// (both ends in) it gives the receipts whose head says a moment in that stretch, in (time, receipt) order, a page of
 /// at most [`RECEIPTS_PAGE`] with the cursor of the next: each its time, act or read, the verb, the actor, the call,
 /// the outer call, how it ended and its id. An act is a receipt whose commit changed a row (it has a line) or
 /// appended a signed act; every other one is a read. It reads the heads that travel (an act or a read made on any
 /// machine of the vault; this machine's receipts of arrivals are no call and are not listed) and gives NO content
-/// of any row and no key, so no holder's term is skipped. The Owner's only: anyone else is given an empty page before
-/// a receipt is read, the same bytes as a stretch with no receipt (as `memory.owner_access` gives others an empty
-/// list), so no one else learns that a call was made. A plain read leaves no receipt (core-gate,
+/// of any row and no key. Without direct Owner authority or a standing receipts Grant, the caller
+/// gets the same bytes as an empty stretch before any receipt is read. A plain read leaves no receipt (core-gate,
 /// `call/plain_read.rs`), this one neither: a read listed here was refused, held or nested, or has a row beside
 /// it. The Gate seeks the page on the whole snapshot without marking heads as served.
 /// A view without that index still scans the heads it shows and sorts them here.
 ///
-/// The ask is read in its fullest form, [`ReceiptsFilterAsk`]: `order` lists the newest first (a
-/// receipt that arrives with a later moment then sorts before a page already read), `size` asks a
-/// smaller page, and `acts_only`, `actor`, and `non_applied` opt into counted Record mode with
-/// per-page `upkeep` counts. Older forms ([`ReceiptsRecordAsk`], [`ReceiptsByGrantAsk`],
-/// [`ReceiptsAsk`]) and asks with no new selector answer with the legacy [`ReceiptsPage`] bytes.
+/// [`ReceiptsScopedAsk`] can narrow the caller's reach by place and request metadata alongside
+/// each match. Without either selector the page has exactly the older form's bytes.
 pub fn receipts(
-    _cx: &ActContext,
+    cx: &ActContext,
     view: &dyn View,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let ask = record_filter::decode_ask(input)?;
     let size = page_size(ask.size)?;
+    let by_grant = |basis| match ReceiptScope::standing(cx, view, facts, basis) {
+        Some(scope) => record_filter::collect_page(view, &ask, size, &scope),
+        None => ReceiptsMetaPage::empty(ask.is_counted(), ask.wants_meta()),
+    };
     let page = if facts.grant_basis().is_granted() {
-        record_filter::collect_page(view, &ask, size)
+        let basis = facts.grant_basis();
+        if basis.once_ask().is_some() {
+            // A one-shot approval is not a standing Grant.
+            by_grant(None)
+        } else if let Some(id) = basis.grant().filter(|_| !basis.is_direct_owner()) {
+            by_grant(Some(id))
+        } else {
+            record_filter::collect_page(view, &ask, size, &ReceiptScope::Vault)
+        }
     } else {
-        ReceiptsCountedPage::empty(ask.is_counted())
+        by_grant(None)
     };
     Ok(CoreAnswer {
         output: output(&page),
@@ -550,6 +681,122 @@ mod tests {
     }
 
     #[test]
+    fn receipts_grant_b3_place_scoped_grant_filters_and_hides_other_places() {
+        use core_rows::act::{Cost, MadeWith};
+        use core_rows::scope::Axis;
+        use core_rows::store::{Draft, RowKey};
+
+        let mut bed = Bed::with_owner("ann");
+        let reader = person("reader");
+        bed.folded
+            .people
+            .admit(reader, core_people::PersonKind::Agent);
+        bed.folded
+            .people
+            .admit(person("bob"), core_people::PersonKind::Human);
+        let world_a = place();
+        let world_b = Place::whole_world(id("other"));
+        let child = Place {
+            facet: Axis::One(id("room")),
+            ..world_a
+        };
+        let give = core_grant::fold::Give::new(
+            Holder::person(reader),
+            None,
+            [powers::VAULT_RECEIPTS].into(),
+            Reach::At(world_a),
+            core_grant::GrantKind::Ordinary,
+        );
+        let given = bed
+            .run(&verb("grant.give"), person("ann"), "give", &give)
+            .unwrap();
+        bed.apply(given.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot())
+            .0
+            .into();
+        let grant = bed.folded.grant.standing_of(&give.holder)[0].id.0;
+        let mut run = stored_receipt(&mut bed, "run", 10, false, vec![grant]);
+        run.end = ReceiptEnd::Refused;
+        run.word = Some(Name::new("notes.refused"));
+        run.made_with = Some(MadeWith {
+            model: "test/model@1".into(),
+            answered: None,
+            kit: None,
+        });
+        run.cost = Some(Cost::actual(Name::new("unit"), 7));
+        let mut other = stored_receipt(&mut bed, "other", 20, false, vec![grant]);
+        other.place = world_b;
+        let mut tick = stored_receipt(&mut bed, "tick", 30, false, vec![grant]);
+        tick.place = world_b;
+        tick.verb = Name::new("gate.tick");
+        let mut room = stored_receipt(&mut bed, "room", 40, false, vec![grant]);
+        room.place = child;
+        for head in [&run, &other, &tick, &room] {
+            let key = RowKey::by_id(TABLE_RECEIPT, head.id.0);
+            let draft = Draft::in_form(key, TABLE_RECEIPT, head.place, head).unwrap();
+            bed.apply(Batch::new().put(draft));
+        }
+
+        let ask = ReceiptsScopedAsk {
+            include_meta: Some(true),
+            ..ReceiptsFilterAsk::from(ReceiptsByGrantAsk {
+                from: Moment(0),
+                to: Moment(50),
+                after: None,
+                under: Some(grant),
+            })
+            .into()
+        };
+        let read = |who, ask: &ReceiptsScopedAsk| -> ReceiptsMetaPage {
+            let answer = bed.run(&verb("vault.receipts"), who, "read", ask).unwrap();
+            postcard::from_bytes(&answer.output).unwrap()
+        };
+        let page = read(reader, &ask);
+        assert_eq!(page.receipts.len(), 2);
+        assert_eq!(page.receipts[0].receipt, run.id);
+        assert_eq!(page.receipts[0].verb, run.verb);
+        assert_eq!(page.receipts[0].end, ReceiptEnd::Refused);
+        assert_eq!(page.receipts[1].receipt, room.id);
+        assert_eq!(page.upkeep, Some(0));
+        let meta = page.meta.unwrap();
+        assert_eq!(meta.len(), 2);
+        assert_eq!(meta[0].place, world_a);
+        assert_eq!(meta[0].word, run.word);
+        assert_eq!(meta[0].made_with, run.made_with);
+        assert_eq!(meta[0].cost, run.cost);
+        assert_eq!(meta[1].place, child);
+        let empty = ReceiptsMetaPage::empty(true, true);
+        assert_eq!(read(person("bob"), &ask), empty);
+        let mut on_behalf = bed.cx(reader, "for bob");
+        on_behalf.for_whom = Holder::person(person("bob"));
+        let result = receipts(
+            &on_behalf,
+            &bed.store.snapshot(),
+            &frame(&ask),
+            &bed.facts(),
+        )
+        .unwrap();
+        assert_eq!(result.output, output(&empty));
+        let outside = ReceiptsScopedAsk {
+            place: Some(world_b),
+            ..ask.clone()
+        };
+        assert_eq!(read(reader, &outside), empty);
+        let owners = read(person("ann"), &outside);
+        assert_eq!(owners.receipts.len(), 1);
+        assert_eq!(owners.receipts[0].receipt, other.id);
+        assert_eq!(owners.upkeep, Some(1));
+        let inside = ReceiptsScopedAsk {
+            place: Some(child),
+            include_meta: Some(false),
+            ..ask
+        };
+        let narrow = read(reader, &inside);
+        assert_eq!(narrow.receipts, [page.receipts[1].clone()]);
+        assert_eq!(narrow.meta, None);
+    }
+
+    #[test]
     fn a_page_holds_at_most_five_hundred_and_the_cursor_gives_the_rest() {
         let mut bed = Bed::with_owner("ann");
         for n in 0..RECEIPTS_PAGE + 2 {
@@ -573,6 +820,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // `HandRootOnArgs` is read for a vault rooted before pins.
     w.form::<HandPinnedRootOnArgs>(Name::new("vault.hand_root_on_args"));
     w.form::<VaultSeen>(Name::new("vault.vault_seen"));
-    w.form::<ReceiptsFilterAsk>(Name::new("vault.receipts_ask"));
-    w.form::<ReceiptsCountedPage>(Name::new("vault.receipts_page"));
+    w.form::<ReceiptsScopedAsk>(Name::new("vault.receipts_ask"));
+    w.form::<ReceiptsMetaPage>(Name::new("vault.receipts_page"));
 }

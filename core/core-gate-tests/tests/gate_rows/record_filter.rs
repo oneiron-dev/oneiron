@@ -1,5 +1,5 @@
 //! The vault's record (`vault.receipts`) narrowed for a reader: acts alone, what did not go through, one actor, one
-//! Grant. The upkeep left out is counted page by page, and nobody but the Owner reads any of it.
+//! Grant. Upkeep is counted page by page within the caller's reach.
 
 #[path = "../laboratory/mod.rs"]
 mod laboratory;
@@ -156,4 +156,79 @@ fn checkin_erase_entries_is_preserved_alongside_filtered_record() {
     let entries: Vec<core_checkin::EraseEntry> = lab.read(OWNER, ERASE_ENTRIES, &());
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].verb, memory::ERASE);
+}
+
+#[test]
+fn receipts_grant_b3_pack_reads_refused_run_receipt_in_its_grant_and_sees_nothing_outside_place() {
+    use core_base::register::Refusal;
+    use core_decls::grant::pack_holder;
+    use core_gate::CallAnswer;
+    use core_pack_api::InnerCall;
+
+    const PACK: Name = Name::new("healthprobe");
+    const DETECT: Name = Name::new("healthprobe.detect");
+    const TRY: Name = Name::new("healthprobe.run");
+    const FAILED: Name = Name::new("healthprobe.failed");
+
+    let mut declaration = declared(PACK, &[DETECT]);
+    declaration.verbs.push(writes(&PACK, &TRY));
+    declaration.words.error_words = vec![FAILED];
+    let probe = pack_of(declaration, |run| {
+        if *run.verb == TRY {
+            return Err(Refusal::new(FAILED, "the run was refused"));
+        }
+        match run.core.call_verb(&RECEIPTS, run.input) {
+            InnerCall::Done(bytes) => Ok(says(&decode::<ReceiptsMetaPage>(&bytes))),
+            InnerCall::Refused(no) => Err(no),
+            _ => panic!("expected the receipts page inside detect"),
+        }
+    });
+    let mut lab = Lab::with_packs(vec![probe]);
+    let home = world("home");
+    let other = world("other");
+    let holder = pack_holder(&PACK);
+    lab.give(holder, &[powers::READ]);
+    let from = Moment(lab.clock);
+    let [here, away] = [home, other].map(|place| {
+        let CallAnswer::Refused {
+            refusal,
+            receipt: Some(receipt),
+        } = lab.call_at(OWNER, TRY, &(), place)
+        else {
+            panic!("expected a refused run with a receipt");
+        };
+        assert_eq!(refusal.word, FAILED);
+        assert_eq!(receipt.place, place);
+        receipt
+    });
+    let query = ReceiptsScopedAsk {
+        from,
+        non_applied: Some(true),
+        include_meta: Some(true),
+        ..ask(lab.clock).into()
+    };
+    let detect = |lab: &mut Lab| -> ReceiptsMetaPage {
+        decode(&done(lab.call_at(OWNER, DETECT, &query, home)).0)
+    };
+    // Even an Owner calling through this pack does not lend it the Owner's reach.
+    let closed = detect(&mut lab);
+    assert!(closed.receipts.is_empty());
+    assert_eq!(closed.meta, Some(vec![]));
+    assert_eq!((closed.next, closed.upkeep), (None, Some(0)));
+
+    lab.give_at(holder, &[powers::VAULT_RECEIPTS], home);
+    let page = detect(&mut lab);
+    assert_eq!(page.receipts.len(), 1);
+    let listed = &page.receipts[0];
+    assert_eq!(listed.receipt, here.id);
+    assert_ne!(listed.receipt, away.id);
+    assert_eq!(listed.verb, TRY);
+    assert_eq!(listed.end, ReceiptEnd::Refused);
+    assert_eq!(page.next, None);
+    let meta = page.meta.unwrap();
+    assert_eq!(meta.len(), 1);
+    assert_eq!(meta[0].word, Some(FAILED));
+    assert_eq!(meta[0].place, home);
+    assert_eq!(meta[0].made_with, here.made_with);
+    assert_eq!(meta[0].cost, here.cost);
 }

@@ -1,20 +1,18 @@
 //! Record filtering and per-page upkeep accounting for `vault.receipts`.
 //!
-//! `ReceiptsFilterAsk` is the single walked input form of `vault.receipts_ask` and extends
-//! [`ReceiptsRecordAsk`] with `acts_only`, `actor`, and `non_applied`. Supplying any of those
-//! three selectors (including `acts_only: Some(false)` or `non_applied: Some(false)`) opts into
-//! counted Record mode: `gate.tick` and `gate.hear` upkeep entries are omitted from `receipts`
-//! and counted in [`ReceiptsCountedPage::upkeep`]. When none of the three selectors is supplied,
-//! legacy [`super::ReceiptsPage`] output bytes are preserved untouched.
+//! [`ReceiptsScopedAsk`] extends [`ReceiptsFilterAsk`] with a place and opt-in metadata.
+//! Any selector beyond [`ReceiptsRecordAsk`] opts into counted mode, even `Some(false)`.
+//! Counted pages omit `gate.tick` and `gate.hear` and count only visible upkeep. Without
+//! a selector the output is byte-for-byte the legacy [`super::ReceiptsPage`].
 
 use super::super::words::INPUT_UNREADABLE;
 use super::{
-    Did, RECEIPTS, ReceiptListed, ReceiptRangeError, ReceiptsAsk, ReceiptsByGrantAsk,
+    Did, RECEIPTS, ReceiptListed, ReceiptRangeError, ReceiptScope, ReceiptsAsk, ReceiptsByGrantAsk,
     ReceiptsCursor, ReceiptsOrder, ReceiptsRecordAsk, TABLE_RECEIPT, TABLE_RECEIPT_LINE,
     TABLE_RECEIPT_LINE_HERE,
 };
 use crate::types::{Receipt, ReceiptEnd};
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_rows::scope::Moment;
 use core_rows::store::View;
@@ -201,15 +199,158 @@ impl<'de> Deserialize<'de> for ReceiptsCountedPage {
     }
 }
 
+/// The walked ask: a Record filter, optionally narrowed to a place and its descendants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptsScopedAsk {
+    pub from: Moment,
+    pub to: Moment,
+    #[serde(default)]
+    pub after: Option<ReceiptsCursor>,
+    #[serde(default)]
+    pub under: Option<core_base::fingerprint::Id>,
+    #[serde(default)]
+    pub order: ReceiptsOrder,
+    #[serde(default)]
+    pub size: Option<usize>,
+    #[serde(default)]
+    pub acts_only: Option<bool>,
+    #[serde(default)]
+    pub actor: Option<Holder>,
+    #[serde(default)]
+    pub non_applied: Option<bool>,
+    #[serde(default)]
+    pub place: Option<core_rows::scope::Place>,
+    #[serde(default)]
+    pub include_meta: Option<bool>,
+}
+
+impl From<ReceiptsFilterAsk> for ReceiptsScopedAsk {
+    fn from(ask: ReceiptsFilterAsk) -> Self {
+        Self {
+            from: ask.from,
+            to: ask.to,
+            after: ask.after,
+            under: ask.under,
+            order: ask.order,
+            size: ask.size,
+            acts_only: ask.acts_only,
+            actor: ask.actor,
+            non_applied: ask.non_applied,
+            place: None,
+            include_meta: None,
+        }
+    }
+}
+
+impl ReceiptsScopedAsk {
+    pub fn is_counted(&self) -> bool {
+        self.acts_only.is_some()
+            || self.actor.is_some()
+            || self.non_applied.is_some()
+            || self.place.is_some()
+            || self.include_meta.is_some()
+    }
+
+    pub fn wants_meta(&self) -> bool {
+        self.include_meta == Some(true)
+    }
+}
+
+/// Only structured facts from the receipt head, never arguments, row keys or content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ReceiptMeta {
+    pub place: core_rows::scope::Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_with: Option<core_rows::act::MadeWith>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<core_rows::act::Cost>,
+}
+
+impl Serialize for ReceiptMeta {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            return Self::serialize(self, s);
+        }
+        // Postcard is positional. Keep even the fields that MadeWith and Cost omit in
+        // named records, or an absent field would consume the next entry's bytes.
+        let made_with = self
+            .made_with
+            .as_ref()
+            .map(|m| (&m.model, &m.answered, m.kit));
+        let cost = self.cost.as_ref().map(|c| (&c.unit, c.amount, c.estimated));
+        (self.place, &self.word, made_with, cost).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ReceiptMeta {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::deserialize(d)
+    }
+}
+
+/// One metadata entry per listed receipt, in the same order, only when requested.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct ReceiptsMetaPage {
+    pub receipts: Vec<ReceiptListed>,
+    pub next: Option<ReceiptsCursor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_gate_read::opening::read_trailing_option"
+    )]
+    pub upkeep: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_gate_read::opening::read_trailing_option"
+    )]
+    pub meta: Option<Vec<ReceiptMeta>>,
+}
+
+impl ReceiptsMetaPage {
+    pub(super) fn empty(counted: bool, wants_meta: bool) -> Self {
+        let page = ReceiptsCountedPage::empty(counted);
+        Self {
+            receipts: page.receipts,
+            next: page.next,
+            upkeep: page.upkeep,
+            meta: wants_meta.then(Vec::new),
+        }
+    }
+}
+
+impl Serialize for ReceiptsMetaPage {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            return Self::serialize(self, s);
+        }
+        if self.meta.is_some() {
+            (&self.receipts, self.next, self.upkeep, &self.meta).serialize(s)
+        } else if self.upkeep.is_some() {
+            (&self.receipts, self.next, self.upkeep).serialize(s)
+        } else {
+            (&self.receipts, self.next).serialize(s)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReceiptsMetaPage {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::deserialize(d)
+    }
+}
+
 fn decode_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     let (value, rest) = postcard::take_from_bytes::<T>(bytes).ok()?;
     rest.is_empty().then_some(value)
 }
 
-/// Decodes the ask of `vault.receipts` from its frame as [`ReceiptsFilterAsk`], else
-/// [`ReceiptsRecordAsk`], else [`ReceiptsByGrantAsk`], else [`ReceiptsAsk`]. Every byte of
-/// `frame.args` must be consumed by the matched layout.
-pub(super) fn decode_ask(input: &[u8]) -> Result<ReceiptsFilterAsk, Refusal> {
+/// Try the newest layout first. A match must consume every byte of `frame.args`.
+pub(super) fn decode_ask(input: &[u8]) -> Result<ReceiptsScopedAsk, Refusal> {
     let frame: core_pack_api::ActInput = postcard::from_bytes(input).map_err(|_| {
         Refusal::new(
             INPUT_UNREADABLE,
@@ -217,16 +358,14 @@ pub(super) fn decode_ask(input: &[u8]) -> Result<ReceiptsFilterAsk, Refusal> {
         )
     })?;
     let bytes = &frame.args;
-    if let Some(ask) = decode_exact::<ReceiptsFilterAsk>(bytes) {
+    if let Some(ask) = decode_exact::<ReceiptsScopedAsk>(bytes) {
         return Ok(ask);
     }
-    if let Some(ask) = decode_exact::<ReceiptsRecordAsk>(bytes) {
-        return Ok(ask.into());
-    }
-    if let Some(ask) = decode_exact::<ReceiptsByGrantAsk>(bytes) {
-        return Ok(ask.into());
-    }
-    if let Some(ask) = decode_exact::<ReceiptsAsk>(bytes) {
+    let legacy = decode_exact::<ReceiptsFilterAsk>(bytes)
+        .or_else(|| decode_exact::<ReceiptsRecordAsk>(bytes).map(Into::into))
+        .or_else(|| decode_exact::<ReceiptsByGrantAsk>(bytes).map(Into::into))
+        .or_else(|| decode_exact::<ReceiptsAsk>(bytes).map(Into::into));
+    if let Some(ask) = legacy {
         return Ok(ask.into());
     }
     Err(Refusal::new(
@@ -239,12 +378,13 @@ pub(super) fn decode_ask(input: &[u8]) -> Result<ReceiptsFilterAsk, Refusal> {
 /// table scan only when the view has no `gate.receipt_by_time` index.
 pub(super) fn collect_page(
     view: &dyn View,
-    ask: &ReceiptsFilterAsk,
+    ask: &ReceiptsScopedAsk,
     size: usize,
-) -> ReceiptsCountedPage {
-    match indexed_page(view, ask, size) {
+    scope: &ReceiptScope<'_>,
+) -> ReceiptsMetaPage {
+    match indexed_page(view, ask, size, scope) {
         Ok(page) => page,
-        Err(ReceiptRangeError::MissingIndex) => scan_page(view, ask, size),
+        Err(ReceiptRangeError::MissingIndex) => scan_page(view, ask, size, scope),
     }
 }
 
@@ -305,16 +445,18 @@ struct FilterState {
     admitted: usize,
     upkeep_committed: u64,
     upkeep_lookahead: u64,
+    meta: Option<Vec<ReceiptMeta>>,
 }
 
 impl FilterState {
-    fn new(size: usize, counted: bool) -> Self {
+    fn new(size: usize, ask: &ReceiptsScopedAsk) -> Self {
         Self {
             size,
-            counted,
+            counted: ask.is_counted(),
             admitted: 0,
             upkeep_committed: 0,
             upkeep_lookahead: 0,
+            meta: ask.wants_meta().then(Vec::new),
         }
     }
 
@@ -329,13 +471,17 @@ impl FilterState {
     fn admit(
         &mut self,
         view: &dyn View,
-        ask: &ReceiptsFilterAsk,
+        ask: &ReceiptsScopedAsk,
+        scope: &ReceiptScope<'_>,
         r: &Receipt,
     ) -> Option<ReceiptListed> {
         if ask.under.is_some_and(|grant| !r.under.contains(&grant)) {
             return None;
         }
         if ask.actor.is_some_and(|actor| r.actor != actor) {
+            return None;
+        }
+        if !scope.admits(view, &r.place, ask.place.as_ref()) {
             return None;
         }
         if self.counted && is_upkeep(r) {
@@ -352,6 +498,14 @@ impl FilterState {
         if ask.acts_only == Some(true) && did != Did::Act {
             return None;
         }
+        if let Some(meta) = &mut self.meta {
+            meta.push(ReceiptMeta {
+                place: r.place,
+                word: r.word.clone(),
+                made_with: r.made_with.clone(),
+                cost: r.cost.clone(),
+            });
+        }
         self.admitted += 1;
         Some(listed(r, did))
     }
@@ -360,7 +514,7 @@ impl FilterState {
         self,
         receipts: Vec<ReceiptListed>,
         next: Option<ReceiptsCursor>,
-    ) -> ReceiptsCountedPage {
+    ) -> ReceiptsMetaPage {
         let upkeep = self.counted.then(|| {
             if next.is_some() {
                 self.upkeep_committed
@@ -368,10 +522,11 @@ impl FilterState {
                 self.upkeep_committed + self.upkeep_lookahead
             }
         });
-        ReceiptsCountedPage {
+        ReceiptsMetaPage {
             receipts,
             next,
             upkeep,
+            meta: self.meta,
         }
     }
 }
@@ -382,25 +537,27 @@ impl FilterState {
 /// same page, cursor and count of upkeep as the walk of every head.
 fn indexed_page(
     view: &dyn View,
-    ask: &ReceiptsFilterAsk,
+    ask: &ReceiptsScopedAsk,
     size: usize,
-) -> Result<ReceiptsCountedPage, ReceiptRangeError> {
+    scope: &ReceiptScope<'_>,
+) -> Result<ReceiptsMetaPage, ReceiptRangeError> {
     if let Some(actor) = ask.actor {
-        match walked_page(view, ask, size, &super::ReceiptsWalk::OfActor(actor)) {
+        match walked_page(view, ask, size, scope, &super::ReceiptsWalk::OfActor(actor)) {
             Err(ReceiptRangeError::MissingIndex) => {}
             page => return page,
         }
     }
-    walked_page(view, ask, size, &super::ReceiptsWalk::ByTime)
+    walked_page(view, ask, size, scope, &super::ReceiptsWalk::ByTime)
 }
 
 fn walked_page(
     view: &dyn View,
-    ask: &ReceiptsFilterAsk,
+    ask: &ReceiptsScopedAsk,
     size: usize,
+    scope: &ReceiptScope<'_>,
     walk: &super::ReceiptsWalk,
-) -> Result<ReceiptsCountedPage, ReceiptRangeError> {
-    let mut state = FilterState::new(size, ask.is_counted());
+) -> Result<ReceiptsMetaPage, ReceiptRangeError> {
+    let mut state = FilterState::new(size, ask);
     let (receipts, next) = super::fold_receipt_walk(
         view,
         walk,
@@ -409,12 +566,17 @@ fn walked_page(
         ask.order,
         ask.after,
         size,
-        &mut |head| state.admit(view, ask, head),
+        &mut |head| state.admit(view, ask, scope, head),
     )?;
     Ok(state.finish(receipts, next))
 }
 
-fn scan_page(view: &dyn View, ask: &ReceiptsFilterAsk, size: usize) -> ReceiptsCountedPage {
+fn scan_page(
+    view: &dyn View,
+    ask: &ReceiptsScopedAsk,
+    size: usize,
+    scope: &ReceiptScope<'_>,
+) -> ReceiptsMetaPage {
     let after = ask.after.map(|c| (c.at, c.receipt));
     let mut heads: Vec<Receipt> = view
         .scan(&TABLE_RECEIPT, b"")
@@ -424,12 +586,12 @@ fn scan_page(view: &dyn View, ask: &ReceiptsFilterAsk, size: usize) -> ReceiptsC
         .filter(|r| after.is_none_or(|after| ask.order.compare((r.at, r.id), after).is_gt()))
         .collect();
     heads.sort_by(|a, b| ask.order.compare((a.at, a.id), (b.at, b.id)));
-    let mut state = FilterState::new(size, ask.is_counted());
+    let mut state = FilterState::new(size, ask);
     let mut receipts = Vec::new();
     let mut last_cursor = None;
     let mut next = None;
     for head in &heads {
-        let Some(item) = state.admit(view, ask, head) else {
+        let Some(item) = state.admit(view, ask, scope, head) else {
             continue;
         };
         if receipts.len() == size {
@@ -464,6 +626,62 @@ mod tests {
             ..ActInput::default()
         }
         .encode()
+    }
+
+    #[test]
+    fn receipts_grant_b3_legacy_and_meta_wire_roundtrip() {
+        let item = ReceiptListed {
+            at: Moment(10),
+            did: Did::Read,
+            verb: Name::new("health.run"),
+            actor: Holder::person(id("ann")),
+            call: CallId(id("call")),
+            outer: None,
+            end: ReceiptEnd::Refused,
+            receipt: ReceiptId(id("receipt")),
+        };
+        let mut page = ReceiptsMetaPage {
+            next: Some(ReceiptsCursor {
+                at: item.at,
+                receipt: item.receipt,
+            }),
+            receipts: vec![item],
+            upkeep: None,
+            meta: None,
+        };
+        let mut vault = proofs_host::Vault::open(proofs_host::Build::default());
+        let forms = vault.host().forms();
+        let roundtrip = |page: &ReceiptsMetaPage, bytes: Vec<u8>| {
+            assert_eq!(postcard::to_allocvec(page).unwrap(), bytes);
+            assert_eq!(
+                decode_exact::<ReceiptsMetaPage>(&bytes).as_ref(),
+                Some(page)
+            );
+            let json = forms.output(&RECEIPTS, &bytes).unwrap();
+            assert_eq!(json.get("upkeep").is_some(), page.upkeep.is_some());
+            assert_eq!(json.get("meta").is_some(), page.meta.is_some());
+            assert_eq!(&proofs_host::program::read::<ReceiptsMetaPage>(&json), page);
+        };
+        let legacy = ReceiptsPage {
+            receipts: page.receipts.clone(),
+            next: page.next,
+        };
+        roundtrip(&page, postcard::to_allocvec(&legacy).unwrap());
+        page.upkeep = Some(3);
+        let counted = ReceiptsCountedPage {
+            receipts: page.receipts.clone(),
+            next: page.next,
+            upkeep: page.upkeep,
+        };
+        roundtrip(&page, postcard::to_allocvec(&counted).unwrap());
+        page.meta = Some(vec![ReceiptMeta {
+            place: core_rows::scope::Place::whole_world(id("home")),
+            word: Some(Name::new("health.refused")),
+            made_with: None,
+            cost: None,
+        }]);
+        let four = (&page.receipts, page.next, page.upkeep, &page.meta);
+        roundtrip(&page, postcard::to_allocvec(&four).unwrap());
     }
 
     #[test]

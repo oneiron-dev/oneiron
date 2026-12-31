@@ -1,4 +1,4 @@
-//! The registered input form of `vault.receipts` is `ReceiptsFilterAsk`.
+//! The registered input form of `vault.receipts` is `ReceiptsScopedAsk`.
 
 use core_base::register::Name;
 use core_pack_api::forms::{FormNames, Walked};
@@ -16,7 +16,7 @@ fn the_receipts_ask_form_is_walked_as_receipts_by_grant_ask() {
         .collect();
     assert_eq!(found.len(), 1);
     let want = Walked::Form(std::any::type_name::<
-        core_gate_bodies::core_body::part_b::vault::ReceiptsFilterAsk,
+        core_gate_bodies::core_body::part_b::vault::ReceiptsScopedAsk,
     >());
     assert_eq!(found[0], &want);
 }
