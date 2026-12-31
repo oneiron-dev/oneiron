@@ -2794,7 +2794,23 @@ fn contention_across_shared_provider_and_shared_person_across_places() {
         (indep_line.0, 1_000),
         (decoy_cash.0, 1_000),
     ]);
+    // G109 reads the Vault's wire_chat.servers when binding a loopback offer. On resume
+    // the Gate rechecks that read before handing back the binding. Give sight of the
+    // Setting's place, not a wider reach for model calls or spending.
+    let servers = v.host().gate().store_snapshot().scan(
+        &Name::new("setting.value"),
+        format!("{}\0", wire.name("servers")).as_bytes(),
+    );
+    let [(_, server_row)] = servers.as_slice() else {
+        panic!("expected one Vault server setting");
+    };
     for person in [alice.person, bob.person, child.person] {
+        v.give(
+            Holder::person(person),
+            None,
+            &[powers::READ],
+            Reach::At(server_row.place),
+        );
         v.give_with_line_maxima(
             Holder::person(person),
             Some(roles::MEMBER),
