@@ -2917,6 +2917,14 @@ pub(super) fn act_facts(
             } else if let core_setting::MayChange::UnderOwnerGrant(_) =
                 judge::may_change_key(read, &f.actor, &judged.power, &key)?
             {
+                // The Grant covers the guard on a loosening (T10). A tightening or a repeat
+                // reaches no guard, but changing a risky key is not an agent's ordinary work.
+                // Let a row or role, not the reversible-work fallback, waive Check-in.
+                if facts.actor.kind == core_people::PersonKind::Agent
+                    && matches!(f.actor, ProvedActor::Person(_))
+                {
+                    facts.persons_default = false;
+                }
                 facts.granted.insert(GuardedEffect::SecurityControlOff);
             }
         }

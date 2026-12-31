@@ -833,6 +833,52 @@ impl OwnKeyActs {
     }
 }
 
+#[test]
+fn an_agents_risky_setting_waits_for_checkin_before_the_device_gets_a_frame() {
+    use crate::core_body::part_a::setting::{SET, SlotValue, WriteMode};
+    use crate::tables::{RECOVERY_WAIT_DEFAULT_MS, keys::RECOVERY_WAIT_MS};
+    use crate::types::CallId;
+    use core_decls::grant::Holder;
+    use core_decls::setting::Value;
+    use proofs_host::{
+        Build, Reach, SettingPlace, Vault, done, log_place, openings::plain, refused,
+    };
+
+    let mut vault = Vault::open(Build::default());
+    let agent = vault.let_in_agent("scout", None);
+    let actor = Holder::person(agent.person);
+    let power = proofs_host::setting_key_power(&RECOVERY_WAIT_MS).unwrap();
+    vault.give(actor, None, &[SET, power], Reach::Vault);
+    let slot = SlotValue {
+        key: RECOVERY_WAIT_MS,
+        place: SettingPlace::Vault,
+        value: Value::Int(2 * RECOVERY_WAIT_DEFAULT_MS),
+    };
+    // The door sends a bare value. An explicit Pin reaches the guard even for a longer wait.
+    let place = log_place();
+    for (name, frame) in [
+        ("value", plain(&slot)),
+        ("pin", plain(&slot.with_mode(WriteMode::Pin))),
+    ] {
+        let call = CallId::of(&[name.as_bytes()]);
+        let first = vault.call_named(name, &agent.key, SET, frame.clone(), place);
+        let gate = vault.host().gate();
+        assert!(gate.call_is_held_for(name, place, actor), "{first:?}");
+        let proof = vault.proof_of(call, &agent.key);
+        assert!(vault.host().acts_to_sign(call, &proof).is_empty());
+
+        vault.answer_the_one_open_ask();
+        let approved = vault.call_named(name, &agent.key, SET, frame.clone(), place);
+        assert_eq!(refused(approved).word, crate::words::SIGN_THIS_FIRST);
+        let proof = vault.proof_of(call, &agent.key);
+        let frames = vault.host().acts_to_sign(call, &proof);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].signer, vault.public_key_of(&agent.key));
+        let signed = vault.call_named_signed(name, &agent.key, SET, frame, place);
+        done(signed, &SET);
+    }
+}
+
 #[cfg(test)]
 #[path = "sign_device_tests.rs"]
 mod sign_device_tests;
