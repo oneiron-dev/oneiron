@@ -60,24 +60,88 @@ fn body_tier(body: BodyForm) -> (u8, &'static str) {
     }
 }
 
+fn same_access(parent: &VerbDecl, merged: &VerbDecl) -> bool {
+    match (&parent.access, &merged.access) {
+        (Access::Read, Access::Read) => true,
+        (Access::Write { class, .. }, Access::Write { class: c, .. }) => class == c,
+        _ => false,
+    }
+}
+
+fn admits_pair(parent: &VerbDecl, merged: &VerbDecl) -> bool {
+    parent.power == merged.power && parent.callers == merged.callers && same_access(parent, merged)
+}
+
+// Every declaration of an existing name must agree. Only a new name can use a sibling.
+fn parents_admit(
+    same_name: &[&VerbDecl],
+    on_power: &[&VerbDecl],
+    admits: impl Fn(&VerbDecl) -> bool,
+) -> bool {
+    if same_name.is_empty() {
+        on_power.iter().copied().any(admits)
+    } else {
+        same_name.iter().copied().all(admits)
+    }
+}
+
+fn audit_verb_access(
+    verb: &VerbDecl,
+    same_name: &[&VerbDecl],
+    on_power: &[&VerbDecl],
+    widened: &mut BTreeSet<MergeWidening>,
+) {
+    let mut class_widened = false;
+    if let Access::Write { class, .. } = &verb.access
+        && !parents_admit(same_name, on_power, |v| {
+            v.power == verb.power && same_access(v, verb)
+        })
+    {
+        widened.insert(MergeWidening::VerbClass {
+            verb: verb.name.clone(),
+            class: class.clone(),
+        });
+        class_widened = true;
+    }
+    if on_power.is_empty() && verb.callers.is_holders_of_power() {
+        return;
+    }
+    // A class change alone should not also be reported as a caller change.
+    let callers_admitted = parents_admit(same_name, on_power, |v| {
+        if class_widened {
+            v.power == verb.power && v.callers == verb.callers
+        } else {
+            admits_pair(v, verb)
+        }
+    });
+    if !callers_admitted {
+        widened.insert(MergeWidening::VerbCallers {
+            verb: verb.name.clone(),
+        });
+    }
+}
+
 fn audit_verbs(
     parents: &[&Declaration],
     merged: &Declaration,
     widened: &mut BTreeSet<MergeWidening>,
 ) {
     let mut by_power: BTreeMap<&Name, Vec<&VerbDecl>> = BTreeMap::new();
+    let mut by_name: BTreeMap<&Name, Vec<&VerbDecl>> = BTreeMap::new();
     let mut effects: BTreeSet<&Name> = BTreeSet::new();
     for verb in parents.iter().flat_map(|p| &p.verbs) {
         by_power.entry(&verb.power).or_default().push(verb);
+        by_name.entry(&verb.name).or_default().push(verb);
         effects.extend(&verb.effects);
     }
     for verb in &merged.verbs {
         let name = &verb.name;
-        let admitted = by_power
+        let on_power = by_power
             .get(&verb.power)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if admitted.is_empty() {
+        let same_name = by_name.get(name).map(Vec::as_slice).unwrap_or_default();
+        if on_power.is_empty() {
             widened.insert(MergeWidening::VerbPower {
                 verb: name.clone(),
                 power: verb.power.clone(),
@@ -91,22 +155,7 @@ fn audit_verbs(
                 });
             }
         }
-        // A class or caller rule on an unrelated power does not admit it on this one.
-        if let Access::Write { class, .. } = &verb.access
-            && !admitted
-                .iter()
-                .any(|v| matches!(&v.access, Access::Write { class: c, .. } if c == class))
-        {
-            widened.insert(MergeWidening::VerbClass {
-                verb: name.clone(),
-                class: class.clone(),
-            });
-        }
-        if (!admitted.is_empty() || !verb.callers.is_holders_of_power())
-            && !admitted.iter().any(|v| v.callers == verb.callers)
-        {
-            widened.insert(MergeWidening::VerbCallers { verb: name.clone() });
-        }
+        audit_verb_access(verb, same_name, on_power, widened);
     }
 }
 

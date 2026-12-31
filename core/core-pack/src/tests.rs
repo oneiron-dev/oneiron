@@ -1451,6 +1451,147 @@ fn b19_audit_merge_passes_non_widening_pack_and_bundle_merge_and_flags_every_wid
 }
 
 #[test]
+fn b19_same_named_recall_cannot_borrow_callers_from_send() {
+    use merge::{MergeWidening::VerbCallers, audit_merge, require_non_widening_merge};
+
+    let mut parent = mail(Version::new(1, 0, 0));
+    // Even a sibling with the same write class cannot open recall to its callers.
+    parent.verbs[0].access = parent.verbs[1].access.clone();
+    parent.verbs[1].power = n("mail.message.send");
+    parent.verbs[1].callers = Callers::CoreOnly;
+    let mut merged = parent.clone();
+    merged.version = Version::new(2, 0, 0);
+    merged.parents.push(parent.pin());
+    assert!(audit_merge(&[&parent], &merged).unwrap().non_widening);
+
+    merged.verbs[1].callers = Callers::HoldersOfPower;
+    let audit = audit_merge(&[&parent], &merged).unwrap();
+    assert!(!audit.non_widening && audit.requires_owner_approval);
+    assert_eq!(
+        audit.widened,
+        [VerbCallers {
+            verb: n("mail.message.recall")
+        }]
+    );
+    refused_with(
+        require_non_widening_merge(&[&parent], &merged),
+        words::MERGE_WIDENED,
+    );
+
+    // A second parent that already opened recall cannot override the first.
+    let mut other = parent.clone();
+    other.verbs[1].callers = Callers::HoldersOfPower;
+    merged.parents.push(other.pin());
+    for parents in [[&parent, &other], [&other, &parent]] {
+        assert_eq!(audit_merge(&parents, &merged).unwrap(), audit);
+    }
+}
+
+#[test]
+fn b19_new_write_needs_class_and_callers_from_one_verb() {
+    use merge::{MergeWidening::VerbCallers, audit_merge, require_non_widening_merge};
+
+    let mut parent = mail(Version::new(1, 0, 0));
+    parent.verbs[1].power = n("mail.message.send");
+    parent.verbs[1].callers = Callers::CoreOnly;
+    let mut merged = parent.clone();
+    merged.version = Version::new(2, 0, 0);
+    merged.parents.push(parent.pin());
+    merged.verbs.push(VerbDecl {
+        name: n("mail.message.fast_recall"),
+        callers: Callers::HoldersOfPower,
+        ..parent.verbs[1].clone()
+    });
+    assert_eq!(
+        audit_merge(&[&parent], &merged).unwrap().widened,
+        [VerbCallers {
+            verb: n("mail.message.fast_recall")
+        }]
+    );
+    refused_with(
+        require_non_widening_merge(&[&parent], &merged),
+        words::MERGE_WIDENED,
+    );
+
+    merged.verbs.last_mut().unwrap().access = parent.verbs[0].access.clone();
+    assert!(audit_merge(&[&parent], &merged).unwrap().non_widening);
+}
+
+#[test]
+fn b19_neither_new_nor_existing_reads_can_borrow_write_callers() {
+    use merge::{MergeWidening::VerbCallers, audit_merge};
+
+    for callers in [
+        Callers::CoreOnly,
+        Callers::SubjectOwn,
+        Callers::ByItemHolderRule,
+    ] {
+        let mut parent = mail(Version::new(1, 0, 0));
+        parent.verbs[2].power = n("mail.message.send");
+        parent.verbs[2].callers = callers;
+        let mut merged = parent.clone();
+        merged.version = Version::new(2, 0, 0);
+        merged.parents.push(parent.pin());
+        merged.verbs[2].callers = Callers::HoldersOfPower;
+        merged.verbs.push(VerbDecl {
+            name: n("mail.copy"),
+            ..merged.verbs[2].clone()
+        });
+        assert_eq!(
+            audit_merge(&[&parent], &merged).unwrap().widened,
+            [
+                VerbCallers {
+                    verb: n("mail.copy")
+                },
+                VerbCallers {
+                    verb: n("mail.message.list")
+                },
+            ]
+        );
+    }
+}
+
+#[test]
+fn b19_switching_to_a_sibling_power_widens_callers_but_changing_only_class_does_not() {
+    use merge::{MergeWidening::*, audit_merge};
+
+    let mut parent = mail(Version::new(1, 0, 0));
+    parent.verbs[0].access = parent.verbs[1].access.clone();
+    parent.verbs[1].callers = Callers::CoreOnly;
+    let mut merged = parent.clone();
+    merged.version = Version::new(2, 0, 0);
+    merged.parents.push(parent.pin());
+    merged.verbs[1].power = n("mail.message.send");
+    merged.verbs[1].callers = Callers::HoldersOfPower;
+    let recall = n("mail.message.recall");
+    assert_eq!(
+        audit_merge(&[&parent], &merged).unwrap().widened,
+        [
+            VerbClass {
+                verb: recall.clone(),
+                class: n("checkin.class.reversible_work")
+            },
+            VerbCallers {
+                verb: recall.clone()
+            },
+        ]
+    );
+
+    merged.verbs[1] = parent.verbs[1].clone();
+    merged.verbs[1].access = Access::Write {
+        class: n("checkin.class.other"),
+        undo: Undo::Unstated,
+    };
+    assert_eq!(
+        audit_merge(&[&parent], &merged).unwrap().widened,
+        [VerbClass {
+            verb: recall,
+            class: n("checkin.class.other")
+        }]
+    );
+}
+
+#[test]
 fn b19_detect_overlapping_packs_finds_shared_intent_and_shared_brings_deterministically() {
     use merge::{OverlapReason::*, detect_overlapping_packs};
 
