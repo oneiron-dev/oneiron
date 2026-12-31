@@ -230,7 +230,10 @@ impl GateReadView {
                     || (marks.contains(&VerbMark::ListsRows)
                         && marks.contains(&VerbMark::ReadBesideOnTheGatesThread))
             }
-            VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } | VerbBody::NotHere => false,
+            VerbBody::Sandboxed { .. }
+            | VerbBody::Wasm { .. }
+            | VerbBody::Organ { .. }
+            | VerbBody::NotHere => false,
         }
     }
 
@@ -528,7 +531,10 @@ impl GateReadView {
                 }
                 output
             }
-            VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } | VerbBody::NotHere => {
+            VerbBody::Sandboxed { .. }
+            | VerbBody::Wasm { .. }
+            | VerbBody::Organ { .. }
+            | VerbBody::NotHere => {
                 return PureReadOutcome::Fallback;
             }
         };

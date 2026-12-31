@@ -1023,7 +1023,8 @@ fn read_one_level_down<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 // The body's form (DESIGN.md 4.6)
 // ---------------------------------------------------------------------------------------------
 
-/// The form a pack's body takes: one declaration, a body in one of four forms (DESIGN.md 4.6).
+/// The form a pack's body takes (DESIGN.md 4.6). Append only: kept declarations use
+/// the variant index on the postcard wire, independently of the merge tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BodyForm {
     /// No code: words and data, the pack as the docs define it.
@@ -1035,6 +1036,8 @@ pub enum BodyForm {
     // OPEN[S1-Q3]: answer A built; under B this variant goes and a compiled pack's verbs become organs, the declaration unchanged.
     /// Compiled code in a crate of its own that arrives with a build ([`crate::CompiledBody`]).
     Compiled,
+    /// A pinned WebAssembly component run by the Gate through the in-program Wasm fence.
+    Wasm { module: ContentHash },
 }
 
 impl BodyForm {

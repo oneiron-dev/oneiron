@@ -41,6 +41,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+const WASM_ENTRY: &str = "body/module.wasm";
+
 /// Canonicalized pack folder root. No path outside this directory can be read.
 #[derive(Clone, Debug)]
 struct ContainedRoot(PathBuf);
@@ -197,7 +199,15 @@ pub(crate) fn load_pack_folder(folder: &Path) -> Result<LoadedPack, String> {
             .map_err(|e| format!("declaration.json is not valid UTF-8: {e}"))?;
         let value: Value = serde_json::from_str(&text)
             .map_err(|e| format!("declaration.json is not valid JSON: {e}"))?;
-        parse_hub_declaration(&root, &value)?
+        let (decl, mut uploads) = parse_hub_declaration(&root, &value)?;
+        if matches!(decl.body, BodyForm::Wasm { .. }) {
+            uploads.push(UploadBlob {
+                rel_path: decl_json_path.raw,
+                hash: ContentHash::of(text.as_bytes()),
+                bytes: text.into_bytes(),
+            });
+        }
+        (decl, uploads)
     } else if root.exists_file(&pack_md_path)? {
         let bytes = root.read_bytes(&pack_md_path)?;
         let text =
@@ -253,12 +263,15 @@ fn parse_canonical_pack_md(
         });
     }
 
-    if let BodyForm::Sandboxed { code } = decl.body
-        && !declared_by_hash.contains_key(&code)
-    {
+    let (code, candidates): (_, &[&str]) = match decl.body {
+        BodyForm::Sandboxed { code } => (code, &["body/index.ts", "body/index.js"]),
+        BodyForm::Wasm { module } => (module, &[WASM_ENTRY]),
+        _ => return Ok((decl, uploads)),
+    };
+    if !declared_by_hash.contains_key(&code) {
         let mut mismatch: Option<String> = None;
         let mut found = None;
-        for cand in ["body/index.ts", "body/index.js"] {
+        for &cand in candidates {
             let rel = ContainedRelPath::parse(cand)?;
             if !root.exists_file(&rel)? {
                 continue;
@@ -520,7 +533,13 @@ fn parse_hub_body(
     let form = obj.get("form").and_then(Value::as_str).unwrap_or("none");
     match form.to_ascii_lowercase().as_str() {
         "none" => Ok((BodyForm::None, None)),
-        "sandboxed" => {
+        kind @ ("sandboxed" | "wasm") => {
+            let wasm = kind == "wasm";
+            let (default_entry, pin_field) = if wasm {
+                (WASM_ENTRY, "module")
+            } else {
+                ("body/index.ts", "code")
+            };
             let entry = obj
                 .get("entry")
                 .filter(|v| !v.is_null())
@@ -529,7 +548,7 @@ fn parse_hub_body(
                         .ok_or_else(|| "body.entry must be a string".to_owned())
                 })
                 .transpose()?
-                .unwrap_or("body/index.ts");
+                .unwrap_or(default_entry);
             let rel = ContainedRelPath::parse(entry)?;
             let entry_bytes = root.read_bytes(&rel)?;
             let code = ContentHash::of(&entry_bytes);
@@ -537,20 +556,30 @@ fn parse_hub_body(
                 let expected = expected_val
                     .as_str()
                     .ok_or_else(|| "body.content_hash_sha256 must be a hex string".to_owned())?;
-                verify_hex_code_hash(expected, code, "body.content_hash_sha256")?;
+                let label = "body.content_hash_sha256";
+                if wasm {
+                    verify_file_sha256_or_content_hash(expected, &entry_bytes, code, label)?;
+                } else {
+                    verify_hex_code_hash(expected, code, label)?;
+                }
             }
-            if let Some(code_val) = obj.get("code").filter(|v| !v.is_null()) {
-                let expected = parse_content_hash(code_val, "body.code")?;
+            if let Some(value) = obj.get(pin_field).filter(|v| !v.is_null()) {
+                let expected = parse_content_hash(value, &format!("body.{pin_field}"))?;
                 if expected != code {
                     return Err(format!(
-                        "body.code mismatch: expected {}, got {}",
+                        "body.{pin_field} mismatch: expected {}, got {}",
                         hex::encode(&expected.0),
                         hex::encode(&code.0)
                     ));
                 }
             }
+            let body = if wasm {
+                BodyForm::Wasm { module: code }
+            } else {
+                BodyForm::Sandboxed { code }
+            };
             Ok((
-                BodyForm::Sandboxed { code },
+                body,
                 Some(UploadBlob {
                     rel_path: entry.to_owned(),
                     bytes: entry_bytes,

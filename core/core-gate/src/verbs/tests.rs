@@ -107,6 +107,57 @@ fn pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matc
     assert!(verbs.get(&n("mail.message.send")).is_none());
 }
 
+#[test]
+fn wasm_requires_the_runner_even_with_a_linked_body_claiming_its_pin() {
+    let (store, mut w) = store_with_core();
+    let module = ContentHash::of(b"component");
+    let mut pack = mail(Version::new(1, 0, 0));
+    pack.body = BodyForm::Wasm { module };
+    install_active(&store, &mut w, &pack);
+    let (_, verbs) = table_for(&store, &[], &[body_of(&pack)]);
+    assert_eq!(verbs.here_of(&pack.name), Some(Here::PassedOn));
+    let name = n("mail.message.list");
+    assert!(matches!(verbs.get(&name).unwrap().body, VerbBody::NotHere));
+
+    verbs.attach_runner();
+    assert_eq!(verbs.here_of(&pack.name), Some(Here::Active));
+    let row = verbs.get(&name).unwrap();
+    assert!(matches!(row.body, VerbBody::Wasm { module: pin } if pin == module));
+    let verb = &row.entry.decl;
+    assert_eq!(
+        verbs
+            .sandbox_imports(&pack.name, module, verb)
+            .unwrap_err()
+            .word,
+        crate::words::STALE
+    );
+    let stale = ContentHash::of(b"previous component");
+    assert_eq!(
+        verbs
+            .wasm_imports(&pack.name, stale, verb)
+            .unwrap_err()
+            .word,
+        crate::words::STALE
+    );
+}
+
+#[test]
+fn only_a_javascript_pin_can_supply_sandbox_hook_source() {
+    let (store, mut w) = store_with_core();
+    let code = ContentHash::of(b"shared bytes");
+    let version = Version::new(1, 0, 0);
+    let mut js = Declaration::new(n("script"), version);
+    js.body = BodyForm::Sandboxed { code };
+    let mut wasm = Declaration::new(n("component"), version);
+    wasm.body = BodyForm::Wasm { module: code };
+    install_active(&store, &mut w, &js);
+    install_active(&store, &mut w, &wasm);
+    let (_, verbs) = table_for(&store, &[], &[]);
+    verbs.attach_runner();
+    assert_eq!(verbs.sandbox_code(&js.name), Some(code));
+    assert_eq!(verbs.sandbox_code(&wasm.name), None);
+}
+
 /// Need G32 (PK6, PK22): an organ pack in force is passed on until the Gate's organ host has the build it pins, and
 /// then its verbs and jobs run here. The runner and the organ host are bound apart: either may come first, and
 /// neither undoes what the other bound.

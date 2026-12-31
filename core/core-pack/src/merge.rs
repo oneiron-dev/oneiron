@@ -55,8 +55,9 @@ fn body_tier(body: BodyForm) -> (u8, &'static str) {
     match body {
         BodyForm::None => (0, "None"),
         BodyForm::Sandboxed { .. } => (1, "Sandboxed"),
-        BodyForm::Organ { .. } => (2, "Organ"),
-        BodyForm::Compiled => (3, "Compiled"),
+        BodyForm::Wasm { .. } => (2, "Wasm"),
+        BodyForm::Organ { .. } => (3, "Organ"),
+        BodyForm::Compiled => (4, "Compiled"),
     }
 }
 

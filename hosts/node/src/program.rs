@@ -107,7 +107,7 @@
 mod image;
 mod import_folder;
 #[path = "program/install_folder.rs"]
-mod install_folder;
+pub(crate) mod install_folder;
 pub mod statement;
 pub mod subscribe;
 pub(crate) mod unit;
@@ -408,7 +408,7 @@ pub fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
     fenced_runner_with_forms(Arc::new(Forms::default()))
 }
 
-/// Code mode with the host's text forms for JavaScript imports and answers.
+/// Code mode with the host's text forms for JavaScript and Wasm imports and answers.
 pub fn fenced_runner_with_forms(
     forms: Arc<Forms>,
 ) -> Option<Box<dyn core_gate::types::LocalRunner>> {
@@ -422,8 +422,9 @@ fn fenced_runner_admitting(
     speakers: crate::outside::Speakers,
 ) -> (Option<Box<dyn core_gate::types::LocalRunner>>, bool) {
     use crate::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
-    use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
+    use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM, FENCE_WASM_IN_PROGRAM};
 
+    let wasm = crate::fenced_wasm::WasmComponentFence::fence(forms.clone());
     let mut fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![(
         FENCE_JS_IN_PROGRAM,
         crate::fenced_js::QuickJs::fence(
@@ -431,6 +432,10 @@ fn fenced_runner_admitting(
             Arc::new(move |verb, bytes| forms.model_output(verb, bytes)),
         ),
     )];
+    match wasm {
+        Ok(fence) => fences.push((FENCE_WASM_IN_PROGRAM, fence)),
+        Err(_) => eprintln!("Wasm fence unavailable; Wasm starts will be refused"),
+    }
     let runs = std::env::temp_dir().join("oneiron-code-runs");
     let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable())
         .map(|p| p.with_speakers(speakers));

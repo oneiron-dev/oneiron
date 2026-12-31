@@ -372,7 +372,10 @@ impl Worker<'_> {
                 .into_iter()
                 .all(|phase| read.tables.hooks_on(&req.verb, phase).next().is_none())
             && match &row.body {
-                VerbBody::NotHere | VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } => false,
+                VerbBody::NotHere
+                | VerbBody::Sandboxed { .. }
+                | VerbBody::Wasm { .. }
+                | VerbBody::Organ { .. } => false,
                 VerbBody::Core(_) => {
                     hands::route_of(&req.verb, read.folded.rooted).is_none()
                         && req.verb != crate::core_body::part_a::memory::OPEN_HELD

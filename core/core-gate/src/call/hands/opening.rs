@@ -278,6 +278,7 @@ pub(crate) fn core_write_once_countable(
         crate::verbs::VerbBody::NotHere => return false,
         crate::verbs::VerbBody::Pack(_)
         | crate::verbs::VerbBody::Sandboxed { .. }
+        | crate::verbs::VerbBody::Wasm { .. }
         | crate::verbs::VerbBody::Organ { .. } => return true,
         crate::verbs::VerbBody::Core(_) => {}
     }

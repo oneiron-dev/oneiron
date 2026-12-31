@@ -334,6 +334,10 @@ enum Wire {
     Json,
 }
 
+fn json_body(body: BodyForm) -> bool {
+    matches!(body, BodyForm::Sandboxed { .. } | BodyForm::Wasm { .. })
+}
+
 struct RpcForms<'a> {
     input: &'a Name,
     output: &'a Name,
@@ -357,7 +361,7 @@ impl Forms {
     pub fn of(core: &Declaration, compiled: &[Declaration], walks: &[WalkForms]) -> Forms {
         let mut forms = Forms::walked(walks);
         for decl in std::iter::once(core).chain(compiled) {
-            if !matches!(decl.body, BodyForm::Sandboxed { .. }) {
+            if !json_body(decl.body) {
                 for verb in &decl.verbs {
                     forms
                         .verbs
@@ -377,7 +381,7 @@ impl Forms {
     /// Publish a pack's declared shapes and its sandboxed verbs to every clone.
     /// A compiled verb still needs its walked codec: its wire is not JSON.
     pub fn register_declaration(&self, decl: &Declaration) {
-        if decl.forms.is_empty() && !matches!(decl.body, BodyForm::Sandboxed { .. }) {
+        if decl.forms.is_empty() && !json_body(decl.body) {
             return;
         }
         let mut registry = self.declared.write().unwrap();
@@ -388,7 +392,7 @@ impl Forms {
                     .insert(form.name.clone(), form.shape.clone());
             }
         }
-        if matches!(decl.body, BodyForm::Sandboxed { .. }) {
+        if json_body(decl.body) {
             for verb in &decl.verbs {
                 if !self.verbs.contains_key(&verb.name) {
                     registry

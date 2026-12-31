@@ -25,6 +25,8 @@ pub enum VerbBody {
     Pack(Arc<dyn core_pack_api::CompiledBody + Send + Sync>),
     /// The in-force declaration pins the source. Only the Gate can start it.
     Sandboxed { code: ContentHash },
+    /// A pinned WebAssembly component. Only the Gate can start it.
+    Wasm { module: ContentHash },
     /// The in-force declaration pins the build of an organ, a process of its own, and the organ host
     /// attached to this table has that build. Only the Gate can start it.
     Organ { build: ContentHash },
@@ -87,6 +89,14 @@ pub struct VerbRow {
     pub body: VerbBody,
 }
 
+/// A runner pin binds both the interpreter and its bytes, even when two packs
+/// happen to name the same hash.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SandboxPin {
+    Javascript(ContentHash),
+    Wasm(ContentHash),
+}
+
 #[derive(Default)]
 struct VerbTableInner {
     rows: BTreeMap<Name, VerbRow>,
@@ -94,7 +104,7 @@ struct VerbTableInner {
     /// active). A pack with no catalogue row is not here: a body with no install is inert.
     packs: BTreeMap<Name, Here>,
     /// The catalogue can pin a sandbox even on a machine without a runner.
-    sandboxes: BTreeMap<Name, (ContentHash, BTreeSet<Name>)>,
+    sandboxes: BTreeMap<Name, (SandboxPin, BTreeSet<Name>)>,
     /// Only the rows which change when the Gate supplies its local runner.
     running: OnceLock<BTreeMap<Name, VerbRow>>,
     /// The catalogue can pin an organ's build even on a machine without an organ host: an absent
@@ -133,9 +143,13 @@ impl VerbTable {
                     .rows
                     .iter()
                     .filter_map(|(name, row)| {
-                        let &(code, _) = self.inner.sandboxes.get(&row.owner)?;
+                        let &(pin, _) = self.inner.sandboxes.get(&row.owner)?;
+                        let body = match pin {
+                            SandboxPin::Javascript(code) => VerbBody::Sandboxed { code },
+                            SandboxPin::Wasm(module) => VerbBody::Wasm { module },
+                        };
                         let row = VerbRow {
-                            body: VerbBody::Sandboxed { code },
+                            body,
                             ..row.clone()
                         };
                         Some((name.clone(), row))
@@ -194,11 +208,27 @@ impl VerbTable {
         code: ContentHash,
         verb: &core_pack_api::VerbDecl,
     ) -> Result<Vec<Name>, Refusal> {
+        self.guest_imports(pack, SandboxPin::Javascript(code), verb)
+    }
+    pub fn wasm_imports(
+        &self,
+        pack: &Name,
+        module: ContentHash,
+        verb: &core_pack_api::VerbDecl,
+    ) -> Result<Vec<Name>, Refusal> {
+        self.guest_imports(pack, SandboxPin::Wasm(module), verb)
+    }
+    fn guest_imports(
+        &self,
+        pack: &Name,
+        expected: SandboxPin,
+        verb: &core_pack_api::VerbDecl,
+    ) -> Result<Vec<Name>, Refusal> {
         let (_, powers) = self
             .inner
             .sandboxes
             .get(pack)
-            .filter(|(pin, _)| *pin == code)
+            .filter(|(pin, _)| *pin == expected)
             .ok_or_else(|| {
                 Refusal::new(crate::words::STALE, "the sandbox's declaration changed")
             })?;
@@ -266,11 +296,14 @@ impl VerbTable {
     pub fn ordinary_role_presets(&self) -> &BTreeMap<Name, BTreeSet<Name>> {
         &self.inner.ordinary_role_presets
     }
-    /// The pinned source hash of an active sandboxed pack when a runner is attached.
+    /// Only a JavaScript pin may supply source to a sandboxed hook.
     /// Works even for a hook-only sandboxed pack that declares zero verbs.
     pub fn sandbox_code(&self, pack: &Name) -> Option<ContentHash> {
         self.inner.running.get()?;
-        self.inner.sandboxes.get(pack).map(|&(code, _)| code)
+        match self.inner.sandboxes.get(pack)?.0 {
+            SandboxPin::Javascript(code) => Some(code),
+            SandboxPin::Wasm(_) => None,
+        }
     }
     /// PK-4: the pack's verbs and jobs run on this machine.
     pub fn runs_here(&self, pack: &Name) -> bool {
@@ -351,9 +384,17 @@ pub fn build_verb_table(
             // Even a linked body claiming this pin cannot stand in for the sandbox or the organ.
             match decl.body {
                 BodyForm::Sandboxed { code } => {
-                    table
-                        .sandboxes
-                        .insert(pack.clone(), (code, decl.grant_asked.powers));
+                    table.sandboxes.insert(
+                        pack.clone(),
+                        (SandboxPin::Javascript(code), decl.grant_asked.powers),
+                    );
+                    here = Here::PassedOn;
+                }
+                BodyForm::Wasm { module } => {
+                    table.sandboxes.insert(
+                        pack.clone(),
+                        (SandboxPin::Wasm(module), decl.grant_asked.powers),
+                    );
                     here = Here::PassedOn;
                 }
                 BodyForm::Organ { build } => {

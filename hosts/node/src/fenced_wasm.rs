@@ -656,6 +656,155 @@ mod tests {
     // Lower verb-call with run-verb's arguments and forward the result at 0.
     const CALL: &[u8] = &[0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3, 0x41, 0, 0x10, 3];
 
+    mod gate {
+        use super::*;
+        use crate::program::{fenced_runner_with_forms, install_folder::load_pack_folder};
+        use core_base::hex;
+        use core_gate::verbs::PinnedSource;
+        use core_pack_api::decls::grant::powers;
+        use core_pack_api::{ActInput, BodyForm, Declaration, VerbDecl, Version};
+        use core_vault::log::log_place;
+        use proofs_host::{Build, Vault, done, large_files::filing, refused};
+        use serde_json::json;
+        use std::fs;
+
+        fn vault() -> Vault {
+            let (files, body) = filing();
+            let build = Build::default()
+                .with_pack(files.clone(), body)
+                .opening_with(|opening| {
+                    let core = core_gate::tables::core_decl().unwrap();
+                    let forms = Forms::of(&core, &[], &[]);
+                    opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
+                });
+            let mut vault = Vault::open(build);
+            vault.install(&files);
+            vault
+        }
+
+        fn pack(name: Name, verb: Name, module: ContentHash) -> Declaration {
+            let mut decl = Declaration::new(name, Version::new(1, 0, 0));
+            decl.body = BodyForm::Wasm { module };
+            decl.verbs.push(VerbDecl::read(
+                verb,
+                Name::new("pack.nothing"),
+                Name::new("pack.catalogue_listing"),
+            ));
+            decl
+        }
+
+        fn invoke(vault: &mut Vault, verb: Name, args: Vec<u8>) -> core_gate::types::CallAnswer {
+            let frame = ActInput {
+                args,
+                ..ActInput::default()
+            };
+            vault.owner_frame(verb, frame, log_place())
+        }
+
+        #[test]
+        fn installed_folder_runs_the_verified_component_on_the_json_wire() {
+            let mut vault = vault();
+            let dir = vault.machine.folder().join("pack");
+            let code = component(&[
+                0x41, 0, 0x20, 2, 0x36, 2, 4, // return the input string
+                0x41, 0, 0x20, 3, 0x36, 2, 8,
+            ]);
+            let module = ContentHash::of(&code);
+            let sha = ring::digest::digest(&ring::digest::SHA256, &code);
+            let manifest = json!({
+                "name": "demo", "version": "1.0.0",
+                "body": {
+                    "form": "wasm", "module": hex::encode(&module.0),
+                    "content_hash_sha256": hex::encode(sha.as_ref())
+                },
+                "verbs": [{"name": ECHO, "input": "demo.value", "output": "demo.value"}],
+                "forms": {"demo.value": "u64"}
+            });
+            fs::create_dir_all(dir.join("body")).unwrap();
+            fs::write(dir.join("body/module.wasm"), &code).unwrap();
+            let path = dir.join("declaration.json");
+            fs::write(&path, manifest.to_string()).unwrap();
+            let loaded = load_pack_folder(&dir).unwrap();
+            assert_eq!(loaded.decl.body, BodyForm::Wasm { module });
+            assert!(
+                loaded
+                    .uploads
+                    .iter()
+                    .any(|blob| blob.rel_path == "declaration.json")
+            );
+            for blob in &loaded.uploads {
+                vault.file(&blob.rel_path, &blob.bytes, log_place());
+            }
+            vault.install(&loaded.decl);
+            let forms = Forms::default();
+            forms.register_declaration(&loaded.decl);
+            let args = forms.args(&ECHO, "42", None).unwrap().unwrap();
+            let (output, _) = done(invoke(&mut vault, ECHO, args), &ECHO);
+            assert_eq!(forms.output(&ECHO, &output), Some(json!(42)));
+
+            for field in ["content_hash_sha256", "module"] {
+                let mut wrong = manifest.clone();
+                wrong["body"][field] = json!("0".repeat(64));
+                fs::write(&path, wrong.to_string()).unwrap();
+                assert!(load_pack_folder(&dir).unwrap_err().contains(field));
+            }
+        }
+
+        #[test]
+        fn only_the_pack_that_asked_for_read_can_import_the_catalogue() {
+            // Call pack.list_catalogue with run-verb's JSON argument. Forward
+            // the result tag too, so a denied import refuses the outer call.
+            let target = b"pack.list_catalogue";
+            let mut program = Vec::new();
+            for (offset, byte) in target.iter().enumerate() {
+                program.extend([0x41, 16, 0x41, byte | 0x80, 0, 0x3a, 0, offset as u8]);
+            }
+            program.extend([0x41, 16, 0x41, target.len() as u8]);
+            program.extend_from_slice(&CALL[4..]);
+            let code = component(&program);
+            let module = ContentHash::of(&code);
+            let mut vault = vault();
+            vault.file("list.wasm", &code, log_place());
+            const LIST: Name = Name::new("demo.list");
+            const DENIED: Name = Name::new("other.list");
+            let mut granted = pack(Name::new("demo"), LIST, module);
+            granted.grant_asked.powers.insert(powers::READ);
+            vault.install(&granted);
+            vault.install(&pack(Name::new("other"), DENIED, module));
+
+            let core = core_gate::tables::core_decl().unwrap();
+            let forms = Forms::of(&core, &[granted], &[]);
+            let args = forms.args(&LIST, "null", None).unwrap().unwrap();
+            let (output, _) = done(invoke(&mut vault, LIST, args), &LIST);
+            let catalogue = forms.output(&LIST, &output).unwrap();
+            assert!(
+                catalogue["packs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["name"] == "demo")
+            );
+            let refusal = refused(invoke(&mut vault, DENIED, b"null".to_vec()));
+            assert_eq!(refusal.word, GUEST_TRAPPED);
+            assert!(refusal.why.contains("verb not imported"), "{refusal}");
+        }
+
+        #[test]
+        fn another_component_cannot_supply_a_missing_pin() {
+            let mut vault = vault();
+            let module = ContentHash::of(&component(&[]));
+            let (_, other) = vault.file("module.wasm", &component(&[0]), log_place());
+            vault.install(&pack(Name::new("demo"), ECHO, module));
+            let missing = refused(invoke(&mut vault, ECHO, b"null".to_vec()));
+            assert_eq!(missing.word, core_pack::words::FILE_BYTES_MISSING);
+
+            // Even if a fetch returned the other component under the requested
+            // key, the Gate cannot obtain a source to stage for the runner.
+            let fetched = PinnedSource::load(module, |_| Ok(vault.file_bytes(&other)));
+            assert!(matches!(fetched, Err(r) if r.word == core_pack::words::FILE_BYTES_NOT_PINNED));
+        }
+    }
+
     // The Runner owns the waiting instance and is the only route back in.
     mod runner {
         use super::*;
@@ -916,6 +1065,31 @@ mod tests {
                 setting: BUDGET.setting
             }
         );
+    }
+
+    #[test]
+    fn bulk_memory_fill_yields_to_a_mid_run_deadline() {
+        // Wasmtime 48 charges fuel per byte. A single fill exceeds LOOK_EVERY,
+        // so the async fuel yield must let step observe a live deadline expiring.
+        let code = component(&[
+            0x41, 0xff, 3, 0x40, 0, 0x1a, // grow by 511 pages to 32 MiB
+            0x03, 0x40, // loop
+            0x41, 0, 0x41, 1, // destination and value
+            0x41, 0x80, 0x80, 0x80, 0x10, // 32 MiB
+            0xfc, 0x0b, 0, // memory.fill
+            0x0c, 0, 0x0b, // br 0; end
+        ]);
+        let fence = WasmComponentFence::fence(Arc::default()).unwrap();
+        let mut fuel = u64::MAX;
+        let mut guest = fence.load(&code, ADD_INPUT, &mut fuel).unwrap();
+        let began = std::time::Instant::now();
+        with_run_deadline(75, || {
+            assert!(!run_expired());
+            assert_eq!(guest.step(None, &mut fuel), GuestStep::OutOfFuel);
+            assert!(run_expired());
+        });
+        let elapsed = began.elapsed();
+        assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
     }
 
     #[test]

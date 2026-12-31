@@ -4517,7 +4517,10 @@ fn port_facts<'a>(
     Box::new(nested::PortFacts {
         act: f.header(judged.input.place, judged.under()),
         clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
-        declared: if matches!(f.row.body, VerbBody::Sandboxed { .. }) {
+        declared: if matches!(
+            f.row.body,
+            VerbBody::Sandboxed { .. } | VerbBody::Wasm { .. }
+        ) {
             // The Gate, not the guest, drives these two operations. A sandbox has
             // no port API, even if its declaration lists other operations.
             use core_pack_api::{PortCall, runner};
@@ -5021,7 +5024,10 @@ fn run_body_with_input(
             }
             ran
         }
-        VerbBody::Pack(_) | VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } => {
+        VerbBody::Pack(_)
+        | VerbBody::Sandboxed { .. }
+        | VerbBody::Wasm { .. }
+        | VerbBody::Organ { .. } => {
             // Only the declared program path uses the judgement without adding this pack.
             let holders = judged.power.holders.as_slice();
             let runs_caller_program =
@@ -5156,6 +5162,7 @@ fn run_body_with_input(
                 VerbBody::Sandboxed { code } => {
                     calls.run_sandboxed(&read, &judged.verb, *code, input)
                 }
+                VerbBody::Wasm { module } => calls.run_wasm(&read, &judged.verb, *module, input),
                 VerbBody::Organ { build } => calls.run_organ(&read, &judged.verb, *build, input),
                 _ => unreachable!("only pack bodies receive GateCalls"),
             };

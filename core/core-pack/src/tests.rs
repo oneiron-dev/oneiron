@@ -1313,6 +1313,47 @@ fn b19_validate_accepts_one_or_two_parents_and_rejects_three_duplicate_or_self_p
 }
 
 #[test]
+fn wasm_sits_between_sandboxed_and_organ_for_splits_and_merges() {
+    use merge::{MergeWidening::BodyFormEscalated, audit_merge, require_non_widening_merge};
+
+    let version = Version::new(1, 0, 0);
+    let pin = ContentHash::of(b"component");
+    let mut sandbox = Declaration::new(n("sandbox"), version);
+    sandbox.body = BodyForm::Sandboxed { code: pin };
+    let mut wasm = Declaration::new(n("component"), version);
+    wasm.body = BodyForm::Wasm { module: pin };
+    let mut child = Declaration::new(n("child"), version);
+    child.parents = vec![sandbox.pin()];
+    child.body = wasm.body;
+    assert_eq!(
+        audit_merge(&[&sandbox], &child).unwrap().widened,
+        vec![BodyFormEscalated {
+            from: "Sandboxed".into(),
+            to: "Wasm".into(),
+        }]
+    );
+    refused_with(
+        require_non_widening_merge(&[&sandbox], &child),
+        words::MERGE_WIDENED,
+    );
+    child.parents = vec![wasm.pin()];
+    child.body = sandbox.body;
+    require_non_widening_merge(&[&wasm], &child).unwrap();
+
+    child.body = wasm.body;
+    let mut other = Declaration::new(n("other"), version);
+    for body in [
+        wasm.body,
+        BodyForm::Organ { build: pin },
+        BodyForm::Compiled,
+    ] {
+        other.body = body;
+        child.parents = vec![other.pin(), wasm.pin()];
+        require_non_widening_merge(&[&other, &wasm], &child).unwrap();
+    }
+}
+
+#[test]
 fn b19_audit_merge_passes_non_widening_pack_and_bundle_merge_and_flags_every_widening() {
     use merge::{MergeWidening::*, audit_merge, require_non_widening_merge};
 

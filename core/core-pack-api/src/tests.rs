@@ -108,6 +108,22 @@ fn wire_port() -> PortDecl {
     port
 }
 
+#[test]
+fn body_form_keeps_the_postcard_tags_of_installed_declarations() {
+    let pin = ContentHash::of(b"body");
+    for (tag, body) in [
+        (0, BodyForm::None),
+        (1, BodyForm::Sandboxed { code: pin }),
+        (2, BodyForm::Organ { build: pin }),
+        (3, BodyForm::Compiled),
+        (4, BodyForm::Wasm { module: pin }),
+    ] {
+        let bytes = postcard::to_allocvec(&body).unwrap();
+        assert_eq!(bytes[0], tag);
+        assert_eq!(postcard::from_bytes::<BodyForm>(&bytes).unwrap(), body);
+    }
+}
+
 /// A declaration with one of everything a pack may declare.
 fn golden_declaration() -> Declaration {
     let mut d = Declaration::new(n("mail"), Version::new(1, 2, 3));
