@@ -1925,6 +1925,8 @@ pub static UNITS: &[FormUnits] = &[
             ("window.until_ms", UNIX_MS),
         ],
     ),
+    ("recall.form.op_expand_args", &[("max_tokens", TOKENS)]),
+    ("recall.form.op_expand_reply", &[("total_tokens", TOKENS)]),
     (
         "recall.form.plan_save_args",
         &[
