@@ -10,7 +10,7 @@
 use super::{FeedItem, Filed, MarkerKey, State};
 use crate::pages::file::{Entry, Held, Slot, Unread};
 use crate::pages::merge::{Merge, Run};
-use crate::pages::stand::{Begin, Fault, Stand};
+use crate::pages::stand::{Begin, Fault, PassBodies, Stand};
 use crate::pages::{
     PART_BLOB_ROW_USES, PART_BLOB_ROWS, PART_BLOB_USES, PART_FEED, PART_INDEX, PART_MARKERS,
     PART_ROWS,
@@ -472,19 +472,21 @@ impl Under {
     /// The row an entry of the files holds, with its body where that left its page. A body that cannot be read is
     /// noted like any read that fails, and answers `None`.
     pub fn kept_of(&self, slot: &Slot, entry: Entry) -> Option<Kept> {
-        self.kept_as(slot, entry, false)
+        self.kept_or_noted(self.stand.whole(slot, entry))
     }
 
-    /// [`Under::kept_of`] for a pass over the whole vault: a body it opens out of a unit asleep wakes nothing.
-    pub fn kept_in_a_pass(&self, slot: &Slot, entry: Entry) -> Option<Kept> {
-        self.kept_as(slot, entry, true)
+    /// [`Under::kept_of`] for a pass over many rows: the pages of bodies it opens are held by `pass`
+    /// and not by the cache, and no unit wakes ([`Stand::whole_in_a_pass_with`]).
+    pub fn kept_in_a_pass_with(
+        &self,
+        pass: &mut PassBodies,
+        slot: &Slot,
+        entry: Entry,
+    ) -> Option<Kept> {
+        self.kept_or_noted(self.stand.whole_in_a_pass_with(pass, slot, entry))
     }
 
-    fn kept_as(&self, slot: &Slot, entry: Entry, passing: bool) -> Option<Kept> {
-        let whole = match passing {
-            true => self.stand.whole_in_a_pass(slot, entry),
-            false => self.stand.whole(slot, entry),
-        };
+    fn kept_or_noted(&self, whole: Result<Entry, Unread>) -> Option<Kept> {
         match whole {
             Ok(Entry {
                 seq,

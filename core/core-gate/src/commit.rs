@@ -1351,23 +1351,34 @@ pub(crate) fn compress_store(gate: &mut Gate, machine: Id) {
 
 /// Hands the Store the Gate's word on its two Settings of size, as they are in force at `machine` (this one): the
 /// one number of memory (`store.memory_bytes`; by default a quarter of the memory the process may use, "free" for
-/// every page) and the room (`store.room_bytes`; by default "free", the disk's own end). At `open`, and after every
-/// commit that changed a row of Setting's. A value that cannot be read reads as the default.
+/// every page) and the room (`store.room_bytes`; by default "free", the disk's own end). After every commit that
+/// changed a row of Setting's; `open` hands them over before there is a Gate ([`size_store_from`]). A value that
+/// cannot be read reads as the default.
 pub(crate) fn size_store(gate: &mut Gate, machine: Id) {
-    use crate::tables::{Bytes, bytes_in_force, keys};
     let view = gate.store.snapshot();
-    let memory = match bytes_in_force(&view, &gate.tables.keys, &keys::MEMORY_BYTES, machine) {
+    size_store_from(&view, &gate.tables.keys, machine, &mut gate.writer.handle);
+}
+
+/// [`size_store`] by the Settings as `view` holds them, for the Store that `handle` writes.
+pub(crate) fn size_store_from(
+    view: &dyn View,
+    keys: &core_setting::KeyTable,
+    machine: Id,
+    handle: &mut core_store::WriteHandle,
+) {
+    use crate::tables::keys::{MEMORY_BYTES, ROOM_BYTES};
+    use crate::tables::{Bytes, bytes_in_force};
+    let memory = match bytes_in_force(view, keys, &MEMORY_BYTES, machine) {
         Bytes::Most(bytes) => Some(bytes),
         Bytes::Free => None,
         Bytes::Default => Some(memory_the_process_may_use() / 4),
     };
-    let room = match bytes_in_force(&view, &gate.tables.keys, &keys::ROOM_BYTES, machine) {
+    let room = match bytes_in_force(view, keys, &ROOM_BYTES, machine) {
         Bytes::Most(bytes) => Some(bytes),
         Bytes::Free | Bytes::Default => None,
     };
-    drop(view);
-    gate.writer.handle.hold_pages_under(memory);
-    gate.writer.handle.keep_within_room(room);
+    handle.hold_pages_under(memory);
+    handle.keep_within_room(room);
 }
 
 /// The memory the process may use: the smaller of what its control group allows and of what the machine has, as

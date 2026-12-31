@@ -9,7 +9,7 @@
 use crate::kinds::KindDecl;
 use crate::pages::file::{BodyAt, Entry, Held, PageFile, Passed, Slot, Unread};
 use crate::pages::merge::{Merge, Run};
-use crate::pages::stand::Begin;
+use crate::pages::stand::{Begin, PASS_BODY_PAGES, PassBodies};
 use crate::pages::{PART_ROWS, PART_WORD_GUARD, PART_WORD_KINDS};
 use crate::shared::{SharedMap, TableMap};
 use crate::state::over::{Over, Under, row_slot};
@@ -40,6 +40,11 @@ pub(crate) struct KeptRows {
     /// The commit being applied: what a row taken out is marked gone with.
     at: u64,
 }
+
+/// How many rows of a table a pass over it makes whole together, and how many bytes of bodies end
+/// such a stretch before that ([`KeptRows::from_table_in_a_pass`]).
+const STRETCH: usize = 256;
+const STRETCH_BYTES: u64 = 4 * 1024 * 1024;
 
 fn key_of(slot: &Slot) -> RowKey {
     RowKey {
@@ -135,7 +140,8 @@ impl KeptRows {
     }
 
     /// The kept rows from `start` on (from the first, with `None`), in key order, each owned by whoever takes it. A
-    /// pass over the whole vault (`passing`) reads the files ahead and counts as no use of a page.
+    /// pass over the whole vault (`passing`) reads the files ahead and counts as no use of a page; the pages of
+    /// bodies it opens it holds itself, a few of them and none in the cache ([`PassBodies`]).
     pub fn from<'a>(
         &'a self,
         start: Option<&'a RowKey>,
@@ -150,16 +156,51 @@ impl KeptRows {
         let begin = from.as_ref().map_or(Begin::Part(PART_ROWS), Begin::At);
         let files = under.stand.runs(PART_ROWS, begin, passing);
         let all = under.fault.ending(self.over(under, files, start));
+        let mut pass = PassBodies::default();
         Box::new(
             all.take_while(|(slot, _)| slot.part == PART_ROWS)
                 .filter_map(move |(slot, entry)| {
                     let kept = match passing {
-                        true => under.kept_in_a_pass(&slot, entry)?,
+                        true => under.kept_in_a_pass_with(&mut pass, &slot, entry)?,
                         false => under.kept_of(&slot, entry)?,
                     };
                     Some((key_of(&slot), kept))
                 }),
         )
+    }
+
+    /// The kept rows of `table` alone, in key order, each owned by whoever takes it, for a pass that
+    /// takes them all. No page is read that can hold none of them, and no body of a row of another
+    /// table is opened. They are made whole a stretch at a time ([`whole_rows`]), and nothing that
+    /// the pass opens is held by the cache.
+    pub fn from_table_in_a_pass<'a>(
+        &'a self,
+        table: &'a Name,
+    ) -> Box<dyn Iterator<Item = (RowKey, Kept)> + 'a> {
+        let Some(under) = self.below() else {
+            return Box::new(of_table(&self.now, table));
+        };
+        let files = under.stand.runs_table(PART_ROWS, table);
+        let all = self.layers(under, files, |map| of_table(map, table));
+        // Fused: once a page could not be read, which is noted, the runs are asked for nothing more.
+        let mut entries = under
+            .fault
+            .ending(all)
+            .take_while(move |(slot, _)| slot.part == PART_ROWS && slot.table == *table)
+            .fuse();
+        let mut pass = PassBodies::default();
+        let stretches = std::iter::from_fn(move || {
+            let (mut rows, mut bytes) = (Vec::new(), 0);
+            while rows.len() < STRETCH && bytes < STRETCH_BYTES {
+                let Some((slot, entry)) = entries.next() else {
+                    break;
+                };
+                bytes += body_bytes(&slot, &entry);
+                rows.push((slot, entry));
+            }
+            (!rows.is_empty()).then(|| whole_rows(under, &mut pass, rows))
+        });
+        Box::new(stretches.flatten())
     }
 
     /// The kept rows after `after` (from the first, with `None`) as whoever moves texts walks them, `most` at the
@@ -248,9 +289,11 @@ impl KeptRows {
             return Box::new(here.map(|(key, kept)| Ok((key.clone(), kept.clone()))));
         };
         let all = self.over(under, under.stand.runs_past(PART_ROWS, passed), None);
+        let mut pass = PassBodies::default();
         Box::new(all.filter_map(move |next| {
             let whole = next.and_then(|(slot, entry)| {
-                let entry = under.stand.whole_in_a_pass(&slot, entry)?;
+                // Not by way of the moment, which notes a body that no copy gives: it is told here.
+                let entry = under.stand.whole_in_a_pass_with(&mut pass, &slot, entry)?;
                 Ok((slot, entry))
             });
             whole.map(row_of).transpose()
@@ -265,15 +308,23 @@ impl KeptRows {
         files: Vec<Run<'a>>,
         start: Option<&'a RowKey>,
     ) -> Run<'a> {
+        self.layers(under, files, |map| {
+            from_in(map, start).map(|(key, kept)| (key.clone(), kept.clone()))
+        })
+    }
+
+    /// [`KeptRows::over`] of the rows that `of_map` gives of each map in memory.
+    fn layers<'a, R: Iterator<Item = (RowKey, Kept)> + 'a>(
+        &'a self,
+        under: &'a Under,
+        files: Vec<Run<'a>>,
+        of_map: impl Fn(&'a TableMap<Kept>) -> R,
+    ) -> Run<'a> {
         let slots = |map: &'a TableMap<Kept>| {
-            from_in(map, start).map(|(key, kept)| {
-                (
-                    row_slot(key),
-                    Entry {
-                        seq: kept.seq,
-                        held: Held::Row(kept.row.clone()),
-                    },
-                )
+            of_map(map).map(|(RowKey { table, key }, Kept { row, seq })| {
+                let part = PART_ROWS;
+                let held = Held::Row(row);
+                (Slot { part, table, key }, Entry { seq, held })
             })
         };
         let mut below: Run<'a> = Box::new(Merge::new(files, false));
@@ -297,6 +348,75 @@ fn from_in<'a>(
         Some(start) => Box::new(map.range_from(start)),
         None => Box::new(map.iter()),
     }
+}
+
+/// The rows of `table` in one map, in key order, owned. They are taken a few at a time, each time
+/// from the key after the last: the map lends no longer than the key it is asked from lives.
+fn of_table<'a>(
+    map: &'a TableMap<Kept>,
+    table: &'a Name,
+) -> impl Iterator<Item = (RowKey, Kept)> + 'a {
+    let mut start = Some(RowKey::new(table.clone(), Vec::new()));
+    let few = std::iter::from_fn(move || {
+        let from = start.take()?;
+        let rows: Vec<(RowKey, Kept)> = from_in(map, Some(&from))
+            .take_while(|(key, _)| key.table == *table)
+            .take(16)
+            .map(|(key, kept)| (key.clone(), kept.clone()))
+            .collect();
+        start = rows.last().map(|(last, _)| {
+            let after = [last.key.as_slice(), &[0]].concat();
+            RowKey::new(table.clone(), after)
+        });
+        Some(rows)
+    });
+    few.flatten()
+}
+
+/// The bytes of the body of the row an entry holds, wherever the body lies.
+fn body_bytes(slot: &Slot, entry: &Entry) -> u64 {
+    match &entry.held {
+        Held::Row(row) => row.body.len() as u64,
+        held => held.left(slot).map_or(0, |(_, at)| at.bytes),
+    }
+}
+
+/// The rows of one stretch of a pass over a table, whole and in key order. A body that left its page
+/// lies with those of its unit, and neighbours in a table are of many units: the bodies are taken
+/// page by page and not key by key, so each page is opened once for the stretch. As many pages as
+/// `pass` holds are asked of the disk together, and all of them are used before the next are.
+fn whole_rows(
+    under: &Under,
+    pass: &mut PassBodies,
+    rows: Vec<(Slot, Entry)>,
+) -> Vec<(RowKey, Kept)> {
+    let (left, here): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|(slot, entry)| entry.held.is_left(slot));
+    let mut whole: Vec<(RowKey, Kept)> = here.into_iter().filter_map(row_of).collect();
+    if left.is_empty() {
+        return whole;
+    }
+    let mut by_page: BTreeMap<_, Vec<(Slot, Entry)>> = BTreeMap::new();
+    for (slot, entry) in left {
+        let page = under.stand.body_page_of(&slot);
+        let page = page.map(|(copy, number)| (copy.name(), number));
+        by_page.entry(page).or_default().push((slot, entry));
+    }
+    let mut by_page = by_page.into_values().peekable();
+    while by_page.peek().is_some() {
+        let together: Vec<_> = by_page.by_ref().take(PASS_BODY_PAGES).flatten().collect();
+        let slots: Vec<Slot> = together.iter().map(|(slot, _)| slot.clone()).collect();
+        under.stand.prefetch_bodies_in_a_pass(pass, &slots);
+        // From the page held last back: where a filter was wrong of a body and one page more is
+        // opened for it, the page that goes is the one wanted last, not the next.
+        for (slot, entry) in together.into_iter().rev() {
+            let kept = under.kept_in_a_pass_with(pass, &slot, entry);
+            whole.extend(kept.map(|kept| (key_of(&slot), kept)));
+        }
+    }
+    whole.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    whole
 }
 
 /// The row an entry of a run holds, with its commit.
@@ -526,6 +646,14 @@ impl Rows {
         passing: bool,
     ) -> Box<dyn Iterator<Item = (RowKey, Kept)> + 'a> {
         self.kept.from(start, passing)
+    }
+
+    /// Every row of `table` kept as it is, for a pass over that table alone ([`KeptRows::from_table_in_a_pass`]).
+    pub fn kept_table_in_a_pass<'a>(
+        &'a self,
+        table: &'a Name,
+    ) -> Box<dyn Iterator<Item = (RowKey, Kept)> + 'a> {
+        self.kept.from_table_in_a_pass(table)
     }
 
     /// Every row kept as it is, in key order, past what the files of pages cannot give ([`KeptRows::past`]).

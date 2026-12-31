@@ -6,16 +6,21 @@ use super::file::{
     write_run,
 };
 use super::merge::{Merge, Run};
-use super::{List, PART_ROWS, entries_at, entry_at};
-use crate::Row;
+use super::stand::PassBodies;
+use super::{List, PART_MARKERS, PART_ROWS, entries_at, entry_at};
 use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::paged::ListHead;
-use crate::tests::{K, StepFiles, T, place, stamp};
+use crate::state::over::row_slot;
+use crate::tests::{JOURNAL, K, StepFiles, T, commit, key, place, stamp};
+use crate::{Batch, CopyPacking, Draft, PackCodec, Row, RowIndex, RowKey, View};
 use core_base::fingerprint::file_hash;
+use core_base::register::Name;
+use core_rows::scope::Moment;
 use core_secret::{FileKey, Keystore, SealPurpose};
 use proofs_harness::proptest::prelude::*;
 use proofs_harness::recording::holds;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// A folder whose files write, with a key for them.
 struct Folder {
@@ -121,6 +126,17 @@ fn ahead(folder: &Folder, file: &PageFile, from: Option<&Slot>) -> Vec<(Slot, En
     file.ahead(&folder.files, &folder.key, from)
         .map(Result::unwrap)
         .collect()
+}
+
+/// Changes one bit of each of the pages `numbers` of the file: whoever reads one of them is told.
+fn spoil(files: &dyn StoreFiles, file: &PageFile, numbers: impl IntoIterator<Item = u32>) {
+    let name = file.name().on_disk();
+    let mut bytes = files.read(&name).unwrap().unwrap();
+    for number in numbers {
+        let (at, _) = file.place_of(number).unwrap();
+        bytes[at as usize + 20] ^= 1;
+    }
+    files.write_new(&name, &bytes).unwrap();
 }
 
 fn runs<'a>(folder: &'a Folder, newest_first: &[&'a PageFile]) -> Vec<Run<'a>> {
@@ -704,6 +720,251 @@ fn a_file_of_many_pages_keeps_one_dictionary_and_a_file_written_again_trains_its
         "a piece of the file written again holds the id of the erased act"
     );
     assert_eq!(ahead(&folder, &again, None), rest);
+}
+
+/// Row `p0-store-bounded-pass-body-reads-and-early-size-store`: an index made over a table opens each page of its
+/// rows' bodies for all the rows it holds, no page of another table, and leaves the cache as it found it.
+#[test]
+fn pass_body_with_index_does_not_pollute_page_cache_or_read_other_tables() {
+    const BEFORE: Name = Name::new("test.other");
+    const AFTER: Name = Name::new("test.thing_after");
+    let at = |table: &Name, k: u32| RowKey::new(table.clone(), format!("k{k:06}").into_bytes());
+    let says = |table: &Name, k: u32, times: usize| {
+        let body = format!(
+            "g{} is of row {k}{}",
+            k % 7,
+            " of a long turn".repeat(times)
+        );
+        Draft::new(at(table, k), K, place(), body.into_bytes())
+    };
+    let thing = |k: u32| says(&T, k, 80);
+    let all = |rows: Vec<Draft>| rows.into_iter().fold(Batch::new(), Batch::put);
+
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let mut rows: Vec<Draft> = (0..120).map(thing).collect();
+    rows.extend((0..60).map(|k| says(&BEFORE, k, 80)));
+    rows.extend((0..800).map(|k| says(&AFTER, k, 1)));
+    commit(&mut w, all(rows));
+    // The bodies of neighbours in the table lie in ten files: more than a pass has pages at hand.
+    let packed = [CopyPacking::new(PackCodec::Zstd, 1, 4096, false).unwrap()];
+    for tenth in 0..10 {
+        let keys: Vec<RowKey> = (tenth..120).step_by(10).map(|k| at(&T, k)).collect();
+        w.move_texts_to(&keys, &packed, Moment(1)).unwrap();
+    }
+    let keys: Vec<RowKey> = (0..800).map(|k| at(&AFTER, k)).collect();
+    w.move_texts_to(&keys, &packed, Moment(1)).unwrap();
+    drop((store, w));
+
+    // Opened again, with rows of the table newer than its files: forty came, one changed, one is gone.
+    let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let changed = Draft::new(at(&T, 0), K, place(), b"g1 is said now".to_vec());
+    let mut newer: Vec<Draft> = (120..160).map(thing).collect();
+    newer.extend([changed.clone(), says(&BEFORE, 60, 1), says(&AFTER, 800, 1)]);
+    commit(&mut w, all(newer).delete(at(&T, 1)));
+    // The cache holds nothing, and from here on it would keep every page that comes in.
+    w.hold_pages_under(Some(0));
+    w.hold_pages_under(None);
+    let held = || store.pages_held().unwrap();
+    assert_eq!(store.snapshot().rows_kept().count(), 159 + 61 + 801);
+    assert!(store.snapshot().whole_count(&|| true).unwrap().is_whole());
+    assert_eq!(
+        held().pages,
+        0,
+        "a pass over the whole vault brings no page into the cache"
+    );
+
+    // Every page that can hold no row of the table and no body of one is damaged from here on.
+    let now = store.now();
+    let stand = now.stand().unwrap();
+    let ([after, of_table @ ..], [rows]) = (&stand.bodies[..], &stand.rows[..]) else {
+        panic!("one file of rows, and a file of bodies for each move");
+    };
+    let page_of = |key: &[u8]| {
+        rows.file
+            .page_from(&row_slot(&RowKey::new(T, key.to_vec())))
+    };
+    let of_rows = page_of(b"")..=page_of(b"\xff");
+    let last = rows.file.pages() - 1;
+    assert!(
+        !of_rows.contains(&0) && !of_rows.contains(&last),
+        "{of_rows:?} of {last}"
+    );
+    let others = (0..=last).filter(|number| !of_rows.contains(number));
+    spoil(stand.files.as_ref(), &rows.file, others);
+    spoil(stand.files.as_ref(), &after.file, 0..after.file.pages());
+
+    let index = |name: &'static str| RowIndex {
+        name: Name::new(name),
+        table: T,
+        keys: |row| BTreeSet::from([row.body[..2].to_vec()]),
+    };
+    let files_every_row = |index: &RowIndex| {
+        let view = store.snapshot();
+        for n in 0..7 {
+            let word = format!("g{n}").into_bytes();
+            let given = view.indexed(index, &word).expect("the index is kept");
+            let given: Vec<_> = given
+                .into_iter()
+                .map(|(key, row)| (key, row.body))
+                .collect();
+            let rows = std::iter::once(changed.clone()).chain((2..160).map(thing));
+            let of_word = rows.filter(|row| row.body.starts_with(&word));
+            let of_word: Vec<_> = of_word.map(|row| (row.key.key, row.body)).collect();
+            assert_eq!(given, of_word);
+        }
+    };
+    let (before, unread) = (held(), store.unread_so_far());
+    w.keep_index(index("test.by_word"));
+    let after_it = held();
+    assert_eq!(
+        (after_it.pages, after_it.page_bytes),
+        (0, 0),
+        "the cache took a page in"
+    );
+    assert_eq!(
+        store.unread_so_far(),
+        unread,
+        "a page of another table was read"
+    );
+    let pages: u32 = of_table.iter().map(|open| open.file.pages()).sum();
+    let opened = after_it.body_pieces_opened - before.body_pieces_opened;
+    let asks = after_it.body_asks - before.body_asks;
+    assert!(
+        opened < 2 * u64::from(pages),
+        "{opened} opened of {pages} pages for 118 rows"
+    );
+    assert!(asks < opened, "{asks} asks for {opened} pages");
+    files_every_row(&index("test.by_word"));
+
+    // Readers brought those bodies into the cache by now: a pass finds them there, opens no page of bodies (also
+    // none of the table after it), and no look of it counts as a use.
+    let of_readers = held();
+    assert!(of_readers.pages >= u64::from(pages));
+    w.keep_index(index("test.by_word_again"));
+    assert_eq!(held(), of_readers);
+    assert_eq!(store.unread_so_far(), unread);
+    files_every_row(&index("test.by_word_again"));
+}
+
+#[test]
+fn pass_body_ahead_table_skips_files_without_table_and_stops_at_table_end() {
+    let folder = folder();
+    let [before, table, after] = ["test.a", "test.b", "test.c"].map(Name::new);
+    let rows = |part: u8, table: &Name| -> Vec<(Slot, Entry)> {
+        let of_table = |(at, entry): (Slot, Entry)| {
+            let table = table.clone();
+            (Slot { part, table, ..at }, entry)
+        };
+        (0..60).map(long).map(of_table).collect()
+    };
+    let small = Packing {
+        piece_bytes: 1024,
+        ..Packing::of(true)
+    };
+    let read = |file: &PageFile| -> Result<Vec<(Slot, Entry)>, Unread> {
+        let ahead = file.ahead_table(&folder.files, &folder.key, PART_ROWS, &table);
+        ahead.collect()
+    };
+    // Every slot lies before the table, or after it: no page is asked for, and each of them is damaged.
+    for others in [
+        rows(PART_ROWS, &before),
+        rows(PART_ROWS, &after),
+        rows(PART_MARKERS, &table),
+    ] {
+        let file = written_as(&folder, others, small);
+        spoil(&folder.files, &file, 0..file.pages());
+        assert_eq!(read(&file), Ok(Vec::new()));
+    }
+
+    // Of a file of all three tables only the pages that may hold a row of the table are asked for.
+    let all = [&before, &table, &after].map(|table| rows(PART_ROWS, table));
+    let file = written_as(&folder, all.concat(), small);
+    let first = Slot {
+        part: PART_ROWS,
+        table: table.clone(),
+        key: Vec::new(),
+    };
+    let last = Slot {
+        key: b"\xff".to_vec(),
+        ..first.clone()
+    };
+    let of_table = file.page_from(&first)..=file.page_from(&last);
+    assert!(
+        of_table.clone().count() > TOGETHER,
+        "the table fills more pages than are asked together"
+    );
+    let others = (0..file.pages()).filter(|number| !of_table.contains(number));
+    spoil(&folder.files, &file, others);
+    assert_eq!(read(&file), Ok(rows(PART_ROWS, &table)));
+    let mut on = file.ahead(&folder.files, &folder.key, Some(&first));
+    assert!(
+        on.any(|next| next.is_err()),
+        "a read that goes on past the table meets the pages after it"
+    );
+}
+
+#[test]
+fn pass_body_in_a_pass_falls_back_to_second_copy_on_damaged_first_copy_and_respects_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut w) = JOURNAL.open(dir.path(), &Arc::new(FileKey::generate()));
+    let body = b"of a long turn ".repeat(40);
+    let draft = Draft::new(key("a"), K, place(), body.clone());
+    commit(&mut w, Batch::new().put(draft));
+    let copies = [(PackCodec::Plain, 0), (PackCodec::Zstd, 1)]
+        .map(|(codec, level)| CopyPacking::new(codec, level, 1024, true).unwrap());
+    w.move_texts_to(&[key("a")], &copies, Moment(1)).unwrap();
+    let now = store.now();
+    let stand = now.stand().unwrap();
+    let [open] = &stand.bodies[..] else {
+        panic!("one file of bodies");
+    };
+    let (first, second, cache) = (&open.file, &open.others[0], &stand.cache);
+    let slot = row_slot(&key("a"));
+    let entry = stand.get(&slot).unwrap().unwrap();
+    let (_, at) = entry.held.left(&slot).unwrap();
+    let whole = row(entry.seq, std::str::from_utf8(&body).unwrap());
+    cache.reads_at(7);
+
+    // The page of the first copy is damaged. What is asked ahead judges no copy; the read of the body goes to the
+    // second, and marks both as a reader's does.
+    spoil(stand.files.as_ref(), first, [0]);
+    let mut pass = PassBodies::default();
+    stand.prefetch_bodies_in_a_pass(&mut pass, std::slice::from_ref(&slot));
+    assert!(!cache.counts_missing(&first.name()));
+    let read = stand.whole_in_a_pass_with(&mut pass, &slot, entry.clone());
+    assert_eq!(read, Ok(whole.clone()));
+    let marks = |copy: &PageFile| {
+        let name = copy.name();
+        (cache.counts_missing(&name), cache.last_read_good(&name))
+    };
+    assert_eq!([marks(first), marks(second)], [(true, 0), (false, 7)]);
+
+    // The pass has that page at hand and the cache does not, whichever way a pass takes the row; no unit wakes.
+    let asked = cache.counted();
+    let again = stand.body_in_a_pass(&mut pass, &slot, entry.seq, &at);
+    assert_eq!((again, cache.counted()), (Ok(body), asked));
+    assert_eq!(stand.whole_in_a_pass(&slot, entry.clone()), Ok(whole));
+    assert_eq!(cache.counted().pages, asked.pages);
+    assert!(!cache.holds(second.name(), 0) && cache.waking().is_empty());
+
+    // With no good copy left it is damage, never "no body".
+    spoil(stand.files.as_ref(), second, [0]);
+    let none = stand.whole_in_a_pass(&slot, entry.clone());
+    assert!(matches!(none, Err(Unread::Damaged(_))), "{none:?}");
+
+    // A look into the cache is no use of a page, and gives none of a file the cache was told to forget.
+    let (rows, looked) = (stand.rows[0].file.name(), cache.counted());
+    assert!(cache.peek(rows, 0).is_some() && cache.peek(rows, 1).is_none());
+    assert_eq!(cache.counted(), looked);
+    cache.forget(rows);
+    assert!(cache.peek(rows, 0).is_none());
+
+    // Nor does a pass give what an erase took since it opened the page.
+    open.lying.remove_now().unwrap();
+    let erased = stand.body_in_a_pass(&mut pass, &slot, entry.seq, &at);
+    assert_eq!(erased, Err(Unread::Gone(first.name())));
 }
 
 proptest! {

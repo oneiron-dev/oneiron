@@ -570,8 +570,7 @@ impl State {
             for entry in &stale {
                 next.lower.take::<Indexed>(&mut next.filed, entry, self.seq);
             }
-            let first = RowKey { table: index.table.clone(), key: Vec::new() };
-            for (key, kept) in self.rows.kept_from(Some(&first), true).take_while(|(key, _)| key.table == index.table) {
+            for (key, kept) in self.rows.kept_table_in_a_pass(&index.table) {
                 for filed in (index.keys)(&kept.row) {
                     next.lower.put::<Indexed>(&mut next.filed, entry(&filed, &key), ());
                 }

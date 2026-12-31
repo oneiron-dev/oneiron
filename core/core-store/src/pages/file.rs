@@ -1343,7 +1343,10 @@ impl PageFile {
     /// The page that holds `slot` if the file holds it. `None` is "not here", answered from the
     /// first keys and the filter with no read of the disk.
     pub fn page_of(&self, slot: &Slot) -> Option<u32> {
-        let within = self.last.as_ref().is_some_and(|last| slot <= last);
+        // Both ends first, the filter after them: it hashes the slot, and a pass asks every file of
+        // bodies for each body that left its page.
+        let begun = self.pages.first().is_some_and(|page| page.first <= *slot);
+        let within = begun && self.last.as_ref().is_some_and(|last| slot <= last);
         if !within || !self.filter.may_hold(slot) {
             return None;
         }
@@ -1467,8 +1470,10 @@ impl PageFile {
             files,
             key,
             next,
+            end: self.pages(),
             from: from.cloned(),
             part: 0,
+            table: None,
             ready: VecDeque::new(),
         }
     }
@@ -1485,8 +1490,41 @@ impl PageFile {
             files,
             key,
             next: self.page_from_part(part),
+            end: self.pages(),
             from: None,
             part,
+            table: None,
+            ready: VecDeque::new(),
+        }
+    }
+
+    /// [`PageFile::ahead`] over the entries of `part` under `table` alone. No page that can hold none
+    /// of them is read: not one of a file that lies whole before the table, or whole after it.
+    pub fn ahead_table<'a>(
+        &'a self,
+        files: &'a dyn StoreFiles,
+        key: &'a FileKey,
+        part: u8,
+        table: &Name,
+    ) -> Ahead<'a> {
+        let first = Slot {
+            part,
+            table: table.clone(),
+            key: Vec::new(),
+        };
+        let start = self.page_from(&first);
+        let not_past = |page: &Located| (page.first.part, &page.first.table) <= (part, table);
+        let end = self.pages.partition_point(not_past) as u32;
+        let (next, end) = if start < end { (start, end) } else { (0, 0) };
+        Ahead {
+            file: self,
+            files,
+            key,
+            next,
+            end,
+            from: None,
+            part,
+            table: Some(table.clone()),
             ready: VecDeque::new(),
         }
     }
@@ -1599,9 +1637,13 @@ pub(crate) struct Ahead<'a> {
     key: &'a FileKey,
     /// The next page to ask for.
     next: u32,
+    /// The page the read ends before: neither it nor one after it is asked for.
+    end: u32,
     from: Option<Slot>,
     /// Nothing of a part before this one is given.
     part: u8,
+    /// With a table, nothing is given but the entries of `part` under it.
+    table: Option<Name>,
     ready: VecDeque<(Slot, Entry)>,
 }
 
@@ -1610,23 +1652,24 @@ impl Iterator for Ahead<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         while self.ready.is_empty() {
-            let pages = self.file.pages();
-            if self.next >= pages {
+            if self.next >= self.end {
                 return None;
             }
-            let until = pages.min(self.next + TOGETHER as u32);
+            let until = self.end.min(self.next + TOGETHER as u32);
             let numbers: Vec<u32> = (self.next..until).collect();
             self.next = until;
             match self.file.read_pages(self.files, self.key, &numbers) {
                 Ok(read) => {
-                    let (from, part) = (self.from.take(), self.part);
+                    let (from, part, table) = (self.from.take(), self.part, self.table.as_ref());
                     let entries = read.into_iter().flat_map(Page::into_entries);
                     self.ready.extend(entries.filter(|(slot, _)| {
-                        slot.part >= part && from.as_ref().is_none_or(|from| slot >= from)
+                        slot.part >= part
+                            && from.as_ref().is_none_or(|from| slot >= from)
+                            && table.is_none_or(|table| slot.part == part && slot.table == *table)
                     }));
                 }
                 Err(unread) => {
-                    self.next = pages;
+                    self.next = self.end;
                     return Some(Err(unread));
                 }
             }

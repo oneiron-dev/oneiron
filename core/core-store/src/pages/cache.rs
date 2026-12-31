@@ -432,6 +432,20 @@ impl Cache {
             .map(|held| held.page.clone())
     }
 
+    /// The page at hand, when the cache holds it, for a pass that keeps what it opens beside the
+    /// cache. A look and no use: no page comes in or goes for it, and nothing is counted. Nothing is
+    /// given of a file forgotten: what an erase took is served to no pass either.
+    pub fn peek(&self, name: FileName, number: u32) -> Option<Arc<Page>> {
+        let inner = read_lock(&self.pages);
+        if inner.forgotten.contains(&name) {
+            return None;
+        }
+        inner
+            .pages
+            .get(&(name, number))
+            .map(|held| Arc::clone(&held.page))
+    }
+
     /// The disk is asked once for `pieces` packed pieces of bodies, together.
     pub fn bodies_asked(&self, pieces: usize) {
         self.body_pieces_opened

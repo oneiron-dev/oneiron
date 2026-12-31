@@ -15,8 +15,9 @@ use super::{Listed, PART_BODY, PART_INDEX};
 use crate::BlobHash;
 use crate::engine::hold;
 use crate::files::StoreFiles;
+use core_base::register::Name;
 use core_secret::FileKey;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -313,6 +314,40 @@ pub(crate) fn body_slot(row: &Slot) -> Slot {
     }
 }
 
+/// How many pages of bodies a pass has at hand at the most ([`PassBodies`]).
+pub(crate) const PASS_BODY_PAGES: usize = TOGETHER;
+
+/// The pages of bodies a pass over many rows has at hand: those it used last, gone with the pass.
+/// A page a pass opens is held here and never by the cache, so a pass over a vault of any size
+/// holds [`PASS_BODY_PAGES`] of them at the most and pushes nothing out that readers use.
+#[derive(Default)]
+pub(crate) struct PassBodies {
+    /// The page used longest ago first.
+    pages: VecDeque<((FileName, u32), Arc<Page>)>,
+}
+
+impl PassBodies {
+    /// The page `number` of the file `name`, when the pass has it at hand: it counts as used now.
+    fn page(&mut self, name: FileName, number: u32) -> Option<Arc<Page>> {
+        let at = self
+            .pages
+            .iter()
+            .position(|(at, _)| *at == (name, number))?;
+        let used = self.pages.remove(at)?;
+        let page = used.1.clone();
+        self.pages.push_back(used);
+        Some(page)
+    }
+
+    /// Takes in a page just opened; the one used longest ago goes where there is no room.
+    fn hold(&mut self, name: FileName, number: u32, page: Arc<Page>) {
+        if self.pages.len() >= PASS_BODY_PAGES {
+            self.pages.pop_front();
+        }
+        self.pages.push_back(((name, number), page));
+    }
+}
+
 /// Where a run of a file begins.
 #[derive(Clone, Copy)]
 pub(crate) enum Begin<'s> {
@@ -377,7 +412,7 @@ impl Stand {
     /// answers; the copy that answers was hashed, so it is marked read good at the moment last told. A body no
     /// copy gives with the length and the hash its row names is damage, a refusal at this read, never "no body".
     /// A thing opened from the disk out of a file packed as one unit wakes the unit ([`Stand::wake`]) where `wakes`
-    /// says a reader opened it: a pass over the whole vault and the mover open bodies and wake nothing.
+    /// says a reader opened it: a pass ([`Stand::body_in_a_pass`]) and the mover open bodies and wake nothing.
     pub fn body(&self, row: &Slot, seq: u64, at: &BodyAt, wakes: bool) -> Result<Vec<u8>, Unread> {
         self.body_in(&self.bodies, row, seq, at, wakes)
     }
@@ -392,6 +427,50 @@ impl Stand {
         at: &BodyAt,
         wakes: bool,
     ) -> Result<Vec<u8>, Unread> {
+        self.body_by(bodies, row, seq, at, wakes, |_, copy, number| {
+            let pages = self.body_pages(copy, &[number])?;
+            Ok(pages.into_iter().next())
+        })
+    }
+
+    /// [`Stand::body`] for a pass over many rows: the same copies are asked in the same order and
+    /// judged the same way, but a page it opens is held by `pass` and never by the cache. The cache
+    /// is looked at first, and no page of it comes or goes for a pass.
+    pub fn body_in_a_pass(
+        &self,
+        pass: &mut PassBodies,
+        row: &Slot,
+        seq: u64,
+        at: &BodyAt,
+    ) -> Result<Vec<u8>, Unread> {
+        self.body_by(&self.bodies, row, seq, at, false, |open, copy, number| {
+            let name = copy.name();
+            // An erase makes the cache forget its file at once; what `pass` holds of the file is
+            // served no longer than that either, and the disk answers that it is gone.
+            if !open.lying.is_removed_now() {
+                let at_hand = pass.page(name, number);
+                if let Some(page) = at_hand.or_else(|| self.cache.peek(name, number)) {
+                    return Ok(Some(page));
+                }
+            }
+            self.cache.bodies_asked(1);
+            let page = Arc::new(copy.read_page(self.files.as_ref(), &self.key, number)?);
+            pass.hold(name, number, page.clone());
+            Ok(Some(page))
+        })
+    }
+
+    /// How a body is found, whoever asks ([`Stand::body`]): the copies in their order, the page of
+    /// each that may hold it as `page_of` gives it, and what is judged of what that page holds.
+    fn body_by(
+        &self,
+        bodies: &[Arc<Open>],
+        row: &Slot,
+        seq: u64,
+        at: &BodyAt,
+        wakes: bool,
+        mut page_of: impl FnMut(&Open, &PageFile, u32) -> Result<Option<Arc<Page>>, Unread>,
+    ) -> Result<Vec<u8>, Unread> {
         let slot = body_slot(row);
         let mut unread = None;
         for open in bodies {
@@ -399,9 +478,10 @@ impl Stand {
                 let Some(number) = copy.page_of(&slot) else {
                     continue;
                 };
-                let held = self.cache.holds(copy.name(), number);
-                let pages = match self.body_pages(copy, &[number]) {
-                    Ok(pages) => pages,
+                let asleep =
+                    wakes && open.lying.listed.one_unit() && !self.cache.holds(copy.name(), number);
+                let page = match page_of(open, copy, number) {
+                    Ok(page) => page,
                     Err(why) => {
                         let missing = matches!(why, Unread::Damaged(_) | Unread::Gone(_));
                         if !missing || open.lying.is_removed_now() {
@@ -415,7 +495,7 @@ impl Stand {
                         continue;
                     }
                 };
-                let Some(entry) = pages.first().and_then(|page| page.get(&slot)) else {
+                let Some(entry) = page.as_ref().and_then(|page| page.get(&slot)) else {
                     continue;
                 };
                 if let Held::Bytes(bytes) = &entry.held
@@ -424,7 +504,7 @@ impl Stand {
                     && BlobHash::of(bytes).0 == at.hash
                 {
                     self.cache.read_good(copy.name());
-                    if wakes && !held && open.lying.listed.one_unit() {
+                    if asleep {
                         self.cache.opened_asleep(copy.name());
                     }
                     return Ok(bytes.clone());
@@ -434,6 +514,44 @@ impl Stand {
         let why = "the body of a row left its page, and no file of bodies the list names \
                    holds it as the row names it";
         Err(unread.unwrap_or_else(|| Unread::Damaged(why.to_string())))
+    }
+
+    /// The page a read of the body of the row at `row` asks for first, told by the first keys and
+    /// the filters alone: of the newest file of bodies that may hold it, in the copy read first.
+    pub fn body_page_of(&self, row: &Slot) -> Option<(&PageFile, u32)> {
+        let slot = body_slot(row);
+        self.bodies
+            .iter()
+            .flat_map(|open| open.readers(&self.cache))
+            .find_map(|copy| Some((copy, copy.page_of(&slot)?)))
+    }
+
+    /// A pass is about to take the bodies of the rows at `slots`: the pages that hold them, but for
+    /// those at hand in `pass` or in the cache, are asked of the disk together, [`PASS_BODY_PAGES`]
+    /// at a time, and held by `pass`. A help and no answer: it ends at the first ask that fails, and
+    /// the read of each body ([`Stand::body_in_a_pass`]) goes to the next copy or says why none is
+    /// given.
+    pub fn prefetch_bodies_in_a_pass(&self, pass: &mut PassBodies, slots: &[Slot]) {
+        let mut missing: BTreeMap<FileName, (&PageFile, BTreeSet<u32>)> = BTreeMap::new();
+        for (copy, number) in slots.iter().filter_map(|row| self.body_page_of(row)) {
+            let name = copy.name();
+            if pass.page(name, number).is_none() && self.cache.peek(name, number).is_none() {
+                let (_, numbers) = missing.entry(name).or_insert((copy, BTreeSet::new()));
+                numbers.insert(number);
+            }
+        }
+        for (name, (copy, numbers)) in missing {
+            let numbers: Vec<u32> = numbers.into_iter().collect();
+            for together in numbers.chunks(PASS_BODY_PAGES) {
+                self.cache.bodies_asked(together.len());
+                let Ok(read) = copy.read_pages(self.files.as_ref(), &self.key, together) else {
+                    return;
+                };
+                for (number, page) in together.iter().zip(read) {
+                    pass.hold(name, *number, Arc::new(page));
+                }
+            }
+        }
     }
 
     /// THE WHOLE UNIT WAKES: of every file packed as one unit of which a thing was opened from the disk since the
@@ -471,15 +589,34 @@ impl Stand {
 
     /// An entry of a row as a reader takes it: with its body, also where that left its page.
     pub fn whole(&self, slot: &Slot, entry: Entry) -> Result<Entry, Unread> {
-        self.whole_as(slot, entry, true)
+        self.whole_by(slot, entry, |seq, at| self.body(slot, seq, at, true))
     }
 
-    /// [`Stand::whole`] for a pass over the whole vault: a body it opens out of a unit asleep wakes nothing.
+    /// [`Stand::whole_in_a_pass_with`] for one row alone: the page it opens is let go with the answer.
+    #[allow(dead_code)]
     pub fn whole_in_a_pass(&self, slot: &Slot, entry: Entry) -> Result<Entry, Unread> {
-        self.whole_as(slot, entry, false)
+        self.whole_in_a_pass_with(&mut PassBodies::default(), slot, entry)
     }
 
-    fn whole_as(&self, slot: &Slot, entry: Entry, wakes: bool) -> Result<Entry, Unread> {
+    /// [`Stand::whole`] for a pass over many rows: a body that left its page comes by way of `pass`
+    /// ([`Stand::body_in_a_pass`]), and wakes no unit.
+    pub fn whole_in_a_pass_with(
+        &self,
+        pass: &mut PassBodies,
+        slot: &Slot,
+        entry: Entry,
+    ) -> Result<Entry, Unread> {
+        self.whole_by(slot, entry, |seq, at| {
+            self.body_in_a_pass(pass, slot, seq, at)
+        })
+    }
+
+    fn whole_by(
+        &self,
+        slot: &Slot,
+        entry: Entry,
+        body: impl FnOnce(u64, &BodyAt) -> Result<Vec<u8>, Unread>,
+    ) -> Result<Entry, Unread> {
         if !entry.held.is_left(slot) {
             return Ok(entry);
         }
@@ -487,7 +624,7 @@ impl Stand {
             let why = "the slot of a row holds bytes that are no row whose body left its page";
             return Err(Unread::Damaged(why.to_string()));
         };
-        row.body = self.body(slot, entry.seq, &at, wakes)?;
+        row.body = body(entry.seq, &at)?;
         Ok(Entry {
             seq: entry.seq,
             held: Held::Row(row),
@@ -597,6 +734,17 @@ impl Stand {
             } else {
                 Box::new(Through::new(self, open, begin))
             }
+        };
+        self.of(part).iter().map(run).collect()
+    }
+
+    /// One run a file of `part`, newest first, of the entries under `table` alone, for a pass that
+    /// takes them all: it reads ahead beside the cache, and no page that can hold none of them
+    /// ([`PageFile::ahead_table`]).
+    pub fn runs_table<'a>(&'a self, part: u8, table: &Name) -> Vec<Run<'a>> {
+        let files = self.files.as_ref();
+        let run = |open: &'a Arc<Open>| -> Run<'a> {
+            Box::new(open.file.ahead_table(files, &self.key, part, table))
         };
         self.of(part).iter().map(run).collect()
     }

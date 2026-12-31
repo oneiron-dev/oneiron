@@ -679,6 +679,10 @@ impl Gate {
         let requested_mldsa87 =
             crate::tables::mldsa87_provider_in_force(&view, &tables.keys, machine);
         let mldsa87_status = core_secret::signing::select_mldsa87_provider(requested_mldsa87);
+        // This machine's number of memory and its room are in force before the first pass over a
+        // table: an index that the files do not hold is made below, from every row of its table.
+        commit::size_store_from(&view, &tables.keys, machine, &mut handle);
+        drop(view);
         ports.phase("gate_indexes");
         // A linked pack's indexes of its own tables (row the-inbox-page-reads-one-agents-wakes-by-an-index), kept in
         // memory beside the rows as the core's are below: one that names another's table, or a name not its own, is not.
@@ -712,8 +716,7 @@ impl Gate {
         gate.reads_answered = crate::call::connection::ReadsAnswered::since(times.authority);
         // The form the Store writes in is this machine's choice from the first record of this open on.
         commit::compress_store(&mut gate, machine);
-        // And so are its number of memory, its room, and the names of the files it writes.
-        commit::size_store(&mut gate, machine);
+        // And so are the names of the files it writes.
         commit::name_store_files(&mut gate);
 
         // 4. The first commit, the same in all three starts.
@@ -1858,5 +1861,167 @@ mod open_unread_tests {
             Err(r) => r,
         };
         assert_eq!(existing_err.word, core_rows::store::words::DAMAGED);
+    }
+
+    /// Row `p0-store-bounded-pass-body-reads-and-early-size-store`: the number of memory of this machine is in force
+    /// while the indexes are made. A program of before that kept none of them wrote this vault's files last: they
+    /// still hold the entries, and their list names no index. So this open reads every entry through the cache, to
+    /// take it out, and makes each index again from the rows of its table.
+    #[test]
+    fn pass_body_gate_open_applies_memory_limit_before_keep_index_backfill() {
+        use crate::core_body::part_a::setting::{SET, SlotValue};
+        use crate::types::{CallAnswer, CallReq};
+        use core_memory::lineage::EDGE_BY_TO;
+        use core_memory::shapes::{KIND_EDGE, KIND_RECORD};
+        use core_memory::stored::draft;
+        use core_memory::{EdgeBody, RecordBody, RecordId, Source, Writer, WriterClass};
+        use core_memory::{edge_key, holders::HOLDERS_BY_PERSON, holders_key, record_key};
+        use core_rows::memory::{Holder as RowHolder, Holders, KIND_HOLDERS};
+        use core_store::{CopyPacking, PackCodec};
+        const LIMIT: u64 = 1 << 20;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (data_dir, keys_dir) = (dir.path().join("data"), dir.path().join("keys"));
+        let open_disk = |ms: u64, start: Start| {
+            let ks = Keystore::open(&keys_dir).expect("keystore opens");
+            OpenArgs::new(StoreAt::Folder(data_dir.clone()), ks, at(ms))
+                .start(start)
+                .first_person("Owner")
+                .open()
+        };
+        let id = |what: &str, n: u32| {
+            let parts = [what.as_bytes(), &n.to_le_bytes()];
+            Id::of(Purpose::new("test.open.memory"), &parts)
+        };
+        let entity = |n: u32| core_memory::EntityId(id("entity", n));
+        let mut g = open_disk(1_000, Start::OwnersKey).expect("initial rooted open");
+        let machine = g.machine;
+        let writer = Writer {
+            id: machine,
+            class: WriterClass::Human,
+        };
+        let edge = |n: u32| {
+            let (from, to) = (entity(n / 50), entity(n % 50));
+            let relation = Name::new("test.beside");
+            let key = edge_key(from, to, &relation);
+            let body = EdgeBody {
+                from,
+                to,
+                relation,
+                weight: 1.0,
+                level: 0,
+                writer,
+            };
+            draft(key, KIND_EDGE, vault_place(), &body)
+        };
+        let record = |n: u32| {
+            let body = RecordBody {
+                text: format!("what was said, {n}. ").repeat(1_600),
+                fields: Default::default(),
+                writer,
+                source: Source::Observed,
+                level: 0,
+                occurred: None,
+            };
+            let key = record_key(RecordId(id("record", n)));
+            draft(key, KIND_RECORD, vault_place(), &body)
+        };
+        let holders = |n: u32| {
+            let key = holders_key(&record_key(RecordId(id("record", n))));
+            let named = vec![RowHolder::Person(id("person", n % 8))];
+            draft(key, KIND_HOLDERS, vault_place(), &Holders { named })
+        };
+
+        // 1. The owner's limit for this machine, by an act he signs: an open takes out a row that no act backs.
+        let slot = SlotValue {
+            key: crate::tables::keys::MEMORY_BYTES,
+            place: core_setting::SettingPlace::Machine(machine),
+            value: core_decls::setting::Value::Text(LIMIT.to_string()),
+        };
+        let input = core_pack_api::ActInput {
+            args: postcard::to_allocvec(&slot).expect("a slot encodes"),
+            ..Default::default()
+        };
+        let call = CallId::of(&[b"the owner's limit"]);
+        let presented = g.present_signing_key(call, at(1_005));
+        let set = CallReq {
+            call,
+            presented: presented.expect("the owner's key signs here"),
+            verb: SET,
+            input: input.encode(),
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        };
+        let answer = g.call(set, at(1_005));
+        assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+
+        // Four thousand edges, and records whose texts leave their pages.
+        let stamp = Stamp {
+            who: machine,
+            when: Moment(1_010),
+            basis: id("act", 0),
+            machine,
+        };
+        let rows = (0..4_000).map(edge).chain((0..48).map(record));
+        let rows = rows.chain((0..200).map(holders));
+        let rows = rows.fold(Batch::new(), Batch::put);
+        let w = &mut g.writer.handle;
+        w.apply(Change::from_batch(rows, &stamp))
+            .expect("the rows are put");
+        w.compact().expect("the rows become a file");
+        let texts: Vec<RowKey> = (0..48).map(|n| record(n).key).collect();
+        let cold = CopyPacking::new(PackCodec::Zstd, 3, 64 * 1024, true).expect("a packing");
+        w.move_texts_to(&texts, &[cold], Moment(1_020))
+            .expect("the texts move");
+        drop(g);
+
+        // 2. The program of before puts one edge more and compacts.
+        let mut keystore = Keystore::open(&keys_dir).expect("keystore opens");
+        let key = Opening::ExistingOnly
+            .file_key(&mut keystore, &data_dir)
+            .expect("the file key is found");
+        let (store, mut w) = Store::open(&data_dir, key, FORMAT_STAMP).expect("the store opens");
+        let more = Batch::new().put(edge(4_000));
+        w.apply(Change::from_batch(more, &stamp))
+            .expect("an edge is put");
+        w.compact().expect("compact without the indexes");
+        drop((store, w, keystore));
+
+        // 3. The open that makes them again, from its first page of them to its end, stays under the limit.
+        let g = open_disk(2_000, Start::NoRootYet).expect("the vault opens again");
+        let stays_under = || {
+            let held = g.store.pages_held().expect("a store with files of pages");
+            assert!(held.most_held <= LIMIT && held.let_go > 0, "{held:?}");
+        };
+        stays_under();
+        let view = g.store.snapshot();
+        for index in [
+            core_checkin::ASKS_BY_PERSON,
+            core_gate_read::judge::ROOMS_BY_PLACE,
+            core_gate_read::judge::THREADS_BY_PLACE,
+            core_gate_read::judge::THREADS_BY_MEMBER,
+            crate::kinds::RECEIPT_BY_TIME,
+            crate::kinds::RECEIPT_BY_ACTOR,
+            crate::kinds::model_numbers::LONG_BY_NAMED,
+            core_memory::read::ENTITY_BY_KIND,
+            core_memory::read::RECORD_BY_KIND,
+            core_memory::lineage::LINEAGE_BY_SOURCE,
+            EDGE_BY_TO,
+            HOLDERS_BY_PERSON,
+            core_rows::memory::ENTITY_BY_ABOUT,
+        ] {
+            let mut of_rows: BTreeSet<(Vec<u8>, Vec<u8>)> = BTreeSet::new();
+            for (key, row) in view.scan(&index.table, b"") {
+                of_rows.extend((index.keys)(&row).into_iter().map(|at| (at, key.clone())));
+            }
+            let kept = view.indexed_entries(&index, (b"", b""), None, usize::MAX);
+            let kept = kept.expect("the index is kept").into_iter();
+            let kept: BTreeSet<_> = kept.map(|(at, key, _)| (at, key)).collect();
+            assert!(kept == of_rows, "{} is not its rows'", index.name.as_str());
+        }
+        let found = |index: &RowIndex, id: Id| view.indexed(index, &id.to_stored()).unwrap().len();
+        assert_eq!(found(&EDGE_BY_TO, entity(0).0), 81);
+        assert_eq!(found(&HOLDERS_BY_PERSON, id("person", 3)), 25);
+        stays_under();
     }
 }
