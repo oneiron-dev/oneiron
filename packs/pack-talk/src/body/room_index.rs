@@ -16,11 +16,12 @@
 //! next post ([`complete_by_place`]).
 
 use super::{Held, Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
+use crate::body::carrier::requests_named;
 use crate::body::{Call, done};
 use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnMark};
 use crate::kept_forms::{
     conversation_of, conversation_row_key, conversation_row_key_in, message_ended_of, message_of,
-    message_row_key, message_row_key_in, turn_of, turn_of_in, turn_row_key, turn_row_key_in,
+    message_row_key_in, turn_of_in, turn_row_key, turn_row_key_in,
 };
 use crate::kinds;
 use crate::turn_plan::{PostPlan, WrittenOn};
@@ -30,6 +31,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::conversation::{ConversationId, TABLE_MESSAGE};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View, Want};
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,9 +114,10 @@ pub(super) fn complete_participants(
     place: Place,
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
+    let conv = conversation_of(room);
     let mut standing = BTreeSet::new();
     if !read.standing.turns.is_empty() {
-        let prefix = family(room, PARTICIPANT);
+        let prefix = family_in(conv, PARTICIPANT);
         let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
         standing.extend(
             rows.into_iter()
@@ -138,9 +141,7 @@ pub(super) fn complete_participants(
         if turn.end != End::Complete || read.standing.unseen.contains(&turn.id) {
             continue;
         }
-        if let Some(row) = call.view.get(&turn_row_key(room, turn.id))
-            && row.place == place
-        {
+        if read.turn_place(call, conv, turn.id) == Some(place) {
             let draft = participant_row(room, place, root, turn.row.author, turn.id)?;
             batch = add_once(&mut standing, batch, draft);
         }
@@ -197,9 +198,10 @@ pub(super) fn complete_links(
     place: Place,
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
+    let conv = conversation_of(room);
     let standing: BTreeSet<Vec<u8>> = [THREAD, PARENT, ONCE]
         .into_iter()
-        .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family(room, f)))
+        .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family_in(conv, f)))
         .map(|(key, _)| key)
         .collect();
     for turn in read
@@ -208,10 +210,10 @@ pub(super) fn complete_links(
         .iter()
         .filter(|t| !read.standing.unseen.contains(&t.id))
     {
-        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else {
+        let Some(at) = read.turn_place(call, conv, turn.id) else {
             continue;
         };
-        for draft in link_rows(room, row.place, &turn.row, turn.id)? {
+        for draft in link_rows(room, at, &turn.row, turn.id)? {
             if !standing.contains(&draft.key.key) {
                 batch = batch.put(draft);
             }
@@ -230,8 +232,14 @@ pub(super) fn complete_links(
         )))
 }
 
-fn family(room: Id, family: u8) -> Vec<u8> {
-    [base(room).as_slice(), b"/", &[family], b"/"].concat()
+fn family(room: Id, f: u8) -> Vec<u8> {
+    family_in(conversation_of(room), f)
+}
+
+/// [`family`] of a room whose conversation is known: its id is hashed once for all a read asks.
+fn family_in(conv: ConversationId, f: u8) -> Vec<u8> {
+    let of = conversation_row_key_in(conv).key;
+    [of.as_slice(), b"/index/", &[f], b"/"].concat()
 }
 
 /// A turn's place in a family's order: its moment and id (both inverted newest first).
@@ -364,6 +372,7 @@ pub(super) fn complete_by_place(
     place: Place,
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
+    let conv = conversation_of(room);
     let mut turns_with_place = Vec::new();
     let mut places = BTreeSet::from([place]);
     for turn in read
@@ -372,11 +381,11 @@ pub(super) fn complete_by_place(
         .iter()
         .filter(|t| !read.standing.unseen.contains(&t.id))
     {
-        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else {
+        let Some(at) = read.turn_place(call, conv, turn.id) else {
             continue;
         };
-        places.insert(row.place);
-        turns_with_place.push((row.place, turn));
+        places.insert(at);
+        turns_with_place.push((at, turn));
     }
     // Check only the places this act is indexing (never scan another disjoint place, such as a
     // private thread's family under `by_place_base(room)`).
@@ -438,10 +447,10 @@ pub(super) fn thread_participants_for_post(
             .is_some_and(|row| row.place == place)
     };
     if !crate::room_index_written()
-        || !call
+        || call
             .view
             .get(&participants_marker_key(room))
-            .is_some_and(|row| row.place == place)
+            .is_none_or(|row| row.place != place)
     {
         return (
             super::standing_participants(read, room, root, author, here),
@@ -527,10 +536,13 @@ pub(super) fn thread_reply_ids(call: &Call<'_>, room: Id, root: Id) -> Option<Ve
     )
 }
 
+/// The place of the room's marker, and each reply's thread, moment and id.
+type Replies = (Place, Vec<(Id, Moment, Id)>);
+
 /// The replies that stand at the places that hold the act's place, by the family by thread: each one's thread, moment
 /// and id. Beside them the place of the room's marker, the trunk's. `None`: this act is shown no marker of the family.
 /// A row names a turn; whether this act is shown the turn is a point read's to say.
-pub(super) fn thread_replies(call: &Call<'_>, room: Id) -> Option<(Place, Vec<(Id, Moment, Id)>)> {
+pub(super) fn thread_replies(call: &Call<'_>, room: Id) -> Option<Replies> {
     let trunk = call.view.get(&links_marker_key(room))?.place;
     let prefix = family(room, THREAD);
     let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
@@ -567,7 +579,7 @@ pub(super) fn turns_apart(call: &Call<'_>, room: Id, trunk: Option<Place>) -> Ve
 }
 
 /// The turn a message of the room's trunk or of a thread there stands in, as the family by message names it.
-pub(super) fn turn_of_message(call: &Call<'_>, room: Id, message: Id) -> Option<Id> {
+pub(in crate::body) fn turn_of_message(call: &Call<'_>, room: Id, message: Id) -> Option<Id> {
     let key = [family(room, MESSAGE).as_slice(), &message.to_stored()].concat();
     let row = call.view.get(&RowKey::new(kinds::ROOM_INDEX, key))?;
     postcard::from_bytes(&row.body).ok()
@@ -776,6 +788,7 @@ pub(super) fn complete(
     place: Place,
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
+    let conv = conversation_of(room);
     let standing: BTreeSet<Vec<u8>> = call
         .view
         .scan(&kinds::ROOM_INDEX, &base(room))
@@ -795,18 +808,18 @@ pub(super) fn complete(
         .iter()
         .filter(|t| !read.standing.unseen.contains(&t.id))
     {
-        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else {
+        let Some(at) = read.turn_place(call, conv, turn.id) else {
             continue;
         };
-        for draft in turn_rows(room, row.place, turn.row.at, turn.id, turn.row.session)? {
+        for draft in turn_rows(room, at, turn.row.at, turn.id, turn.row.session)? {
             batch = add(batch, draft);
         }
     }
     for (id, (message, ..)) in &read.messages {
-        let Some(row) = call.view.get(&message_row_key(room, message.turn, *id)) else {
+        let Some(at) = read.message_place(call, conv, message.turn, *id) else {
             continue;
         };
-        batch = add(batch, message_row(room, row.place, *id, message.turn)?);
+        batch = add(batch, message_row(room, at, *id, message.turn)?);
     }
     Ok(batch
         .expect(
@@ -1082,9 +1095,7 @@ impl<'a, 'c> Points<'a, 'c> {
     fn head_unset(&self) -> Option<Id> {
         let mut rows = Merged::new(self.call, self.families(), NEWEST, None, HEAD_WALK);
         for _ in 0..HEAD_WALK {
-            let Some((_, id)) = rows.next() else {
-                return None;
-            };
+            let (_, id) = rows.next()?;
             if self.turn(id).is_some_and(|turn| moves_head(&turn)) {
                 return Some(id);
             }
@@ -1829,10 +1840,10 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
         return None;
     }
     if placing.thread.is_some()
-        && !call
+        && call
             .view
             .get(&participants_marker_key(placing.room))
-            .is_some_and(|row| row.place == call.cx.place)
+            .is_none_or(|row| row.place != call.cx.place)
     {
         return None;
     }
@@ -1883,10 +1894,10 @@ pub(super) fn read_for_post(call: &Call<'_>, ask: &crate::turn_plan::PostAsk) ->
         && let Some(id) = placing.continues
         && let Some(&i) = read.shown.get(&id)
         && read.standing.turns[i].row.thread.is_some()
-        && !call
+        && call
             .view
             .get(&participants_marker_key(placing.room))
-            .is_some_and(|row| row.place == call.cx.place)
+            .is_none_or(|row| row.place != call.cx.place)
     {
         return None;
     }
@@ -1927,10 +1938,10 @@ pub(super) fn read_named_for_ask_again(
 pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option<Id>> {
     if !crate::room_index_written()
         || call.view.get(&links_marker_key(room)).is_none()
-        || !call
+        || call
             .view
             .get(&participants_marker_key(room))
-            .is_some_and(|row| row.place == call.cx.place)
+            .is_none_or(|row| row.place != call.cx.place)
     {
         return None;
     }
@@ -2079,6 +2090,9 @@ pub(super) fn line_state_key(room: Id) -> RowKey {
 pub(super) const LINE_WHOLE: &[u8] = b"whole";
 pub(super) const LINE_OWED: &[u8] = b"owed";
 
+/// The version of the head's row as it was read, and the marks to write: each a turn and the next one on the line.
+type HeadMarks = (Option<Id>, Vec<(Id, Id)>);
+
 /// `talk.head.move` by the index (q117 of row m3-talk-other-verbs-flat-in-old-vault): from the head that stands up and
 /// from `to` up, one step each in turn, to their first common turn, and the marks from there down to `to` that differ
 /// from the line rows held. The line above that turn is the head's, whole: this machine's last whole move said so, its
@@ -2091,7 +2105,7 @@ pub(super) fn head_move_marks(
     room: Id,
     from: Option<Id>,
     to: Id,
-) -> Option<(Option<Id>, Vec<(Id, Id)>)> {
+) -> Option<HeadMarks> {
     let from = from?;
     if !crate::room_index_written()
         || call.view.get(&marker_key(room)).is_none()
@@ -2304,15 +2318,7 @@ fn read_named_with_needs(
             }
         };
         if needs.tail_for == Some(*id) {
-            standing_turn.tail = call
-                .view
-                .get(&crate::turn_plan::tail_key(room, *id))
-                .and_then(|row| {
-                    Some(crate::turn_plan::TailRead {
-                        last_order: postcard::from_bytes(&row.body).ok()?,
-                        version: row.version(),
-                    })
-                });
+            standing_turn.tail = super::tail_of(call, room, *id);
         }
         if checked_sessions.insert(standing_turn.row.session)
             && call
@@ -2346,7 +2352,9 @@ fn read_named_with_needs(
     Some(Read {
         standing,
         shown,
+        shown_sessions: checked_sessions,
         messages: texts,
+        ..Read::default()
     })
 }
 
@@ -2525,9 +2533,10 @@ fn complete_asks(
     mut batch: Batch,
     skip: Option<Vec<u8>>,
 ) -> Result<Batch, Refusal> {
+    let conv = conversation_of(room);
     let mut standing: BTreeSet<Vec<u8>> = [ASK, ANSWERED, JOB_END]
         .into_iter()
-        .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family(room, f)))
+        .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family_in(conv, f)))
         .map(|(key, _)| key)
         .collect();
     standing.extend(skip);
@@ -2537,18 +2546,18 @@ fn complete_asks(
         .iter()
         .filter(|t| !read.standing.unseen.contains(&t.id))
     {
-        let Some(row) = call.view.get(&turn_row_key(room, turn.id)) else {
+        let Some(at) = read.turn_place(call, conv, turn.id) else {
             continue;
         };
-        for draft in ask_rows(room, row.place, &turn.row, turn.id)? {
+        for draft in ask_rows(room, at, &turn.row, turn.id)? {
             batch = add_once(&mut standing, batch, draft);
         }
     }
     for (id, (message, ..)) in &read.messages {
-        let Some(row) = call.view.get(&message_row_key(room, message.turn, *id)) else {
+        let Some(at) = read.message_place(call, conv, message.turn, *id) else {
             continue;
         };
-        if let Some(draft) = answering_message_row(room, row.place, message, *id)? {
+        if let Some(draft) = answering_message_row(room, at, message, *id)? {
             batch = add_once(&mut standing, batch, draft);
         }
     }
@@ -2590,12 +2599,14 @@ pub(crate) struct IndexedAsk {
     pub answered: bool,
 }
 
-/// One shown `TurnMark::JobEnd` turn in a room, for verified bound job closure.
+/// One shown `TurnMark::JobEnd` turn in a room, for verified bound job closure: ids and marks, none of its words.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct IndexedJobEnd {
     pub place: Place,
     pub turn: Turn,
     pub effective_end: End,
-    pub first_line: Option<String>,
+    /// The requests its first line names.
+    pub requests: Vec<Id>,
 }
 
 /// The asks and (when detailed) job ends of one indexed room.
@@ -2604,8 +2615,12 @@ pub(crate) struct IndexedRoom {
     pub job_ends: Vec<IndexedJobEnd>,
 }
 
-pub(in crate::body) fn turn_message_rows(call: &Call<'_>, room: Id, turn_id: Id) -> Vec<(Id, Row)> {
-    let prefix = turn_row_key(room, turn_id);
+pub(in crate::body) fn turn_message_rows(
+    call: &Call<'_>,
+    conv: ConversationId,
+    turn_id: Id,
+) -> Vec<(Id, Row)> {
+    let prefix = turn_row_key_in(conv, turn_id);
     call.view
         .scan(&TABLE_MESSAGE, &prefix.key)
         .into_iter()
@@ -2634,8 +2649,13 @@ fn effective_end_of(turn_end: End, msgs: &[(u32, Id, String, Option<End>)]) -> E
 /// exceptions in the Gate's per-view sum: it invalidates the sum when any table we read
 /// changes. A clock poll on the same view need not walk past answers at all. Views that
 /// don't keep sums do the same point confirmations each time.
-fn asks_to_recheck(call: &Call<'_>, room: Id, detailed: bool) -> Option<Vec<Id>> {
-    let prefix = family(room, CLOSED_ASK);
+fn asks_to_recheck(
+    call: &Call<'_>,
+    room: Id,
+    conv: ConversationId,
+    detailed: bool,
+) -> Option<Vec<Id>> {
+    let prefix = family_in(conv, CLOSED_ASK);
     let what = postcard::to_allocvec(&(&prefix, call.cx.place, detailed)).ok()?;
     let view = call.view.view;
     if let Some(kept) = view.kept(&what) {
@@ -2652,13 +2672,13 @@ fn asks_to_recheck(call: &Call<'_>, room: Id, detailed: bool) -> Option<Vec<Id>>
                 (!detailed || direct)
                     && call
                         .view
-                        .get(&turn_row_key(room, by))
+                        .get(&turn_row_key_in(conv, by))
                         .filter(|r| r.place == call.cx.place)
                         .and_then(|r| turn_kept(&r))
                         .is_some_and(|kept| kept.room == room && kept.answers == Some(mid))
                     && call
                         .view
-                        .get(&message_row_key(room, ask, mid))
+                        .get(&message_row_key_in(conv, ask, mid))
                         .is_some_and(|r| call.cx.place.is_inside(&r.place))
             });
         if !confirmed {
@@ -2677,25 +2697,26 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
         return None;
     }
     let place = call.cx.place;
+    let conv = conversation_of(room);
     let mut seen = BTreeSet::new();
     let mut asks = Vec::new();
     let candidates = call
         .view
-        .scan(&kinds::ROOM_INDEX, &family(room, ASK))
+        .scan(&kinds::ROOM_INDEX, &family_in(conv, ASK))
         .into_iter()
         .filter_map(|(_, row)| row.read::<Id>());
-    for id in candidates.chain(asks_to_recheck(call, room, detailed)?) {
+    for id in candidates.chain(asks_to_recheck(call, room, conv, detailed)?) {
         if !seen.insert(id) {
             continue;
         }
         let Some(turn_row) = call
             .view
-            .get(&turn_row_key(room, id))
+            .get(&turn_row_key_in(conv, id))
             .filter(|r| r.place.is_inside(&place))
         else {
             continue;
         };
-        let Some((turn, _, _)) = turn_of(&turn_row) else {
+        let Some((turn, _, _)) = turn_of_in(&turn_row, room, conv) else {
             continue;
         };
         if turn.room != room || !is_ask(&turn) {
@@ -2703,8 +2724,9 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
         }
         // A legacy ASK may already be answered. Check all its visible message ids before
         // decoding any one of their texts, and reuse the same scan for an open turn.
-        let rows = turn_message_rows(call, room, id);
-        let (answered, answers_from) = collect_answers(call, room, &rows, detailed);
+        let rows = turn_message_rows(call, conv, id);
+        let (answered, answers_from) =
+            collect_answers(call, room, conv, (&rows, turn_row.place), detailed);
         let closed = if detailed {
             answers_from.iter().any(|a| {
                 a.room == room
@@ -2740,7 +2762,7 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
     }
     asks.sort_by_key(|a| (a.turn.at, a.id));
     let job_ends = if detailed {
-        indexed_job_ends(call, room)
+        indexed_job_ends(call, room, conv)?
     } else {
         Vec::new()
     };
@@ -2750,27 +2772,34 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
 fn collect_answers(
     call: &Call<'_>,
     room: Id,
-    messages: &[(Id, Row)],
+    conv: ConversationId,
+    (messages, place): (&[(Id, Row)], Place),
     detailed: bool,
 ) -> (bool, Vec<AnsweringTurn>) {
     if !detailed {
         let any = messages
             .iter()
-            .any(|(mid, _)| answered_shown(call, room, *mid));
+            .any(|(mid, _)| answered_shown(call, room, conv, (*mid, place)));
         return (any, Vec::new());
     }
     let mut out = Vec::new();
     for (mid, _) in messages {
-        out.extend(answering_turns_for(call, room, *mid));
+        out.extend(answering_turns_for(call, room, conv, (*mid, place)));
     }
     (!out.is_empty(), out)
 }
 
-fn indexed_job_ends(call: &Call<'_>, room: Id) -> Vec<IndexedJobEnd> {
-    let place = call.cx.place;
+/// The room's job ends, kept in the view's sum as [`asks_to_recheck`] keeps its own.
+fn indexed_job_ends(call: &Call<'_>, room: Id, conv: ConversationId) -> Option<Vec<IndexedJobEnd>> {
+    let prefix = family_in(conv, JOB_END);
+    let what = postcard::to_allocvec(&(&prefix, call.cx.place)).ok()?;
+    let view = call.view.view;
+    if let Some(kept) = view.kept(&what) {
+        return postcard::from_bytes(&kept).ok();
+    }
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for (_, row) in call.view.scan(&kinds::ROOM_INDEX, &family(room, JOB_END)) {
+    for (_, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
         let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
             continue;
         };
@@ -2779,32 +2808,31 @@ fn indexed_job_ends(call: &Call<'_>, room: Id) -> Vec<IndexedJobEnd> {
         }
         let Some(turn_row) = call
             .view
-            .get(&turn_row_key(room, id))
-            .filter(|r| r.place.is_inside(&place))
+            .get(&turn_row_key_in(conv, id))
+            .filter(|r| r.place.is_inside(&call.cx.place))
         else {
             continue;
         };
-        let Some((turn, _, _)) = turn_of(&turn_row) else {
+        let Some((turn, _, _)) = turn_of_in(&turn_row, room, conv) else {
             continue;
         };
         if turn.room != room || turn.mark != Some(TurnMark::JobEnd) {
             continue;
         }
-        let msgs = decode_turn_messages(id, turn_message_rows(call, room, id));
+        let msgs = decode_turn_messages(id, turn_message_rows(call, conv, id));
         let effective_end = effective_end_of(turn.end, &msgs);
-        let first_line = msgs
-            .iter()
-            .find(|(o, _, _, _)| *o == 0)
-            .and_then(|(_, _, t, _)| t.lines().next())
-            .map(str::to_owned);
+        let first = msgs.iter().find(|(order, ..)| *order == 0);
         out.push(IndexedJobEnd {
             place: turn_row.place,
             turn,
             effective_end,
-            first_line,
+            requests: first
+                .map(|(_, _, text, _)| requests_named(text))
+                .unwrap_or_default(),
         });
     }
-    out
+    view.keep(&what, &postcard::to_allocvec(&out).ok()?);
+    Some(out)
 }
 
 /// Reads only `TurnKept` from a `TABLE_TURN` row without decoding `text` or re-encoding `TurnBody`.
@@ -2820,7 +2848,11 @@ pub(in crate::body) fn message_kept(row: &Row) -> Option<crate::kept_forms::Mess
 }
 
 pub(in crate::body) fn answer_end(call: &Call<'_>, room: Id, turn: Id, end: End) -> End {
-    turn_message_rows(call, room, turn)
+    answer_end_in(call, conversation_of(room), turn, end)
+}
+
+fn answer_end_in(call: &Call<'_>, conv: ConversationId, turn: Id, end: End) -> End {
+    turn_message_rows(call, conv, turn)
         .into_iter()
         .filter_map(|(id, row)| {
             let order = row.field_in_form::<u32>("order").ok()?;
@@ -2830,43 +2862,67 @@ pub(in crate::body) fn answer_end(call: &Call<'_>, room: Id, turn: Id, end: End)
         .map_or(end, |(_, _, e)| e.unwrap_or(End::Incomplete))
 }
 
-fn answering_turns_for(call: &Call<'_>, room: Id, message: Id) -> Vec<AnsweringTurn> {
-    let prefix = [family(room, ANSWERED).as_slice(), &message.to_stored()].concat();
+/// What the family by answered message names under `message`: each turn or message that answers it, with the turn it
+/// stands in (itself, for a turn). Ids alone, each confirmed by a point read.
+fn answers_to(call: &Call<'_>, conv: ConversationId, message: Id) -> Vec<(Id, Id)> {
+    let prefix = [family_in(conv, ANSWERED).as_slice(), &message.to_stored()].concat();
+    let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
+    rows.into_iter()
+        .filter_map(|(key, row)| {
+            let by = Id::from_stored(key.get(prefix.len()..)?)?;
+            Some((by, postcard::from_bytes(&row.body).ok()?))
+        })
+        .collect()
+}
+
+/// Whether the act's view gives the message `by` of `turn`, and it answers `message`, the message of an ask at `place`.
+/// A row read by its key can stand in a thread at a place inside the ask's own: no scan of the room serves that one
+/// there, and it closes the ask inside the thread alone (TALK-N10).
+fn message_answers(
+    call: &Call<'_>,
+    conv: ConversationId,
+    (by, turn): (Id, Id),
+    (message, place): (Id, Place),
+) -> bool {
+    call.view
+        .get(&message_row_key_in(conv, turn, by))
+        .filter(|row| place.is_inside(&row.place))
+        .and_then(|row| message_kept(&row))
+        .is_some_and(|kept| kept.answers == Some(message))
+}
+
+fn answering_turns_for(
+    call: &Call<'_>,
+    room: Id,
+    conv: ConversationId,
+    (message, place): (Id, Place),
+) -> Vec<AnsweringTurn> {
     let mut seen_turns = BTreeSet::new();
     let mut out = Vec::new();
-    for (key, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
-        let (Some(by), Ok(turn_id)) = (
-            key.get(prefix.len()..).and_then(Id::from_stored),
-            postcard::from_bytes::<Id>(&row.body),
-        ) else {
-            continue;
-        };
+    for (by, turn_id) in answers_to(call, conv, message) {
         if seen_turns.contains(&turn_id) {
             continue;
         }
         let Some(turn_row) = call
             .view
-            .get(&turn_row_key(room, turn_id))
-            .filter(|r| r.place.is_inside(&call.cx.place))
+            .get(&turn_row_key_in(conv, turn_id))
+            .filter(|r| r.place.is_inside(&call.cx.place) && place.is_inside(&r.place))
         else {
             continue;
         };
-        let Some((turn, _, _)) = turn_of(&turn_row) else {
+        let Some((turn, _, _)) = turn_of_in(&turn_row, room, conv) else {
             continue;
         };
         let matches = if by == turn_id {
             turn.answers == Some(message)
         } else {
-            call.view
-                .get(&message_row_key(room, turn_id, by))
-                .and_then(|r| message_kept(&r))
-                .is_some_and(|m| m.answers == Some(message))
+            message_answers(call, conv, (by, turn_id), (message, place))
         };
         if !matches {
             continue;
         }
         seen_turns.insert(turn_id);
-        let effective_end = answer_end(call, room, turn_id, turn.end);
+        let effective_end = answer_end_in(call, conv, turn_id, turn.end);
         out.push(AnsweringTurn {
             author: turn.author,
             room: turn.room,
@@ -2880,57 +2936,39 @@ fn answering_turns_for(call: &Call<'_>, room: Id, message: Id) -> Vec<AnsweringT
     out
 }
 
-/// Whether a turn (at a place that holds the act's place) or a message the act's view gives
+/// Whether a turn or a message the act's view gives, at a place that holds the ask's `place`,
 /// answers `message`, by the family by answered message, each id confirmed by a point read.
-fn answered_shown(call: &Call<'_>, room: Id, message: Id) -> bool {
-    let prefix = [family(room, ANSWERED).as_slice(), &message.to_stored()].concat();
-    call.view
-        .scan(&kinds::ROOM_INDEX, &prefix)
+fn answered_shown(
+    call: &Call<'_>,
+    room: Id,
+    conv: ConversationId,
+    (message, place): (Id, Place),
+) -> bool {
+    answers_to(call, conv, message)
         .into_iter()
-        .any(|(key, row)| {
-            let (Some(by), Ok(turn)) = (
-                key.get(prefix.len()..).and_then(Id::from_stored),
-                postcard::from_bytes::<Id>(&row.body),
-            ) else {
-                return false;
-            };
-            if by == turn {
-                let shown = call
-                    .view
-                    .get(&turn_row_key(room, turn))
-                    .filter(|r| r.place.is_inside(&call.cx.place));
-                shown
-                    .and_then(|r| turn_kept(&r))
-                    .is_some_and(|k| k.room == room && k.answers == Some(message))
-            } else {
-                call.view
-                    .get(&message_row_key(room, turn, by))
-                    .and_then(|r| message_kept(&r))
-                    .is_some_and(|m| m.answers == Some(message))
+        .any(|(by, turn)| {
+            if by != turn {
+                return message_answers(call, conv, (by, turn), (message, place));
             }
+            call.view
+                .get(&turn_row_key_in(conv, turn))
+                .filter(|r| r.place.is_inside(&call.cx.place) && place.is_inside(&r.place))
+                .and_then(|r| turn_kept(&r))
+                .is_some_and(|k| k.room == room && k.answers == Some(message))
         })
 }
 
-/// Whether any visible message in `room` answers `message` (ignoring turn-level answers already
+/// Whether any visible message of the room answers `message` (ignoring turn-level answers already
 /// collected by the caller), by the `ANSWERED` index family.
-pub(super) fn message_answered_by_message(call: &Call<'_>, room: Id, message: Id) -> bool {
-    let prefix = [family(room, ANSWERED).as_slice(), &message.to_stored()].concat();
-    call.view
-        .scan(&kinds::ROOM_INDEX, &prefix)
+pub(super) fn message_answered_by_message(
+    call: &Call<'_>,
+    conv: ConversationId,
+    message: Id,
+) -> bool {
+    answers_to(call, conv, message)
         .into_iter()
-        .any(|(key, row)| {
-            let (Some(by), Ok(turn)) = (
-                key.get(prefix.len()..).and_then(Id::from_stored),
-                postcard::from_bytes::<Id>(&row.body),
-            ) else {
-                return false;
-            };
-            by != turn
-                && call
-                    .view
-                    .get(&message_row_key(room, turn, by))
-                    .and_then(|r| message_kept(&r))
-                    .is_some_and(|m| m.answers == Some(message))
+        .any(|(by, turn)| {
+            by != turn && message_answers(call, conv, (by, turn), (message, call.cx.place))
         })
 }
 
@@ -2996,9 +3034,10 @@ pub(in crate::body) fn of_oldest_suffix(suffix: &[u8]) -> Option<(Moment, Id)> {
     of_time_suffix(suffix)
 }
 
-/// True when `room`'s current ask index stands at `place` and every indexed place in `/q/` is
-/// `place` (so no private thread at another place can hold unindexed answers).
-pub(in crate::body) fn relay_asks_indexed(call: &Call<'_>, room: Id, place: Place) -> bool {
+/// True when `room`'s current ask index stands at the act's place and every indexed place in `/q/`
+/// is that place (so no private thread at another place can hold unindexed answers).
+fn relay_asks_indexed(call: &Call<'_>, room: Id) -> bool {
+    let place = call.cx.place;
     let Some(marker) = call.view.get(&asks_marker_key(room)) else {
         return false;
     };
@@ -3013,8 +3052,17 @@ pub(in crate::body) fn relay_asks_indexed(call: &Call<'_>, room: Id, place: Plac
 
 /// Candidate ask turns for `talk.relay.read`: every `ASK` row plus any `CLOSED_ASK` row whose
 /// non-`asks_again` answer is not confirmed visible to this reader (memoized in `view.kept`).
-pub(in crate::body) fn relay_ask_candidates(call: &Call<'_>, room: Id) -> Option<Vec<Id>> {
-    let prefix = family(room, CLOSED_ASK);
+/// `None` where the act does not stand at the place of the room's current ask index (TALK-N10): the
+/// families of another place are no proof of what it is shown.
+pub(in crate::body) fn relay_ask_candidates(
+    call: &Call<'_>,
+    room: Id,
+    conv: ConversationId,
+) -> Option<Vec<Id>> {
+    if !relay_asks_indexed(call, room) {
+        return None;
+    }
+    let prefix = family_in(conv, CLOSED_ASK);
     let what = postcard::to_allocvec(&(&prefix, call.cx.place, "relay")).ok()?;
     let view = call.view.view;
     let recheck: Vec<Id> = match view.kept(&what) {
@@ -3027,12 +3075,12 @@ pub(in crate::body) fn relay_ask_candidates(call: &Call<'_>, room: Id) -> Option
                 };
                 let confirmed = row.read::<(Id, Id, bool)>().is_some_and(|(mid, by, _)| {
                     call.view
-                        .get(&turn_row_key(room, by))
+                        .get(&turn_row_key_in(conv, by))
                         .and_then(|r| turn_kept(&r))
                         .is_some_and(|k| {
                             k.room == room && k.asks_again.is_none() && k.answers == Some(mid)
                         })
-                        && call.view.get(&message_row_key(room, ask, mid)).is_some()
+                        && call.view.get(&message_row_key_in(conv, ask, mid)).is_some()
                 });
                 if !confirmed {
                     check.push(ask);
@@ -3046,7 +3094,7 @@ pub(in crate::body) fn relay_ask_candidates(call: &Call<'_>, room: Id) -> Option
     let mut out = Vec::new();
     for id in call
         .view
-        .scan(&kinds::ROOM_INDEX, &family(room, ASK))
+        .scan(&kinds::ROOM_INDEX, &family_in(conv, ASK))
         .into_iter()
         .filter_map(|(_, row)| row.read::<Id>())
         .chain(recheck)
@@ -3060,35 +3108,27 @@ pub(in crate::body) fn relay_ask_candidates(call: &Call<'_>, room: Id) -> Option
 
 /// Whether any visible non-`asks_again` turn (or message of a non-`asks_again`/unshown turn) in
 /// `room` answers `message`, matching `relay::scan_room_mail`.
-pub(in crate::body) fn relay_message_answered(call: &Call<'_>, room: Id, message: Id) -> bool {
-    let prefix = [family(room, ANSWERED).as_slice(), &message.to_stored()].concat();
-    call.view
-        .scan(&kinds::ROOM_INDEX, &prefix)
+pub(in crate::body) fn relay_message_answered(
+    call: &Call<'_>,
+    room: Id,
+    conv: ConversationId,
+    message: Id,
+) -> bool {
+    let kept = |turn: Id| {
+        let row = call.view.get(&turn_row_key_in(conv, turn))?;
+        turn_kept(&row)
+    };
+    answers_to(call, conv, message)
         .into_iter()
-        .any(|(key, row)| {
-            let (Some(by), Ok(turn)) = (
-                key.get(prefix.len()..).and_then(Id::from_stored),
-                postcard::from_bytes::<Id>(&row.body),
-            ) else {
-                return false;
-            };
+        .any(|(by, turn)| {
             if by == turn {
-                call.view
-                    .get(&turn_row_key(room, turn))
-                    .and_then(|r| turn_kept(&r))
-                    .is_some_and(|k| {
-                        k.room == room && k.asks_again.is_none() && k.answers == Some(message)
-                    })
+                kept(turn).is_some_and(|k| {
+                    k.room == room && k.asks_again.is_none() && k.answers == Some(message)
+                })
             } else {
-                call.view
-                    .get(&message_row_key(room, turn, by))
-                    .and_then(|r| message_kept(&r))
-                    .is_some_and(|m| m.answers == Some(message))
-                    && call
-                        .view
-                        .get(&turn_row_key(room, turn))
-                        .and_then(|r| turn_kept(&r))
-                        .is_none_or(|k| k.asks_again.is_none())
+                // A message whose turn is not shown answers all the same.
+                message_answers(call, conv, (by, turn), (message, call.cx.place))
+                    && kept(turn).is_none_or(|k| k.asks_again.is_none())
             }
         })
 }

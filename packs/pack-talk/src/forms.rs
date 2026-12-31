@@ -494,9 +494,9 @@ pub struct ReadRoomArgs {
     pub limit: Option<BodyLimit>,
 }
 
-/// `talk.read.room`'s arguments as the door and the body read them: [`ReadRoomArgs`], then whether
-/// the read asks for the turns' exchanges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `talk.read.room`'s arguments as the door and the body read them: [`ReadRoomArgs`], then
+/// optional projections of complete framed turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReadRoomInput {
     pub room: Id,
     pub after: Option<RoomFrom>,
@@ -505,15 +505,35 @@ pub struct ReadRoomInput {
     pub order: Option<RoomOrder>,
     #[serde(default)]
     pub limit: Option<BodyLimit>,
-    /// `true`: each framed turn comes with its `exchange`, exactly as `talk.read.turn` gives it.
-    /// With a `limit` the turns come as headers, and the limit is the most of a body the read
-    /// gives: no header has an exchange.
-    #[serde(
-        default,
-        skip_serializing_if = "std::ops::Not::not",
-        deserialize_with = "read_asked"
-    )]
+    /// Include the exchange of each framed turn as shown. Headers never carry exchanges.
+    #[serde(default, deserialize_with = "read_asked")]
     pub exchange: bool,
+    /// Show only speech and images in framed turns, before cutting headers. `talk.read.turn`
+    /// still gives the full turn, including the tools.
+    #[serde(default, deserialize_with = "read_asked")]
+    pub speech_only: bool,
+}
+
+impl Serialize for ReadRoomInput {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // In postcard only a suffix can be omitted: speech_only needs the exchange slot.
+        let exchange = self.exchange || (!to.is_human_readable() && self.speech_only);
+        let fields = 5 + usize::from(exchange) + usize::from(self.speech_only);
+        let mut args = to.serialize_struct("ReadRoomInput", fields)?;
+        args.serialize_field("room", &self.room)?;
+        args.serialize_field("after", &self.after)?;
+        args.serialize_field("rows", &self.rows)?;
+        args.serialize_field("order", &self.order)?;
+        args.serialize_field("limit", &self.limit)?;
+        if exchange {
+            args.serialize_field("exchange", &self.exchange)?;
+        }
+        if self.speech_only {
+            args.serialize_field("speech_only", &self.speech_only)?;
+        }
+        args.end()
+    }
 }
 
 /// Text asks for an option, so the door's schema lists the field as one a call may leave out; bytes
@@ -637,25 +657,30 @@ pub struct MessageHeader {
     pub reactions: Vec<ReactionSeen>,
 }
 
+impl MessageHeader {
+    /// The header of `m` as a read with `limit` serves it, with its marks handed in.
+    fn of(m: &MessageSeen, limit: BodyLimit, reactions: Vec<ReactionSeen>) -> MessageHeader {
+        let text = m.text.as_deref().map(|body| {
+            if limit.0 == 0 {
+                first_chars(first_line(body), HEADER_CHARS)
+            } else {
+                cut_to(body, limit.0)
+            }
+        });
+        MessageHeader {
+            order: m.row.order,
+            bytes: m.text.as_ref().map(|t| t.len() as u64),
+            shown: text.map(|t| t.len() as u64),
+            text: text.map(str::to_string),
+            reactions,
+        }
+    }
+}
+
 impl TurnHeader {
     /// The header of `turn` as a read with `limit` serves it.
     pub fn of(turn: &TurnSeen, limit: BodyLimit) -> TurnHeader {
-        let message = |m: &MessageSeen| {
-            let text = m.text.as_deref().map(|body| {
-                if limit.0 == 0 {
-                    first_chars(first_line(body), HEADER_CHARS)
-                } else {
-                    cut_to(body, limit.0)
-                }
-            });
-            MessageHeader {
-                order: m.row.order,
-                bytes: m.text.as_ref().map(|t| t.len() as u64),
-                shown: text.map(|t| t.len() as u64),
-                text: text.map(str::to_string),
-                reactions: m.reactions.clone(),
-            }
-        };
+        let message = |m: &MessageSeen| MessageHeader::of(m, limit, m.reactions.clone());
         TurnHeader {
             room: turn.row.room,
             turn: turn.turn,
@@ -669,6 +694,29 @@ impl TurnHeader {
             thread: turn.row.thread,
             answers: turn.row.answers,
             addressed_to: turn.row.addressed_to.clone(),
+        }
+    }
+
+    /// [`TurnHeader::of`] for a page that is done with its turns: the marks and the people addressed are moved, not
+    /// cloned.
+    pub(crate) fn from_seen(turn: TurnSeen, limit: BodyLimit) -> TurnHeader {
+        let message = |mut m: MessageSeen| {
+            let reactions = std::mem::take(&mut m.reactions);
+            MessageHeader::of(&m, limit, reactions)
+        };
+        TurnHeader {
+            room: turn.row.room,
+            turn: turn.turn,
+            at: turn.row.at,
+            seat: turn.row.author,
+            end: turn.end,
+            messages: turn.messages.into_iter().map(message).collect(),
+            follows: turn.row.follows,
+            answered: turn.answered,
+            reactions: turn.reactions,
+            thread: turn.row.thread,
+            answers: turn.row.answers,
+            addressed_to: turn.row.addressed_to,
         }
     }
 }
@@ -870,7 +918,7 @@ pub struct WordSource {
     pub relayed: bool,
 }
 
-/// A framed turn on this page and its exchange, exactly as `talk.read.turn` gives it.
+/// A framed turn on this page and its exchange, projected from the messages shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnExchange {
     pub turn: Id,
@@ -1790,6 +1838,7 @@ struct AttributedTurn {
 }
 
 #[derive(Serialize)]
+#[serde(rename = "TurnRead")]
 struct TurnReadRef<'a> {
     turn: Option<&'a TurnSeen>,
     exchange: &'a Option<[ExchangeRun; 2]>,

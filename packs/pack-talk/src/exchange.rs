@@ -3,7 +3,8 @@
 //! count, `:`, then those bytes. `opened` names the last N bytes of the preceding post
 //! instead. Message cuts can be anywhere *inside* a record, but speakers cannot share one.
 use crate::forms::{
-    End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, TurnExchange, TurnRead, TurnSeen,
+    End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, MessageSeen, TurnExchange,
+    TurnRead, TurnSeen,
 };
 use std::collections::BTreeSet;
 
@@ -20,25 +21,103 @@ pub(crate) fn exchange_of(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
     project(turn)
 }
 
-/// The framed turns of a page, in its order, each with the exchange [`TurnRead::of`] gives it.
-pub(crate) fn of_page(turns: &[TurnSeen]) -> Vec<TurnExchange> {
-    let framed = |seen: &TurnSeen| {
-        Some(TurnExchange {
+/// Compact before cutting headers. When the page also includes exchanges, reuse that projection.
+pub(crate) fn of_page(
+    turns: &mut [TurnSeen],
+    speech_only: bool,
+    include_exchange: bool,
+) -> Vec<TurnExchange> {
+    if !speech_only && !include_exchange {
+        return Vec::new();
+    }
+    let framed = |seen: &mut TurnSeen| {
+        let exchange = if speech_only {
+            compact_speech_only(seen)?
+        } else {
+            project(seen)?
+        };
+        include_exchange.then_some(TurnExchange {
             turn: seen.turn,
-            exchange: project(seen)?,
+            exchange,
         })
     };
-    turns.iter().filter_map(framed).collect()
+    turns.iter_mut().filter_map(framed).collect()
+}
+
+/// Only a complete, visible exchange can replace the page's messages. The stored turn is untouched.
+pub(crate) fn compact_speech_only(turn: &mut TurnSeen) -> Option<[ExchangeRun; 2]> {
+    let [external, mut lead] = project(turn)?;
+    lead.parts
+        .retain(|p| matches!(p.kind, ExchangeKind::Text | ExchangeKind::ImageRef));
+    if lead.parts.is_empty() {
+        // Even a silent lead needs one record for the frame to parse.
+        lead.parts.push(simple(ExchangeKind::Text, ""));
+    }
+
+    // project requires a message boundary between speakers. Keep each endpoint's id and marks.
+    let mut messages = std::mem::take(&mut turn.messages).into_iter();
+    let mut first = messages.next().expect("external message");
+    let mut last = messages.next_back().expect("lead message");
+    first.row.order = 0;
+    first.row.parent = None;
+    first.row.end = None;
+    first.text = Some(speech_frame(&external));
+    last.row.order = 1;
+    last.row.parent = Some(first.message);
+    last.row.end = Some(End::Complete);
+    last.text = Some(speech_frame(&lead));
+    turn.messages = vec![first, last];
+    Some([external, lead])
+}
+
+fn speech_frame(run: &ExchangeRun) -> String {
+    use std::fmt::Write;
+    let mut frame = String::new();
+    for part in &run.parts {
+        let prefix = match run.role {
+            ExchangeRole::External if frame.is_empty() => EXCHANGE_PREFIX,
+            ExchangeRole::External => "\nexternal ",
+            ExchangeRole::Lead => "\nlead ",
+        };
+        let kind = match part.kind {
+            ExchangeKind::Text => "text",
+            ExchangeKind::ImageRef => "image_ref",
+            ExchangeKind::ToolCall | ExchangeKind::ToolResult => unreachable!("speech only"),
+        };
+        let text = &part.payload;
+        write!(frame, "{prefix}{kind} {}:{text}", text.len()).expect("write to string");
+    }
+    if run.role == ExchangeRole::Lead {
+        frame.push_str("\nend 0:");
+    }
+    frame
+}
+
+/// What the final post of an exchange begins with.
+const EXCHANGE_PREFIX: &str = "[oneiron.exchange/1]\nexternal ";
+
+/// Whether the texts of `messages`, joined, begin with [`EXCHANGE_PREFIX`]. They are read where they
+/// stand, up to the first byte that differs: a turn that holds no exchange costs no copy of its text.
+fn begins_exchange(messages: &[MessageSeen]) -> bool {
+    let texts = messages.iter().filter_map(|m| m.text.as_deref());
+    let mut bytes = texts.flat_map(str::bytes);
+    EXCHANGE_PREFIX
+        .bytes()
+        .all(|byte| bytes.next() == Some(byte))
 }
 
 fn project(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
     if turn.end != End::Complete || turn.messages.last()?.row.end != Some(End::Complete) {
         return None;
     }
+    let incomplete = |m: &MessageSeen| m.row.end == Some(End::Incomplete);
+    let opened = turn.messages.iter().rposition(incomplete);
+    if !begins_exchange(&turn.messages[opened.map_or(0, |last| last + 1)..]) {
+        return None;
+    }
     let mut text = String::new();
-    let mut ends = Vec::new();
+    let mut ends = Vec::with_capacity(turn.messages.len());
     let mut parent = None;
-    let mut opened = 0;
     for (order, m) in turn.messages.iter().enumerate() {
         if m.row.order as usize != order || m.row.parent != parent {
             return None;
@@ -46,12 +125,9 @@ fn project(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
         parent = Some(m.message);
         text.push_str(m.text.as_deref()?);
         ends.push(text.len());
-        if m.row.end == Some(End::Incomplete) {
-            opened = text.len();
-        }
     }
-    let (opening, completion) = text.split_at(opened);
-    let mut input = completion.strip_prefix("[oneiron.exchange/1]\nexternal ")?;
+    let (opening, completion) = text.split_at(opened.map_or(0, |last| ends[last]));
+    let mut input = completion.strip_prefix(EXCHANGE_PREFIX)?;
     let external = source(&mut input, opening)?;
     ends.binary_search(&(text.len() - input.len())).ok()?;
     let lead = work(&mut input)?;

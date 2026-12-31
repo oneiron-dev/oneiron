@@ -5,6 +5,7 @@
 //! one conversation as [`ShapeRecord`]s and writes what these functions answer.
 
 use core_pack_api::base::Id;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -200,11 +201,12 @@ pub struct AppendPlan {
     pub spawning_turn: Option<Id>,
 }
 
-/// The records of one conversation, indexed by id and by parent.
+/// The records of one conversation, indexed by id, and by parent once a thread is asked for: the checks of an append
+/// and the main line walk up alone, and read no children.
 #[derive(Clone, Debug, Default)]
 pub struct ConversationShape {
     records: BTreeMap<Id, ShapeRecord>,
-    children: BTreeMap<Id, BTreeSet<Id>>,
+    children: OnceCell<BTreeMap<Id, BTreeSet<Id>>>,
 }
 
 impl ConversationShape {
@@ -217,9 +219,6 @@ impl ConversationShape {
             }
             if shape.records.insert(record.id, record).is_some() {
                 return Err(ShapeRefused::TwoParents);
-            }
-            if let Some(parent) = record.parent {
-                shape.children.entry(parent).or_default().insert(record.id);
             }
         }
         Ok(shape)
@@ -234,7 +233,14 @@ impl ConversationShape {
     }
 
     fn children(&self, id: Id) -> impl Iterator<Item = &ShapeRecord> {
-        self.children.get(&id).into_iter().flatten().map(|child| &self.records[child])
+        let by_parent = self.children.get_or_init(|| {
+            let mut by_parent: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+            for (parent, child) in self.records.values().filter_map(|record| Some((record.parent?, record.id))) {
+                by_parent.entry(parent).or_default().insert(child);
+            }
+            by_parent
+        });
+        by_parent.get(&id).into_iter().flatten().map(|child| &self.records[child])
     }
 
     /// The chain from the root to `leaf`, root first. Every record on it must be in the conversation.

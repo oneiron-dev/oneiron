@@ -8,9 +8,10 @@
 //!
 //! A mark is no turn: it wakes nobody, answers no ask, and moves no head and no session.
 
+use super::kept::LastConversation;
 use super::{Call, done, refuse};
 use crate::forms::{Reacted, ReactionArgs, ReactionSeen, ReactorSeen, TurnSeen};
-use crate::kept_forms::{message_row_key, turn_row_key};
+use crate::kept_forms::{message_row_key, message_row_key_in, turn_row_key, turn_row_key_in};
 use crate::{kinds, receipts, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -24,7 +25,7 @@ use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ClaimBody, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM,
     WriteContext, Writer, WriterClass, claim_subject_of, read_entity,
 };
-use core_pack_api::rows::scope::{Moment, Window, level};
+use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,21 +57,25 @@ struct Said {
     origin: Option<String>,
 }
 
-/// Every entry this act is shown on the row at `about`, the oldest first. Two of one moment stand in the order of
-/// their keys, so every machine that holds the same entries reads the same chain.
-fn entries(call: &Call<'_>, about: &RowKey) -> Vec<ReactionEntry> {
-    let Some(subject) = claim_subject_of(about) else {
-        return Vec::new();
-    };
-    let of_reactions = Filter {
+/// The claims that are entries of reactions.
+fn of_reactions() -> Filter {
+    Filter {
         kinds: vec![kinds::REACTION],
         ..Filter::default()
+    }
+}
+
+/// Every entry this act is shown on the row at `about`, the oldest first. Two of one moment stand in the order of
+/// their keys, so every machine that holds the same entries reads the same chain.
+fn entries(call: &Call<'_>, about: &RowKey, of_reactions: &Filter) -> Vec<ReactionEntry> {
+    let Some(subject) = claim_subject_of(about) else {
+        return Vec::new();
     };
     // The act's own view, not the watched one: Memory reads a range of it and no row past the last claim it gives.
     let claims = call.core.memory().read_rows_after(
         call.view.view,
         &TABLE_CLAIM,
-        &of_reactions,
+        of_reactions,
         &subject.0.to_stored(),
         None,
         0,
@@ -121,7 +126,7 @@ pub(super) fn react(call: &Call<'_>, args: ReactionArgs, put: bool) -> Result<An
     // A message is marked under its turn, where the reads give it: the entry stands at the stricter band of the two.
     let level = band(&turn).and_then(|of_turn| Some(band(about)?.max(of_turn)));
 
-    let entries = entries(call, about);
+    let entries = entries(call, about, &of_reactions());
     let standing = standing_in(&entries, &BoundIds::new(), &by, &args.mark);
     let chain = chain_of(&entries, &by, &args.mark);
     let at = call.cx.at;
@@ -235,19 +240,47 @@ fn nothing_to_take_back(_: NoReactionToRemove) -> Refusal {
     )
 }
 
+/// Whether this act is shown no reaction at all, so none on any row of a page. One row of them tells it, and the view
+/// keeps the answer until a row it was read from changes (`View::kept`). One that stands on a row of the page stands
+/// at a place that holds the act's: another world's are not asked for.
+fn none_shown(call: &Call<'_>) -> bool {
+    let world = call.cx.place.world;
+    let what = [b"talk.reactions.none".as_slice(), &world.to_stored()].concat();
+    let view = call.view.view;
+    if let Some(kept) = view.kept(&what) {
+        return kept == [1];
+    }
+    let any = Filter {
+        inside: Some(Place::whole_world(world)),
+        ..of_reactions()
+    };
+    let memory = call.core.memory();
+    let found = memory.read_rows_after(view, &TABLE_CLAIM, &any, &[], None, 1);
+    // A look its deadline cut short found nothing out.
+    if view.past_deadline() {
+        return false;
+    }
+    view.keep(&what, &[u8::from(found.is_empty())]);
+    found.is_empty()
+}
+
 /// Gives each of `turns`, and each of its messages, the marks that stand on it and who put them, for the reads that
 /// give a turn to their caller. Every form of a page is made from these turns, so a page of headers has them too.
 pub(super) fn mark(call: &Call<'_>, turns: &mut [TurnSeen]) {
-    if !GIVES_TURNS.contains(call.verb) {
+    // The few rows of one turn are looked up at once: only a page of many asks first whether there is a mark to find.
+    if !GIVES_TURNS.contains(call.verb) || (turns.len() > 1 && none_shown(call)) {
         return;
     }
+    let of_reactions = of_reactions();
+    let mut conversation = LastConversation::default();
     let mut names = BTreeMap::new();
     for seen in turns {
-        let (room, turn) = (seen.row.room, seen.turn);
-        seen.reactions = standing(call, &turn_row_key(room, turn), &mut names);
+        let (conv, turn) = (conversation.of(seen.row.room), seen.turn);
+        let about = turn_row_key_in(conv, turn);
+        seen.reactions = standing(call, &about, &of_reactions, &mut names);
         for message in &mut seen.messages {
-            let about = message_row_key(room, turn, message.message);
-            message.reactions = standing(call, &about, &mut names);
+            let about = message_row_key_in(conv, turn, message.message);
+            message.reactions = standing(call, &about, &of_reactions, &mut names);
         }
     }
 }
@@ -257,9 +290,10 @@ pub(super) fn mark(call: &Call<'_>, turns: &mut [TurnSeen]) {
 fn standing(
     call: &Call<'_>,
     about: &RowKey,
+    of_reactions: &Filter,
     names: &mut BTreeMap<Id, Option<String>>,
 ) -> Vec<ReactionSeen> {
-    let entries = entries(call, about);
+    let entries = entries(call, about, of_reactions);
     let mut puts: Vec<(usize, &Reactor, &str)> = standing_puts(&entries, &BoundIds::new())
         .into_iter()
         .filter_map(|((by, mark), puts)| Some((*puts.first()?, by, mark)))

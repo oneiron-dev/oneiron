@@ -218,23 +218,24 @@ fn evaluate_wake_with_control(
         }
     };
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
-    let (mut target, previous) = LeadMark::load(call, args)?;
+    let (target, previous, mut prior_tail) = LeadMark::load(call, args)?;
     let page = call.body.page_rows(
         call.cx,
         Some(args.page.unwrap_or(64).max(1)),
         &keys::READ_ROOM_PAGE_MAX,
     )?;
-    let taken_ids = &mut target.tail.taken_since_cursor;
     let mark = previous.unwrap_or_else(|| {
         first_mark(
             call,
             newest_wake.as_ref().map(|w| w.id),
             &mut rows,
-            taken_ids,
+            &mut prior_tail.taken_since_cursor,
         )
     });
-    taken_ids.sort_unstable();
-    let taken = |id: Id| mark.wake == Some(id) || taken_ids.binary_search(&id).is_ok();
+    prior_tail.taken_since_cursor.sort_unstable();
+    prior_tail.taken_since_cursor.dedup();
+    let taken =
+        |id: Id| mark.wake == Some(id) || prior_tail.taken_since_cursor.binary_search(&id).is_ok();
     let mut room = wake_batch::since(
         call,
         args.room,
@@ -276,7 +277,7 @@ fn evaluate_wake_with_control(
             },
         }
     }
-    room.plan_take(mark.read_on, &mut target.tail, settling);
+    let planned_tail = room.plan_take(call, args.room, mark.read_on, &prior_tail, settling);
     let newest = room.turns.last().map(|t| t.turn);
     let paused = matches!(control, Control::Paused(_));
     // A watch rule's hits due for this lead, each checked again now; none while paused.
@@ -305,15 +306,25 @@ fn evaluate_wake_with_control(
             room.pings
         },
         turns: if paused { Vec::new() } else { room.turns },
-        stop_turn: room.stops.last().copied().filter(|_| !paused),
+        stop_turn: room.stops.last().map(|&(_, id)| id).filter(|_| !paused),
+    };
+    let prior = CursorState {
+        read_on: mark.read_on,
+        tail: prior_tail,
+    };
+    let planned = CursorState {
+        read_on: room.read_on,
+        tail: planned_tail,
     };
     Ok(WakeEval {
         control,
         target,
         mark,
-        read_on: room.read_on,
+        prior,
+        planned,
         seen: room.seen,
         page,
+        evicted_pings: room.evicted_pings,
         due,
         took: room.took,
         wake_due,
@@ -350,15 +361,15 @@ pub(in crate::body) fn wake_with_control(
         let (answer, batch) = eval.finish_take(call, &args, reason, event)?;
         Ok(done(&answer, batch))
     } else if !eval.settling
-        && eval.answer.pings.is_empty()
-        && eval.read_on != eval.mark.read_on
-        && (eval.target.expected == Expected::Absent || eval.seen > eval.page)
+        && eval.planned.read_on != eval.prior.read_on
+        && ((eval.answer.pings.is_empty() && eval.target.expected == Expected::Absent)
+            || eval.seen > eval.page
+            || eval.evicted_pings)
     {
         // Bound empty polls without counting a take or replacing the last take's record.
-        eval.mark.read_on = eval.read_on;
         let batch = eval
             .watched
-            .spend(eval.target.put(call.cx.place, &eval.mark)?);
+            .spend(eval.target.put(call.cx.place, eval.mark, &eval.planned)?);
         Ok(done(&eval.answer, batch))
     } else {
         Ok(done(&eval.answer, Batch::new()))

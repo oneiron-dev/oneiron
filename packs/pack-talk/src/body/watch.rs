@@ -168,9 +168,12 @@ fn rules(cx: &ActContext) -> Vec<Rule> {
     let Some(Value::List(entries)) = cx.settings.get(&keys::WATCH_RULES) else {
         return Vec::new();
     };
-    let names: Vec<&str> = entries.iter().filter_map(name_of).collect();
-    let once = |rule: &Rule| names.iter().filter(|name| **name == rule.name).count() == 1;
-    entries.iter().filter_map(rule_of).filter(once).collect()
+    let mut bearers: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in entries.iter().filter_map(name_of) {
+        *bearers.entry(name).or_default() += 1;
+    }
+    let once = |entry: &&Value| name_of(entry).is_some_and(|name| bearers[name] == 1);
+    entries.iter().filter(once).filter_map(rule_of).collect()
 }
 
 /// The name an entry bears, whether or not it reads whole as a rule.

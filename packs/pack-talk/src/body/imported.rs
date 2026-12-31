@@ -1,8 +1,10 @@
 //! The keeper commit is separate from the reads used to plan it. In particular
 //! neither a room index nor a room post is a source of the imported words.
 //! Indexing uses ordinary Memory moves after the Gate exposes that commit.
+use super::kept::LastConversation;
 use super::{Call, done, refuse};
-use crate::{forms::TurnSeen, kept_forms::turn_row_key, keys, kinds, session::*, verbs, words};
+use crate::kept_forms::{turn_row_key, turn_row_key_in};
+use crate::{forms::TurnSeen, keys, kinds, session::*, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::*;
@@ -218,10 +220,12 @@ fn bind_fields(
 ) -> Vec<Payload> {
     let mut payloads = Vec::new();
     let mut bind = |v: &mut Value| {
-        let (kind, bytes) = match v.as_str() {
-            Some(s) if s.len() <= split => return,
-            Some(s) => (PayloadKind::String, s.as_bytes().to_vec()),
-            None => (PayloadKind::Json, v.to_string().into_bytes()),
+        let (kind, bytes) = match &*v {
+            Value::String(s) if s.len() <= split => return,
+            Value::String(s) => (PayloadKind::String, s.as_bytes().to_vec()),
+            // The longest number is written in 24 bytes.
+            Value::Null | Value::Bool(_) | Value::Number(_) if split >= 32 => return,
+            _ => (PayloadKind::Json, v.to_string().into_bytes()),
         };
         if bytes.len() > split {
             let payload = plan.payload(key, kind, bytes);
@@ -263,22 +267,28 @@ fn pin(session: Id, turn: &RowKey, message: &RowKey, part: u64, kind: &str) -> P
     }
 }
 
-/// Source-local ids can recur on different branches or even twice on one.
-/// A receipt time changing on a repeated parse is not a new source revision.
-fn message_spans<'a>(spans: &'a [SealedSpan], msg_index: usize) -> Vec<(Id, &'a str, u64, u64)> {
-    let prefix = format!("/messages/{msg_index}/");
-    let mut out = Vec::new();
+/// The sealed spans of a session, under the index of the message each lies in as its path writes it.
+type MessageSpans<'a> = BTreeMap<&'a str, Vec<(Id, &'a str, u64, u64)>>;
+
+fn message_spans(spans: &[SealedSpan]) -> MessageSpans<'_> {
+    let mut out = MessageSpans::new();
     for span in spans {
         for (path, offset, length) in &span.fields {
-            if let Some(sub) = path.strip_prefix(&prefix) {
-                out.push((span.reference, sub, *offset, *length));
+            let of_message = path.strip_prefix("/messages/");
+            if let Some((index, sub)) = of_message.and_then(|path| path.split_once('/')) {
+                let lies = (span.reference, sub, *offset, *length);
+                out.entry(index).or_default().push(lies);
             }
         }
     }
-    out.sort_unstable();
+    for held in out.values_mut() {
+        held.sort_unstable();
+    }
     out
 }
 
+/// Source-local ids can recur on different branches or even twice on one.
+/// A receipt time changing on a repeated parse is not a new source revision.
 fn identity(
     session: Id,
     message: &Value,
@@ -315,6 +325,7 @@ fn plan_messages(
 ) -> Result<Vec<Evidence>, Refusal> {
     let conversation = ConversationId(out.conversation);
     let split = call.body.most(call.cx, &keys::MESSAGE_SPLIT_AT)?;
+    let spans = message_spans(spans);
     let mut evidence = Vec::new();
     let mut seen = BTreeMap::new();
     let mut prior = BTreeMap::new();
@@ -329,9 +340,10 @@ fn plan_messages(
             .enumerate()
         {
             let native = m["messageId"].as_str().ok_or_else(invalid)?.to_owned();
-            let msg_spans = message_spans(spans, msg_index);
+            let msg_spans = spans.get(msg_index.to_string().as_str());
             msg_index += 1;
-            let (local, revision) = identity(out.session, m, &msg_spans, &mut seen);
+            let msg_spans = msg_spans.map(Vec::as_slice).unwrap_or_default();
+            let (local, revision) = identity(out.session, m, msg_spans, &mut seen);
             let turn = *turn.get_or_insert_with(|| {
                 identify(
                     "turn",
@@ -471,21 +483,26 @@ fn room_prefix(link: RoomLink) -> Vec<u8> {
 
 /// Project only a link whose destination this same reader can actually see.
 pub(super) fn link(call: &Call<'_>, turn: &mut TurnSeen) {
-    if turn.row.started_session.is_some() {
-        return;
+    link_page(call, std::slice::from_mut(turn));
+}
+
+/// [`link`] of each turn of a page.
+pub(super) fn link_page(call: &Call<'_>, turns: &mut [TurnSeen]) {
+    let mut conversation = LastConversation::default();
+    for turn in turns {
+        if turn.row.started_session.is_some() {
+            continue;
+        }
+        let of = turn_row_key_in(conversation.of(turn.row.room), turn.turn);
+        turn.row.started_session = call
+            .view
+            .scan(&kinds::ROOM_INDEX, &under(&of, b"/import/"))
+            .into_iter()
+            .find_map(|(_, row)| {
+                let (c, s): (ConversationId, SessionId) = row.read()?;
+                call.view.get(&session_key(c, s)).map(|_| s.0)
+            });
     }
-    let prefix = room_prefix(RoomLink {
-        room: turn.row.room,
-        turn: turn.turn,
-    });
-    turn.row.started_session = call
-        .view
-        .scan(&kinds::ROOM_INDEX, &prefix)
-        .into_iter()
-        .find_map(|(_, row)| {
-            let (c, s): (ConversationId, SessionId) = row.read()?;
-            call.view.get(&session_key(c, s)).map(|_| s.0)
-        });
 }
 
 fn mask(bytes: &mut [u8], offset: u64, length: u64) -> Result<(), Refusal> {

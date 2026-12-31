@@ -42,21 +42,29 @@ pub fn idle_at(last: Moment, idle_after_s: i64) -> Moment {
 /// `split_at` smaller than one character still takes one character a piece: nothing is refused and nothing is lost.
 // CHOICE[TALK-split]: a text over the bound is split, not refused (the design follows `#interrupted-reply-built`).
 pub fn split_text(text: &str, split_at: usize) -> Vec<&str> {
-    let mut pieces = Vec::new();
+    pieces(text, split_at).collect()
+}
+
+/// How many pieces [`split_text`] makes of a text, with none of them collected.
+pub fn split_text_count(text: &str, split_at: usize) -> usize {
+    pieces(text, split_at).count()
+}
+
+/// The pieces of [`split_text`], each cut as it is asked for.
+fn pieces(text: &str, split_at: usize) -> impl Iterator<Item = &str> {
     let mut rest = text;
-    while !rest.is_empty() {
+    std::iter::from_fn(move || {
         let mut cut = split_at.min(rest.len());
         while cut > 0 && !rest.is_char_boundary(cut) {
             cut -= 1;
         }
         if cut == 0 {
-            cut = rest.chars().next().expect("nonempty remainder").len_utf8();
+            cut = rest.chars().next()?.len_utf8();
         }
         let (piece, after) = rest.split_at(cut);
-        pieces.push(piece);
         rest = after;
-    }
-    pieces
+        Some(piece)
+    })
 }
 
 /// Where an append that brings a stream's saved text past `split_at` cuts it: the text before the cut is posted in
@@ -66,7 +74,7 @@ pub fn split_text(text: &str, split_at: usize) -> Vec<&str> {
 /// exactly the pieces of its whole text split once. `None` while the text is one piece (also one character longer
 /// than a `split_at` of 0 to 3): then nothing is posted, never an empty text, and the part is saved as before.
 pub fn flush_cut(text: &str, split_at: usize) -> Option<usize> {
-    let cut = text.len() - split_text(text, split_at).last().map_or(0, |last| last.len());
+    let cut = text.len() - pieces(text, split_at).last().map_or(0, |last| last.len());
     (cut > 0).then_some(cut)
 }
 

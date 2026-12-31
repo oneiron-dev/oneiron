@@ -88,6 +88,7 @@ fn marks(lab: &mut Lab, who: Who, turn: Id) -> [Value; 2] {
             order: None,
             limit,
             exchange,
+            speech_only: false,
         };
         let page: RoomPageWithSources = lab.done(who, verbs::READ_ROOM, &ask);
         pages.push((json!(page), turns, exchange));

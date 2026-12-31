@@ -96,8 +96,9 @@ impl Found {
                 )
             })?;
         let facet = facet_of(args.room, args.lead);
+        let writer = pack_holder(&TOOLS_PACK).id;
         if live.version() != self.version
-            || verify_row(call, args, &facet, &self.key, &live).is_none()
+            || verify_row(call, args, &facet, writer, &self.key, &live).is_none()
         {
             return Err(refuse(
                 words::INPUT_UNREADABLE,
@@ -179,9 +180,11 @@ fn first_eligible(
     facet: &str,
     page: Vec<Seen>,
 ) -> Option<Found> {
-    page.into_iter().find_map(|seen| {
-        verify_row(call, args, facet, &seen.key, &seen.row)
-            .filter(|found| !is_spent(call, lead_key, found.id))
+    let writer = pack_holder(&TOOLS_PACK).id;
+    page.into_iter().find_map(|Seen { key, row }| {
+        // A spent signal is passed over by its id alone: its body is not read, and no id is made from it.
+        signal_id(call, writer, &key, &row).filter(|id| !is_spent(call, lead_key, *id))?;
+        verify_row(call, args, facet, writer, &key, &row)
     })
 }
 
@@ -211,21 +214,28 @@ fn parse_canonical_id_hex(text: &str) -> Option<Id> {
     (id.to_hex() == text).then_some(id)
 }
 
+/// The id of the entity at `key`, when its row alone says that it can be a signal here: of the kind, at the act's
+/// exact place, by the `tools` pack's own job (`writer`).
+fn signal_id(call: &Call<'_>, writer: Id, key: &RowKey, row: &Row) -> Option<Id> {
+    if key.table != TABLE_ENTITY
+        || row.kind != EVENT_WAKE_KIND
+        || row.place != call.cx.place
+        || row.stamp.who != writer
+    {
+        return None;
+    }
+    Id::from_stored(&key.key)
+}
+
 fn verify_row(
     call: &Call<'_>,
     args: &WakeArgs,
     facet: &str,
+    writer: Id,
     key: &RowKey,
     row: &Row,
 ) -> Option<Found> {
-    if key.table != TABLE_ENTITY
-        || row.kind != EVENT_WAKE_KIND
-        || row.place != call.cx.place
-        || row.stamp.who != pack_holder(&TOOLS_PACK).id
-    {
-        return None;
-    }
-    let id = Id::from_stored(&key.key)?;
+    let id = signal_id(call, writer, key, row)?;
     let body = row.read::<EntityBody>()?;
     if body.kind != EVENT_WAKE_KIND || body.fields.get("kind").map(String::as_str) != Some(facet) {
         return None;

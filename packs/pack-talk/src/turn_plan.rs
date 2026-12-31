@@ -8,7 +8,7 @@
 
 use crate::conversation_shape::{AppendAsk, ConversationShape, SessionPlacement, ShapeRecord, ShapeRefused};
 use crate::forms::{Addressed, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs, Turn, TurnPlacing};
-use crate::stream_text::split_text;
+use crate::stream_text::{split_text, split_text_count};
 use crate::turn_messages::{MessageJoin, MessageRefused, check_message_joins_turn};
 use crate::{keys, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -517,13 +517,17 @@ pub fn resolve_addressed_with_aliases(
     aliases: &[(Id, String)],
     addressed: &[Addressed],
 ) -> Result<Vec<Id>, PlanRefused> {
-    let mut people = Vec::new();
+    if addressed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let members: BTreeSet<Id> = roster.iter().map(|member| member.person).collect();
+    let mut people = Vec::with_capacity(addressed.len());
+    let mut named = BTreeSet::new();
     for one in addressed {
         let person = match one {
-            Addressed::Person(person) => roster
-                .iter()
-                .find(|member| member.person == *person)
-                .map(|member| member.person)
+            Addressed::Person(person) => members
+                .get(person)
+                .copied()
                 .ok_or(PlanRefused::NotInRoom(*person))?,
             Addressed::Handle(typed) => {
                 let handle = typed.strip_prefix('@').unwrap_or(typed);
@@ -542,10 +546,7 @@ pub fn resolve_addressed_with_aliases(
                     (None, _) => {
                         let mut by_alias: Vec<Id> = aliases
                             .iter()
-                            .filter(|(who, alias)| {
-                                alias == handle
-                                    && roster.iter().any(|member| member.person == *who)
-                            })
+                            .filter(|(who, alias)| alias == handle && members.contains(who))
                             .map(|(who, _)| *who)
                             .collect();
                         by_alias.sort();
@@ -559,7 +560,7 @@ pub fn resolve_addressed_with_aliases(
                 }
             }
         };
-        if !people.contains(&person) {
+        if named.insert(person) {
             people.push(person);
         }
     }
@@ -707,6 +708,14 @@ pub fn pieces_of(part: &PartArgs, split_at: usize) -> Vec<&str> {
         return vec![""];
     }
     split_text(&part.text, split_at)
+}
+
+/// How many messages [`pieces_of`] makes of a part, with none of the texts collected.
+pub fn pieces_count(part: &PartArgs, split_at: usize) -> usize {
+    if part.text.is_empty() && part.quote.is_some() {
+        return 1;
+    }
+    split_text_count(&part.text, split_at)
 }
 
 /// The messages a write gives a turn: each part's pieces ([`pieces_of`]), each going on from the one before; a

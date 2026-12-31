@@ -13,9 +13,9 @@ use crate::forms::{
     TurnHeader, TurnMark, TurnModel, TurnModels, TurnSeen,
 };
 use crate::kept_forms::{
-    conversation_of, conversation_prefix, conversation_row_key, message_body_ended,
-    message_ended_of, message_of, message_row_key, own_id, stamped_level,
-    turn_body_with_participants, turn_of, turn_row_key,
+    conversation_of, conversation_prefix, conversation_prefix_of, conversation_row_key,
+    message_body_ended, message_ended_of, message_of, message_row_key, message_row_key_in, own_id,
+    stamped_level, turn_body_with_participants, turn_of, turn_of_in, turn_row_key, turn_row_key_in,
 };
 use crate::turn_files::{FileNamed, PlacedFile};
 use crate::turn_plan::{
@@ -26,8 +26,8 @@ use crate::{keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::conversation::{
-    ConversationBody, SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION,
-    TABLE_TURN, Within, session_key,
+    ConversationBody, ConversationId, SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE,
+    TABLE_SESSION, TABLE_TURN, Within, session_key,
 };
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
@@ -51,7 +51,7 @@ pub(crate) use self::room_index::{
 };
 pub(super) use self::room_index::{
     answer_end, message_kept, of_oldest_suffix, place_oldest_prefix, relay_ask_candidates,
-    relay_asks_indexed, relay_message_answered, turn_kept, turn_message_rows,
+    relay_message_answered, turn_kept, turn_message_rows, turn_of_message,
 };
 
 #[path = "board_section.rs"]
@@ -61,7 +61,8 @@ pub(super) mod board_section;
 #[path = "room_threads.rs"]
 pub(super) mod room_threads;
 
-/// What a verb asks of the kept rows.
+/// What a verb asks of the kept rows: one a call, so its size costs one move. [`Ask::AskAgain`] is named by its verb.
+#[allow(clippy::large_enum_variant, clippy::enum_variant_names)]
 pub(crate) enum Ask {
     /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text. `files`: what
     /// it puts between its texts. `host_ended`: the words it ends the turn with are the host's own.
@@ -212,17 +213,75 @@ fn form_refused(what: &str, e: impl std::fmt::Display) -> Refusal {
 const PURPOSE_UNSEEN: core_pack_api::base::fingerprint::Purpose =
     core_pack_api::base::fingerprint::Purpose::new("talk.unseen");
 
+/// The closed session an unseen turn stands in, in a plan.
+fn unseen_session(turn: Id) -> Id {
+    Id::of(PURPOSE_UNSEEN, &[turn.to_stored().as_slice()])
+}
+
+/// The conversation of the room last asked for. The turns of a page are of one room, so its id is hashed once for
+/// them all.
+#[derive(Default)]
+pub(super) struct LastConversation(Option<(Id, ConversationId)>);
+
+impl LastConversation {
+    pub(super) fn of(&mut self, room: Id) -> ConversationId {
+        match self.0 {
+            Some((held, conversation)) if held == room => conversation,
+            _ => {
+                let conversation = conversation_of(room);
+                self.0 = Some((room, conversation));
+                conversation
+            }
+        }
+    }
+}
+
 /// A message the view gave, with its text, and whether the words of the end it holds are the host's own.
 type Held = (Message, String, bool);
 
 /// What one act read of a room's conversation: what stands for a plan (with `Standing::unseen`: the turns a shown
 /// turn or the head names that this act is not shown, ids alone that no read gives and no input may name) and the
 /// texts its view gave.
+#[derive(Default)]
 struct Read {
     standing: Standing,
     /// Positions of visible turns only, never the unseen placeholders used for planning.
     shown: BTreeMap<Id, usize>,
+    /// The sessions of the visible turns.
+    shown_sessions: BTreeSet<Id>,
     messages: BTreeMap<Id, Held>,
+    /// The place of each turn's and each message's row, as a whole read for a write scanned them: the post that
+    /// completes the room's index reads none of them again.
+    turn_places: BTreeMap<Id, Place>,
+    message_places: BTreeMap<Id, Place>,
+}
+
+impl Read {
+    /// The place a turn's row stands at, when this act is shown the row.
+    fn turn_place(&self, call: &Call<'_>, conv: ConversationId, turn: Id) -> Option<Place> {
+        let scanned = self.turn_places.get(&turn).copied();
+        let read = || Some(call.view.get(&turn_row_key_in(conv, turn))?.place);
+        scanned.or_else(read)
+    }
+
+    /// [`Read::turn_place`] of a message of `turn`.
+    fn message_place(
+        &self,
+        call: &Call<'_>,
+        conv: ConversationId,
+        turn: Id,
+        message: Id,
+    ) -> Option<Place> {
+        let scanned = self.message_places.get(&message).copied();
+        let read = || {
+            Some(
+                call.view
+                    .get(&message_row_key_in(conv, turn, message))?
+                    .place,
+            )
+        };
+        scanned.or_else(read)
+    }
 }
 
 /// Reads the room's conversation through the act's view: the view gives only the turns this reader is shown (the
@@ -230,9 +289,26 @@ struct Read {
 /// `roster`: read the room's roster through the core's scoped read (for the people a post addresses, and for the
 /// writer of a stream's saved text), with the names its members carry when a typed handle is addressed.
 fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal> {
-    let prefix = conversation_prefix(room);
+    read_room_mode(call, room, roster, true)
+}
+
+/// [`read_room`] for an answer that plans no write: what only a plan asks (each turn's tail row, the closed sessions,
+/// the length of each text, the place of each row) is not read.
+fn read_room_for_read(call: &Call<'_>, room: Id) -> Result<Read, Refusal> {
+    read_room_mode(call, room, Roster::Unread, false)
+}
+
+fn read_room_mode(
+    call: &Call<'_>,
+    room: Id,
+    roster: Roster,
+    for_write: bool,
+) -> Result<Read, Refusal> {
+    let conv = conversation_of(room);
+    let prefix = conversation_prefix_of(conv);
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
     let mut messages = BTreeMap::new();
+    let mut message_places = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
         let (Some(id), Some((message, text, host_ended, _))) =
             (own_id(&key), message_ended_of(&row))
@@ -245,15 +321,25 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
             message.end.unwrap_or(End::Incomplete),
         ));
         messages.insert(id, (message, text, host_ended));
+        if for_write {
+            message_places.insert(id, row.place);
+        }
     }
     let mut standing = Standing::default();
     let mut shown = BTreeMap::new();
+    let mut shown_sessions = BTreeSet::new();
+    let mut turn_places = BTreeMap::new();
     let mut written = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
-        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of(&row)) else {
+        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of_in(&row, room, conv))
+        else {
             continue;
         };
         shown.insert(id, standing.turns.len());
+        shown_sessions.insert(turn.session);
+        if for_write {
+            turn_places.insert(id, row.place);
+        }
         written.insert(
             id,
             WrittenOn {
@@ -267,7 +353,11 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         // A turn written at a place narrower than the act's sits in a private thread: its words are quoted only there.
         let private_thread = turn.thread.filter(|_| row.place != call.cx.place);
         for (_, message, _) in &held {
-            let scalars = messages[message].1.chars().count();
+            let scalars = if for_write {
+                messages[message].1.chars().count()
+            } else {
+                0
+            };
             standing.quotable.insert(
                 *message,
                 Quotable {
@@ -277,15 +367,7 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
                 },
             );
         }
-        let tail = call
-            .view
-            .get(&turn_plan::tail_key(room, id))
-            .and_then(|row| {
-                Some(TailRead {
-                    last_order: postcard::from_bytes(&row.body).ok()?,
-                    version: row.version(),
-                })
-            });
+        let tail = for_write.then(|| tail_of(call, room, id)).flatten();
         standing.turns.push(StandingTurn {
             id,
             row: turn,
@@ -295,19 +377,8 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
             tail,
         });
     }
-    for session in standing
-        .turns
-        .iter()
-        .map(|t| t.row.session)
-        .collect::<BTreeSet<Id>>()
-    {
-        if call
-            .view
-            .get(&turn_plan::closed_key(room, session))
-            .is_some()
-        {
-            standing.closed_sessions.insert(session);
-        }
+    if for_write {
+        standing.closed_sessions = closed_among(call, room, &shown_sessions);
     }
     let mut head_row = None;
     if let Some(row) = call.view.get(&turn_plan::head_key(room)) {
@@ -346,7 +417,7 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         .filter(|id| !shown.contains_key(id))
         .collect();
     for id in &unseen {
-        let session = Id::of(PURPOSE_UNSEEN, &[id.to_stored().as_slice()]);
+        let session = unseen_session(*id);
         standing.closed_sessions.insert(session);
         let row = Turn {
             room,
@@ -382,8 +453,30 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
     Ok(Read {
         standing,
         shown,
+        shown_sessions,
         messages,
+        turn_places,
+        message_places,
     })
+}
+
+/// The tail row of `turn`, as a plan reads it.
+fn tail_of(call: &Call<'_>, room: Id, turn: Id) -> Option<TailRead> {
+    let row = call.view.get(&turn_plan::tail_key(room, turn))?;
+    Some(TailRead {
+        last_order: postcard::from_bytes(&row.body).ok()?,
+        version: row.version(),
+    })
+}
+
+/// Those of `sessions` that `talk.session.close` ended.
+fn closed_among(call: &Call<'_>, room: Id, sessions: &BTreeSet<Id>) -> BTreeSet<Id> {
+    let mut closed = sessions.clone();
+    closed.retain(|session| {
+        let key = turn_plan::closed_key(room, *session);
+        call.view.get(&key).is_some()
+    });
+    closed
 }
 
 /// Reads a private thread's turns at `call.cx.place` (bounded by the view's `kept_rows_from`),
@@ -428,7 +521,8 @@ fn read_private_thread(
     anchor_row: Option<core_pack_api::rows::store::Row>,
     roster: Roster,
 ) -> Result<Read, Refusal> {
-    let prefix = conversation_prefix(room);
+    let conv = conversation_of(room);
+    let prefix = conversation_prefix_of(conv);
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
     let mut messages = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
@@ -446,11 +540,14 @@ fn read_private_thread(
     }
     let mut standing = Standing::default();
     let mut shown = BTreeMap::new();
+    let mut shown_sessions = BTreeSet::new();
     for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
-        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of(&row)) else {
+        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of_in(&row, room, conv))
+        else {
             continue;
         };
         shown.insert(id, standing.turns.len());
+        shown_sessions.insert(turn.session);
         let mut held = by_turn.remove(&id).unwrap_or_default();
         held.sort_by_key(|(order, id, _)| (*order, *id));
         let end = held.last().map_or(turn.end, |(_, _, end)| *end);
@@ -468,15 +565,7 @@ fn read_private_thread(
                 },
             );
         }
-        let tail = call
-            .view
-            .get(&turn_plan::tail_key(room, id))
-            .and_then(|row| {
-                Some(TailRead {
-                    last_order: postcard::from_bytes(&row.body).ok()?,
-                    version: row.version(),
-                })
-            });
+        let tail = tail_of(call, room, id);
         standing.turns.push(StandingTurn {
             id,
             row: turn,
@@ -486,20 +575,7 @@ fn read_private_thread(
             tail,
         });
     }
-    for session in standing
-        .turns
-        .iter()
-        .map(|t| t.row.session)
-        .collect::<BTreeSet<Id>>()
-    {
-        if call
-            .view
-            .get(&turn_plan::closed_key(room, session))
-            .is_some()
-        {
-            standing.closed_sessions.insert(session);
-        }
-    }
+    standing.closed_sessions = closed_among(call, room, &shown_sessions);
     let named: BTreeSet<Id> = standing
         .turns
         .iter()
@@ -514,6 +590,7 @@ fn read_private_thread(
         standing.closed_sessions.insert(turn.session);
         standing.chain_cut.insert(anchor);
         shown.insert(anchor, standing.turns.len());
+        shown_sessions.insert(turn.session);
         standing.turns.push(StandingTurn {
             id: anchor,
             end: turn.end,
@@ -528,7 +605,7 @@ fn read_private_thread(
         .filter(|id| !shown.contains_key(id))
         .collect();
     for id in &unseen {
-        let session = Id::of(PURPOSE_UNSEEN, &[id.to_stored().as_slice()]);
+        let session = unseen_session(*id);
         standing.closed_sessions.insert(session);
         let row = Turn {
             room,
@@ -564,7 +641,9 @@ fn read_private_thread(
     Ok(Read {
         standing,
         shown,
+        shown_sessions,
         messages,
+        ..Read::default()
     })
 }
 
@@ -614,14 +693,13 @@ pub(super) fn roster_out_of_sight(call: &Call<'_>, room: Id) -> bool {
     }
 }
 
+/// The people in a room now, and the aliases they are called by.
+type People = (Vec<RosterMember>, Vec<(Id, String)>);
+
 /// The people in the room now, through the core's scoped roster read at the act's place. A roster out of sight
 /// reads as an empty one: nobody addressed by id stands on it, and a stream's writer is not of the room. A member's
 /// shown handle is `label`, and their aliases come from `roster.aliases` for current members only when `labels` is true.
-fn roster_now(
-    call: &Call<'_>,
-    room: Id,
-    labels: bool,
-) -> Result<(Vec<RosterMember>, Vec<(Id, String)>), Refusal> {
+fn roster_now(call: &Call<'_>, room: Id, labels: bool) -> Result<People, Refusal> {
     let args = postcard::to_allocvec(&ScopeRosterQuery {
         of: room,
         within: Window::ALWAYS,
@@ -659,10 +737,11 @@ fn roster_now(
                     handles: m.label.into_iter().collect(),
                 })
                 .collect();
+            let here: BTreeSet<Id> = members.iter().map(|m| m.person).collect();
             let aliases: Vec<(Id, String)> = roster
                 .aliases
                 .into_iter()
-                .filter(|(who, _)| members.iter().any(|m| m.person == *who))
+                .filter(|(who, _)| here.contains(who))
                 .collect();
             (members, aliases)
         })
@@ -696,7 +775,7 @@ pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal
     if let Some(head) = room_index::head_for_room(call, room) {
         return Ok(head);
     }
-    Ok(read_room(call, room, Roster::Unread)?.standing.head_shown())
+    Ok(read_room_for_read(call, room)?.standing.head_shown())
 }
 
 /// Streams visible turns after `after` in oldest-first order for `wake_batch` when indexed.
@@ -916,7 +995,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
                     None => {
                         let read = read_room(call, args.room, Roster::Unread)?;
                         let plan = turn_plan::plan_head_move(&read.standing, args.from, args.to)
-                            .map_err(|(word, why)| refuse(word, why.into()))?;
+                            .map_err(|(word, why)| refuse(word, why))?;
                         let state = if plan.line_whole {
                             room_index::LINE_WHOLE
                         } else {
@@ -1000,7 +1079,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
                 }
                 _ => 0,
             };
-            let read = read_room(call, read_ask.room(), Roster::Unread)?;
+            let read = read_room_for_read(call, read_ask.room())?;
             // A thread, a turn or a span of a room this reader is shown no turn of here and whose roster it may not read
             // here (no such room at this place, or not its room) is refused by name, not answered as an empty page. The
             // room's own read still answers its empty page there (the keeper tests pin it, TALK-N10: the core's roster
@@ -1314,7 +1393,7 @@ fn write_post(
     } else {
         None
     };
-    let plan = match turn_plan::plan_hand_over(&read.standing, ask, limits(call)?) {
+    let mut plan = match turn_plan::plan_hand_over(&read.standing, ask, limits(call)?) {
         Ok(HandedOver::Posted(plan)) => plan,
         // A drop says so in the answer's word; the idle firing's wait arms the deadline again.
         Ok(over @ (HandedOver::Dropped | HandedOver::Waits)) => {
@@ -1455,9 +1534,11 @@ fn write_post(
             batch = born(batch, draft);
         }
     }
-    for message in &plan.messages {
+    for message in &mut plan.messages {
         let host_ended = host_ended && message.row.end.is_some();
-        let body = message_body_ended(room, &message.row, message.text.clone(), band, host_ended)
+        // The plan's text is moved into its row: what follows takes the messages' ids and orders alone.
+        let text = std::mem::take(&mut message.text);
+        let body = message_body_ended(room, &message.row, text, band, host_ended)
             .map_err(|e| form_refused("a message", e))?;
         batch = born(
             batch,
@@ -1612,12 +1693,6 @@ fn pack_rows(
     // naming the first when this act is shown it, naming no id when not. A lock whose answer was erased is passed
     // over, never written again: the post takes the next generation, and of two posts that read the same generation
     // absent the Store lets one land.
-    let shown = |id: &Id| {
-        read.standing
-            .turns
-            .iter()
-            .any(|t| t.id == *id && !read.standing.unseen.contains(id))
-    };
     for once in &plan.expects_no_answer {
         let mut generation = 0u32;
         let key = loop {
@@ -1632,7 +1707,7 @@ fn pack_rows(
                         .get(&turn_plan::answer_guard_key(room, first))
                         .is_some() =>
                 {
-                    return Err(refused(if shown(&first) {
+                    return Err(refused(if read.turn_shown(&first) {
                         PlanRefused::AlreadyAnswered { first }
                     } else {
                         PlanRefused::AnsweredOutOfSight
@@ -1699,10 +1774,7 @@ impl Sight for Read {
         self.standing.quotable.get(message).map(|m| m.turn)
     }
     fn session_shown(&self, id: &Id) -> bool {
-        self.standing
-            .turns
-            .iter()
-            .any(|t| t.row.session == *id && !self.standing.unseen.contains(&t.id))
+        self.shown_sessions.contains(id)
     }
 }
 
@@ -1804,25 +1876,19 @@ fn room_page(
     head: Option<Id>,
     read_on: Option<RoomAfter>,
 ) -> Answer {
-    for turn in &mut turns {
-        super::imported::link(call, turn);
-    }
+    super::imported::link_page(call, &mut turns);
     // Before the cut to headers and the exchanges: each form of the page is made from these turns.
     super::reactions::mark(call, &mut turns);
     let turn_files = super::turn_files::beside(call, &turns);
     let word_sources = owner_words::sources(call, call.cx.actor.id, &turns);
+    let include_exchange = args.exchange && args.limit.is_none();
+    let exchanges = crate::exchange::of_page(&mut turns, args.speech_only, include_exchange);
     let (turns, turn_headers) = match args.limit {
-        Some(limit) => (
-            Vec::new(),
-            turns.iter().map(|t| TurnHeader::of(t, limit)).collect(),
-        ),
+        Some(limit) => {
+            let headers = turns.into_iter().map(|t| TurnHeader::from_seen(t, limit));
+            (Vec::new(), headers.collect())
+        }
         None => (turns, Vec::new()),
-    };
-    // From the same view of each turn its own read gives: nothing more is read, and nothing stored.
-    let exchanges = if args.exchange {
-        crate::exchange::of_page(&turns)
-    } else {
-        Vec::new()
     };
     let page = RoomPage {
         turns,
@@ -1897,9 +1963,9 @@ fn answer_read(
             let after = args.after.map(RoomFrom::turn);
             let (turns, next) = page(&ordered, after)?;
             let at_of = |id: Id| {
-                ordered.iter().find(|t| t.id == id).map(|t| RoomAfter {
-                    at: t.row.at,
-                    turn: t.id,
+                read.shown.get(&id).map(|&i| RoomAfter {
+                    at: read.standing.turns[i].row.at,
+                    turn: id,
                 })
             };
             let next_after = next.and_then(at_of);
@@ -2078,12 +2144,8 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
     let path = shape
         .chain_to_root(args.through)
         .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?;
-    let on_trunk = |id: &Id| {
-        read.standing
-            .turns
-            .iter()
-            .any(|t| t.id == *id && t.row.thread.is_none())
-    };
+    let shown = |id: &Id| read.shown.get(id).map(|&i| &read.standing.turns[i].row);
+    let on_trunk = |id: &Id| shown(id).is_some_and(|row| row.thread.is_none());
     let ids = if on_trunk(&args.through) && on_trunk(&args.after) {
         if args.include_forks {
             return Err(refuse(
@@ -2105,14 +2167,11 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
                 )
             })?;
         let line = path[from + 1..].to_vec();
-        if args.session.is_some_and(|s| {
-            line.iter().any(|id| {
-                read.standing
-                    .turns
-                    .iter()
-                    .any(|t| t.id == *id && t.row.session != s)
-            })
-        }) {
+        let session = |id: &Id| shown(id).map_or_else(|| unseen_session(*id), |row| row.session);
+        if args
+            .session
+            .is_some_and(|s| line.iter().any(|id| session(id) != s))
+        {
             return Err(refuse(
                 words::SHAPE_REFUSED,
                 crate::conversation_shape::ShapeRefused::SpanOtherSession
@@ -2185,7 +2244,7 @@ pub(super) fn for_each_wake_page(
         return Ok(read_on);
     }
     let page = page.max(1);
-    let read = read_room(call, room, Roster::Unread)?;
+    let read = read_room_for_read(call, room)?;
     let mut by_time: Vec<&StandingTurn> = read
         .standing
         .turns
@@ -2246,8 +2305,8 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
     let me = call.cx.actor.id;
     let mut asks_by_room: BTreeMap<Id, Vec<(Id, Turn)>> = BTreeMap::new();
     let mut answered: BTreeSet<Id> = BTreeSet::new();
-    // Each turn made again: when each turn that `regenerates` it was written.
-    let mut remade: BTreeMap<Id, Vec<Moment>> = BTreeMap::new();
+    // Each turn made again: when the last turn that `regenerates` it was written.
+    let mut remade: BTreeMap<Id, Moment> = BTreeMap::new();
     let mut conv_cache: BTreeMap<Id, core_pack_api::rows::conversation::ConversationId> =
         BTreeMap::new();
     // Single place shared by every visible turn in a room (`None` once turns span >1 place).
@@ -2279,7 +2338,8 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
         if let Some(old) = kept.regenerates
             && let Ok(at) = row.field_in_form::<Moment>("at")
         {
-            remade.entry(old).or_default().push(at);
+            let last = remade.entry(old).or_insert(at);
+            *last = at.max(*last);
         }
         // A request of `talk.turn.ask_again` names the reply's last message as its `answers` and is an ask all the same.
         let is_answer = kept.answers.is_some() && kept.asks_again.is_none();
@@ -2290,10 +2350,10 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
             asks_by_room.entry(turn.room).or_default().push((id, turn));
         }
     }
-    let gone_on = |room: Id, again_turn: Id, last: Id| -> bool {
+    let gone_on = |conv: ConversationId, again_turn: Id, last: Id| -> bool {
         let mut last_order = None;
         let mut max_order = 0u32;
-        for (mid, row) in room_index::turn_message_rows(call, room, again_turn) {
+        for (mid, row) in room_index::turn_message_rows(call, conv, again_turn) {
             if room_index::message_kept(&row).is_none() {
                 continue;
             }
@@ -2307,50 +2367,50 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
         }
         last_order.is_some_and(|order| max_order > order)
     };
-    let served = |turn: &Turn| {
+    let served = |conv: ConversationId, turn: &Turn| {
         let Some(again) = turn.asks_again else {
             return false;
         };
-        let made_again = remade
-            .get(&again.turn)
-            .is_some_and(|at| at.iter().any(|at| *at >= turn.at));
+        let made_again = remade.get(&again.turn).is_some_and(|at| *at >= turn.at);
         made_again
             || turn
                 .answers
-                .is_some_and(|last| gone_on(turn.room, again.turn, last))
+                .is_some_and(|last| gone_on(conv, again.turn, last))
     };
     let mut open: Vec<OpenAsk> = Vec::new();
     for (room, room_asks) in asks_by_room {
-        let prefix = conversation_prefix(room);
+        let conv = conversation_of(room);
+        let prefix = conversation_prefix_of(conv);
         let end = prefix_upper_bound(&prefix);
         let has_winners = !call
             .view
             .scan_range(&kinds::CHOICE_WINNER, &prefix, end.as_deref(), 1)
             .is_empty();
+        let chosen = |id: Id| {
+            let winner = super::choice::choice_winner_key(room, id);
+            has_winners && call.view.get(&winner).is_some()
+        };
         let candidates: Vec<(Id, Turn)> = room_asks
             .into_iter()
-            .filter(|(id, turn)| {
-                !served(turn)
-                    && !(has_winners
-                        && call
-                            .view
-                            .get(&super::choice::choice_winner_key(room, *id))
-                            .is_some())
-            })
+            .filter(|(id, turn)| !served(conv, turn) && !chosen(*id))
             .collect();
         if candidates.is_empty() {
             continue;
         }
+        // TALK-N10: the families of a place this act does not stand at are no proof of what it is shown. A private
+        // thread's answers, and a trunk's asked about from inside a thread, are read from the messages themselves.
         let asks_indexed = call
             .view
             .get(&room_index::asks_marker_key(room))
-            .is_some_and(|m| room_place.get(&room) == Some(&Some(m.place)));
+            .is_some_and(|m| {
+                m.place == call.cx.place && room_place.get(&room) == Some(&Some(m.place))
+            });
         if asks_indexed {
             for (id, turn) in candidates {
-                let rows = room_index::turn_message_rows(call, room, id);
+                let rows = room_index::turn_message_rows(call, conv, id);
                 if rows.iter().any(|(mid, _)| {
                     answered.contains(mid)
-                        || room_index::message_answered_by_message(call, room, *mid)
+                        || room_index::message_answered_by_message(call, conv, *mid)
                 }) {
                     continue;
                 }
@@ -2691,7 +2751,7 @@ mod tests {
                 ..Standing::default()
             },
             shown,
-            messages: BTreeMap::new(),
+            ..Read::default()
         }
     }
 

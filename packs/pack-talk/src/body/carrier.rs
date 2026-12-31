@@ -53,15 +53,25 @@ pub fn mark_key(room: Id) -> RowKey {
     )
 }
 
+/// A room cursor paired with the exact set of turn ids already taken beyond it.
+/// Every mark commit writes one paired `CursorState`, preventing an unadvanced cursor
+/// from ever being committed with a cleared or newly planned tail.
+pub(super) struct CursorState {
+    pub(super) read_on: Option<RoomAfter>,
+    pub(super) tail: WakeMarkTail,
+}
+
 /// Only the lead's own row can supply the expectation for either kind of advance.
 pub(super) struct LeadMark {
     key: RowKey,
     pub(super) expected: Expected,
-    tail: WakeMarkTail,
 }
 
 impl LeadMark {
-    fn load(call: &Call<'_>, args: &WakeArgs) -> Result<(Self, Option<WakeMark>), Refusal> {
+    fn load(
+        call: &Call<'_>,
+        args: &WakeArgs,
+    ) -> Result<(Self, Option<WakeMark>, WakeMarkTail), Refusal> {
         let baseline = mark_key(args.room);
         let mut key = baseline.clone();
         key.key.push(b'/');
@@ -70,18 +80,13 @@ impl LeadMark {
         let expected = own
             .as_ref()
             .map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let mut target = Self {
-            key,
-            expected,
-            tail: WakeMarkTail::default(),
-        };
+        let target = Self { key, expected };
         let Some(row) = own.or_else(|| call.view.get(&baseline)) else {
-            return Ok((target, None));
+            return Ok((target, None, WakeMarkTail::default()));
         };
         match postcard::take_from_bytes(&row.body) {
             Ok(((mark, tail), [])) if row.kind == kinds::WAKE_MARK => {
-                target.tail = tail;
-                Ok((target, Some(mark)))
+                Ok((target, Some(mark), tail))
             }
             _ => Err(refuse(
                 words::INPUT_UNREADABLE,
@@ -90,8 +95,14 @@ impl LeadMark {
         }
     }
 
-    pub(super) fn put(self, place: Place, mark: &WakeMark) -> Result<Batch, Refusal> {
-        let body = postcard::to_allocvec(&(mark, self.tail)).map_err(|_| {
+    pub(super) fn put(
+        self,
+        place: Place,
+        mut mark: WakeMark,
+        cursor: &CursorState,
+    ) -> Result<Batch, Refusal> {
+        mark.read_on = cursor.read_on;
+        let body = postcard::to_allocvec(&(&mark, &cursor.tail)).map_err(|_| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the wake's mark does not encode".into(),
@@ -274,9 +285,13 @@ pub(super) struct WakeEval {
     pub(super) control: Control,
     pub(super) target: LeadMark,
     pub(super) mark: WakeMark,
-    pub(super) read_on: Option<RoomAfter>,
+    /// Unmodified cursor + tail loaded from storage or `first_mark` (sorted & deduped).
+    pub(super) prior: CursorState,
+    /// Planned cursor + tail produced by `RoomBatch::plan_take` for room-advancing commits.
+    pub(super) planned: CursorState,
     pub(super) seen: usize,
     pub(super) page: usize,
+    pub(super) evicted_pings: bool,
     pub(super) due: Option<String>,
     pub(super) took: Vec<Id>,
     pub(super) wake_due: Option<Id>,
@@ -325,34 +340,36 @@ impl WakeEval {
             )
         })?;
         let batch = if let Some(found) = event.into_found() {
+            let cursor = if self.answer.stop_turn.is_some() {
+                &self.planned
+            } else {
+                &self.prior
+            };
             let next = WakeMark {
-                read_on: if self.answer.stop_turn.is_some() {
-                    self.read_on
-                } else {
-                    self.mark.read_on
-                },
+                read_on: cursor.read_on,
                 wake: self.mark.wake,
                 took: vec![found.id()],
                 by: call.cx.actor.id,
                 at: call.cx.at,
                 takes: self.answer.takes,
             };
-            // Event spending writes the public mark directly. Keep the lead's cursor
+            // Event spending writes the public mark directly. Keep the paired cursor
             // extension on that same draft; the event's spent receipt needs none.
             let key = self.target.key.clone();
-            let tail = std::mem::take(&mut self.target.tail);
             let mut batch = found.spend(call, args, self.target, &next)?;
-            if !tail.taken_since_cursor.is_empty() {
+            if !cursor.tail.taken_since_cursor.is_empty() {
                 for want in &mut batch.wants {
                     if let Want::Put(draft) = want
                         && draft.key == key
                     {
-                        draft.body.extend(postcard::to_allocvec(&tail).map_err(|_| {
-                            refuse(
-                                words::INPUT_UNREADABLE,
-                                "the wake's cursor does not encode".into(),
-                            )
-                        })?);
+                        draft
+                            .body
+                            .extend(postcard::to_allocvec(&cursor.tail).map_err(|_| {
+                                refuse(
+                                    words::INPUT_UNREADABLE,
+                                    "the wake's cursor does not encode".into(),
+                                )
+                            })?);
                     }
                 }
             }
@@ -361,7 +378,7 @@ impl WakeEval {
             self.took.extend(self.wake_due);
             self.took.truncate(64);
             let next = WakeMark {
-                read_on: self.read_on,
+                read_on: self.planned.read_on,
                 wake: self.wake_due.or(self.mark.wake),
                 took: self.took,
                 by: call.cx.actor.id,
@@ -369,7 +386,8 @@ impl WakeEval {
                 takes: self.answer.takes,
             };
             // The hits are spent in the mark's commit, each expected as it was read.
-            self.watched.spend(self.target.put(call.cx.place, &next)?)
+            self.watched
+                .spend(self.target.put(call.cx.place, next, &self.planned)?)
         };
         Ok((self.answer, batch))
     }
@@ -833,17 +851,31 @@ fn contains_hex_token(text: &str, hex: &str) -> bool {
     false
 }
 
+/// The requests the first line of a job's end names. A line `answer to request <id> (job): <words>` names that one and
+/// no other; any other line names each id that stands alone in it.
+pub(super) fn requests_named(text: &str) -> Vec<Id> {
+    let first = text.lines().next().unwrap_or_default();
+    let Some(rest) = first.strip_prefix("answer to request ") else {
+        let words = first.split(|c: char| !c.is_ascii_hexdigit());
+        return words.filter_map(parse_id_hex).collect();
+    };
+    rest.split_once(" (job): ")
+        .filter(|(_, words)| !words.trim().is_empty())
+        .and_then(|(id, _)| parse_id_hex(id))
+        .into_iter()
+        .collect()
+}
+
 /// Pre-indexed `TurnMark::JobEnd` turns for one room & place, replacing O(R × J) scans and
-/// per-pair `to_hex`/`format!` allocations with O(log J) lookups.
+/// per-pair `to_hex`/`format!` allocations with O(log J) lookups: each under the session it ends
+/// and under each request its first line names.
 struct JobEndIndex<'a> {
-    by_session: BTreeMap<Id, Vec<&'a IndexedJobEnd>>,
-    by_hex: BTreeMap<&'a str, Vec<&'a IndexedJobEnd>>,
+    by_request: BTreeMap<Id, Vec<&'a IndexedJobEnd>>,
 }
 
 impl<'a> JobEndIndex<'a> {
     fn build(job_ends: &'a [IndexedJobEnd], room: Id, place: Place) -> Self {
-        let mut by_session: BTreeMap<Id, Vec<&'a IndexedJobEnd>> = BTreeMap::new();
-        let mut by_hex: BTreeMap<&'a str, Vec<&'a IndexedJobEnd>> = BTreeMap::new();
+        let mut by_request: BTreeMap<Id, Vec<&'a IndexedJobEnd>> = BTreeMap::new();
         for je in job_ends {
             if je.turn.room != room
                 || je.place != place
@@ -852,38 +884,11 @@ impl<'a> JobEndIndex<'a> {
             {
                 continue;
             }
-            if let Some(sid) = je.turn.started_session {
-                by_session.entry(sid).or_default().push(je);
-            }
-            let Some(first) = je.first_line.as_deref() else {
-                continue;
-            };
-            if let Some(rest) = first.strip_prefix("answer to request ") {
-                if let Some((hex, tail)) = rest.split_once(" (job): ")
-                    && hex.len() == 66
-                    && !tail.trim().is_empty()
-                {
-                    by_hex.entry(hex).or_default().push(je);
-                }
-                continue;
-            }
-            let bytes = first.as_bytes();
-            let mut i = 0;
-            while i < bytes.len() {
-                if bytes[i].is_ascii_hexdigit() {
-                    let start = i;
-                    while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
-                        i += 1;
-                    }
-                    if i - start == 66 {
-                        by_hex.entry(&first[start..i]).or_default().push(je);
-                    }
-                } else {
-                    i += 1;
-                }
+            for id in je.turn.started_session.iter().chain(&je.requests) {
+                by_request.entry(*id).or_default().push(je);
             }
         }
-        Self { by_session, by_hex }
+        Self { by_request }
     }
 
     fn is_closed(&self, note: &Noted) -> bool {
@@ -891,20 +896,9 @@ impl<'a> JobEndIndex<'a> {
             je.turn.author != note.writer
                 && (je.turn.addressed_to.is_empty() || je.turn.addressed_to == [note.writer])
         };
-        if self
-            .by_session
+        self.by_request
             .get(&note.id)
-            .is_some_and(|list| list.iter().any(matches_writer))
-        {
-            return true;
-        }
-        if self.by_hex.is_empty() {
-            return false;
-        }
-        let hex = note.id.to_hex();
-        self.by_hex
-            .get(hex.as_str())
-            .is_some_and(|list| list.iter().any(matches_writer))
+            .is_some_and(|ends| ends.iter().any(matches_writer))
     }
 }
 
@@ -1343,16 +1337,14 @@ fn asks_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> (IndexedRoom, BTreeMap<S
         let msgs = messages.remove(id).unwrap_or_default();
         let effective_end = ends[id];
         if is_job_end {
-            let first_line = msgs
-                .iter()
-                .find(|(o, _, _, _)| *o == 0)
-                .and_then(|(_, _, t, _)| t.lines().next())
-                .map(str::to_owned);
+            let first = msgs.iter().find(|(o, _, _, _)| *o == 0);
             job_ends.push(IndexedJobEnd {
                 place: *turn_place,
                 turn: turn.clone(),
                 effective_end,
-                first_line,
+                requests: first
+                    .map(|(_, _, text, _)| requests_named(text))
+                    .unwrap_or_default(),
             });
         }
         if is_ask {

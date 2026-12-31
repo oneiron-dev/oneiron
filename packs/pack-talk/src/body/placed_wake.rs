@@ -358,7 +358,7 @@ fn guarded_claim(call: &Call<'_>, args: WakeArgs, claim: Claim) -> Result<Answer
     eval.took.extend(eval.wake_due);
     eval.took.truncate(64);
     let new_mark = WakeMark {
-        read_on: eval.read_on,
+        read_on: eval.planned.read_on,
         wake: eval.wake_due.or(eval.mark.wake),
         took: eval.took,
         by: call.cx.actor.id,
@@ -379,7 +379,7 @@ fn guarded_claim(call: &Call<'_>, args: WakeArgs, claim: Claim) -> Result<Answer
     };
     let mut batch = eval
         .target
-        .put(call.cx.place, &new_mark)?
+        .put(call.cx.place, new_mark, &eval.planned)?
         .and(slot.put(call.cx.place)?);
     batch = expect_visible_entity(call, batch, resume_note_id);
     if let Some(wake_id) = eval.wake_due {

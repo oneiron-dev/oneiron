@@ -8,7 +8,8 @@ use super::kept::{Ask, prefix_upper_bound};
 use super::{Call, done, refuse};
 use crate::forms::{PartArgs, PostArgs, QuoteArgs, TurnSeen, ViewAnchor};
 use crate::kept_forms::{
-    conversation_prefix, message_of, message_row_key, own_id, turn_of, turn_row_key,
+    conversation_of, conversation_prefix_of, message_of, message_row_key_in, own_id, turn_of,
+    turn_of_in, turn_row_key, turn_row_key_in,
 };
 use crate::turn_files::{
     CommentSeen, FileFacts, FileNamed, FilePart, FilePartSeen, FileRead, FileRow, FileState,
@@ -16,15 +17,18 @@ use crate::turn_files::{
     rows_prefix, view_key, view_part_id,
 };
 use crate::turn_messages::{revision, valid_view};
-use crate::turn_plan::{PlanRefused, PostPlan, pieces_of};
+use crate::turn_plan::{PlanRefused, PostPlan, pieces_count};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::conversation::ConversationId;
 use core_pack_api::rows::memory::{Filter, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, Row, RowKey, View};
 use forms_artifacts::{VersionRow, version_key};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// A file of a post, and whether the vault keeps it at the act's own place.
 pub(crate) type Looked = (PlacedFile, bool);
@@ -192,7 +196,7 @@ pub(super) fn rows(
     // The order each text begins at, and the one after the last text.
     let mut begins = vec![plan.messages.first().map_or(0, |first| first.row.order)];
     for part in texts {
-        let pieces = pieces_of(part, split_at).len();
+        let pieces = pieces_count(part, split_at);
         let pieces = u32::try_from(pieces).unwrap_or(u32::MAX);
         begins.push(begins[begins.len() - 1].saturating_add(pieces));
     }
@@ -239,7 +243,7 @@ pub(super) fn rows(
     // A post that goes on with a turn goes on with the count of its files.
     let held = match plan.new_turn {
         Some(_) => Vec::new(),
-        None => held(call, room, plan.turn),
+        None => held(call, conversation_of(room), plan.turn),
     };
     let first = held.iter().map(|(_, row, _)| row.index.saturating_add(1));
     let first = first.max().unwrap_or(0);
@@ -266,12 +270,15 @@ fn draft(key: RowKey, place: Place, row: &FileRow) -> Result<Draft, Refusal> {
     })
 }
 
+/// The prefix of one family of rows under a turn, its files' or its views', with its room's conversation at hand.
+fn under_turn(conversation: ConversationId, turn: Id, family: &[u8]) -> Vec<u8> {
+    [turn_row_key_in(conversation, turn).key.as_slice(), family].concat()
+}
+
 /// The rows of a turn's file parts with their ids, those taken out among them.
-fn held(call: &Call<'_>, room: Id, turn: Id) -> Vec<(Id, FileRow, Row)> {
-    let rows = call
-        .view
-        .scan(&kinds::TURN_FILE, &rows_prefix(room, turn))
-        .into_iter();
+fn held(call: &Call<'_>, conversation: ConversationId, turn: Id) -> Vec<(Id, FileRow, Row)> {
+    let prefix = under_turn(conversation, turn, b"/file/");
+    let rows = call.view.scan(&kinds::TURN_FILE, &prefix).into_iter();
     rows.filter_map(|(key, row)| Some((own_id(&key)?, row.read_in_form().ok()?, row)))
         .collect()
 }
@@ -292,13 +299,13 @@ const PREFETCH_LIMIT: usize = 64;
 
 enum FileLookup {
     None,
-    Prefetched(std::collections::BTreeMap<Id, Vec<(Id, FileRow, Row)>>),
+    Prefetched(BTreeMap<Id, Vec<(Id, FileRow, Row)>>),
     PerTurn,
 }
 
 enum ViewLookup {
     None,
-    Prefetched(std::collections::BTreeMap<(Id, Id), Row>),
+    Prefetched(BTreeMap<(Id, Id), Row>),
     PerMessage,
 }
 
@@ -312,8 +319,7 @@ fn prefetch_files(call: &Call<'_>, prefix: &[u8], end: Option<&[u8]>) -> FileLoo
     if rows.len() > PREFETCH_LIMIT {
         return FileLookup::PerTurn;
     }
-    let mut by_turn: std::collections::BTreeMap<Id, Vec<(Id, FileRow, Row)>> =
-        std::collections::BTreeMap::new();
+    let mut by_turn: BTreeMap<Id, Vec<(Id, FileRow, Row)>> = BTreeMap::new();
     for (key, row) in rows {
         if key.len() != 105 || &key[66..72] != b"/file/" {
             return FileLookup::PerTurn;
@@ -338,7 +344,7 @@ fn prefetch_views(call: &Call<'_>, prefix: &[u8], end: Option<&[u8]>) -> ViewLoo
     if rows.len() > PREFETCH_LIMIT {
         return ViewLookup::PerMessage;
     }
-    let mut by_part: std::collections::BTreeMap<(Id, Id), Row> = std::collections::BTreeMap::new();
+    let mut by_part: BTreeMap<(Id, Id), Row> = BTreeMap::new();
     for (key, row) in rows {
         if key.len() != 105 || &key[66..72] != b"/view/" {
             return ViewLookup::PerMessage;
@@ -359,6 +365,7 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     let Some(room) = turns.first().map(|seen| seen.row.room) else {
         return Vec::new();
     };
+    let conversation = conversation_of(room);
     let (mut file_lookup, view_lookup) = if turns.len() == 1 {
         let single = &turns[0];
         let views = if call.headers_only || single.messages.is_empty() {
@@ -370,7 +377,7 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     } else {
         // One bounded look for the whole page: in a room that never held a file/view no turn is
         // asked; in a room with up to PREFETCH_LIMIT rows the single scan serves the entire page.
-        let prefix = conversation_prefix(room);
+        let prefix = conversation_prefix_of(conversation);
         let end = prefix_upper_bound(&prefix);
         let files = prefetch_files(call, &prefix, end.as_deref());
         let views = if call.headers_only {
@@ -384,15 +391,13 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     if matches!(file_lookup, FileLookup::None) && !rich {
         return Vec::new();
     }
-    let mut sources = None;
-    let mut validated: std::collections::BTreeMap<(Id, Id), Option<ValidatedSource>> =
-        std::collections::BTreeMap::new();
+    let mut sources = CommentResolver::new(room, conversation, &view_lookup);
     let mut out = Vec::new();
     for seen in turns {
         let mut held = match &mut file_lookup {
             FileLookup::None => Vec::new(),
             FileLookup::Prefetched(by_turn) => by_turn.remove(&seen.turn).unwrap_or_default(),
-            FileLookup::PerTurn => held(call, room, seen.turn),
+            FileLookup::PerTurn => held(call, conversation, seen.turn),
         };
         held.sort_by_key(|(part, row, _)| (row.order, row.index, *part));
         let parts: Vec<FilePartSeen> = held
@@ -407,34 +412,10 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
             .collect();
         let turn = seen.turn;
         let (views, comments) = if rich {
-            let views = shown_views(call, seen, &view_lookup);
-            let mut comments = Vec::new();
-            for message in &seen.messages {
-                let Some(quote) = message.row.quote else {
-                    continue;
-                };
-                if seen.row.answers != Some(quote.message) || quote.start >= quote.end {
-                    continue;
-                }
-                let sources = sources.get_or_insert_with(|| comment_sources(call, room));
-                if let Some(row) = sources.get(&quote.message)
-                    && let Some(&first_msg) = row.messages.first()
-                {
-                    let source = validated
-                        .entry((row.turn, first_msg))
-                        .or_insert_with(|| validate_source(call, room, row.turn, row))
-                        .as_ref()
-                        .and_then(|v| anchor_from_validated(v, row.turn, row, quote));
-                    if let Some(source) = source {
-                        comments.push(CommentSeen {
-                            by_message: message.message,
-                            source,
-                            authors: [row.writer, seen.row.author],
-                        });
-                    }
-                }
-            }
-            (views, comments)
+            (
+                shown_views(call, conversation, seen, &view_lookup),
+                sources.comments(call, seen),
+            )
         } else {
             (Vec::new(), Vec::new())
         };
@@ -451,8 +432,14 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
 }
 
 /// Join only to the messages this read actually returned, not merely to a visible turn.
-fn shown_views(call: &Call<'_>, seen: &TurnSeen, lookup: &ViewLookup) -> Vec<ViewSeen> {
+fn shown_views(
+    call: &Call<'_>,
+    conversation: ConversationId,
+    seen: &TurnSeen,
+    lookup: &ViewLookup,
+) -> Vec<ViewSeen> {
     let (room, turn) = (seen.row.room, seen.turn);
+    let prefix = under_turn(conversation, turn, b"/view/");
     let mut views = Vec::new();
     for (at, first) in seen.messages.iter().enumerate() {
         let part = view_part_id(turn, first.message);
@@ -468,7 +455,8 @@ fn shown_views(call: &Call<'_>, seen: &TurnSeen, lookup: &ViewLookup) -> Vec<Vie
                 row
             }
             ViewLookup::PerMessage => {
-                let Some(stored) = call.view.get(&view_key(room, turn, part)) else {
+                let key = [prefix.as_slice(), &part.to_stored()].concat();
+                let Some(stored) = call.view.get(&RowKey::new(kinds::TURN_VIEW, key)) else {
                     continue;
                 };
                 let Ok(row) = stored.read_in_form::<ViewRow>() else {
@@ -524,26 +512,98 @@ fn shown_views(call: &Call<'_>, seen: &TurnSeen, lookup: &ViewLookup) -> Vec<Vie
     views
 }
 
-/// Old replies already carry a message id and scalar range. Resolve their source only
-/// when showing an actual quote; do not persist a reverse index or a copy of the quote.
-fn comment_sources(
-    call: &Call<'_>,
+/// The views the comments of one page quote from. Old replies already carry a message id and
+/// scalar range. Resolve their source only when showing an actual quote; do not persist a
+/// reverse index or a copy of the quote. Each view a page quotes from is read and proved once.
+struct CommentResolver<'a> {
     room: Id,
-) -> std::collections::BTreeMap<Id, std::rc::Rc<ViewRow>> {
-    let mut sources = std::collections::BTreeMap::new();
-    for (_, stored) in call
-        .view
-        .scan(&kinds::TURN_VIEW, &conversation_prefix(room))
-    {
-        let Ok(row) = stored.read_in_form::<ViewRow>() else {
-            continue;
-        };
-        let row = std::rc::Rc::new(row);
-        for message in &row.messages {
-            sources.insert(*message, row.clone());
+    conversation: ConversationId,
+    lookup: &'a ViewLookup,
+    by_message: BTreeMap<Id, Rc<ViewRow>>,
+    /// The turns whose views are in `by_message`.
+    turns: BTreeSet<Id>,
+    /// Every view of the room is in `by_message`.
+    whole_room: bool,
+    validated: BTreeMap<(Id, Id), Option<ValidatedSource>>,
+}
+
+impl<'a> CommentResolver<'a> {
+    fn new(room: Id, conversation: ConversationId, lookup: &'a ViewLookup) -> Self {
+        Self {
+            room,
+            conversation,
+            lookup,
+            by_message: BTreeMap::new(),
+            turns: BTreeSet::new(),
+            whole_room: false,
+            validated: BTreeMap::new(),
         }
     }
-    sources
+
+    /// The comments of `seen`: its messages that quote a block of a view from the message it answers.
+    fn comments(&mut self, call: &Call<'_>, seen: &TurnSeen) -> Vec<CommentSeen> {
+        let mut comments = Vec::new();
+        for message in &seen.messages {
+            let answered = |quote: &QuoteArgs| {
+                seen.row.answers == Some(quote.message) && quote.start < quote.end
+            };
+            if let Some(quote) = message.row.quote.filter(answered)
+                && let Some((writer, source)) = self.anchor(call, quote)
+            {
+                comments.push(CommentSeen {
+                    by_message: message.message,
+                    source,
+                    authors: [writer, seen.row.author],
+                });
+            }
+        }
+        comments
+    }
+
+    /// The block `quote` lies in, and who wrote its view.
+    fn anchor(&mut self, call: &Call<'_>, quote: QuoteArgs) -> Option<(Id, ViewAnchor)> {
+        if !self.whole_room && !self.by_message.contains_key(&quote.message) {
+            self.look_for(call, quote.message);
+        }
+        let row = self.by_message.get(&quote.message)?.clone();
+        let (room, conversation) = (self.room, self.conversation);
+        let source = self
+            .validated
+            .entry((row.turn, *row.messages.first()?))
+            .or_insert_with(|| validate_source(call, room, conversation, row.turn, &row));
+        let anchor = anchor_from_validated(source.as_ref()?, row.turn, &row, quote)?;
+        Some((row.writer, anchor))
+    }
+
+    /// Reads the views `message` can stand in: those of its own turn, as the room's index names it.
+    /// The page may hold every view of the room already; and a message the index does not name (a
+    /// room from before the index) costs one look at them all.
+    fn look_for(&mut self, call: &Call<'_>, message: Id) {
+        let views = |prefix: &[u8]| call.view.scan(&kinds::TURN_VIEW, prefix);
+        if let ViewLookup::Prefetched(by_part) = self.lookup {
+            self.whole_room = true;
+            self.hold(by_part.values());
+        } else if let Some(turn) = super::kept::turn_of_message(call, self.room, message) {
+            if self.turns.insert(turn) {
+                let rows = views(&under_turn(self.conversation, turn, b"/view/"));
+                self.hold(rows.iter().map(|(_, row)| row));
+            }
+        } else {
+            self.whole_room = true;
+            let rows = views(&conversation_prefix_of(self.conversation));
+            self.hold(rows.iter().map(|(_, row)| row));
+        }
+    }
+
+    /// Holds each view under the messages it stands in.
+    fn hold<'r>(&mut self, rows: impl Iterator<Item = &'r Row>) {
+        for row in rows.filter_map(|row| row.read_in_form::<ViewRow>().ok()) {
+            let row = Rc::new(row);
+            for message in &row.messages {
+                self.by_message.insert(*message, row.clone());
+            }
+        }
+    }
 }
 
 struct ValidatedSource {
@@ -551,9 +611,15 @@ struct ValidatedSource {
     pieces: Vec<(Id, u32, u32)>,
 }
 
-fn validate_source(call: &Call<'_>, room: Id, turn: Id, row: &ViewRow) -> Option<ValidatedSource> {
-    let source = call.view.get(&turn_row_key(room, turn))?;
-    if row.turn != turn || turn_of(&source)?.0.author != row.writer {
+fn validate_source(
+    call: &Call<'_>,
+    room: Id,
+    conversation: ConversationId,
+    turn: Id,
+    row: &ViewRow,
+) -> Option<ValidatedSource> {
+    let source = call.view.get(&turn_row_key_in(conversation, turn))?;
+    if row.turn != turn || turn_of_in(&source, room, conversation)?.0.author != row.writer {
         return None;
     }
     let part = view_part_id(turn, *row.messages.first()?);
@@ -561,7 +627,7 @@ fn validate_source(call: &Call<'_>, room: Id, turn: Id, row: &ViewRow) -> Option
     let mut pieces = Vec::with_capacity(row.messages.len());
     let mut base: u32 = 0;
     for &id in &row.messages {
-        let stored = call.view.get(&message_row_key(room, turn, id))?;
+        let stored = call.view.get(&message_row_key_in(conversation, turn, id))?;
         let (message, piece, _) = message_of(&stored)?;
         if message.turn != turn {
             return None;
@@ -620,7 +686,7 @@ fn anchor_for(
     if quote.start >= quote.end {
         return None;
     }
-    let validated = validate_source(call, room, turn, row)?;
+    let validated = validate_source(call, room, conversation_of(room), turn, row)?;
     anchor_from_validated(&validated, turn, row, quote)
 }
 
