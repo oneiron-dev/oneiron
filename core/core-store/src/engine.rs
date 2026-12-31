@@ -15,7 +15,7 @@ use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
 use crate::state::over::Under;
 use crate::state::{State, Unread};
-use crate::{BlobHash, words};
+use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
 use core_base::register::{Name, Refusal};
 use core_rows::time::StepObserver;
 use serde::{Deserialize, Serialize};
@@ -206,6 +206,16 @@ pub(crate) trait Engine: Send + Sync {
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal>;
     fn has_blob(&self, hash: &BlobHash) -> bool;
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal>;
+    fn blob_len(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
+        Ok(self.read_blob(hash)?.map(|bytes| bytes.len() as u64))
+    }
+    fn read_blob_range(
+        &self,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<BlobRangeOutcome, Refusal> {
+        Ok(BlobRangeOutcome::from_plain(self.read_blob(hash)?, range))
+    }
     /// True when the engine lists `hash` in the head's list of large files.
     fn lists_large(&self, hash: &BlobHash) -> bool {
         let _ = hash;

@@ -1542,14 +1542,18 @@ impl Store {
         self.inner.load_state().kinds.as_ref()?.get(kind).cloned()
     }
 
-    /// The large bytes with this hash, while a row uses them.
-    pub fn blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+    fn blob_in_use(&self, hash: &BlobHash) -> Result<bool, Refusal> {
         let own = self.inner.now_telling();
         let uses = own.uses_of(hash);
         if let Some(unread) = own.lower.fault() {
             return Err(unread.to_a_writer());
         }
-        if uses == 0 {
+        Ok(uses != 0)
+    }
+
+    /// The large bytes with this hash, while a row uses them.
+    pub fn blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        if !self.blob_in_use(hash)? {
             return Ok(None);
         }
         self.inner.engine.read_blob(hash)
@@ -1557,9 +1561,11 @@ impl Store {
 
     /// The length of the large bytes with this hash, while a row uses them: what a caller judges a
     /// stretch on before it reads one ([`Store::blob_range`]).
-    // TRIAL[cw2-g8-one-sealed-piece]: large bytes are sealed as one piece and the state keeps no length, so the length and a stretch each cost one read and one opening of the whole file inside the Store; only the caller's copy is the stretch. It becomes one read of the stretch when the Store seals large bytes in pieces.
     pub fn blob_len(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
-        Ok(self.blob(hash)?.map(|bytes| bytes.len() as u64))
+        if !self.blob_in_use(hash)? {
+            return Ok(None);
+        }
+        self.inner.engine.blob_len(hash)
     }
 
     /// One stretch of the large bytes with this hash, while a row uses them. `None` when no row
@@ -1571,27 +1577,17 @@ impl Store {
         }
     }
 
-    /// Validates `range` and reads the stretch in a single disk read, AEAD decryption, and hash
-    /// verification. Moves the decoded buffer directly without copying when `range` covers the
-    /// whole blob.
+    /// Validates the stretch against the authenticated length. For a chunked file only the
+    /// chunks the stretch touches need to be opened and checked.
     pub fn blob_range_checked(
         &self,
         hash: &BlobHash,
         range: core_rows::store::ByteRange,
     ) -> Result<BlobRangeOutcome, Refusal> {
-        let Some(bytes) = self.blob(hash)? else {
+        if !self.blob_in_use(hash)? {
             return Ok(BlobRangeOutcome::Missing);
-        };
-        let len = bytes.len() as u64;
-        let Some(end) = range.from.checked_add(range.len).filter(|end| *end <= len) else {
-            return Ok(BlobRangeOutcome::PastEnd(len));
-        };
-        if range.from == 0 && end == len {
-            return Ok(BlobRangeOutcome::Ready(bytes));
         }
-        Ok(BlobRangeOutcome::Ready(
-            bytes[range.from as usize..end as usize].to_vec(),
-        ))
+        self.inner.engine.read_blob_range(hash, range)
     }
 
     /// How the large bytes with this hash are kept, while a row uses them (objective 52): their copies, each a
@@ -2861,6 +2857,23 @@ pub enum BlobRangeOutcome {
     PastEnd(u64),
     /// The validated stretch bytes.
     Ready(Vec<u8>),
+}
+
+impl BlobRangeOutcome {
+    /// Engines and file formats which give the whole blob can hand its buffer on unchanged.
+    pub(crate) fn from_plain(bytes: Option<Vec<u8>>, range: crate::ByteRange) -> Self {
+        let Some(bytes) = bytes else {
+            return Self::Missing;
+        };
+        let len = bytes.len() as u64;
+        let Some(end) = range.from.checked_add(range.len).filter(|end| *end <= len) else {
+            return Self::PastEnd(len);
+        };
+        if range.from == 0 && end == len {
+            return Self::Ready(bytes);
+        }
+        Self::Ready(bytes[range.from as usize..end as usize].to_vec())
+    }
 }
 
 #[cfg(test)]

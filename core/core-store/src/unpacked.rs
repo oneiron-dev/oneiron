@@ -5,7 +5,7 @@
 //! before format 8, and the large bytes. Nothing is written.
 
 use crate::engine::image_piece;
-use crate::files::{BLOB_FOLDER, StoreFiles, blob_piece, io, unhex};
+use crate::files::{BLOB_FOLDER, BlobFiles, StoreFiles, io, unhex};
 use crate::journal::paged::Head;
 use crate::journal::{Frame, JOURNAL_FILE, compression, frame_at};
 use crate::pages::carry_over::IMAGE_PREFIX;
@@ -190,7 +190,11 @@ pub fn unpack(files: &dyn StoreFiles, key: &FileKey) -> Result<Unpacked, Refusal
     for name in files.list(BLOB_FOLDER).unwrap_or_default() {
         let bytes = read(&format!("{BLOB_FOLDER}/{name}"))?;
         match unhex(&name) {
-            Some(hash) => out.take(key.open(blob_piece(&hash), &bytes)),
+            Some(hash) => {
+                let plain = BlobFiles::open_sealed_bytes(key, &hash, &bytes)
+                    .ok_or_else(|| BlobFiles::damaged(&hash))?;
+                out.pieces.push(plain);
+            }
             None => out.pieces.push(bytes),
         }
     }

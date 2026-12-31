@@ -3,7 +3,8 @@
 //! rows. The journal and the LMDB engine differ only in where they keep the records and the image;
 //! these files are the same in both.
 
-use crate::{BlobHash, words};
+use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
+use core_base::fingerprint::{FileHasher, file_hash};
 use core_base::register::Refusal;
 use core_secret::FileKey;
 use std::collections::BTreeMap;
@@ -16,8 +17,8 @@ pub(crate) const WRITER_LOCK_FILE: &str = "oneiron.writer.lock";
 pub(crate) const FORMAT_FILE: &str = "oneiron.format";
 pub(crate) const BLOB_FOLDER: &str = "blobs";
 
-/// Blobs are sealed under numbers with the top bit set; records use small numbers and images
-/// numbers with bit 62 set, so the sealed bytes of one can never be taken for another.
+/// Single pieces and blob headers have the top bit set; records use small numbers and
+/// images numbers with bit 62 set. Chunks have their own domain and authenticated digest.
 const BLOB_PIECE_BIT: u64 = 1 << 63;
 
 /// The one boundary of the Store's files, handed in at open ([`crate::Store::open_on`]). Every
@@ -736,6 +737,88 @@ pub(crate) fn blob_piece(hash: &BlobHash) -> u64 {
     u64::from_le_bytes(first) | BLOB_PIECE_BIT
 }
 
+pub(crate) const BLOB_CHUNK_SIZE: usize = 256 * 1024;
+const CHUNKED_BLOB_MAGIC: &[u8; 8] = b"O1BLBCH1";
+const PREFIX_LEN: usize = 12;
+
+fn chunk_piece(hash: &BlobHash, idx: u32) -> u64 {
+    let digest = FileHasher::new()
+        .update(b"oneiron.store.blob.chunk.v1")
+        .update(&hash.0)
+        .update(&idx.to_le_bytes())
+        .finish();
+    u64::from_le_bytes(digest[..8].try_into().unwrap())
+}
+
+/// The prefix is not trusted. Even on a very large file, do not let it turn a header
+/// read into a whole-file allocation. V1 needs one digest per chunk; allow twice that
+/// and a chunk for the fixed fields and seal framing.
+fn sealed_header_len(prefix: &[u8], file_len: u64) -> Option<usize> {
+    let len = u32::from_le_bytes(prefix.get(8..PREFIX_LEN)?.try_into().ok()?) as u64;
+    let size = BLOB_CHUNK_SIZE as u64;
+    let limit = size + 64 * file_len.div_ceil(size);
+    (len > 0 && len <= limit && PREFIX_LEN as u64 + len <= file_len).then_some(len as usize)
+}
+
+/// The versioned postcard encoding, sealed under the blob's own number. The full hash
+/// matters here: the number alone identifies only some bits of it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChunkedBlobHeader {
+    version: u32,
+    blob_hash: [u8; 32],
+    total_len: u64,
+    chunk_size: u32,
+    aead_overhead: u32,
+    chunk_hashes: Vec<[u8; 32]>,
+}
+
+impl ChunkedBlobHeader {
+    fn file_len(&self, start: u64) -> Option<u64> {
+        let count = self.chunk_hashes.len() as u64;
+        let overhead = count.checked_mul(u64::from(self.aead_overhead))?;
+        start.checked_add(self.total_len)?.checked_add(overhead)
+    }
+
+    fn open(key: &FileKey, hash: &BlobHash, sealed: &[u8], file_len: u64) -> Option<Self> {
+        let plain = key.open(blob_piece(hash), sealed)?;
+        let header: Self = postcard::from_bytes(&plain).ok()?;
+        let start = (PREFIX_LEN + sealed.len()) as u64;
+        if header.version != 1
+            || header.blob_hash != hash.0
+            || header.chunk_size != BLOB_CHUNK_SIZE as u32
+            || header.total_len <= BLOB_CHUNK_SIZE as u64
+            || header.aead_overhead == 0
+            || header.chunk_hashes.len() as u64 != header.total_len.div_ceil(BLOB_CHUNK_SIZE as u64)
+            || header.file_len(start)? != file_len
+            || postcard::to_allocvec(&header).ok()? != plain
+        {
+            return None;
+        }
+        Some(header)
+    }
+
+    fn stride(&self) -> u64 {
+        u64::from(self.chunk_size) + u64::from(self.aead_overhead)
+    }
+
+    fn open_chunk(&self, key: &FileKey, idx: usize, sealed: &[u8]) -> Option<Vec<u8>> {
+        let expected = self.chunk_hashes.get(idx)?;
+        let piece = chunk_piece(&BlobHash(self.blob_hash), idx.try_into().ok()?);
+        let plain = key.open(piece, sealed)?;
+        let len = sealed.len().checked_sub(self.aead_overhead as usize)?;
+        (plain.len() == len && file_hash(&plain) == *expected).then_some(plain)
+    }
+}
+
+/// Both forms have been authenticated. Only the chunked one still needs disk reads.
+enum BlobLayout {
+    Single(Vec<u8>),
+    Chunked {
+        header: ChunkedBlobHeader,
+        start: u64,
+    },
+}
+
 /// Large bytes beside the rows: `blobs/<hex of the hash>`, one sealed file per BLAKE3 hash of the
 /// plain bytes, the same for every engine on disk.
 pub(crate) struct BlobFiles {
@@ -756,11 +839,55 @@ impl BlobFiles {
         format!("{BLOB_FOLDER}/{}", hash.to_hex())
     }
 
+    fn seal_chunked(&self, hash: &BlobHash, plain: &[u8]) -> Option<Vec<u8>> {
+        // Measure one seal before writing the header so we need only one file-sized buffer.
+        let first = self
+            .key
+            .seal(chunk_piece(hash, 0), &plain[..BLOB_CHUNK_SIZE]);
+        let overhead = first.len().checked_sub(BLOB_CHUNK_SIZE)?;
+        let header = ChunkedBlobHeader {
+            version: 1,
+            blob_hash: hash.0,
+            total_len: plain.len() as u64,
+            chunk_size: BLOB_CHUNK_SIZE as u32,
+            aead_overhead: overhead.try_into().ok()?,
+            chunk_hashes: plain.chunks(BLOB_CHUNK_SIZE).map(file_hash).collect(),
+        };
+        let header_bytes = postcard::to_allocvec(&header).ok()?;
+        let sealed_header = self.key.seal(blob_piece(hash), &header_bytes);
+        let len = u32::try_from(sealed_header.len()).ok()?;
+        let file_len = header.file_len(PREFIX_LEN as u64 + u64::from(len))?;
+        let mut out = Vec::with_capacity(file_len.try_into().ok()?);
+        out.extend_from_slice(CHUNKED_BLOB_MAGIC);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&sealed_header);
+        out.extend_from_slice(&first);
+        for (idx, chunk) in plain.chunks(BLOB_CHUNK_SIZE).enumerate().skip(1) {
+            let sealed = self
+                .key
+                .seal(chunk_piece(hash, idx.try_into().ok()?), chunk);
+            if sealed.len() != chunk.len() + overhead {
+                return None;
+            }
+            out.extend_from_slice(&sealed);
+        }
+        Some(out)
+    }
+
     /// Seals and writes the part. When a write fails, its temporary file and its file are removed: then the refusal
     /// is [`STAGING_NOT_WRITTEN`] and nothing of the part is left; when a removal fails too, the write's own refusal
     /// (the engine then stops, and the next open sweeps what no row uses).
     pub fn stage(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
-        let sealed = self.key.seal(blob_piece(hash), plain);
+        let sealed = if plain.len() <= BLOB_CHUNK_SIZE {
+            self.key.seal(blob_piece(hash), plain)
+        } else {
+            self.seal_chunked(hash, plain).ok_or_else(|| {
+                Refusal::new(
+                    STAGING_NOT_WRITTEN,
+                    "the large bytes cannot be sealed in chunks",
+                )
+            })?
+        };
         let name = Self::name(hash);
         write_whole(self.files.as_ref(), BLOB_FOLDER, &hash.to_hex(), &sealed).map_err(|failed| {
             match self.files.remove(&format!("{name}.tmp")).and_then(|()| self.files.remove(&name)) {
@@ -785,13 +912,141 @@ impl BlobFiles {
         files.exists(&Self::name(hash)).unwrap_or(true)
     }
 
-    pub fn read(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
-        let Some(sealed) = self.files.read(&Self::name(hash)).map_err(|e| io("read large bytes", e))? else {
+    pub(crate) fn damaged(hash: &BlobHash) -> Refusal {
+        let why = format!("the large bytes {} are damaged", &hash.to_hex()[..12]);
+        Refusal::new(words::DAMAGED, why)
+    }
+
+    /// A short file is damage, not a missing file. A missing file can mean a move to a tier.
+    fn read_at(
+        &self,
+        hash: &BlobHash,
+        name: &str,
+        from: u64,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        self.files.read_at(name, from, len).map_err(|e| {
+            if e.kind() == ErrorKind::UnexpectedEof {
+                Self::damaged(hash)
+            } else {
+                io("read large bytes", e)
+            }
+        })
+    }
+
+    fn read_chunked_header(&self, hash: &BlobHash) -> Result<Option<BlobLayout>, Refusal> {
+        let name = Self::name(hash);
+        let Some(prefix) = self.read_at(hash, &name, 0, PREFIX_LEN)? else {
             return Ok(None);
         };
-        match self.key.open(blob_piece(hash), &sealed) {
+        if !prefix.starts_with(CHUNKED_BLOB_MAGIC) {
+            return Ok(self.read(hash)?.map(BlobLayout::Single));
+        }
+        let Some(file_len) = self
+            .files
+            .len_of(&name)
+            .map_err(|e| io("size large bytes", e))?
+        else {
+            return Ok(None);
+        };
+        let len = sealed_header_len(&prefix, file_len).ok_or_else(|| Self::damaged(hash))?;
+        let Some(sealed) = self.read_at(hash, &name, PREFIX_LEN as u64, len)? else {
+            return Ok(None);
+        };
+        let header = ChunkedBlobHeader::open(&self.key, hash, &sealed, file_len)
+            .ok_or_else(|| Self::damaged(hash))?;
+        let start = PREFIX_LEN as u64 + len as u64;
+        Ok(Some(BlobLayout::Chunked { header, start }))
+    }
+
+    pub fn len_plain(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
+        Ok(self.read_chunked_header(hash)?.map(|layout| match layout {
+            BlobLayout::Single(bytes) => bytes.len() as u64,
+            BlobLayout::Chunked { header, .. } => header.total_len,
+        }))
+    }
+
+    pub fn read_range_checked(
+        &self,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<BlobRangeOutcome, Refusal> {
+        let (header, start) = match self.read_chunked_header(hash)? {
+            None => return Ok(BlobRangeOutcome::Missing),
+            Some(BlobLayout::Single(plain)) => {
+                return Ok(BlobRangeOutcome::from_plain(Some(plain), range));
+            }
+            Some(BlobLayout::Chunked { header, start }) => (header, start),
+        };
+        let Some(end) = range
+            .from
+            .checked_add(range.len)
+            .filter(|end| *end <= header.total_len)
+        else {
+            return Ok(BlobRangeOutcome::PastEnd(header.total_len));
+        };
+        if range.len == 0 {
+            return Ok(BlobRangeOutcome::Ready(Vec::new()));
+        }
+        let name = Self::name(hash);
+        let size = u64::from(header.chunk_size);
+        let damaged = || Self::damaged(hash);
+        let mut out = Vec::with_capacity(range.len.try_into().map_err(|_| damaged())?);
+        // The checked file length bounds every offset up to the end of the last seal.
+        for idx in range.from / size..=(end - 1) / size {
+            let base = idx * size;
+            let len = size.min(header.total_len - base);
+            let sealed_len = len + u64::from(header.aead_overhead);
+            let offset = start + idx * header.stride();
+            let n = usize::try_from(sealed_len).map_err(|_| damaged())?;
+            let Some(sealed) = self.read_at(hash, &name, offset, n)? else {
+                return Ok(BlobRangeOutcome::Missing);
+            };
+            let plain = header
+                .open_chunk(&self.key, idx as usize, &sealed)
+                .ok_or_else(damaged)?;
+            let from = range.from.saturating_sub(base) as usize;
+            let to = len.min(end - base) as usize;
+            out.extend_from_slice(&plain[from..to]);
+        }
+        Ok(BlobRangeOutcome::Ready(out))
+    }
+
+    /// Authenticate and assemble every piece. The caller still checks the whole content hash.
+    fn open_pieces(key: &FileKey, hash: &BlobHash, bytes: &[u8]) -> Option<Vec<u8>> {
+        if !bytes.starts_with(CHUNKED_BLOB_MAGIC) {
+            return key.open(blob_piece(hash), bytes);
+        }
+        let file_len = bytes.len() as u64;
+        let len = sealed_header_len(bytes, file_len)?;
+        let (sealed, chunks) = bytes.get(PREFIX_LEN..)?.split_at_checked(len)?;
+        let header = ChunkedBlobHeader::open(key, hash, sealed, file_len)?;
+        let mut out = Vec::with_capacity(header.total_len.try_into().ok()?);
+        for (idx, chunk) in chunks.chunks(header.stride().try_into().ok()?).enumerate() {
+            out.extend_from_slice(&header.open_chunk(key, idx, chunk)?);
+        }
+        Some(out)
+    }
+
+    pub(crate) fn open_sealed_bytes(
+        key: &FileKey,
+        hash: &BlobHash,
+        bytes: &[u8],
+    ) -> Option<Vec<u8>> {
+        Self::open_pieces(key, hash, bytes).filter(|plain| BlobHash::of(plain) == *hash)
+    }
+
+    pub fn read(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        let Some(sealed) = self
+            .files
+            .read(&Self::name(hash))
+            .map_err(|e| io("read large bytes", e))?
+        else {
+            return Ok(None);
+        };
+        match Self::open_pieces(&self.key, hash, &sealed) {
             Some(plain) if BlobHash::of(&plain) == *hash => Ok(Some(plain)),
-            _ => Err(Refusal::new(words::DAMAGED, format!("the large bytes {} are damaged", &hash.to_hex()[..12]))),
+            _ => Err(Self::damaged(hash)),
         }
     }
 
@@ -1087,6 +1342,9 @@ impl Drop for WorkspaceJournal {
         let _ = self._held.unlock();
     }
 }
+
+#[cfg(test)]
+mod chunked_blob_tests;
 
 #[cfg(test)]
 mod tests {

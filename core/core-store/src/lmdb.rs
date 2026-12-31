@@ -25,7 +25,7 @@ use crate::engine::{
     image_piece, read_lock, write_lock,
 };
 use crate::files::{BlobFiles, StoreFiles, WriterLock, check_format_stamp, check_stamp_text, io};
-use crate::{BlobHash, words};
+use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
 use heed::types::Bytes;
@@ -453,6 +453,18 @@ impl Engine for LmdbEngine {
 
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         self.blobs.read(hash)
+    }
+
+    fn blob_len(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
+        self.blobs.len_plain(hash)
+    }
+
+    fn read_blob_range(
+        &self,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<BlobRangeOutcome, Refusal> {
+        self.blobs.read_range_checked(hash, range)
     }
 
     fn remove_blob(&self, hash: &BlobHash) -> Result<(), Refusal> {

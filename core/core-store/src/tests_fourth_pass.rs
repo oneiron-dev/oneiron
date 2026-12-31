@@ -192,7 +192,7 @@ const ERASED: &[u8] = b"ERASED-MARKER-7f3a";
 
 /// The plain bytes of every sealed piece in the journal engine's files, opened with the file
 /// key, and the number of pieces the test could not open. The journal and each image are frames
-/// (length, its check, BLAKE3 of the sealed bytes, the sealed bytes); a blob file is one piece.
+/// (length, its check, BLAKE3 of the sealed bytes, the sealed bytes); each blob is reassembled.
 fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
     let mut plain = Vec::new();
     let mut unopened = 0;
@@ -210,7 +210,8 @@ fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
                     .collect::<Vec<u8>>();
                 let mut h = hash;
                 h.0.copy_from_slice(&found);
-                match fk.open(crate::files::blob_piece(&h), &std::fs::read(&blob).unwrap()) {
+                let bytes = std::fs::read(&blob).unwrap();
+                match crate::files::BlobFiles::open_sealed_bytes(fk, &h, &bytes) {
                     Some(p) => plain.push(p),
                     None => unopened += 1,
                 }

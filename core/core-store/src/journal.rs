@@ -32,7 +32,7 @@ use crate::pages::file::FileName;
 use crate::pages::packing::{LargeKept, LargeListCopy, LargeListEntry, LargeMoved, TextsMoved};
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::state::State;
-use crate::{BlobHash, words};
+use crate::{BlobHash, BlobRangeOutcome, ByteRange, words};
 use core_base::register::Refusal;
 use core_rows::time::{Step, StepHandle, StepObserver};
 use core_secret::{FileKey, SealPurpose};
@@ -642,6 +642,26 @@ impl Engine for JournalEngine {
 
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         self.read_large(hash)
+    }
+
+    fn blob_len(&self, hash: &BlobHash) -> Result<Option<u64>, Refusal> {
+        match self.blobs.len_plain(hash)? {
+            Some(len) => Ok(Some(len)),
+            None => Ok(self.read_large(hash)?.map(|bytes| bytes.len() as u64)),
+        }
+    }
+
+    fn read_blob_range(
+        &self,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<BlobRangeOutcome, Refusal> {
+        match self.blobs.read_range_checked(hash, range)? {
+            BlobRangeOutcome::Missing => {
+                Ok(BlobRangeOutcome::from_plain(self.read_large(hash)?, range))
+            }
+            outcome => Ok(outcome),
+        }
     }
 
     /// Every copy goes: the file as it was staged, and each copy the list names (head switched
