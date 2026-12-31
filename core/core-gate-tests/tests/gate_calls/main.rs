@@ -13,3 +13,4 @@ mod port_fill_judgement;
 mod rename_person;
 mod secret_put_rotate_held;
 mod seen_row_version;
+mod vault_commit;

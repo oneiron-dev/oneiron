@@ -40,6 +40,10 @@ pub const DERIVE_BATCH: Name = Name::new("memory.derive_batch");
 pub const REVERT_CLAIM: Name = Name::new("memory.revert_claim");
 pub const ARCHIVE_CLAIM_CHECKED: Name = Name::new("memory.archive_claim_checked");
 
+#[path = "memory_commit.rs"]
+mod commit;
+pub use commit::VAULT_COMMIT;
+
 #[path = "memory_settlement.rs"]
 mod settlement;
 
@@ -223,6 +227,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             decl: open_held_decl(),
             run: open_held,
         },
+        commit::verb(),
     ]
 }
 
@@ -3286,6 +3291,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Vec<core_rows::memory::OwnerAccess>>(F_OWNER_ACCESS_RECORDS);
     w.form::<OpenHeldArgs>(F_OPEN_HELD_ASK);
     w.form::<OpenHeldDone>(F_OPEN_HELD_DONE);
+    commit::forms(w);
 }
 
 #[cfg(test)]
