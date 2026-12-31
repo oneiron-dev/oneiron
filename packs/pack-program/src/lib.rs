@@ -83,7 +83,7 @@ use core_pack_api::{
 };
 
 pub const PACK: Name = Name::new("program");
-pub const VERSION: Version = Version::new(0, 16, 0);
+pub const VERSION: Version = Version::new(0, 17, 0);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
