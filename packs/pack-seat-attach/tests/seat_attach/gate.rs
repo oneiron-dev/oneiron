@@ -401,3 +401,34 @@ fn ended_or_detached_child_does_not_block_reattach_or_ended_kept_one() {
     let next = queued(&mut vault, agent, 4);
     assert_eq!(take(&mut vault, agent, 3).run, Some(next.id));
 }
+
+#[test]
+fn wood_clone_lead_self_attaches_at_project_without_person_row_in_project_view() {
+    let mut vault = installed(LIVE);
+    let at = vault.start_project("A", home().world);
+    let lead = vault.let_in_agent("Lead", Some(at));
+    let member = vault.let_in("Member", Some(at));
+    vault.name_agent(lead.person);
+    for person in [lead.person, member.person] {
+        vault.give(
+            Holder::person(person),
+            None,
+            &[verbs::ATTACH],
+            Reach::At(at),
+        );
+    }
+    let agent = lead.person.0;
+    let args = AttachArgs {
+        agent,
+        harness: "project harness".into(),
+    };
+    let probe = vault.call_as(&member.key, verbs::ATTACH, &args, at);
+    assert_eq!(refused(probe).word, words::NO_SUCH_AGENT);
+    let attached: Attached = vault.done_by(Some(lead.key), verbs::ATTACH, &args, at);
+    assert_eq!(attached.agent, agent);
+    let request = the_try(agent, 1, 0, vec![wake("work", agent)]);
+    let _: SeatEnded = vault.owner(TRY, &request, at);
+    let take = TakeArgs { agent, cursor: 0 };
+    let page: WakesTaken = vault.done_by(Some(lead.key), verbs::TAKE, &take, at);
+    assert_eq!(page.wakes, [id("work")]);
+}

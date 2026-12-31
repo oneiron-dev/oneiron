@@ -478,7 +478,7 @@ impl Proof<'_> {
         for key in versions.map(version_key).chain(changed) {
             if !view
                 .get(&key)
-                .is_some_and(|r| r.place.is_inside(&now.input.place))
+                .is_some_and(|r| is_at_or_enclosing(r.place, now.input.place))
             {
                 return Err(run_narrowed());
             }
@@ -785,7 +785,14 @@ pub(crate) fn context(
         return Ok(None);
     };
     for key in sources(spawn, fork) {
-        if !view.get(&key).is_some_and(|r| r.place.is_inside(&place)) {
+        let row = view.get(&key).ok_or_else(run_narrowed)?;
+        // Only the versions may be inherited. The prompt must still be inside this place.
+        let in_scope = if key == spawn.prompt {
+            row.place.is_inside(&place)
+        } else {
+            is_at_or_enclosing(row.place, place)
+        };
+        if !in_scope {
             return Err(run_narrowed());
         }
     }

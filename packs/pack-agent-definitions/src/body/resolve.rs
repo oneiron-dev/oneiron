@@ -137,11 +137,17 @@ impl Reads<'_> {
         })
     }
 
-    /// The definition a launch names: by its name to the letter, or by its selector. Of several with the name, the one
-    /// that a launch can use.
+    /// A local name takes precedence over the same name at an enclosing place. Within
+    /// that choice prefer a definition the launch can use, as for a selector.
     fn named(&self, name: &str) -> Result<Stands, Refusal> {
-        let called = self.all().filter(|stands| self.is_called(stands, name));
+        let called = self
+            .definitions(true)
+            .filter(|stands| self.is_called(stands, name));
         let mut called: Vec<Stands> = called.collect();
+        let local = |stands: &Stands| stands.place.is_inside(&self.cx.place);
+        if called.iter().any(local) {
+            called.retain(local);
+        }
         if called.len() > 1 {
             let (usable, others): (Vec<Stands>, Vec<Stands>) =
                 called.into_iter().partition(|stands| self.usable(stands));

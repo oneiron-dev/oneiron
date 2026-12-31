@@ -231,3 +231,90 @@ fn declaration_and_forms_register_agentdef_bind_in_json_and_postcard_order() {
         postcard::to_allocvec(&(id("agent"), id("definition"), 3u32)).unwrap()
     );
 }
+
+#[test]
+fn wood_clone_lead_bound_at_vault_resolves_seat_and_respects_sibling_isolation() {
+    use core_pack_api::decls::grant::{Holder, Reach, powers};
+    use pack_agent_definitions::definition_forms::{ResolveInput, Resolved, selector};
+
+    let mut c = Case::of(Build::default(), &[]);
+    let at = c.at;
+    let world = Place::whole_world(at.world);
+    let sibling = c.v.start_project("Sibling", at.world);
+    let lead = c.v.let_in_agent("Lead", Some(at));
+    let agent = lead.person.0;
+    // The view shows the enclosing world, including both projects. The verbs are granted at A.
+    c.v.give(
+        Holder::person(lead.person),
+        None,
+        &[powers::READ],
+        Reach::At(world),
+    );
+    let made = c.save("Lead", None, world);
+    let definition = made.definition;
+    let bound: Vec<MadeSeen> = c.v.owner(verbs::BIND, &bind(agent, made), world);
+    let who = Some(lead.key);
+    let seat: SeatOf = c.v.done_by(who, verbs::SEAT_OF, &SeatOfArgs { agent }, at);
+    assert_eq!(
+        (seat.definition, seat.version, seat.seat),
+        (definition, made.version, Name::new("loop"))
+    );
+    let get = |definition| GetArgs {
+        definition,
+        version: None,
+    };
+    let seen: DefinitionSeen = c.v.done_by(who, verbs::GET, &get(definition), at);
+    assert_eq!((seen.made, seen.place), (made, world));
+    let residents: Vec<MadeSeen> =
+        c.v.done_by(who, verbs::MADE_FROM, &MadeFromArgs { definition }, at);
+    assert_eq!(residents, bound);
+
+    let select = |template| ResolveInput::Select {
+        own: made,
+        kind: "solo".into(),
+        template: Some(template),
+        one_shot: None,
+    };
+    let by_name = select("Lead".into());
+    let chosen: Option<Resolved> = c.v.done_by(who, verbs::RESOLVE, &by_name, at);
+    assert_eq!(chosen.unwrap().chain, [made]);
+    let local = c.save("Lead", None, at);
+    let chosen: Option<Resolved> = c.v.done_by(who, verbs::RESOLVE, &by_name, at);
+    assert_eq!(chosen.unwrap().chain, [local]);
+    let by_id = select(selector(&definition));
+    let chosen: Option<Resolved> = c.v.done_by(who, verbs::RESOLVE, &by_id, at);
+    assert_eq!(chosen.unwrap().chain, [made]);
+
+    let other = c.v.let_in_agent("Sibling lead", Some(sibling)).person.0;
+    let hidden = c.save("Other", None, sibling);
+    let _: Vec<MadeSeen> = c.v.owner(verbs::BIND, &bind(other, hidden), sibling);
+    let absent = words::NO_SUCH_DEFINITION;
+    let outside = hidden.definition;
+    let from = MadeFromArgs {
+        definition: outside,
+    };
+    let by_id = select(selector(&outside));
+    for answer in [
+        c.v.call_as(&lead.key, verbs::GET, &get(outside), at),
+        c.v.call_as(&lead.key, verbs::MADE_FROM, &from, at),
+        c.v.call_as(&lead.key, verbs::RESOLVE, &by_id, at),
+    ] {
+        assert_eq!(refused(answer).word, absent);
+    }
+    let ask = SeatOfArgs { agent: other };
+    assert_eq!(
+        refused(c.v.call_as(&lead.key, verbs::SEAT_OF, &ask, at)).word,
+        words::NO_SUCH_AGENT
+    );
+    let listed: Vec<DefinitionListed> = c.v.done_by(who, verbs::LIST, &ListArgs::default(), at);
+    assert_eq!(
+        listed.iter().map(|item| item.newest).collect::<Vec<_>>(),
+        [local]
+    );
+
+    // Even a writer with every power must go to the definition's own place.
+    assert_eq!(c.no(agent, made, at), words::NOT_AT_ITS_PLACE);
+    let off =
+        c.v.owner_answer(verbs::SET_OFF, &SwitchArgs { definition }, at);
+    assert_eq!(refused(off).word, words::NOT_AT_ITS_PLACE);
+}

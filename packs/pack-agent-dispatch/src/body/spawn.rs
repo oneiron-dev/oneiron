@@ -1,4 +1,4 @@
-//! `dispatch.spawn`: resolves a saved, on, admitted agent definition through authenticated
+//! `dispatch.spawn`: resolves a saved, on definition with a resident through authenticated
 //! `agentdef.{get,made_from,seat_of}` reads, enforces repeat identity, and enqueues `dispatch.step`.
 
 use super::{decode_exact, encode};
@@ -226,7 +226,7 @@ fn resolve_admitted_agent(
     args: &SpawnArgs,
     saved: &SavedDefinition,
 ) -> Result<Id, Refusal> {
-    let made: Vec<MadeSeen> = call_read(
+    let mut residents: Vec<MadeSeen> = call_read(
         core,
         &outside::AGENTDEF_MADE_FROM,
         &MadeFromArgs {
@@ -234,18 +234,19 @@ fn resolve_admitted_agent(
         },
         "the answer of agentdef.made_from",
     )?;
-    let expected = expected_admitted_agent(&args.definition, saved);
-    let matches: Vec<&MadeSeen> = made
-        .iter()
-        .filter(|m| m.from == saved.seen.made && m.made_as == MadeAs::Resident)
-        .collect();
-    if matches.len() != 1 || matches[0].made != expected.0 {
+    residents.retain(|m| m.from == saved.seen.made && m.made_as == MadeAs::Resident);
+    // A unique binding suffices. Only the identity derived at admission can break a tie.
+    if residents.len() > 1 {
+        let expected = expected_admitted_agent(&args.definition, saved);
+        residents.retain(|m| m.made == expected.0);
+    }
+    let [resident] = residents.as_slice() else {
         return Err(Refusal::new(
             words::NO_SUCH_AGENT,
-            "no exact admitted resident matches this saved version of the definition",
+            "no single resident can be chosen for this saved version of the definition",
         ));
-    }
-    Ok(expected.0)
+    };
+    Ok(resident.made)
 }
 
 fn resolve_seat(

@@ -869,6 +869,12 @@ fn capture_base_valid(
     })
 }
 
+/// Only a visible definition may be taken from above the spawn. Its place is not the
+/// launch place: the child's cut still meets the latter.
+fn is_at_or_enclosing(row_place: Place, call_place: Place) -> bool {
+    row_place.is_inside(&call_place) || call_place.is_inside(&row_place)
+}
+
 fn verify_get_capture(
     read: &ReadState,
     reads: &[CapturedRead],
@@ -908,7 +914,7 @@ fn verify_get_capture(
         || !version_ok
         || !seen.on
         || seen.retired
-        || !seen.place.is_inside(&place)
+        || !is_at_or_enclosing(seen.place, place)
         || seen.fields.bound.propose_only
     {
         return Err(run_narrowed());
@@ -945,21 +951,22 @@ fn verify_made_from_capture(
         let rows: Vec<MadeSeen> = decode_exact(&cap.output).ok_or_else(run_narrowed)?;
         matched = Some(rows);
     }
-    let rows = matched.ok_or_else(run_narrowed)?;
-    let expected = expected_admitted_agent(&args.definition, seen).ok_or_else(run_narrowed)?;
-    let residents: Vec<&MadeSeen> = rows
-        .iter()
-        .filter(|m| m.from == seen.made && m.made_as == MadeAs::Resident)
-        .collect();
-    if residents.len() != 1 || residents[0].made != expected.0 {
-        return Err(run_narrowed());
+    let mut residents = matched.ok_or_else(run_narrowed)?;
+    residents.retain(|m| m.from == seen.made && m.made_as == MadeAs::Resident);
+    if residents.len() > 1 {
+        let expected = expected_admitted_agent(&args.definition, seen).ok_or_else(run_narrowed)?;
+        residents.retain(|m| m.made == expected.0);
     }
-    if !read.folded.people.is_in(&expected)
-        || read.folded.people.kind(&expected) != Some(PersonKind::Agent)
+    let [resident] = residents.as_slice() else {
+        return Err(run_narrowed());
+    };
+    let agent = PersonId(resident.made);
+    if !read.folded.people.is_in(&agent)
+        || read.folded.people.kind(&agent) != Some(PersonKind::Agent)
     {
         return Err(run_narrowed());
     }
-    Ok(expected)
+    Ok(agent)
 }
 
 #[allow(clippy::too_many_arguments)]

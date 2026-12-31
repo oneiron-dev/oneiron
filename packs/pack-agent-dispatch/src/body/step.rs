@@ -104,10 +104,14 @@ pub(crate) fn run_step(
     };
     let next = next_move(outcome, landed, attached)?;
     let mut batch = Batch::new();
-    if attached && let Some(start) = &request.child {
+    if let Some(start) = &request.child {
         let signal = match next {
-            NextMove::TryAgainAfter { .. } if landed == 0 => Some((agent, verbs::SPAWN)),
-            NextMove::Done => Some((asker, kinds::CHILD)),
+            NextMove::TryAgainAfter { .. } if attached && landed == 0 => {
+                Some((agent, verbs::SPAWN))
+            }
+            NextMove::Done | NextMove::GiveUp { .. } if view.get(&start.prompt).is_some() => {
+                Some((asker, kinds::CHILD))
+            }
             _ => None,
         };
         if let Some((agent, kind)) = signal {
@@ -121,9 +125,8 @@ pub(crate) fn run_step(
             };
             (_, batch) = wake::record(cx, view, core, cursor_kind, args, &start.prompt)?;
         }
-        // The start is the pending delivery. Retire it in the same commit as the
-        // terminal work outcome and (on success) the asker's completion wake.
-        if landed > 0 && !matches!(next, NextMove::TryAgainAfter { .. }) {
+        // Retire the attached start even if the prompt is no longer shown and there is no reply.
+        if attached && landed > 0 && !matches!(next, NextMove::TryAgainAfter { .. }) {
             let key = wake::wake_key(request.wakes[0].wake);
             if let Some(row) = view.get(&key) {
                 batch = batch

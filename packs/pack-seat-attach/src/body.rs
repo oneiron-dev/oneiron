@@ -326,7 +326,8 @@ impl SeatAttach {
         }
     }
 
-    /// The caller must see the person and People must confirm a live agent.
+    /// The Gate proves the caller's own identity. Only a caller naming somebody else
+    /// must also see that person's row, so attach cannot reveal an unseen agent.
     fn attach(
         &self,
         cx: &ActContext,
@@ -335,14 +336,14 @@ impl SeatAttach {
         args: AttachArgs,
     ) -> Result<Answer, Refusal> {
         let by = cx.actor.person_id().ok_or_else(not_attached)?;
-        if !view
-            .get(&RowKey::by_id(
-                core_pack_api::rows::memory::TABLE_ENTITY,
-                args.agent,
-            ))
-            .is_some_and(|r| r.kind == kinds::PERSON)
-            || !core.person_is_live_agent(args.agent)
-        {
+        let shown = by == args.agent
+            || view
+                .get(&RowKey::by_id(
+                    core_pack_api::rows::memory::TABLE_ENTITY,
+                    args.agent,
+                ))
+                .is_some_and(|r| r.kind == kinds::PERSON);
+        if !shown || !core.person_is_live_agent(args.agent) {
             return Err(Refusal::new(
                 words::NO_SUCH_AGENT,
                 "no live agent of that id is shown at this place",

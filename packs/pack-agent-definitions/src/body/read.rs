@@ -1,5 +1,5 @@
 //! The reads: get, list, made_from and seat_of, and what every entry of the pack reads a definition by ([`Reads`]).
-//! Each gives only what the call's view gives, cut to the call's place.
+//! A definition may also be read from an enclosing place, but only through the call's view.
 
 use super::admit::made_key;
 use super::document::{self, Exact, Sheet, VersionRow, document_key, labels_id, line_of, together};
@@ -24,11 +24,14 @@ use core_pack_api::rows::memory::{MemoryCalls, read_entity};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
-/// The reads of one call: what its view gives, cut to its place. A row out of reach reads as one that is not there.
+/// Compare each visible row to the original call, never to a wider place reached along a chain.
+fn is_at_or_enclosing(row_place: Place, call_place: Place) -> bool {
+    row_place.is_inside(&call_place) || call_place.is_inside(&row_place)
+}
+
+/// The reads of one call. A row out of reach reads as one that is not there.
 #[derive(Clone, Copy)]
 pub(super) struct Reads<'a> {
     pub cx: &'a ActContext,
@@ -111,10 +114,15 @@ pub(super) struct Link {
 }
 
 impl<'a> Reads<'a> {
-    /// A row of the pack's own, or of an entity it keeps.
+    /// Only definition rows may come from above the call. A pin to another pack's view stays local.
     pub(super) fn row(&self, key: &RowKey) -> Option<Row> {
-        let row = self.view.get(key);
-        row.filter(|row| row.place.is_inside(&self.cx.place))
+        self.view.get(key).filter(|row| {
+            if row.kind.is_under(&crate::PACK) {
+                is_at_or_enclosing(row.place, self.cx.place)
+            } else {
+                row.place.is_inside(&self.cx.place)
+            }
+        })
     }
 
     /// The rows of a table of the pack's own under a key prefix.
@@ -125,20 +133,12 @@ impl<'a> Reads<'a> {
             .scan(table, prefix)
             .into_iter()
             .map(|(_, row)| row);
-        rows.filter(move |row| row.place.is_inside(&place))
+        rows.filter(move |row| is_at_or_enclosing(row.place, place))
     }
 
-    /// [`Self::scanned`], read as their form. A row that does not read as it is left out.
-    pub(super) fn rows<T>(
-        &self,
-        table: &Name,
-        prefix: &[u8],
-    ) -> impl Iterator<Item = T> + use<'a, T>
-    where
-        T: Serialize + DeserializeOwned,
-    {
-        self.scanned(table, prefix)
-            .filter_map(|row| stored(&row).ok())
+    fn made_rows(&self, prefix: &[u8]) -> impl Iterator<Item = (Place, MadeRow)> + use<'a> {
+        self.scanned(&kinds::MADE, prefix)
+            .filter_map(|row| Some((row.place, stored(&row).ok()?)))
     }
 
     /// A definition the call may read.
@@ -147,11 +147,15 @@ impl<'a> Reads<'a> {
         self.stands_by(&row.ok_or_else(|| no_such_definition(definition))?)
     }
 
-    /// Every definition at the call's place. One whose rows do not read is left out.
-    pub(super) fn all(&self) -> impl Iterator<Item = Stands> + use<'a> {
+    /// Listing stays inside the call's place. A launch can also name a visible enclosing definition.
+    pub(super) fn definitions(
+        &self,
+        include_enclosing: bool,
+    ) -> impl Iterator<Item = Stands> + use<'a> {
         let reads = *self;
-        let rows = self.scanned(&kinds::STATE, b"");
-        rows.filter_map(move |row| reads.stands_by(&row).ok())
+        self.scanned(&kinds::STATE, b"")
+            .filter(move |row| include_enclosing || row.place.is_inside(&reads.cx.place))
+            .filter_map(move |row| reads.stands_by(&row).ok())
     }
 
     /// The definition whose state row is `row`. A save that does not read is not left out: its label would be given
@@ -229,7 +233,7 @@ impl<'a> Reads<'a> {
             && let Some(save) = models.labelled_by
         {
             let labels = read_entity(self.view, &labels_id(&save));
-            let labels = labels.filter(|(row, _)| row.place.is_inside(&self.cx.place));
+            let labels = labels.filter(|(row, _)| is_at_or_enclosing(row.place, self.cx.place));
             let fields = labels.map(|(_, labels)| labels.fields).unwrap_or_default();
             models.labels = labels_in(&fields, models.ids.len())?;
         }
@@ -239,13 +243,21 @@ impl<'a> Reads<'a> {
     /// One exact version, given only where the view gives its entity.
     pub(super) fn version(&self, exact: &Exact) -> Result<Link, Refusal> {
         let made = &exact.version;
-        if self.row(&version_key(made)).is_none() {
-            return Err(no_such_definition(&made.definition));
-        }
+        let row = self
+            .row(&version_key(made))
+            .ok_or_else(|| no_such_definition(&made.definition))?;
         let sheet = match &exact.cut {
             Some(cut) => self.sheet(&self.document(&made.definition, Some(cut))?)?,
-            // It was saved before its definition had a document.
-            None => Sheet::whole(&legacy::read(self, made)?),
+            // The legacy reader expects to be at the version itself. Only this single version,
+            // already checked against the call's place, is read there, never its neighbours.
+            None => {
+                let cx = ActContext {
+                    place: row.place,
+                    ..self.cx.clone()
+                };
+                let reads = Reads { cx: &cx, ..*self };
+                Sheet::whole(&legacy::read(&reads, made)?)
+            }
         };
         Ok(Link {
             exact: exact.clone(),
@@ -373,7 +385,7 @@ impl AgentDefinitionsBody {
         let ListInput { args, usable } = input;
         let words = args.words.as_deref().map(str::to_lowercase);
         let mut listed = Vec::new();
-        for stands in reads.all() {
+        for stands in reads.definitions(false) {
             let retired = stands.state.retired;
             if (retired && !args.with_retired) || (usable && !reads.usable(&stands)) {
                 continue;
@@ -411,10 +423,7 @@ impl AgentDefinitionsBody {
         Ok(answering(&made, Batch::new()))
     }
 
-    /// Which definition, version, state and seat an agent runs from: read from the `made` row that names it at the
-    /// call's place (the admit writes one for a resident; a spawn's is `agent-dispatch`'s); none answers
-    /// `agentdef.no_such_agent`. The rows are keyed by the definition first, then the agent: a look-up by the agent
-    /// reads the table at the place.
+    /// The definition, version, state and seat of the first visible binding, preferring a local one.
     pub(super) fn seat_of(&self, reads: Reads<'_>, args: SeatOfArgs) -> Result<Answer, Refusal> {
         let made = reads.made_row(&args.agent)?;
         let stands = reads.stands(&made.from.definition)?;
@@ -433,14 +442,24 @@ impl AgentDefinitionsBody {
 impl Reads<'_> {
     /// The residents and runs made from a definition, as the call may see them.
     pub(super) fn made(&self, definition: &Id) -> impl Iterator<Item = MadeSeen> {
-        let made = self.rows::<MadeRow>(&kinds::MADE, &definition.to_stored());
-        made.map(MadeRow::seen)
+        self.made_rows(&definition.to_stored())
+            .map(|(_, made)| made.seen())
     }
 
-    /// What an agent was made from.
+    /// The keys begin with the definition, not the agent. Keep the first enclosing match
+    /// only if the rest of the scan finds none inside the call's place.
     fn made_row(&self, agent: &Id) -> Result<MadeRow, Refusal> {
-        let mut made = self.rows::<MadeRow>(&kinds::MADE, b"");
-        made.find(|row| row.made == *agent).ok_or_else(|| {
+        let mut enclosing = None;
+        for (place, made) in self.made_rows(b"") {
+            if made.made != *agent {
+                continue;
+            }
+            if place.is_inside(&self.cx.place) {
+                return Ok(made);
+            }
+            enclosing.get_or_insert(made);
+        }
+        enclosing.ok_or_else(|| {
             let agent = agent.short();
             let why = format!("no definition at the call's place names {agent} as made from it");
             Refusal::new(words::NO_SUCH_AGENT, why)
