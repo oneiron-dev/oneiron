@@ -5,6 +5,7 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
 - `recall.ask` takes a question (its words, and a vector if you have one), the places to search (`inside`), and how
   hard to work: `light`, `medium`, `high`, `xhigh`, `max`, or `call` for a live call. It answers the rows, each with
   its key, version, kind, place, the rows it was written from, its score and its words.
+- `recall.prewarm` searches a draft locally and caches the result in RAM for up to 25 seconds for the same reader and scope.
 - `inside` is a list of places. Name some, and only rows that stand in one of them, or further inside one, are served;
   no other row moves a score or a count. It narrows what you may read and never widens it: a place you may not read
   answers as an empty one. Name none, and the search goes through all you may read, wherever you ask from; where the

@@ -304,12 +304,16 @@ fn every_arm_narrows_by_fields_before_it_cuts_and_never_answers_a_seed() {
         owner(&mut vault, PUT_ENTITY, &new, home())
     });
     let id = |person: &RowKey| EntityId(Id::from_stored(&person.key).expect("its key is its id"));
-    for (from, to) in [(&first, &near), (&first, &other), (&near, &far)] {
+    for (from, to, weight) in [
+        (&first, &near, Some(10.0)),
+        (&first, &other, Some(10.0)),
+        (&near, &far, Some(1.0)),
+    ] {
         let new = PutEdgeInput {
             from: id(from),
             to: id(to),
             relation: Name::new("tests.knows"),
-            weight: None,
+            weight,
             level: level::PRIVATE,
             written_from: Vec::new(),
         };

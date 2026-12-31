@@ -26,6 +26,7 @@ pub mod match_rank;
 pub mod next_read_policy;
 pub mod passage;
 pub mod plan;
+pub mod prewarm;
 mod program_synth_v4;
 pub mod ranking_numbers;
 pub mod reply_presentation;
@@ -63,6 +64,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// A ranked search: `forms::AskArgs` in, `forms::Reply` out.
     pub const ASK: Name = Name::new("recall.ask");
+    /// Speculative, local word search: `forms::PrewarmArgs` in, `forms::PrewarmReply` out.
+    pub const PREWARM: Name = Name::new("recall.prewarm");
     /// One step of an agent's own loop: `forms::StepArgs` in, `forms::Reply` out.
     pub const STEP: Name = Name::new("recall.step");
     /// The entry of the pack's one kind of work, of the same name: it writes the run row of an ask

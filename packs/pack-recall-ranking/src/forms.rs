@@ -12,7 +12,7 @@ use crate::experiment;
 use crate::floor_probe::{FloorSource, ProbeBindingKey, ProbeStats};
 use crate::plan::{Plan, Price};
 use core_pack_api::base::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use forms_experiment_loop::{
     CompareBytes, CompareRequest, Made, MakeRequest, Ran, RunRequest, VersionHash,
@@ -30,6 +30,8 @@ pub mod names {
     use core_pack_api::base::register::Name;
     pub use forms_recall_ranking::names::{ARM_ASKED, ARM_ROWS};
     pub const ASK_ARGS: Name = Name::new("recall.form.ask_args");
+    pub const PREWARM_ARGS: Name = Name::new("recall.form.prewarm_args");
+    pub const PREWARM_REPLY: Name = Name::new("recall.form.prewarm_reply");
     pub const STEP_ARGS: Name = Name::new("recall.form.step_args");
     pub const REPLY: Name = Name::new("recall.form.reply");
     pub const RUN_WORK: Name = Name::new("recall.form.run_work");
@@ -51,6 +53,42 @@ pub mod axes {
     /// How fast the plan answered: a million at once, half of it after 100 ms. A goal that names it accepts that a
     /// clock is read.
     pub const SPEED: &str = "speed";
+}
+
+/// `recall.prewarm`: the draft and the options of the plain ask it anticipates.
+/// `places` narrows the search exactly as `AskArgs::inside` does.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrewarmArgs {
+    pub draft: String,
+    #[serde(default)]
+    pub room: Option<Id>,
+    #[serde(default)]
+    pub thread: Option<Id>,
+    #[serde(default)]
+    pub places: Vec<Place>,
+    #[serde(default)]
+    pub kinds: Vec<core_pack_api::base::register::Name>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub rows: Option<u32>,
+    #[serde(default)]
+    pub reader: Option<String>,
+    #[serde(default)]
+    pub reader_tokens: Option<u64>,
+    #[serde(default)]
+    pub form: Option<String>,
+}
+
+/// Only the outcome of the speculative read, never the draft or the rows themselves.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrewarmReply {
+    pub warmed: bool,
+    pub busy: bool,
+    pub skipped_short: bool,
+    pub cache_hit: bool,
+    pub normalized_len: u32,
+    pub candidate_rows: u32,
 }
 
 /// The bytes of one piece of the work `recall.run.record`, made by the hook after `recall.ask`: the id of the ask's
@@ -212,6 +250,8 @@ pub struct FloorProbeRow {
 /// a question; the port the experiment loop calls.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AskArgs>(names::ASK_ARGS);
+    w.form::<PrewarmArgs>(names::PREWARM_ARGS);
+    w.form::<PrewarmReply>(names::PREWARM_REPLY);
     w.form::<StepArgs>(names::STEP_ARGS);
     w.form::<Reply>(names::REPLY);
     w.form::<ArmAsked>(names::ARM_ASKED);

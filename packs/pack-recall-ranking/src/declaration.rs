@@ -63,6 +63,7 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.verb_marks = vec![
         (verbs::ASK, VerbMark::RequiresReadSight),
+        (verbs::PREWARM, VerbMark::RequiresReadSight),
         (verbs::STEP, VerbMark::RequiresReadSight),
     ];
     // A plan names another pack's read, and holds programs: both are asked as the asker, never under this pack's Grant.
@@ -155,7 +156,10 @@ pub(crate) fn question_kind(kind: Name) -> KindDecl {
 
 /// What a person of the vault may ask: a search, a step, the saved plans, and each arm by itself.
 fn reads() -> Vec<Name> {
-    [verbs::ASK, verbs::STEP, verbs::PLAN_GET].into_iter().chain(arms::ALL).collect()
+    [verbs::ASK, verbs::PREWARM, verbs::STEP, verbs::PLAN_GET]
+        .into_iter()
+        .chain(arms::ALL)
+        .collect()
 }
 
 /// The reads: two searches, the saved plans, and the arms. Each acts at the place its input names and shows to the caller
@@ -172,6 +176,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     };
     let searches = [(verbs::ASK, form::ASK_ARGS), (verbs::STEP, form::STEP_ARGS)];
     let searches = searches.map(|(name, input)| read(name, input, form::REPLY));
+    let prewarm = read(verbs::PREWARM, form::PREWARM_ARGS, form::PREWARM_REPLY);
     let arms = arms::ALL.map(|name| read(name, form::ARM_ASKED, form::ARM_ROWS));
     let record = VerbDecl::write(verbs::RUN_RECORD, form::RUN_WORK, form::RUN_ROW, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_RUN_ROWS]);
     let record = VerbDecl { callers: Callers::CoreOnly, ..record };
@@ -225,6 +230,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ];
     searches
         .into_iter()
+        .chain([prewarm])
         .chain(arms)
         .chain([record, save, plans, question, calibrate])
         .chain(entries)

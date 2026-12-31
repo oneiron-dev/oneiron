@@ -31,12 +31,13 @@ use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
 use crate::claim_decay::{AccessPolicy, AgingPolicies};
 use crate::linear_blend::BlendWeights;
-use crate::forms::{Mark, Reply};
+use crate::forms::{AskArgs, Mark, PrewarmArgs, PrewarmReply, Reply};
+use crate::prewarm;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
 use crate::{PACK, declaration, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, SettingsInForce, read_input};
 use std::collections::BTreeMap;
 
@@ -55,6 +56,14 @@ impl CompiledBody for RecallBody {
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
+        if *name == verbs::PREWARM {
+            let status = prewarm_draft(cx, view, core, &decode(&frame.args)?)?;
+            return Ok(Answer {
+                output: encode(&status, "the prewarm result")?,
+                batch: Batch::new(),
+                ..Answer::default()
+            });
+        }
         if *name == verbs::FLOOR_CALIBRATE {
             return calibrate::calibrate(cx, view, decode(&frame.args)?);
         }
@@ -81,7 +90,11 @@ impl CompiledBody for RecallBody {
             return Ok(Answer { output: encode(&found, "the rows found")?, ..Answer::default() });
         }
         let reply = if *name == verbs::ASK {
-            let mut reply = ask::ask(cx, view, core, &decode(&frame.args)?, None)?;
+            let args = decode(&frame.args)?;
+            let mut reply = match warm_reply(cx, view, core, &args) {
+                Some(reply) => reply,
+                None => ask::ask(cx, view, core, &args, None)?,
+            };
             // With `recall.capture.runs` on, an ask that was not skipped has a run, whose row the work enqueued after
             // it writes; the id may still name no row when the core lands the act without its work (NOTES.md).
             reply.run = (reply.mark != Mark::Skipped && Keys::read(&cx.settings).capture_runs).then(|| crate::run_of(cx.act));
@@ -113,10 +126,143 @@ impl CompiledBody for RecallBody {
     }
 }
 
+/// The speculative plan cannot follow a saved plan, invoke a program or ask for an embedding.
+fn lexical_plan() -> crate::plan::PlanAsked {
+    use crate::plan::{Decision, Next, Operation, Plan, PlanAsked, Process, Round};
+    let decision = Decision {
+        operations: vec![
+            Operation::Blend {
+                weights: BTreeMap::new(),
+            },
+            Operation::Cut { rows: None },
+            Operation::Pack { tokens: None },
+        ],
+        next: Next::Return,
+    };
+    PlanAsked::Written(Plan {
+        name: verbs::PREWARM.as_str().into(),
+        rounds: vec![Round {
+            gather: vec![crate::arms::WORDS.into()],
+            process: Process::Fixed(decision),
+        }],
+    })
+}
+
+fn prewarm_draft(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    args: &PrewarmArgs,
+) -> Result<PrewarmReply, Refusal> {
+    let draft = prewarm::normalize_draft(&args.draft);
+    let len = draft.text.chars().count();
+    let mut status = PrewarmReply {
+        normalized_len: len as u32,
+        ..PrewarmReply::default()
+    };
+    if len < prewarm::MIN_DRAFT_CHARS {
+        status.skipped_short = true;
+        return Ok(status);
+    }
+    let Some(_permit) = prewarm::global_gate().try_acquire() else {
+        status.busy = true;
+        return Ok(status);
+    };
+    ask::check_named(&args.draft, &args.kinds, &[])?;
+    ask::check_places(&args.places)?;
+    let mut ask_args = prewarm::ask_from_prewarm(args);
+    let scope = prewarm::scope_key(cx, &ask_args, args.room, args.thread);
+    let fresh = |reply: &Reply| still_visible(view, core, reply);
+    status.warmed = true;
+    if let Some(reply) = prewarm::lookup_fresh(&scope, &draft, cx.at, false, fresh) {
+        status.cache_hit = true;
+        status.candidate_rows = reply.rows.len() as u32;
+        return Ok(status);
+    }
+    ask_args.plan = Some(lexical_plan());
+    let mut reply = ask::ask(cx, view, core, &ask_args, None)?;
+    reply.run = None;
+    status.candidate_rows = reply.rows.len() as u32;
+    prewarm::global_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(scope, draft, reply, cx.at);
+    Ok(status)
+}
+
+fn warm_reply(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    args: &AskArgs,
+) -> Option<Reply> {
+    if !prewarm::has_prewarmed()
+        || args.plan.is_some()
+        || args.vector.is_some()
+        || args.vector_space.is_some()
+        || args.window.is_some()
+        || !args.seeds.is_empty()
+        || args.spread_stretches.is_some()
+        || args.deadline_ms.is_some()
+        || args.writer_classes.is_some()
+        || args.include_vectors.is_some()
+        || !args.required_places.is_empty()
+        || ask::check_ceilings(args).is_err()
+        || args.question.trim().len() < prewarm::MIN_DRAFT_CHARS
+    {
+        return None;
+    }
+    let draft = prewarm::normalize_draft(&args.question);
+    if draft.text.chars().count() < prewarm::MIN_DRAFT_CHARS {
+        return None;
+    }
+    // A plain AskArgs names no room or thread. Neither absence is a wildcard.
+    let scope = prewarm::scope_key(cx, args, None, None);
+    prewarm::lookup_fresh(&scope, &draft, cx.at, true, |reply| {
+        still_visible(view, core, reply)
+    })
+}
+
+fn still_visible(view: &dyn View, core: &dyn CoreCalls, reply: &Reply) -> bool {
+    // An empty reply has no version to validate against new writes.
+    if reply.rows.is_empty() {
+        return false;
+    }
+    let memory = core.memory();
+    for (i, served) in reply.rows.iter().enumerate() {
+        let Some(row) = memory.read_row(view, &served.key) else {
+            return false;
+        };
+        if row.version() != served.version {
+            return false;
+        }
+        // Document edits and the visibility of source references can change independently.
+        if let Some(heads) = reply.document_versions.as_ref().and_then(|v| v[i].as_ref())
+            && ask::words_and_document_version_of(core, view, &served.key, &row)
+                .1
+                .as_ref()
+                != Some(heads)
+        {
+            return false;
+        }
+        if !served.sources.is_empty()
+            && memory
+                .sources_of(view, &served.key)
+                .is_none_or(|s| s.shown != served.sources)
+        {
+            return false;
+        }
+    }
+    reply
+        .cut
+        .iter()
+        .all(|cut| memory.read_row(view, &cut.key).is_some())
+}
+
 /// `recall.run.record`, the entry of the pack's one kind of work: the run row of the ask whose act the hook named,
 /// keyed by its run id, at the ask's place. A second try writes the same row again.
 fn record_run(cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
-    use core_pack_api::rows::store::{Batch, Draft, RowKey};
+    use core_pack_api::rows::store::{Draft, RowKey};
     let work: crate::forms::RunWork = postcard::from_bytes(&core_pack_api::WorkTry::read(input)?.bytes).map_err(|e| refused(words::INPUT_REFUSED, format!("the run's work does not read: {e}")))?;
     let run = crate::run_of(work.act);
     let row = crate::forms::RunRow { run, act: work.act, at: cx.at };

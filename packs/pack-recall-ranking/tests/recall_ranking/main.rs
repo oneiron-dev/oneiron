@@ -13,6 +13,7 @@ mod gate;
 mod inside;
 mod owed;
 mod passages;
+mod prewarm;
 mod program_synth_v4;
 mod reads;
 mod replaced;
