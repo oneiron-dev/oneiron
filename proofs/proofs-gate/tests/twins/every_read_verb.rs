@@ -14,6 +14,7 @@ use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, 
 use core_gate::core_body::part_a::project as project_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowSlot, Slot};
 use core_gate::core_body::part_b::act_switch::{self as act_switch_verbs, WhoMayArgs};
+use core_gate::core_body::part_b::checkin;
 use core_gate::core_body::part_b::grant as grant_verbs;
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
 use core_gate::core_body::part_b::oauth;
@@ -204,6 +205,33 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == core_gate::core_body::part_b::checkin::OWN_ASK_STATE {
         // The reader's own held ask in every twin, the Owner's hidden erase ask in the woven twin only, and an id no ask has.
         [scene.own_ask].into_iter().chain(scene.hidden_ask).chain([core_checkin::AskId::of(&[b"no ask of the bench"])]).map(|ask| encode(&ask)).collect()
+    } else if *name == checkin::SETTLED_ASK {
+        // The settled ask of the garden, the reader's own ask that still waits, the settled ask of the cellar that only
+        // the woven vault holds, and an id no ask has: the reader is told of the first, and of the others as of no ask.
+        [scene.settled_ask, scene.own_ask]
+            .into_iter()
+            .chain(scene.hidden_settled_ask)
+            .chain([core_checkin::AskId::of(&[b"no ask of the bench"])])
+            .map(|ask| encode(&checkin::SettledAskArgs { ask }))
+            .collect()
+    } else if *name == checkin::DECIDE {
+        // One question, at the core's own threshold and at one the caller names. No model fills the port of the bench,
+        // so every twin answers that it is unsure.
+        use core_checkin::port::{TypedQuestion, labels};
+        let question = TypedQuestion {
+            asks: labels::ASK_UP,
+            about: id("a question of the bench"),
+            context: vec![],
+            labels: vec![labels::GO, labels::ASK],
+        };
+        [None, Some(900)]
+            .map(|sure_at_permille| {
+                encode(&checkin::DecideArgs {
+                    question: question.clone(),
+                    sure_at_permille,
+                })
+            })
+            .to_vec()
     } else if *name == act_switch_verbs::WHO_MAY {
         // Every risky act at the place, then one of them alone: the reader is shown their own
         // standing, and of the roles only what their reach covers.
@@ -331,6 +359,11 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
     let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some(), scene.hidden_project.is_some(), scene.hidden_cap, scene.hidden_document.is_some());
     let one_place = reader_of == ReaderOf::OnePlace;
     assert_eq!(hidden, if one_place { (4, 2, true, true, true, true) } else { (1, 0, false, false, false, false) }, "the hidden rows, notes, line, project, cap and document of {reader_of:?}");
+    assert_eq!(
+        scene.hidden_settled_ask.is_some(),
+        one_place,
+        "the settled ask of the cellar of {reader_of:?}"
+    );
     assert!(scene.document.is_ok(), "the entity of the garden: {:?}", scene.document);
     assert_eq!(scene.hidden_rosters.len(), 2, "the private thread with its member and the cellar's room of {reader_of:?}");
     let mut lines = BTreeMap::new();

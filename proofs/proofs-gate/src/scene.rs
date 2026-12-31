@@ -87,6 +87,11 @@ pub struct Scene {
     pub own_ask: AskId,
     /// The Owner's hidden erase ask in the woven twin only (`checkin.own_ask` is asked about it).
     pub hidden_ask: Option<AskId>,
+    /// The Owner's settled ask at the garden, opened and denied in every twin (`checkin.settled_ask` is asked about it).
+    pub settled_ask: AskId,
+    /// The Owner's settled ask at the cellar, opened and denied in the woven twin only, when the reader's Grant does not
+    /// reach the cellar (`checkin.settled_ask` is asked about it).
+    pub hidden_settled_ask: Option<AskId>,
     /// A zero-power bench circle at the garden and the reader's standing binding to it, in every
     /// twin (`grant.badges` and `grant.preview` are asked about them).
     pub circle: CircleRef,
@@ -118,6 +123,7 @@ pub struct Base {
     /// The garden's room, with the reader and the other person in it.
     pub room: Id,
     pub own_ask: AskId,
+    pub settled_ask: AskId,
     pub vault_id: Id,
     pub owner_grant: GrantId,
     pub circle: CircleRef,
@@ -132,6 +138,36 @@ fn document(origin: &str, mut act: impl FnMut(&Name, Vec<u8>) -> CallAnswer) -> 
     let entity = EntityId::of(&[kind.as_str().as_bytes(), origin.as_bytes()]);
     let put = PutEntityInput { kind, origin: origin.as_bytes().to_vec(), label: "a neighbour".into(), fields: BTreeMap::new(), level: level::PRIVATE, written_from: Vec::new() };
     landed(act(&memory_verbs::PUT_ENTITY, encode(&put))).map(|()| entity)
+}
+
+/// The ask of an erase the Owner denies himself, made by `act`: his erase of `row` at `place` is held for his own
+/// confirm, and his answer to it is no. So the ask ends settled, and the row stays.
+fn denied_erase(
+    row: &RowKey,
+    place: Place,
+    mut act: impl FnMut(&Name, Vec<u8>, Place) -> CallAnswer,
+) -> AskId {
+    let erase = act(&memory_verbs::ERASE, encode(row), place);
+    let CallAnswer::Held { held, .. } = erase else {
+        panic!("the Owner's erase is held for his own confirm: {erase:?}")
+    };
+    let asks: Vec<checkin_verbs::OpenAskSeen> =
+        crate::done_as(act(&checkin_verbs::OPEN_ASKS, Vec::new(), vault_place()));
+    // An ask's id is made from the held act and the effect it asks about (`core_checkin::ask_id`).
+    let asked = asks
+        .iter()
+        .find(|a| a.ask == AskId::of(&[&held.0.to_stored(), &a.effect.to_stored()]))
+        .expect("the Owner is shown the ask of his held erase");
+    let deny = checkin_verbs::AnswerArgs {
+        ask: asked.ask,
+        reply: checkin_verbs::Reply::Deny,
+        proof: checkin_verbs::ProofKind::ConfirmByHand,
+        effect: asked.effect,
+    };
+    let settlement: Option<core_checkin::Settlement> =
+        crate::done_as(act(&checkin_verbs::ANSWER, encode(&deny), vault_place()));
+    assert!(settlement.is_some(), "the Owner's answer settles the ask");
+    asked.ask
 }
 
 /// The cap of one line: a value of Line's family key at the line's own item, set at the vault's place.
@@ -236,6 +272,11 @@ impl Scene {
             .find(|h| h.verb == memory_verbs::ERASE)
             .expect("the reader's held erase ask")
             .ask;
+        // One settled ask at the garden, present in every twin (`checkin.settled_ask` answers about it). The record
+        // stays, and the reader's own ask about it still waits.
+        let settled_ask = denied_erase(&first, garden, |verb, args, place| {
+            base.act(&devices, Who::Owner, verb, args, place)
+        });
         // A zero-power bench circle at the garden and the reader's standing binding to it, present
         // in every twin. Never bind to a starter circle, whose Vault clauses widen `OnePlace`.
         let shown: grant_verbs::Shown = crate::done_as(base.act(
@@ -330,6 +371,7 @@ impl Scene {
                 readable: vec![first],
                 room,
                 own_ask,
+                settled_ask,
                 vault_id,
                 owner_grant,
                 circle,
@@ -387,6 +429,7 @@ impl Scene {
                 mut readable,
                 room,
                 own_ask,
+                settled_ask,
                 vault_id,
                 owner_grant,
                 circle,
@@ -403,6 +446,7 @@ impl Scene {
         let mut hidden_project = None;
         let mut hidden_document = None;
         let mut hidden_cap = false;
+        let mut hidden_settled_ask = None;
         let mut hidden_rosters = Vec::new();
         let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
             Ok(key) => hidden.push((what, key)),
@@ -411,7 +455,17 @@ impl Scene {
         // A sealed row is sealed from everyone but the Owner: hidden from both readers.
         woven("a sealed row in the garden", put(Who::Owner, "sealed seeds", "sealed", level::SEALED, garden));
         if reader_of == ReaderOf::OnePlace {
-            woven("a row at a place the reader's Grant does not reach", put(Who::Owner, "seeds kept in the cellar", "cellar", level::PRIVATE, cellar));
+            let in_the_cellar = put(
+                Who::Owner,
+                "seeds kept in the cellar",
+                "cellar",
+                level::PRIVATE,
+                cellar,
+            );
+            woven(
+                "a row at a place the reader's Grant does not reach",
+                in_the_cellar.clone(),
+            );
             // That reader's own write; were it held or refused, the Owner writes the row there.
             let own = put(Who::Device(other), "seeds another person saved", "thread", level::PRIVATE, thread);
             let held = own.is_err();
@@ -463,6 +517,12 @@ impl Scene {
                     Err(why) => not_woven.push(format!("{what}: {why}")),
                 }
             }
+            // An ask settled at a place the reader's Grant does not reach: the garden's settled ask again, about the
+            // cellar's row. The reader of every world may read it there, so it is hidden from this reader alone.
+            let row = in_the_cellar.expect("the Owner's record in the cellar");
+            hidden_settled_ask = Some(denied_erase(&row, cellar, |verb, args, place| {
+                twins.hidden(Who::Owner, verb, args, place)
+            }));
         }
         // Rosters the reader is not in, for both readers: a private thread of the garden's room, inside the garden,
         // with the other person added to it; and a room at the cellar (out of the reader of one place's reach too).
@@ -600,6 +660,8 @@ impl Scene {
             not_woven,
             own_ask,
             hidden_ask,
+            settled_ask,
+            hidden_settled_ask,
             circle,
             reader_binding,
             hidden_circle,
