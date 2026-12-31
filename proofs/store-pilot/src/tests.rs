@@ -5,11 +5,12 @@
 
 use crate::calls::{Call, ChangePlan, OpPlan, Plan, PrunePlan, ScanView, Source, Target};
 use crate::calls::{PackingPlan, PairsPlan};
-use crate::pilot::{DiskEngine, Pilot, take_tally};
+use crate::pilot::{DiskEngine, HELD, Pilot, take_tally};
 use crate::runs::{
     CASES_BEFORE_MERGE, LARGE_FILE_CASES_BEFORE_MERGE, config, large_file_run, main_run, report,
     run_cases,
 };
+use core_rows::store::words;
 use proptest::test_runner::{Config, RngSeed};
 
 /// Runs `calls` on a fresh pilot; the error names the first difference.
@@ -553,6 +554,76 @@ fn a_snapshot_of_an_earlier_open_holds_or_ends_moment_gone_after_a_move_of_texts
         Call::MoveText { key: 0, packing: None },
     ];
     run(&calls).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The first six calls of the shrunk case. Only the current open pins the replaced file.
+fn before_deferred_unlink(with_sibling: bool) -> Result<Pilot, String> {
+    let mut pilot = Pilot::new(Plan::default())?;
+    for call in [
+        Call::Apply(change(vec![put(2, 0, 0)])),
+        Call::Erase { key: 0 },
+        Call::TakeSnapshot { shown: false },
+        Call::CrashApply {
+            change: change(vec![put(0, 2, 2)]),
+            step: 3,
+            proved: true,
+        },
+        Call::TakeSnapshot { shown: true },
+    ] {
+        pilot.step(&call)?;
+    }
+    if with_sibling {
+        pilot.step(&Call::TakeSnapshot { shown: false })?;
+    }
+    pilot.step(&Call::MoveTextTwo {
+        key: 2,
+        first: PackingPlan::Packed,
+        second: PackingPlan::Whole,
+        step: None,
+    })?;
+    assert_eq!(pilot.held_snapshots_len(), 2 + usize::from(with_sibling));
+    Ok(pilot)
+}
+
+#[test]
+fn drop_snapshot_retires_earlier_open_snapshot_after_deferred_unlink() -> Result<(), String> {
+    let mut pilot = before_deferred_unlink(false)?;
+    // This clone shares the earlier snapshot's fault cell, not the current open's pin.
+    let earlier = pilot.held[0].0.clone();
+    let drop_pin = Call::DropSnapshot { pick: 1 };
+    pilot.step(&drop_pin)?;
+    if DiskEngine::chosen().keeps_pages() {
+        assert_eq!(earlier.fault().map(|r| r.word), Some(words::MOMENT_GONE));
+        assert!(pilot.held.is_empty());
+    }
+
+    // With a second pin, ST-5 must still read both the earlier moment and the sibling.
+    let mut pinned = before_deferred_unlink(true)?;
+    pinned.step(&drop_pin)?;
+    assert!(matches!(
+        pinned.held.as_slice(),
+        [(_, _, true), (sibling, _, false)] if sibling.fault().is_none()
+    ));
+    Ok(())
+}
+
+#[test]
+fn take_snapshot_eviction_retires_earlier_open_snapshot_after_deferred_unlink()
+-> Result<(), String> {
+    let mut pilot = before_deferred_unlink(false)?;
+    // FIFO would evict the earlier reader first. Put the pin in the eviction slot instead.
+    pilot.held.swap(0, 1);
+    let take = Call::TakeSnapshot { shown: false };
+    for _ in pilot.held.len()..HELD {
+        pilot.step(&take)?;
+    }
+    assert_eq!(pilot.held_snapshots_len(), HELD);
+    pilot.step(&take)?;
+    if DiskEngine::chosen().keeps_pages() {
+        assert_eq!(pilot.held_snapshots_len(), HELD - 1);
+        assert!(pilot.held.iter().all(|(_, _, earlier)| !earlier));
+    }
+    Ok(())
 }
 
 /// The move into two copies and the packing of a unit with a stop after each of their seven steps,

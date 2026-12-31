@@ -439,6 +439,8 @@ of a body from here on) is written from the doc comments of `WriteHandle::move_t
   and not after `MoveText` (piece A2); this row's calls, drawn in the main run, showed it, and all the ways to move a
   text let them go now. Named case:
   `a_snapshot_of_an_earlier_open_holds_or_ends_moment_gone_after_a_move_of_texts`.
+  A snapshot of the current open can keep a replaced file on disk until the last such snapshot is dropped or
+  evicted. The pilot checks again then: only snapshots of earlier opens may end `store.moment_gone`.
 The checks "one list" and "a copy the head names is never removed" run after each of these calls, stops and opens as after
 every other: the lists they compare name every copy of every file of bodies. Named cases:
 `two_copies_and_a_cold_unit_are_calls_of_the_pilot`,

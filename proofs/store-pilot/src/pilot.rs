@@ -32,7 +32,7 @@ const P: Purpose = Purpose::new("pilot.store");
 pub const BUILD: &str = "pilot-build-1";
 const OTHER_BUILD: &str = "pilot-build-2";
 /// Snapshots held at once (ST-5); the oldest goes first.
-const HELD: usize = 4;
+pub(crate) const HELD: usize = 4;
 const TAKEN: usize = 8;
 
 // The small spaces the calls draw from, so that keys, markers and readers collide.
@@ -363,7 +363,7 @@ pub struct Pilot {
     taken: Vec<Marker>,
     /// Snapshots held, each with the model of its moment and whether it came from a closed or
     /// crashed open before a reopen (ST-5).
-    held: Vec<(Snapshot, Model, bool)>,
+    pub(crate) held: Vec<(Snapshot, Model, bool)>,
     /// The last cursor seen per reader (ST-8: never back).
     seen: BTreeMap<Vec<u8>, u64>,
     copies: BTreeMap<Vec<u8>, CopyRows>,
@@ -587,6 +587,7 @@ impl Pilot {
                 self.held.push((s, self.model.clone(), false));
                 if self.held.len() > HELD {
                     self.held.remove(0);
+                    self.held_let_go(true)?;
                 }
                 Ok(())
             }
@@ -594,6 +595,7 @@ impl Pilot {
                 if !self.held.is_empty() {
                     let i = pick % self.held.len();
                     self.held.remove(i);
+                    self.held_let_go(true)?;
                 }
                 Ok(())
             }
