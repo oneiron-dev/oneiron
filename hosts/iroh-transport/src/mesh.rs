@@ -246,27 +246,30 @@ impl<'a> InboundReservation<'a> {
             .await
     }
 
-    fn release(&mut self, queue: &mut InboundQueue) {
+    fn release(&mut self, queue: &mut InboundQueue) -> bool {
         queue.in_flight_bytes -= std::mem::take(&mut self.bytes);
-        if self.multi_block {
+        let was_multi = std::mem::take(&mut self.multi_block);
+        if was_multi {
             queue.multi_block_active = false;
         }
+        was_multi
     }
 
     /// Transfer the reservation to unread frames under one lock, only while still admitted.
     fn deliver(mut self, machine: MachineId, frames: Vec<Vec<u8>>) -> bool {
         let shared = self.shared;
-        {
+        let was_multi = {
             let mut inbound = lock(&shared.inbound);
             if shared.stopping.load(Ordering::Acquire)
                 || shared.desk.admits_machine(machine, alpn::REPLICA).is_err()
             {
                 return false;
             }
-            self.release(&mut inbound);
+            let was_multi = self.release(&mut inbound);
             inbound.push_batch(machine, frames);
-        }
-        if self.multi_block {
+            was_multi
+        };
+        if was_multi {
             shared.inbound_drained.notify_waiters();
         }
         shared.wake_host();
@@ -276,7 +279,7 @@ impl<'a> InboundReservation<'a> {
 
 impl Drop for InboundReservation<'_> {
     fn drop(&mut self) {
-        if self.bytes != 0 {
+        if self.bytes != 0 || self.multi_block {
             let shared = self.shared;
             self.release(&mut lock(&shared.inbound));
             shared.inbound_drained.notify_waiters();
@@ -543,11 +546,8 @@ impl PendingBulk {
         let total = frames
             .iter()
             .try_fold(0usize, |n, f| n.checked_add(f.len()))?;
-        let limit = if frames.len() == 1 {
-            MAX_BULK_OUTBOUND_BYTES.max(total)
-        } else {
-            MAX_BULK_OUTBOUND_BYTES
-        };
+        // Raising the limit to this send's own size admits it only on an empty lane.
+        let limit = MAX_BULK_OUTBOUND_BYTES.max(total);
         let bytes = Queued::reserve(&outbound.bulk_bytes, total, limit)?;
         Some(Self { slots, bytes })
     }
@@ -2411,5 +2411,199 @@ mod tests {
         assert_eq!(queue.take_all().len(), 1);
         assert_eq!(queue.bytes, 0);
         assert!(!queue.is_backpressured());
+    }
+
+    #[test]
+    fn multi_frame_bulk_send_over_byte_cap_succeeds_on_empty_lane_and_backpressures_while_busy() {
+        let (queues, mut rx) = Outbound::new();
+        let to = fresh_identity().machine();
+        let frame = 40 << 20;
+        let bulk = [vec![0; frame], vec![0; frame]];
+        let total = 2 * frame;
+        assert!(total > MAX_BULK_OUTBOUND_BYTES);
+
+        // On an empty bulk lane, a multi-frame bulk send over MAX_BULK_OUTBOUND_BYTES succeeds
+        // (including alongside interactive frames) and reserves the exact byte and slot counts.
+        let mut pending = queues
+            .enqueue(to, vec![vec![1]], 5, &bulk)
+            .expect("empty bulk lane accepts multi-frame bulk send over byte cap")
+            .expect("bulk reservation");
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 2);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), total);
+        assert_eq!(queues.interactive_bytes.load(Ordering::Relaxed), 5);
+
+        // While non-empty, both bulk-only and mixed sends are rejected and roll back atomically.
+        assert!(PendingBulk::reserve(&queues, &[vec![1]]).is_none());
+        assert!(
+            queues
+                .enqueue(to, vec![vec![2]], 5, &[vec![3], vec![4]])
+                .is_err()
+        );
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 2);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), total);
+        assert_eq!(queues.interactive_bytes.load(Ordering::Relaxed), 5);
+
+        // Even after one frame completes, another send that would exceed MAX_BULK_OUTBOUND_BYTES
+        // is still backpressured while bulk_bytes > 0 and rolls back its slot reservation.
+        let first = pending.take_frame(frame);
+        let second = pending.take_frame(frame);
+        drop(pending);
+        drop(first);
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 1);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), frame);
+        assert!(PendingBulk::reserve(&queues, &bulk).is_none());
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 1);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), frame);
+
+        // Dropping the remaining guard returns both bulk counters to zero.
+        drop(second);
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 0);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), 0);
+        assert!(rx.try_recv().is_ok());
+        assert_eq!(queues.interactive_bytes.load(Ordering::Relaxed), 0);
+
+        // Mixed interactive + multi-frame bulk (> byte cap) rolls back the bulk reservation
+        // cleanly when the interactive lane refuses the send.
+        assert!(
+            queues
+                .enqueue(to, vec![Vec::new()], MAX_INTERACTIVE_OUTBOUND_BYTES, &[])
+                .is_ok()
+        );
+        assert!(queues.enqueue(to, vec![vec![1]], 5, &bulk).is_err());
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 0);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            queues.interactive_bytes.load(Ordering::Relaxed),
+            MAX_INTERACTIVE_OUTBOUND_BYTES
+        );
+        drop(rx);
+        assert_eq!(queues.interactive_bytes.load(Ordering::Relaxed), 0);
+
+        // Direct PendingBulk::reserve on an empty lane reserves the exact sum and drops cleanly to 0.
+        let reserved = PendingBulk::reserve(&queues, &bulk).unwrap();
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 2);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), total);
+        drop(reserved);
+        assert_eq!(queues.bulk_queued.load(Ordering::Relaxed), 0);
+        assert_eq!(queues.bulk_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn zero_byte_multi_block_reservation_drop_clears_multi_block_active_and_wakes() {
+        use std::future::pending;
+        use std::task::{Context, Poll, Waker};
+
+        let local = fresh_identity();
+        let peer = fresh_identity();
+        let peer_id = peer.machine();
+        let config = MeshConfig {
+            listen: vec!["127.0.0.1:0".parse().unwrap()],
+            ..MeshConfig::default()
+        };
+        let mesh = Mesh::start(&local, config, true).unwrap();
+        mesh.shared.desk.offer(peer.binding(), true).unwrap();
+        let replica = BTreeSet::from([alpn::REPLICA.to_vec()]);
+        mesh.follow(&mut |_, _| Judgement::Admitted(replica.clone()));
+
+        let shared = &mesh.shared;
+        let mut cx = Context::from_waker(Waker::noop());
+
+        // Calling reserve(pending, 0, true) sets multi_block_active = true while bytes remains 0,
+        // and blocks a second multi-block waiter.
+        let mut zero = InboundReservation::new(shared);
+        assert_eq!(
+            std::pin::pin!(zero.reserve(pending::<()>(), 0, true)).poll(&mut cx),
+            Poll::Ready(true)
+        );
+        assert_eq!(zero.bytes, 0);
+        assert!(zero.multi_block);
+        assert!(lock(&shared.inbound).multi_block_active);
+
+        let mut waiter = InboundReservation::new(shared);
+        {
+            let mut wait_fut = std::pin::pin!(waiter.reserve(pending::<()>(), 8, true));
+            assert!(wait_fut.as_mut().poll(&mut cx).is_pending());
+
+            // Dropping the zero-byte reservation clears multi_block_active and wakes the paused waiter.
+            drop(zero);
+            assert!(!lock(&shared.inbound).multi_block_active);
+            assert_eq!(wait_fut.as_mut().poll(&mut cx), Poll::Ready(true));
+        }
+        assert!(lock(&shared.inbound).multi_block_active);
+        assert_eq!(lock(&shared.inbound).in_flight_bytes, 8);
+
+        // deliver() on a multi-block reservation wakes waiters once after releasing the lock and
+        // leaves Drop a no-op (so Drop neither double-releases a successor's multi_block_active
+        // nor emits a second notify_waiters).
+        let mut before_deliver = std::pin::pin!(shared.inbound_drained.notified());
+        assert!(before_deliver.as_mut().poll(&mut cx).is_pending());
+
+        let (armed_tx, armed_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let (after_tx, after_rx) = std::sync::mpsc::sync_channel::<(bool, bool, usize)>(1);
+        let hook_state = Mutex::new(Some((
+            mesh.shared.clone(),
+            mesh.handle.clone(),
+            armed_tx,
+            armed_rx,
+            done_rx,
+            after_tx,
+        )));
+        mesh.set_wake(Arc::new(move || {
+            let Some((shared, handle, armed_tx, armed_rx, done_rx, after_tx)) =
+                lock(&hook_state).take()
+            else {
+                return;
+            };
+            assert!(!lock(&shared.inbound).multi_block_active);
+            assert_eq!(lock(&shared.inbound).in_flight_bytes, 0);
+            handle.spawn(async move {
+                let mut successor = InboundReservation::new(&shared);
+                assert!(successor.reserve(pending::<()>(), 4, true).await);
+                let after_deliver = shared.inbound_drained.notified();
+                tokio::pin!(after_deliver);
+                assert!(!after_deliver.as_mut().enable());
+                armed_tx.send(()).unwrap();
+                let _ = done_rx.await;
+                let mut cx = Context::from_waker(Waker::noop());
+                let notified_again = after_deliver.as_mut().poll(&mut cx).is_ready();
+                let still_active = lock(&shared.inbound).multi_block_active;
+                let in_flight = lock(&shared.inbound).in_flight_bytes;
+                drop(successor);
+                after_tx
+                    .send((notified_again, still_active, in_flight))
+                    .unwrap();
+            });
+            armed_rx.recv().unwrap();
+        }));
+
+        assert!(waiter.deliver(peer_id, vec![vec![0xAB]]));
+        *lock(&mesh.shared.wake) = None;
+
+        assert_eq!(before_deliver.as_mut().poll(&mut cx), Poll::Ready(()));
+        assert!(lock(&shared.inbound).multi_block_active);
+        assert_eq!(lock(&shared.inbound).in_flight_bytes, 4);
+
+        done_tx.send(()).unwrap();
+        let (notified_again, still_active, in_flight) = after_rx.recv().unwrap();
+        assert!(!notified_again);
+        assert!(still_active);
+        assert_eq!(in_flight, 4);
+        assert!(!lock(&shared.inbound).multi_block_active);
+        assert_eq!(lock(&shared.inbound).in_flight_bytes, 0);
+        assert_eq!(mesh.take(), vec![(peer_id, vec![0xAB])]);
+
+        // A rejected deliver() (unadmitted peer) on a zero-byte multi-block reservation still
+        // releases multi_block_active and wakes waiters in Drop.
+        let mut rejected = InboundReservation::new(shared);
+        assert_eq!(
+            std::pin::pin!(rejected.reserve(pending::<()>(), 0, true)).poll(&mut cx),
+            Poll::Ready(true)
+        );
+        let mut after_reject = std::pin::pin!(shared.inbound_drained.notified());
+        assert!(after_reject.as_mut().poll(&mut cx).is_pending());
+        assert!(!rejected.deliver(fresh_identity().machine(), vec![vec![0xCD]]));
+        assert!(!lock(&shared.inbound).multi_block_active);
+        assert_eq!(after_reject.as_mut().poll(&mut cx), Poll::Ready(()));
     }
 }
