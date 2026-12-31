@@ -7,7 +7,7 @@ use core_secret::Keystore;
 use host_node::door::REFUSAL_HEADER;
 use host_node::door::ws_client::{
     MAX_GREETING_BYTES, PEER_PROOF_HEADER, PeerLinkProof, SealedGreeting, SealedStream,
-    TLS_RECORD_HANDSHAKE, connect_peer_stream, refusal_word,
+    TLS_RECORD_HANDSHAKE, connect_peer_stream, read_and_verify_peer_greeting, refusal_word,
 };
 use proofs_host::joined::{NetworkJoined, TcpLink};
 use proofs_host::program::{Home, PATIENCE, note, text, wait_for, word};
@@ -65,6 +65,28 @@ fn a_turn_at_a_is_read_at_b_and_a_note_at_b_is_read_at_a_over_one_dialled_connec
         1,
         "expected exactly one dialled TCP connection for both directions"
     );
+}
+
+#[test]
+fn a_late_client_hello_reaches_the_sealed_door_on_the_first_connection() {
+    let home = Home::with(&PACKS);
+    let owner = home.owner_key("owner");
+    let addr = home.ws_door();
+    let link = TcpLink::to(addr.clone());
+    let client = std::net::TcpStream::connect(link.addr()).expect("dial the link");
+    client.set_read_timeout(Some(PATIENCE)).unwrap();
+    client.set_write_timeout(Some(PATIENCE)).unwrap();
+    wait_for("the link to accept the silent client", || {
+        (link.accepted_count() == 1).then_some(())
+    });
+
+    // Withhold ClientHello until this very door has waited out its client-first window and
+    // issued a plain challenge on a later, independent connection. No sleep or TLS retry.
+    let _plain = home.connect_ws(&owner, &addr, None);
+    let (mut tls, binding) = SealedStream::connect(client).expect("seal the original connection");
+    read_and_verify_peer_greeting(&mut tls, &binding, MachineId(home.machine_id()))
+        .expect("the expected door proved itself on that connection");
+    assert_eq!(link.accepted_count(), 1);
 }
 
 /// (b) A key that is no machine of the vault dials: it is handed nothing, nothing of it is taken,

@@ -14,7 +14,11 @@ use crate::output_of;
 use crate::program::{Home, Seat, fed, output, said, text, wait_for};
 use host_node::door;
 use serde_json::{Value, json};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::os::unix::fs::symlink;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where a machine finds the other one's door, in its own folder: a symlink while the link is up, nothing while it is
 /// cut. The program goes there anew for every hand-over and every fetch.
@@ -124,24 +128,27 @@ fn finds(home: &mut Home, other: &Value) {
 /// and mends the link with no sleeps.
 pub struct TcpLink {
     addr: std::net::SocketAddr,
-    state: std::sync::Arc<TcpLinkState>,
+    state: Arc<TcpLinkState>,
     acceptor: Option<std::thread::JoinHandle<()>>,
 }
 
 struct ActiveProxyConn {
-    client: std::net::TcpStream,
-    server: std::net::TcpStream,
-    c2s: std::thread::JoinHandle<()>,
-    s2c: std::thread::JoinHandle<()>,
+    sockets: Arc<ProxySockets>,
+    worker: std::thread::JoinHandle<()>,
+}
+
+struct ProxySockets {
+    client: TcpStream,
+    server: OnceLock<TcpStream>,
 }
 
 struct TcpLinkState {
-    open: std::sync::atomic::AtomicBool,
-    stop: std::sync::atomic::AtomicBool,
-    accepted: std::sync::atomic::AtomicUsize,
-    captured: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    active: std::sync::Mutex<Vec<ActiveProxyConn>>,
-    closed_events: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+    open: AtomicBool,
+    stop: AtomicBool,
+    accepted: AtomicUsize,
+    captured: Mutex<Vec<u8>>,
+    active: Mutex<Vec<ActiveProxyConn>>,
+    closed_events: (Mutex<usize>, std::sync::Condvar),
 }
 
 impl TcpLink {
@@ -149,78 +156,45 @@ impl TcpLink {
     pub fn to(target: String) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback TcpLink");
         let addr = listener.local_addr().expect("TcpLink local_addr");
-        let state = std::sync::Arc::new(TcpLinkState {
-            open: std::sync::atomic::AtomicBool::new(true),
-            stop: std::sync::atomic::AtomicBool::new(false),
-            accepted: std::sync::atomic::AtomicUsize::new(0),
-            captured: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            active: std::sync::Mutex::new(Vec::new()),
-            closed_events: std::sync::Arc::new((
-                std::sync::Mutex::new(0),
-                std::sync::Condvar::new(),
-            )),
+        let state = Arc::new(TcpLinkState {
+            open: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            accepted: AtomicUsize::new(0),
+            captured: Mutex::new(Vec::new()),
+            active: Mutex::new(Vec::new()),
+            closed_events: (Mutex::new(0), std::sync::Condvar::new()),
         });
-        let state_bg = std::sync::Arc::clone(&state);
+        let state_bg = Arc::clone(&state);
         let acceptor = std::thread::spawn(move || {
-            while !state_bg.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            while !state_bg.stop.load(Ordering::SeqCst) {
                 let Ok((client, _)) = listener.accept() else {
                     break;
                 };
-                if state_bg.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut active = state_bg.active.lock().unwrap();
+                if state_bg.stop.load(Ordering::SeqCst) {
                     break;
                 }
-                if !state_bg.open.load(std::sync::atomic::Ordering::SeqCst) {
-                    drop(client);
+                if !state_bg.open.load(Ordering::SeqCst) {
                     continue;
                 }
-                let Ok(server) = std::net::TcpStream::connect(&target) else {
-                    drop(client);
-                    continue;
-                };
-                let _ = client.set_nodelay(true);
-                let _ = server.set_nodelay(true);
-                let c_shutdown = client.try_clone().expect("clone proxy client");
-                let s_shutdown = server.try_clone().expect("clone proxy server");
-                let c_read = client.try_clone().expect("clone proxy client read");
-                let s_write = server.try_clone().expect("clone proxy server write");
-                let cap1 = std::sync::Arc::clone(&state_bg.captured);
-                let cap2 = std::sync::Arc::clone(&state_bg.captured);
-                let closed_ev = std::sync::Arc::clone(&state_bg.closed_events);
-                let c2s = std::thread::spawn(move || {
-                    forward_half(c_read, s_write, cap1);
+                // Count and register even a dial that has not sent its first byte yet. A cut
+                // must wake that reader too, without blocking the acceptor on a silent peer.
+                state_bg.accepted.fetch_add(1, Ordering::SeqCst);
+                let sockets = Arc::new(ProxySockets {
+                    client,
+                    server: OnceLock::new(),
                 });
-                let s2c = std::thread::spawn(move || {
-                    forward_half(server, client, cap2);
-                    let (lock, cvar) = &*closed_ev;
-                    let mut count = lock.lock().unwrap();
-                    *count += 1;
+                let conn = Arc::clone(&sockets);
+                let state = Arc::clone(&state_bg);
+                let target = target.clone();
+                let worker = std::thread::spawn(move || {
+                    let _ = conn.forward(&target, &state);
+                    conn.shutdown();
+                    let (lock, cvar) = &state.closed_events;
+                    *lock.lock().unwrap() += 1;
                     cvar.notify_all();
                 });
-                let rejected = {
-                    let mut active = state_bg.active.lock().unwrap();
-                    if !state_bg.open.load(std::sync::atomic::Ordering::SeqCst)
-                        || state_bg.stop.load(std::sync::atomic::Ordering::SeqCst)
-                    {
-                        Some((c_shutdown, s_shutdown, c2s, s2c))
-                    } else {
-                        state_bg
-                            .accepted
-                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        active.push(ActiveProxyConn {
-                            client: c_shutdown,
-                            server: s_shutdown,
-                            c2s,
-                            s2c,
-                        });
-                        None
-                    }
-                };
-                if let Some((c_shutdown, s_shutdown, c2s, s2c)) = rejected {
-                    let _ = c_shutdown.shutdown(std::net::Shutdown::Both);
-                    let _ = s_shutdown.shutdown(std::net::Shutdown::Both);
-                    let _ = c2s.join();
-                    let _ = s2c.join();
-                }
+                active.push(ActiveProxyConn { sockets, worker });
             }
         });
         Self {
@@ -235,11 +209,9 @@ impl TcpLink {
         self.addr.to_string()
     }
 
-    /// Number of TCP connections forwarded to `target` while open.
+    /// Number of client TCP connections accepted while open, including failed handshakes.
     pub fn accepted_count(&self) -> usize {
-        self.state
-            .accepted
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.state.accepted.load(Ordering::SeqCst)
     }
 
     /// Snapshot of every raw byte forwarded in either direction so far.
@@ -252,29 +224,23 @@ impl TcpLink {
     pub fn cut(&self) {
         let conns = {
             let mut active = self.state.active.lock().unwrap();
-            self.state
-                .open
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+            self.state.open.store(false, Ordering::SeqCst);
             std::mem::take(&mut *active)
         };
         for conn in conns {
-            let _ = conn.client.shutdown(std::net::Shutdown::Both);
-            let _ = conn.server.shutdown(std::net::Shutdown::Both);
-            let _ = conn.c2s.join();
-            let _ = conn.s2c.join();
+            conn.sockets.shutdown();
+            let _ = conn.worker.join();
         }
     }
 
     /// Allows new forwarded connections again.
     pub fn mend(&self) {
-        self.state
-            .open
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.state.open.store(true, Ordering::SeqCst);
     }
 
-    /// Blocks until at least `target_count` forwarded connections have closed cleanly.
+    /// Blocks until at least `target_count` accepted connections have closed.
     pub fn wait_for_closed_count(&self, target_count: usize) {
-        let (lock, cvar) = &*self.state.closed_events;
+        let (lock, cvar) = &self.state.closed_events;
         let deadline = std::time::Instant::now() + crate::program::PATIENCE;
         let mut count = lock.lock().unwrap();
         while *count < target_count {
@@ -289,13 +255,9 @@ impl TcpLink {
 
 impl Drop for TcpLink {
     fn drop(&mut self) {
-        self.state
-            .stop
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.state
-            .open
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect(self.addr);
+        self.state.stop.store(true, Ordering::SeqCst);
+        self.state.open.store(false, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
         if let Some(acceptor) = self.acceptor.take() {
             let _ = acceptor.join();
         }
@@ -303,28 +265,62 @@ impl Drop for TcpLink {
     }
 }
 
-fn forward_half(
-    mut reader: std::net::TcpStream,
-    mut writer: std::net::TcpStream,
-    captured: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-) {
-    use std::io::{Read, Write};
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                captured.lock().unwrap().extend_from_slice(&buf[..n]);
-                if writer.write_all(&buf[..n]).is_err() {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+impl ProxySockets {
+    fn shutdown(&self) {
+        let _ = self.client.shutdown(Shutdown::Both);
+        if let Some(server) = self.server.get() {
+            let _ = server.shutdown(Shutdown::Both);
         }
     }
-    let _ = writer.shutdown(std::net::Shutdown::Both);
-    let _ = reader.shutdown(std::net::Shutdown::Both);
+
+    fn forward(&self, target: &str, state: &TcpLinkState) -> io::Result<()> {
+        let _ = self.client.set_nodelay(true);
+        // The loopback door emits a plain challenge if it hears nothing. Have the client's
+        // first bytes in hand and write them on this thread before starting the return path.
+        let mut buf = [0; 4096];
+        let first = read_chunk(&self.client, &mut buf, &state.captured)?;
+        if first.is_empty() || !state.open.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut door = TcpStream::connect(target)?;
+        door.write_all(first)?;
+        let _ = door.set_nodelay(true);
+        let server = self.server.get_or_init(|| door);
+        if state.open.load(Ordering::SeqCst) {
+            std::thread::scope(|scope| {
+                scope.spawn(|| self.forward_half(server, &self.client, &state.captured));
+                self.forward_half(&self.client, server, &state.captured);
+            });
+        }
+        Ok(())
+    }
+
+    fn forward_half(&self, reader: &TcpStream, mut writer: &TcpStream, captured: &Mutex<Vec<u8>>) {
+        let mut buf = [0; 4096];
+        while let Ok(bytes) = read_chunk(reader, &mut buf, captured) {
+            if bytes.is_empty() || writer.write_all(bytes).is_err() {
+                break;
+            }
+        }
+        self.shutdown();
+    }
+}
+
+fn read_chunk<'a>(
+    mut reader: &TcpStream,
+    buf: &'a mut [u8],
+    captured: &Mutex<Vec<u8>>,
+) -> io::Result<&'a [u8]> {
+    loop {
+        match reader.read(buf) {
+            Ok(n) => {
+                captured.lock().unwrap().extend_from_slice(&buf[..n]);
+                return Ok(&buf[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Two hosts of one vault linked over loopback TCP through the outside WebSocket door: ONLY

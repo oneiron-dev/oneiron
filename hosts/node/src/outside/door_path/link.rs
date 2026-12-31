@@ -418,35 +418,47 @@ impl Write for OuterTlsPlain<'_> {
 
 /// Client-side blocking handshake transport inside [`SealedStream`]: dismantled via
 /// [`PeerTransport::into_parts`] before entering the nonblocking [`PeerLink`] pump.
-enum PeerTransport {
+enum PeerTransport<'a> {
+    /// A loopback door treats a silent connection as plain. Open TCP only when rustls has
+    /// prepared the ClientHello, on the thread that will write it.
+    Pending(&'a str),
     Tcp(TcpStream),
     OuterTls(StreamOwned<ClientConnection, TcpStream>),
 }
 
-impl PeerTransport {
-    fn into_parts(self) -> (Option<ClientConnection>, TcpStream) {
+impl PeerTransport<'_> {
+    fn into_parts(self) -> io::Result<(Option<ClientConnection>, TcpStream)> {
         match self {
-            Self::Tcp(tcp) => (None, tcp),
+            Self::Pending(_) => Err(io::ErrorKind::NotConnected.into()),
+            Self::Tcp(tcp) => Ok((None, tcp)),
             Self::OuterTls(outer) => {
                 let (conn, tcp) = outer.into_parts();
-                (Some(conn), tcp)
+                Ok((Some(conn), tcp))
             }
         }
     }
 }
 
-impl Read for PeerTransport {
+impl Read for PeerTransport<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
+            Self::Pending(_) => Err(io::ErrorKind::NotConnected.into()),
             Self::Tcp(s) => s.read(buf),
             Self::OuterTls(s) => s.read(buf),
         }
     }
 }
 
-impl Write for PeerTransport {
+impl Write for PeerTransport<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
+            Self::Pending(_) if buf.is_empty() => Ok(0),
+            Self::Pending(addr) => {
+                let mut tcp = connect_tcp(addr)?;
+                let written = tcp.write(buf);
+                *self = Self::Tcp(tcp);
+                written
+            }
             Self::Tcp(s) => s.write(buf),
             Self::OuterTls(s) => s.write(buf),
         }
@@ -454,6 +466,7 @@ impl Write for PeerTransport {
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
+            Self::Pending(_) => Ok(()),
             Self::Tcp(s) => s.flush(),
             Self::OuterTls(s) => s.flush(),
         }
@@ -1096,13 +1109,6 @@ fn is_outer_tls_fallback_candidate(err: &io::Error) -> bool {
         )
 }
 
-/// Opens one mutually authenticated, sealed peer-link WebSocket to `target`, proving both
-/// machines over THIS TLS 1.3 RFC 9266 channel binding.
-///
-/// For `wss://` addresses (`target.allow_outer_tls`), first dials direct seal-row TLS 1.3 RPK; if
-/// the endpoint speaks standard WebPKI X.509 TLS (an outer TLS carrier), establishes outer WebPKI
-/// TLS verified against `webpki-roots` and runs the seal row's TLS 1.3 RPK + mutual proof inside
-/// it as a carrier only.
 /// Retries `EINTR` during the blocking HTTP 101 WebSocket handshake so `HandshakeMachine`
 /// never drops its state on an interrupted syscall.
 struct RetryIntr<S>(S);
@@ -1213,12 +1219,12 @@ fn verify_ws_upgrade_response(
 }
 
 fn upgrade_peer_ws(
-    mut tls: SealedStream<PeerTransport>,
+    mut tls: SealedStream<impl Read + Write>,
     binding: ChannelBinding,
     uri: &str,
     expected_peer: MachineId,
     dialer_signer: &PurposeSigner,
-) -> io::Result<(PeerLink<TcpStream>, ProvedDoor)> {
+) -> io::Result<(WebSocketContext, ClientConnection, ProvedDoor)> {
     let (proved, salt) = read_and_verify_peer_greeting(&mut tls, &binding, expected_peer)?;
     let proof = PeerLinkProof::sign(dialer_signer, &binding, &salt, &proved);
     let proof_json =
@@ -1264,32 +1270,40 @@ fn upgrade_peer_ws(
         .max_frame_size(None)
         .max_message_size(None);
     let ws = WebSocketContext::from_partially_read(tail, Role::Client, Some(config));
-    let (inner_conn, transport) = tls.into_parts();
-    let (outer_conn, tcp) = transport.into_parts();
-    Ok((
-        PeerLink::new(ws, Connection::Client(inner_conn), outer_conn, tcp),
-        proved,
-    ))
+    let (inner_conn, _) = tls.into_parts();
+    Ok((ws, inner_conn, proved))
 }
 
+/// Opens one mutually authenticated, sealed peer-link WebSocket to `target`, proving both
+/// machines over THIS TLS 1.3 RFC 9266 channel binding.
+///
+/// For `wss://` addresses (`target.allow_outer_tls`), first dials direct seal-row TLS 1.3 RPK; if
+/// the endpoint speaks standard WebPKI X.509 TLS (an outer TLS carrier), establishes outer WebPKI
+/// TLS verified against `webpki-roots` and runs the seal row's TLS 1.3 RPK + mutual proof inside
+/// it as a carrier only.
 pub(crate) fn dial_peer_link(
     target: &NetworkPeer,
     expected_peer: MachineId,
     dialer_signer: &PurposeSigner,
     links: &PeerLinks,
 ) -> io::Result<(PeerLink<TcpStream>, ProvedDoor)> {
-    let tcp = connect_tcp(&target.connect)?;
-    match SealedStream::connect(PeerTransport::Tcp(tcp)) {
-        Ok((tls, binding)) => {
-            upgrade_peer_ws(tls, binding, &target.uri, expected_peer, dialer_signer)
-        }
-        Err(err) if target.allow_outer_tls && is_outer_tls_fallback_candidate(&err) => {
+    let mut transport = PeerTransport::Pending(&target.connect);
+    let (tls, binding) = match SealedStream::connect(&mut transport) {
+        Ok(sealed) => sealed,
+        Err(err) => {
+            if !target.allow_outer_tls
+                || !matches!(transport, PeerTransport::Tcp(_))
+                || !is_outer_tls_fallback_candidate(&err)
+            {
+                return Err(err);
+            }
+            drop(transport);
             let outer_cfg = links.outer_tls_config()?;
             let server_name = ServerName::try_from(target.host.clone())
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid TLS host"))?;
-            let mut tcp = connect_tcp(&target.connect)?;
             let mut outer_conn = ClientConnection::new(outer_cfg, server_name)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let mut tcp = connect_tcp(&target.connect)?;
             while outer_conn.is_handshaking() {
                 match outer_conn.complete_io(&mut tcp) {
                     Ok(_) => {}
@@ -1297,12 +1311,17 @@ pub(crate) fn dial_peer_link(
                     Err(e) => return Err(e),
                 }
             }
-            let outer_stream = PeerTransport::OuterTls(StreamOwned::new(outer_conn, tcp));
-            let (tls, binding) = SealedStream::connect(outer_stream)?;
-            upgrade_peer_ws(tls, binding, &target.uri, expected_peer, dialer_signer)
+            transport = PeerTransport::OuterTls(StreamOwned::new(outer_conn, tcp));
+            SealedStream::connect(&mut transport)?
         }
-        Err(err) => Err(err),
-    }
+    };
+    let (ws, inner_conn, proved) =
+        upgrade_peer_ws(tls, binding, &target.uri, expected_peer, dialer_signer)?;
+    let (outer_conn, tcp) = transport.into_parts()?;
+    Ok((
+        PeerLink::new(ws, Connection::Client(inner_conn), outer_conn, tcp),
+        proved,
+    ))
 }
 
 fn run_dialer(
