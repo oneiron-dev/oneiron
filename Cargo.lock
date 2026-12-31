@@ -5945,6 +5945,8 @@ dependencies = [
  "host-node",
  "pack-code-mode",
  "pack-experiment-loop",
+ "pack-recall-graph",
+ "pack-recall-physics",
  "pack-tasks",
  "postcard",
  "proofs-host",

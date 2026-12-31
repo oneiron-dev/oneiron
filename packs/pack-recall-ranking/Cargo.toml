@@ -37,6 +37,8 @@ pack-code-mode = { path = "../pack-code-mode" }
 # Two versions of a plan are compared by the real experiment loop; the loop asks the pack `tasks`, and a note of the
 # test client stands for a goal.
 pack-experiment-loop = { path = "../pack-experiment-loop" }
+pack-recall-graph = { path = "../pack-recall-graph" }
+pack-recall-physics = { path = "../pack-recall-physics" }
 pack-tasks = { path = "../pack-tasks" }
 proofs-host = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }

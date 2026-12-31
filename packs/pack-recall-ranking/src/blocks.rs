@@ -28,6 +28,7 @@
 //! case. Characters are UTF-16 units, as JavaScript counts them, so that a block and a program told the same find the same.
 
 use crate::plan::{BlockStep, Decision, Next, Operation, ProgramAsked, Ranked, RowAsked, Span};
+use crate::program_synth_v4::ProgramSynthV4;
 use crate::scoped_lexical::ScopedLexical;
 use crate::shown_more::Links;
 use core_pack_api::base::register::Name;
@@ -41,10 +42,15 @@ pub const TERMS: Name = Name::new("recall.block.terms");
 /// Lexical evidence, passages and reciprocal links within just the rows shown.
 pub const SCOPED_LEXICAL: Name = Name::new("recall.block.scoped_lexical");
 
+/// Agreement across active legs, with optional expansion and session coverage.
+pub const PROGRAM_SYNTH_V4: Name = Name::new("recall.block.program_synth_v4");
+
 /// Whether a step calls a block that is shipped and says each value of it as it is read, and no other. `Err`: why not.
 pub fn check(step: &BlockStep) -> Result<(), String> {
     if step.name == SCOPED_LEXICAL {
         ScopedLexical::of(step).map(drop)
+    } else if step.name == PROGRAM_SYNTH_V4 {
+        ProgramSynthV4::of(step).map(drop)
     } else {
         Terms::of(step).map(drop)
     }
@@ -62,6 +68,8 @@ pub(crate) fn decide_with_links(
 ) -> Result<Decision, String> {
     if step.name == SCOPED_LEXICAL {
         Ok(ScopedLexical::of(step)?.decide(told, links))
+    } else if step.name == PROGRAM_SYNTH_V4 {
+        Ok(ProgramSynthV4::of(step)?.decide(told))
     } else {
         Ok(Terms::of(step)?.decide(told))
     }
@@ -76,7 +84,7 @@ pub(crate) fn decide_scoped_lexical(
     Ok(ScopedLexical::of(step)?.decide_with_stats(told, links, stats))
 }
 
-/// Both blocks leave the final token budget to the pack, after choosing a row order.
+/// Blocks leave the final token budget to the pack, after choosing a row order.
 pub(crate) fn ordered(told: &ProgramAsked, tokens: u64, rows: Vec<Ranked>) -> Decision {
     let cut = Operation::Cut {
         rows: Some(rows.len() as u32),
@@ -217,6 +225,10 @@ impl<'a> Said<'a> {
         })
     }
 
+    pub(crate) fn optional_text(&mut self, name: &str) -> Option<&'a str> {
+        self.values.remove(name)
+    }
+
     fn words(&mut self, name: &str) -> Result<HashSet<&'a str>, String> {
         Ok(self.text(name)?.split_whitespace().collect())
     }
@@ -293,7 +305,7 @@ impl<'a> Terms<'a> {
         if step.name != TERMS {
             let name = &step.name;
             return Err(format!(
-                "no block is shipped under the name {name}: {TERMS} and {SCOPED_LEXICAL} are"
+                "no block is shipped under the name {name}: {TERMS}, {SCOPED_LEXICAL} and {PROGRAM_SYNTH_V4} are"
             ));
         }
         let mut said = Said::new(step);

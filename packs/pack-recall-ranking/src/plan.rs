@@ -2,7 +2,7 @@
 //! found. A plan is a list of rounds. In each, GATHER makes its legs, whose finds join the set by union; then PROCESS
 //! answers two things: the operations on the set, and what comes next.
 //!
-//! The five efforts are plans too (`plans/*.json`, [`of_effort`]). The four plans shipped beside
+//! The five efforts are plans too (`plans/*.json`, [`of_effort`]). The plans shipped beside
 //! them and `medium` are asked by name ([`shipped`]). A number not said is the Setting's.
 //! No plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
 //! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]) or a block the
@@ -111,17 +111,27 @@ static SCOPED_LEXICAL_V2: LazyLock<Plan> = LazyLock::new(|| {
         .expect("a shipped plan reads: a test holds it")
 });
 
+/// Opt-in fusion of the core reads and any installed physics and graph arms.
+static PROGRAM_SYNTH_V4: LazyLock<Plan> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("plans/program_synth_v4.json"))
+        .expect("a shipped plan reads: a test holds it")
+});
+
 /// The names accepted by [`shipped`].
 pub const SHIPPED_NAMES: &[&str] = &[
     "exact",
     "unicode_v3",
     "scoped_lexical_v1",
     "scoped_lexical_v2",
+    "program_synth_v4",
     "medium",
 ];
 
 /// The plans shipped by name, including `medium`, the one effort asked by name too.
 pub fn shipped(name: &str) -> Option<&'static Plan> {
+    if name == "program_synth_v4" {
+        return Some(&PROGRAM_SYNTH_V4);
+    }
     let plans = [
         &*EXACT,
         &*UNICODE_V3,
@@ -334,6 +344,26 @@ mod tests {
         let plan = read(&format!(r#"{{"name": "p", "rounds": [{fixed}]}}"#));
         let why = plan.check().expect_err("it does not hold together");
         assert!(why.starts_with("round 1: a fixed process"), "{why}");
+    }
+
+    #[test]
+    fn program_synth_v4_is_opt_in_with_two_checked_blocks() {
+        let name = "program_synth_v4";
+        assert!(SHIPPED_NAMES.contains(&name));
+        let plan = shipped(name).unwrap();
+        assert_eq!(plan.name, name);
+        assert_eq!(plan.check(), Ok(()));
+        assert_eq!(plan.rounds.len(), 2);
+        for (round, expand) in plan.rounds.iter().zip(["true", "false"]) {
+            let Process::Block(step) = &round.process else {
+                panic!("expected a built-in block")
+            };
+            assert_eq!(step.name, crate::blocks::PROGRAM_SYNTH_V4);
+            assert_eq!(step.characters, 4096);
+            assert_eq!(crate::blocks::check(step), Ok(()));
+            assert_eq!(step.values["r2_enabled"], expand);
+            assert_eq!(step.values["submodular_enabled"], "true");
+        }
     }
 
     /// `scoped_lexical_v2` is shipped beside `scoped_lexical_v1` with the same round-1 legs and a valid block.

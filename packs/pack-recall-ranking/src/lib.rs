@@ -26,6 +26,7 @@ pub mod match_rank;
 pub mod next_read_policy;
 pub mod passage;
 pub mod plan;
+mod program_synth_v4;
 pub mod ranking_numbers;
 pub mod reply_presentation;
 pub mod rerank_order;
