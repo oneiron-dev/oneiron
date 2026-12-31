@@ -10,7 +10,7 @@ use crate::EntityId;
 use core_base::fingerprint::Id;
 use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 pub use super::{
     graph_walk, graph_walk_narrowed, graph_walk_narrowed_by, graph_walk_narrowed_by_with,
@@ -228,11 +228,23 @@ pub(super) fn walk(
                 return_to_seeds += mass;
                 continue;
             }
+            let around = match adjacency.entry(node) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let computed = neighbours(scan, &mut ground, &node, options.max_neighbours);
+                    if options.max_neighbours > 0 && view.past_deadline() {
+                        completed_all = false;
+                        if round > 0 {
+                            break;
+                        }
+                        *next.entry(node).or_default() += mass;
+                        continue;
+                    }
+                    entry.insert(computed)
+                }
+            };
             return_to_seeds += mass * restart;
             let stay = mass * (1.0 - restart);
-            let around = adjacency.entry(node).or_insert_with(|| {
-                neighbours(scan, &mut ground, &node, options.max_neighbours)
-            });
             if around.is_empty() {
                 return_to_seeds += stay;
             } else {

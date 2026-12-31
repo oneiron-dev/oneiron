@@ -607,12 +607,13 @@ fn ppr_walk_deadline_minimal_star_preserves_round_one_on_round_two_cut() {
         graph_walk(view, &sees_all(), &[z], 2)
     });
 
-    // Looks 0..=1 cut round 0 (before or while scanning z); looks 2..=4 cut round 1,
-    // including look 4 after `a` expanded and before `z` expanded.
-    assert_eq!(cuts.len(), 5);
+    // Looks 0..=2 cut round 0 (before, inside, or after scanning z); looks 3..=6 cut round 1,
+    // including look 6 after `a` expanded and before `z` expanded.
+    assert_eq!(cuts.len(), 7);
     assert_eq!(cuts[0], [(z, 1.0)]);
     assert_eq!(cuts[1], [(z, 1.0)]);
-    for (look, reached) in cuts.iter().enumerate().skip(2) {
+    assert_eq!(cuts[2], [(z, 1.0)]);
+    for (look, reached) in cuts.iter().enumerate().skip(3) {
         assert_eq!(
             reached, &round_one,
             "mid-round-2 cut at look {look} must return round-1 distribution"
@@ -652,12 +653,12 @@ fn ppr_walk_deadline_multi_leaf_star_never_drops_round_zero_leaves() {
         graph_walk(view, &sees_all(), &[seed], 3)
     });
 
-    // Looks 0..=1 cut round 0; looks 2..=18 cut round 1; looks 19..=27 cut round 2.
-    assert_eq!(cuts.len(), 28);
+    // Looks 0..=2 cut round 0; looks 3..=27 cut round 1; looks 28..=36 cut round 2.
+    assert_eq!(cuts.len(), 37);
     let mut saw_round_one = 0;
     let mut saw_round_two = 0;
     for (look, reached) in cuts.iter().enumerate() {
-        if look < 2 {
+        if look < 3 {
             assert_eq!(reached, &[(seed, 1.0)]);
             continue;
         }
@@ -679,13 +680,12 @@ fn ppr_walk_deadline_multi_leaf_star_never_drops_round_zero_leaves() {
             panic!("cut at look {look} returned unexpected distribution: {reached:?}");
         }
     }
-    assert_eq!(saw_round_one, 17);
+    assert_eq!(saw_round_one, 25);
     assert_eq!(saw_round_two, 9);
 }
 
 #[test]
 fn ppr_walk_deadline_multi_seed_partial_round_zero_preserves_mass_and_discoveries() {
-    let (store, mut w) = Store::open_in_memory();
     let mut nodes = [
         id("hop-first"),
         id("hop-second"),
@@ -693,49 +693,229 @@ fn ppr_walk_deadline_multi_seed_partial_round_zero_preserves_mass_and_discoverie
         id("seed-second"),
     ];
     nodes.sort();
-    let [first_hop, second_hop, first_seed, second_seed] = nodes;
-    assert!(first_hop < second_hop && second_hop < first_seed && first_seed < second_seed);
+    let orderings = [
+        ("hops < seeds", nodes[2], nodes[3], nodes[0], nodes[1]),
+        ("seeds < hops", nodes[0], nodes[1], nodes[2], nodes[3]),
+    ];
+    let options = WalkOptions::default();
+    let returned = 0.75 * RESTART;
 
-    let mut links = doc(&key(&NOTE, "two-seeds"), room("a"), 100, 0, "", &[]);
-    links.edges.push((first_seed, first_hop, 1.0));
-    links.edges.push((second_seed, second_hop, 1.0));
+    for (label, first_seed, second_seed, first_hop, second_hop) in orderings {
+        assert!(first_seed < second_seed);
+        assert!(first_hop < second_hop);
+        let (store, mut w) = Store::open_in_memory();
+        let mut links = doc(&key(&NOTE, "two-seeds"), room("a"), 100, 0, "", &[]);
+        links.edges.push((first_seed, first_hop, 1.0));
+        links.edges.push((second_seed, second_hop, 1.0));
+        index(&store, &mut w, &links);
+        let snap = store.snapshot();
+
+        let seeds = [(first_seed, 3.0), (second_seed, 1.0)];
+        let round_one = graph_walk_with(&snap, &sees_all(), &seeds, 1, options);
+        let whole = graph_walk_with(&snap, &sees_all(), &seeds, 2, options);
+        let cuts = walk_cut_at_every_look(&snap, &whole, |view| {
+            graph_walk_with(view, &sees_all(), &seeds, 2, options)
+        });
+
+        // Round 0: 3 looks per uncached seed (before, scan_in_time, after neighbours).
+        // Round 1: 8 looks (3 per uncached hop + 1 per cached seed) for both ID orderings.
+        assert_eq!(cuts.len(), 14, "{label}: unexpected cut count");
+        for (look, reached) in cuts.iter().enumerate() {
+            match look {
+                0..=2 => {
+                    assert_eq!(
+                        reached,
+                        &[(first_seed, 0.75), (second_seed, 0.25)],
+                        "{label}: first_seed cut at look {look} leaked mass: {reached:?}"
+                    );
+                }
+                3..=5 => {
+                    assert!(
+                        (mass_at(reached, first_hop) - (0.75 * (1.0 - RESTART)) as f32).abs()
+                            < 1e-6,
+                        "{label}: mid-round-0 cut at look {look} lost first_hop: {reached:?}"
+                    );
+                    assert!(
+                        (mass_at(reached, second_seed) - (0.25 + returned * 0.25) as f32).abs()
+                            < 1e-6,
+                        "{label}: mid-round-0 cut at look {look} lost second_seed: {reached:?}"
+                    );
+                    assert!(
+                        (mass_at(reached, first_seed) - (returned * 0.75) as f32).abs() < 1e-6,
+                        "{label}: mid-round-0 cut at look {look} altered first_seed: {reached:?}"
+                    );
+                    assert_eq!(
+                        mass_at(reached, second_hop),
+                        0.0,
+                        "{label}: mid-round-0 cut at look {look} expanded second_seed"
+                    );
+                    assert_eq!(
+                        reached.len(),
+                        3,
+                        "{label}: mid-round-0 cut at look {look} had extra nodes: {reached:?}"
+                    );
+                }
+                6..=13 => {
+                    assert_eq!(
+                        reached, &round_one,
+                        "{label}: round-1 cut at look {look} altered round-1 distribution"
+                    );
+                }
+                _ => unreachable!("cuts.len() was asserted to be 14"),
+            }
+        }
+    }
+}
+
+#[test]
+fn ppr_walk_deadline_uncached_last_node_preserves_completed_round() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut pair = [id("uncached-last-z"), id("uncached-last-a")];
+    pair.sort();
+    let [z, a] = pair;
+    let b = id("uncached-last-b");
+    assert!(z < a && b != z && b != a);
+
+    let mut links = doc(&key(&NOTE, "z-a-b"), room("a"), 100, 0, "", &[]);
+    links.edges.push((z, a, 1.0));
+    links.edges.push((a, b, 1.0));
     index(&store, &mut w, &links);
     let snap = store.snapshot();
 
-    let seeds = [(first_seed, 3.0), (second_seed, 1.0)];
-    let options = WalkOptions::default();
-    let round_one = graph_walk_with(&snap, &sees_all(), &seeds, 1, options);
-    let whole = graph_walk_with(&snap, &sees_all(), &seeds, 2, options);
+    let cases = [
+        ("default restart", WalkOptions::default(), 7usize),
+        (
+            "zero restart",
+            WalkOptions {
+                restart: 0.0,
+                ..WalkOptions::default()
+            },
+            6usize,
+        ),
+    ];
+    for (label, options, expected_cuts) in cases {
+        let seeds = [(z, 1.0)];
+        let round_zero = graph_walk_with(&snap, &sees_all(), &seeds, 0, options);
+        let round_one = graph_walk_with(&snap, &sees_all(), &seeds, 1, options);
+        let whole = graph_walk_with(&snap, &sees_all(), &seeds, 2, options);
+        let cuts = walk_cut_at_every_look(&snap, &whole, |view| {
+            graph_walk_with(view, &sees_all(), &seeds, 2, options)
+        });
+
+        assert_eq!(cuts.len(), expected_cuts, "{label}: unexpected cut count");
+        for (look, reached) in cuts.iter().enumerate() {
+            if look < 3 {
+                assert_eq!(
+                    reached, &round_zero,
+                    "{label}: round-0 cut at look {look} must return seed distribution"
+                );
+            } else {
+                assert_eq!(
+                    reached, &round_one,
+                    "{label}: round-1 cut at look {look} must preserve round-1 distribution"
+                );
+                assert_eq!(
+                    mass_at(reached, b),
+                    0.0,
+                    "{label}: round-1 cut at look {look} leaked 2-hop node b"
+                );
+                if options.restart == 0.0 {
+                    assert_eq!(
+                        reached,
+                        &[(a, 1.0)],
+                        "{label}: round-1 cut at look {look} dropped `a`: {reached:?}"
+                    );
+                } else {
+                    assert!(
+                        (mass_at(reached, a) - 0.85).abs() < 1e-6,
+                        "{label}: round-1 cut at look {look} altered `a`: {reached:?}"
+                    );
+                    assert!(
+                        (mass_at(reached, z) - 0.15).abs() < 1e-6,
+                        "{label}: round-1 cut at look {look} altered `z`: {reached:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ppr_walk_deadline_mid_scan_after_rows_a_look_discards_partial_adjacency() {
+    use core_rows::store::ROWS_A_LOOK;
+
+    let (store, mut w) = Store::open_in_memory();
+    let mut pair = [id("mid-scan-z"), id("mid-scan-a")];
+    pair.sort();
+    let [z, a] = pair;
+    assert!(z < a);
+
+    let fanout = ROWS_A_LOOK + 12;
+    let mut links = doc(&key(&NOTE, "mid-scan"), room("a"), 100, 0, "", &[]);
+    links.edges.push((z, a, 1.0));
+    for n in 0..fanout {
+        links.edges.push((a, id(&format!("mid-scan-leaf-{n}")), 1.0));
+    }
+    index(&store, &mut w, &links);
+    let snap = store.snapshot();
+
+    // Round 1: `a` is last in frontier, uncached, and has `1 + fanout > ROWS_A_LOOK` edges.
+    // Look 6 fires inside `scan_in_time(a)` right after the first `ROWS_A_LOOK` edges.
+    let round_one = graph_walk(&snap, &sees_all(), &[z], 1);
+    let whole = graph_walk(&snap, &sees_all(), &[z], 2);
+    assert_eq!(whole.len(), 2 + fanout);
     let cuts = walk_cut_at_every_look(&snap, &whole, |view| {
-        graph_walk_with(view, &sees_all(), &seeds, 2, options)
+        graph_walk(view, &sees_all(), &[z], 2)
     });
+    assert_eq!(cuts.len(), 8);
+    for (look, reached) in cuts.iter().enumerate() {
+        if look < 3 {
+            assert_eq!(
+                reached,
+                &[(z, 1.0)],
+                "round-0 cut at look {look} must keep seed distribution"
+            );
+        } else {
+            assert_eq!(
+                reached, &round_one,
+                "mid-scan round-1 cut at look {look} must discard partial edges and keep round 1"
+            );
+            assert_eq!(
+                reached.len(),
+                2,
+                "round-1 cut at look {look} leaked partial leaf scan: {reached:?}"
+            );
+        }
+    }
 
-    // Look 0 cuts before expanding either seed: normalized seeds with total mass 1.0.
-    assert_eq!(cuts[0], [(first_seed, 0.75), (second_seed, 0.25)]);
-
-    // Look 2 cuts mid-round 0 after `first_seed` expanded (looks 0..=1) and before `second_seed`.
-    let mid_round_zero = &cuts[2];
-    let returned = 0.75 * RESTART;
-    assert!(
-        (mass_at(mid_round_zero, first_hop) - (0.75 * (1.0 - RESTART)) as f32).abs() < 1e-6,
-        "mid-round-0 cut must keep already-expanded 1-hop neighbor: {mid_round_zero:?}"
-    );
-    assert!(
-        (mass_at(mid_round_zero, second_seed) - (0.25 + returned * 0.25) as f32).abs() < 1e-6,
-        "mid-round-0 cut must keep unexpanded seed mass plus restart share: {mid_round_zero:?}"
-    );
-    assert!(
-        (mass_at(mid_round_zero, first_seed) - (returned * 0.75) as f32).abs() < 1e-6,
-        "mid-round-0 cut must flush restart share to expanded seed: {mid_round_zero:?}"
-    );
-    assert_eq!(mass_at(mid_round_zero, second_hop), 0.0);
-
-    // Once round 0 finishes (look >= 4), every round-1 cut preserves complete round-1 distribution.
-    assert_eq!(cuts.len(), 10);
-    for (look, reached) in cuts.iter().enumerate().skip(4) {
+    // Round 0: seed `a` itself has `> ROWS_A_LOOK` edges; look 2 cuts mid-scan after
+    // `ROWS_A_LOOK` edges and must discard the partial adjacency list and stop before round 1.
+    let seed_whole = graph_walk(&snap, &sees_all(), &[a], 1);
+    assert_eq!(seed_whole.len(), 2 + fanout);
+    let seed_cuts = walk_cut_at_every_look(&snap, &seed_whole, |view| {
+        graph_walk(view, &sees_all(), &[a], 1)
+    });
+    assert_eq!(seed_cuts.len(), 4);
+    for (look, reached) in seed_cuts.iter().enumerate() {
         assert_eq!(
-            reached, &round_one,
-            "mid-round-2 cut at look {look} must preserve complete round-1 distribution"
+            reached,
+            &[(a, 1.0)],
+            "round-0 mid-scan cut at look {look} must discard partial adjacency"
+        );
+    }
+    for look in 0..4 {
+        let view = WalkDeadline {
+            store: &snap,
+            left: std::cell::Cell::new(look),
+            cut: std::cell::Cell::new(false),
+        };
+        let reached = graph_walk(&view, &sees_all(), &[a], 2);
+        assert!(view.cut.get(), "look {look} must trigger a round-0 cut");
+        assert_unit_mass(&reached);
+        assert_eq!(
+            reached,
+            [(a, 1.0)],
+            "round-0 cut at look {look} with steps=2 must stop before round 1"
         );
     }
 }
