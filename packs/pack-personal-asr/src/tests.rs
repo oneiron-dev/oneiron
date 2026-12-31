@@ -191,6 +191,82 @@ fn false_starts_drop_out_but_an_ordinary_stutter_keeps_one_word() {
 }
 
 #[test]
+fn hyphenated_fillers_belong_to_the_compound() {
+    for (raw, expected) in [
+        ("Uh-huh, that works", "Uh-huh, that works"),
+        ("uh-oh", "Uh-oh"),
+        ("uh-uh", "Uh-uh"),
+        ("say well-uh and well‑um", "Say well-uh and well‑um"),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &PostEditOptions::default());
+        assert_eq!(edit.edited_text, expected);
+        assert_eq!(edit.fillers_removed, 0);
+    }
+}
+
+#[test]
+fn a_removed_hesitation_leaves_no_stray_punctuation() {
+    for (raw, expected) in [
+        ("Okay. Um. Let's go.", "Okay. Let's go."),
+        ("Um. Hello there.", "Hello there."),
+        ("I went, um. Then left.", "I went. Then left."),
+        ("Uh... Erm? Ah! Um, yes.", "Yes."),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &PostEditOptions::default());
+        assert_eq!(edit.edited_text, expected);
+    }
+}
+
+#[test]
+fn a_dot_prefix_keeps_its_space_but_a_full_stop_does_not() {
+    for (raw, expected) in [
+        ("open the .env file", "Open the .env file"),
+        ("about .5 percent", "About .5 percent"),
+        ("see ._cache", "See ._cache"),
+        ("hello .", "Hello."),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &PostEditOptions::default());
+        assert_eq!(edit.edited_text, expected);
+    }
+}
+
+#[test]
+fn only_function_words_collapse_across_case_and_grammatical_pairs_survive() {
+    for (raw, expected, removed) in [
+        ("ask Mark mark the file", "Ask Mark mark the file", 0),
+        ("the THE", "The", 1),
+        ("I know that that works.", "I know that that works.", 0),
+        ("He had had enough.", "He had had enough.", 0),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &PostEditOptions::default());
+        assert_eq!(edit.edited_text, expected);
+        assert_eq!(edit.fillers_removed, removed);
+    }
+}
+
+#[test]
+fn verified_replies_get_only_glossary_and_spacing_edits() {
+    for (reply, expected) in [
+        ("He had had enough.", "He had had enough."),
+        ("Uh-huh, that works.", "Uh-huh, that works."),
+        ("open the .env file", "open the .env file"),
+        ("um, go go  to oneiron .", "um, go go to Oneiron."),
+    ] {
+        let edit = post_edit_with_local_lm(
+            &format!("um {reply}"),
+            &["Oneiron".into()],
+            &PostEditOptions::default(),
+            PostEditRoute::LocalOnThisMachine,
+            LocalLmPolicy::default(),
+            |_| Some(reply.to_owned()),
+        );
+        assert!(edit.used_local_lm);
+        assert_eq!(edit.edited_text, expected);
+        assert_eq!(edit.fillers_removed, 0);
+    }
+}
+
+#[test]
 fn literals_are_opaque_to_filler_glossary_spacing_and_case_edits() {
     let raw = "`um  blink , uh` and http://um/blink https://uh/blink?a=ah /blink/um `uh_var`";
     let edit = post_edit_deterministic(raw, &["Blink".into()], &PostEditOptions::default());

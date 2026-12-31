@@ -97,8 +97,13 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn take_word(text: &str) -> (&str, &str) {
-    text.split_at(text.find(|c| !word_char(c)).unwrap_or(text.len()))
+// Keep compounds together for filler and stutter detection, including in lookahead.
+fn speech_char(c: char) -> bool {
+    word_char(c) || matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' | '\u{2013}')
+}
+
+fn take_word(text: &str, part: impl Fn(char) -> bool) -> (&str, &str) {
+    text.split_at(text.find(|c| !part(c)).unwrap_or(text.len()))
 }
 
 fn filler(word: &str) -> bool {
@@ -107,19 +112,46 @@ fn filler(word: &str) -> bool {
         .any(|f| word.eq_ignore_ascii_case(f))
 }
 
+fn stutter(word: &str, next: &str) -> bool {
+    if word == next {
+        return word.chars().all(word_char)
+            && !word.eq_ignore_ascii_case("had")
+            && !word.eq_ignore_ascii_case("that");
+    }
+    const FUNCTION_WORDS: &[&str] = &[
+        "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "but", "is", "are", "was",
+        "were", "be", "it", "this", "we", "i", "you", "he", "she", "they", "at", "by", "with",
+        "from", "as", "if", "so", "do", "did", "not", "no", "my", "our", "your",
+    ];
+    word.eq_ignore_ascii_case(next) && FUNCTION_WORDS.iter().any(|w| word.eq_ignore_ascii_case(w))
+}
+
+fn after_hesitation<'a>(tail: &'a str, out: &mut String) -> &'a str {
+    // Keep the stop after actual prose ("I went, um.") but not after another stop.
+    if tail.starts_with(['.', '?', '!']) {
+        let prose = out.trim_end_matches([' ', '\t']).trim_end_matches(',');
+        if prose.ends_with(word_char) {
+            out.truncate(prose.len());
+            return tail;
+        }
+    }
+    tail.trim_start_matches([',', '.', '?', '!'])
+        .trim_start_matches([' ', '\t'])
+}
+
 /// A repetition normally keeps one copy. A repeated article between two hesitations
 /// ("um the the uh") is a false start: discard the whole run, not the following noun.
 fn without_fillers(mut text: &str, removed: &mut usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut after_filler = false;
-    while let Some(start) = text.find(word_char) {
+    while let Some(start) = text.find(speech_char) {
         let (gap, words) = text.split_at(start);
         out.push_str(gap);
-        let (word, mut tail) = take_word(words);
+        let (word, mut tail) = take_word(words, speech_char);
         let mut repeats = 0;
         while tail.starts_with([' ', '\t']) {
-            let (next, rest) = take_word(tail.trim_start_matches([' ', '\t']));
-            if !word.eq_ignore_ascii_case(next) {
+            let (next, rest) = take_word(tail.trim_start_matches([' ', '\t']), speech_char);
+            if !stutter(word, next) {
                 break;
             }
             tail = rest;
@@ -132,14 +164,11 @@ fn without_fillers(mut text: &str, removed: &mut usize) -> String {
             && ["a", "an", "the"]
                 .iter()
                 .any(|a| word.eq_ignore_ascii_case(a))
-            && filler(take_word(tail.trim_start_matches([' ', '\t'])).0);
+            && filler(take_word(tail.trim_start_matches([' ', '\t']), speech_char).0);
         after_filler = filler(word);
         if after_filler || restart {
             *removed += 1;
-            text = tail
-                .strip_prefix(',')
-                .unwrap_or(tail)
-                .trim_start_matches([' ', '\t']);
+            text = after_hesitation(tail, &mut out);
         } else {
             out.push_str(word);
             text = tail;
@@ -149,16 +178,21 @@ fn without_fillers(mut text: &str, removed: &mut usize) -> String {
     out
 }
 
+fn sentence_end(c: char, rest: &str) -> bool {
+    matches!(c, '?' | '!' | '\n') || c == '.' && !rest.starts_with(word_char)
+}
+
 /// A prose slice may have literal neighbors. Leave a single separating space there.
 fn tidy_spaces(text: &str, at_start: bool, at_end: bool) -> String {
     let mut result = String::with_capacity(text.len());
     let mut space = false;
-    for c in text.chars() {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
         if matches!(c, ' ' | '\t') {
             space = !(at_start && result.is_empty() || result.ends_with('\n'));
             continue;
         }
-        if space && !matches!(c, ',' | '.' | '!' | '?' | ';' | ':' | '\r' | '\n') {
+        if space && !matches!(c, ',' | ';' | ':' | '\r') && !sentence_end(c, chars.as_str()) {
             result.push(' ');
         }
         space = false;
@@ -194,7 +228,8 @@ fn match_term<'a>(mut text: &'a str, term: &str) -> Option<&'a str> {
 
 fn ordinary_word(word: &str, tail: &str) -> bool {
     word.chars().all(char::is_lowercase)
-        && !tail.starts_with(['(', '[', '=', '-', '@'])
+        && !tail.starts_with(['(', '[', '=', '@'])
+        && (!tail.starts_with('-') || filler(word))
         && !tail.starts_with("::")
         && !tail
             .strip_prefix('.')
@@ -206,12 +241,13 @@ struct Cleanup<'a> {
     text: String,
     hits: BTreeSet<&'a str>,
     removed: usize,
+    verified_reply: bool,
 }
 
 impl<'a> Cleanup<'a> {
     fn prose(&mut self, text: &str, terms: &[&'a str], options: &PostEditOptions, at_end: bool) {
         let stripped;
-        let text = if options.remove_fillers {
+        let text = if !self.verified_reply && options.remove_fillers {
             stripped = without_fillers(text, &mut self.removed);
             stripped.as_str()
         } else {
@@ -224,16 +260,17 @@ impl<'a> Cleanup<'a> {
         } else {
             text
         };
+        let capitalize = !self.verified_reply && options.clean_punctuation;
         let mut first = self.text.is_empty() || self.text.ends_with(['.', '!', '?', '\n']);
         while let Some(c) = rest.chars().next() {
             if word_char(c) {
-                rest = self.word(rest, terms, first && options.clean_punctuation);
+                rest = self.word(rest, terms, first && capitalize);
                 first = false;
                 continue;
             }
             rest = &rest[c.len_utf8()..];
             self.text.push(c);
-            if matches!(c, '?' | '!' | '\n') || c == '.' && !rest.starts_with(word_char) {
+            if sentence_end(c, rest) {
                 first = true;
             }
         }
@@ -247,7 +284,7 @@ impl<'a> Cleanup<'a> {
                 return tail;
             }
         }
-        let (word, tail) = take_word(text);
+        let (word, tail) = take_word(text, word_char);
         if capitalize && ordinary_word(word, tail) {
             let mut chars = word.chars();
             if let Some(c) = chars.next() {
@@ -274,7 +311,10 @@ fn cleanup(
         terms.dedup();
     }
     let source = reply.unwrap_or(raw);
-    let mut edit = Cleanup::default();
+    let mut edit = Cleanup {
+        verified_reply: reply.is_some(),
+        ..Cleanup::default()
+    };
     let mut start = 0;
     if options.preserve_code_like {
         for range in literals(source) {
@@ -290,7 +330,7 @@ fn cleanup(
         edited_text: edit.text,
         glossary_hits: edit.hits.into_iter().map(str::to_owned).collect(),
         fillers_removed: edit.removed,
-        used_local_lm: reply.is_some(),
+        used_local_lm: edit.verified_reply,
         fallback_reason: None,
     }
 }
