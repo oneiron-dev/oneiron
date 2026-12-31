@@ -609,8 +609,9 @@ impl ActiveCut {
     }
 
     /// True when this act is an internal pack-chain read or model-slot call originating inside
-    /// this dispatch child's verified bound seat work try (zero person holders in the actor chain,
-    /// not a carried forward, and not after a blind forward submission).
+    /// this dispatch child's verified bound seat work try (zero person holders in the actor chain
+    /// or `for_whom`, not a carried forward, not after a blind forward submission, and not
+    /// `is_read_of_own_start`, which keeps full `admit_ceiling_layer` admission).
     pub(crate) fn is_seat_inner_read_or_model_call(
         &self,
         f: &Flight,
@@ -634,6 +635,9 @@ impl ActiveCut {
         let Some(seat_pin) = &self.record.seat else {
             return false;
         };
+        if f.for_whom.is_some_and(|h| h.kind == HolderKind::Person) {
+            return false;
+        }
         let pack_h = judge::pack_holder(&self.record.pack);
         let seat_h = judge::pack_holder(&seat_pin.name);
         let ProvedActor::Carried { first, chain, .. } = &f.actor else {
@@ -645,6 +649,9 @@ impl ActiveCut {
             || chain[1] != seat_h
             || !chain.iter().all(|h| h.kind == HolderKind::Pack)
         {
+            return false;
+        }
+        if self.is_read_of_own_start(f) {
             return false;
         }
         if !verb.is_write() {
@@ -1382,7 +1389,16 @@ pub(crate) fn admit_cut_after_power(
         return check_seat_fill_pins(read, active);
     }
     if active.is_seat_inner_read_or_model_call(f, &judged.owner, &judged.verb) {
-        return check_seat_inner_pins(read, active, f, &judged.owner);
+        return admit_seat_inner_ceilings(
+            read,
+            active,
+            f,
+            &judged.owner,
+            &judged.verb,
+            &judged.power,
+            &judged.power.allowed,
+            &judged.money,
+        );
     }
     if (judged.verb.name == case_sources::VERB_FORK || judged.verb.name == case_sources::VERB_WEAVE)
         && active.record.case_sources.is_none()
@@ -1412,7 +1428,17 @@ pub(crate) fn allows_power_at(
     }
     if active.is_seat_inner_read_or_model_call(f, &row.owner, &row.entry.decl) {
         return admit_cut_reach(&active.record.cut, &Reach::At(place)).is_ok()
-            && check_seat_inner_pins(read, active, f, &row.owner).is_ok();
+            && admit_seat_inner_ceilings(
+                read,
+                active,
+                f,
+                &row.owner,
+                &row.entry.decl,
+                power,
+                &power.allowed,
+                &judge::Money::None,
+            )
+            .is_ok();
     }
     if !active.record.cut.allows_verb(&row.entry.decl.name) {
         return false;
@@ -1645,7 +1671,16 @@ pub(crate) fn admit_cut_pre_commit(
         return Ok(());
     }
     if active.is_seat_inner_read_or_model_call(f, &judged.owner, &judged.verb) {
-        return check_seat_inner_pins(read, active, f, &judged.owner);
+        return admit_seat_inner_ceilings(
+            read,
+            active,
+            f,
+            &judged.owner,
+            &judged.verb,
+            &judged.power,
+            allowed,
+            &judged.money,
+        );
     }
     if (judged.verb.name == case_sources::VERB_FORK || judged.verb.name == case_sources::VERB_WEAVE)
         && active.record.case_sources.is_none()
@@ -1654,6 +1689,33 @@ pub(crate) fn admit_cut_pre_commit(
     }
     for c in &active.record.ceilings {
         admit_ceiling_layer(read, c, f, judged, allowed)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn admit_seat_inner_ceilings(
+    read: &ReadState,
+    active: &ActiveCut,
+    f: &Flight,
+    owner: &Name,
+    verb: &core_pack_api::VerbDecl,
+    power: &judge::Power,
+    allowed: &core_grant::Allowed,
+    money: &judge::Money,
+) -> Result<(), Refusal> {
+    check_seat_inner_pins(read, active, f, owner)?;
+    let require_non_proposal = verb.is_write() && !power.is_proposal_grant();
+    for c in &active.record.ceilings {
+        check_ancestor_non_persons(
+            read,
+            c,
+            &f.origin,
+            power,
+            allowed,
+            money,
+            require_non_proposal,
+        )?;
     }
     Ok(())
 }
@@ -1885,6 +1947,32 @@ fn check_ancestor_non_persons(
                 require_non_proposal,
                 true,
             )?;
+        }
+        check_fill_packs_on_the_way_reach(c, power)?;
+    }
+    Ok(())
+}
+
+fn check_fill_packs_on_the_way_reach(
+    c: &LaunchCeiling,
+    power: &judge::Power,
+) -> Result<(), Refusal> {
+    let filler = power.asked.first();
+    let core_h = judge::pack_holder(&core_pack::CORE);
+    for pack in power
+        .holders
+        .iter()
+        .filter(|h| h.kind == HolderKind::Pack && Some(*h) != filler && **h != core_h)
+    {
+        let cells = non_person_cells(c, pack).ok_or_else(run_narrowed)?;
+        let covered = cells.is_empty()
+            || cells.iter().any(|cell| {
+                cell.reaches
+                    .iter()
+                    .all(|r| reach_covers_at(r, &power.reach, &c.project_ancestors))
+            });
+        if !covered {
+            return Err(run_narrowed());
         }
     }
     Ok(())
@@ -6054,6 +6142,1517 @@ mod tests {
             obs.lock().unwrap().selector_fact_sight.pop(),
             Some(false),
             "PurePowerSelect::read_declared_fact must reject RequiresReadSight at beta under launch-time frozen_readers(alpha)"
+        );
+    }
+    const SEAT_PACK: Name = Name::new("seat");
+    const SEAT_READ: Name = Name::new("seat.read");
+    const MODEL_PACK: Name = Name::new("model");
+    const MODEL_SLOT_SERVE: Name = Name::new("model.slot.serve");
+    const MODEL_OFFERS: Name = Name::new("model.offers");
+    const MODEL_GENERATE: Name = Name::new("model.generate");
+    const MODEL_FX_ROWS: Name = Name::new("model.rows");
+    const WIREFILL_PACK: Name = Name::new("wirefill");
+    const WIREFILL_SERVE: Name = Name::new("wirefill.serve");
+    const WIREFILL_FX_ROWS: Name = Name::new("wirefill.rows");
+
+    struct SeatInnerFixture {
+        _folder: tempfile::TempDir,
+        gate: Gate,
+        dispatch_decl: Declaration,
+        seat_decl: Declaration,
+        owner_key: KeyHandle,
+        seq: u64,
+    }
+
+    impl SeatInnerFixture {
+        fn open() -> Self {
+            let mut dispatch_decl = Declaration::new(spawn::DISPATCH_PACK, Version::new(0, 1, 0));
+            dispatch_decl.body = BodyForm::Compiled;
+            dispatch_decl.verbs = vec![VerbDecl::read(
+                spawn::DISPATCH_STEP,
+                Name::new("dispatch.req"),
+                Name::new("dispatch.ans"),
+            )];
+
+            let mut seat_decl = Declaration::new(SEAT_PACK, Version::new(0, 1, 0));
+            seat_decl.body = BodyForm::Compiled;
+            seat_decl.verbs = vec![VerbDecl::read(
+                SEAT_READ,
+                Name::new("seat.req"),
+                Name::new("seat.ans"),
+            )];
+
+            let mut model_decl = Declaration::new(MODEL_PACK, Version::new(0, 1, 0));
+            model_decl.body = BodyForm::Compiled;
+            model_decl.effects = vec![EffectDecl {
+                name: MODEL_FX_ROWS,
+                guarded: false,
+            }];
+            model_decl.ports_offered = vec![
+                core_pack_api::PortDecl::new(
+                    crate::tables::ports::MODEL_SLOT,
+                    Name::new("model.req"),
+                    Name::new("model.ans"),
+                )
+                .with(core_pack_api::PortOperation::new(
+                    MODEL_SLOT_SERVE,
+                    core_pack_api::Reach::Inside,
+                    Name::new("model.req"),
+                    Name::new("model.ans"),
+                )),
+            ];
+            model_decl.verbs = vec![
+                VerbDecl::read(MODEL_OFFERS, Name::new("model.req"), Name::new("model.ans")),
+                VerbDecl::write(
+                    MODEL_GENERATE,
+                    Name::new("model.req"),
+                    Name::new("model.ans"),
+                    core_checkin::classes::REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &[MODEL_FX_ROWS, core_pack_api::body::EFFECT_A_MODEL_ANSWERS],
+                )
+                .calling(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
+            ];
+
+            let mut wirefill_decl = Declaration::new(WIREFILL_PACK, Version::new(0, 1, 0));
+            wirefill_decl.body = BodyForm::Compiled;
+            wirefill_decl.effects = vec![EffectDecl {
+                name: WIREFILL_FX_ROWS,
+                guarded: false,
+            }];
+            wirefill_decl.ports_filled = vec![crate::tables::ports::MODEL_SLOT];
+            wirefill_decl.verbs = vec![
+                VerbDecl::write(
+                    WIREFILL_SERVE,
+                    Name::new("model.req"),
+                    Name::new("model.ans"),
+                    core_checkin::classes::REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &[WIREFILL_FX_ROWS],
+                )
+                .filling(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
+            ];
+
+            let mut agentdef_decl = Declaration::new(spawn::AGENTDEF_PACK, Version::new(0, 1, 0));
+            agentdef_decl.body = BodyForm::Compiled;
+            agentdef_decl.verbs = vec![VerbDecl::read(
+                spawn::AGENTDEF_GET,
+                Name::new("agentdef.req"),
+                Name::new("agentdef.ans"),
+            )];
+
+            let decls = vec![
+                dispatch_decl.clone(),
+                seat_decl.clone(),
+                model_decl,
+                wirefill_decl,
+                agentdef_decl,
+            ];
+            let bodies: Vec<Arc<dyn CompiledBody + Send + Sync>> = decls
+                .iter()
+                .map(|d| -> Arc<dyn CompiledBody + Send + Sync> {
+                    Arc::new(RunCutActBody { pin: d.pin() })
+                })
+                .collect();
+
+            let folder = tempfile::tempdir().expect("tempdir");
+            let mut gate = Gate::open(OpenArgs {
+                store: StoreAt::Folder(folder.path().join("vault")),
+                keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
+                compiled: decls.clone(),
+                bodies,
+                ports: Ports::default(),
+                start: Start::OwnersKey,
+                first_person: "Owner".into(),
+                times: at(1_000),
+            })
+            .expect("gate opens");
+            let owner_key = gate.signing_key.expect("owner key");
+            let mut seq = 2_000u64;
+
+            for decl in &decls {
+                seq += 10;
+                let t = at(seq);
+                let install_call =
+                    CallId::of(&[b"seat-inner-install", decl.name.as_str().as_bytes()]);
+                let msg = gate.challenge_for(install_call, t).message();
+                let req = CallReq {
+                    call: install_call,
+                    verb: core_pack::verbs::INSTALL,
+                    input: ActInput {
+                        place: None,
+                        args: decl.encode(),
+                        ..ActInput::default()
+                    }
+                    .encode(),
+                    presented: Presented::Key {
+                        key: gate.keystore.public(&owner_key).expect("pub"),
+                        signature: gate
+                            .keystore
+                            .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                            .expect("sig"),
+                    },
+                    for_whom: None,
+                    place: vault_place(),
+                };
+                assert!(
+                    matches!(gate.call(req, t), CallAnswer::Done { .. }),
+                    "install {} failed",
+                    decl.name
+                );
+                seq += 10;
+                let _ = gate.tick(at(seq), TickBudget::default());
+            }
+
+            Self {
+                _folder: folder,
+                gate,
+                dispatch_decl,
+                seat_decl,
+                owner_key,
+                seq,
+            }
+        }
+
+        fn admit(&mut self, kind: PersonKind, label: &str) -> PersonId {
+            let out = call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                INVITE,
+                &InviteArgs {
+                    kind,
+                    label: label.into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                },
+                vault_place(),
+            );
+            let invited: Invited = postcard::from_bytes(&out).expect("invited");
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                ACCEPT,
+                &InvitationArgs {
+                    invitation: invited.invitation,
+                },
+                vault_place(),
+            );
+            if kind == PersonKind::Agent {
+                let machine = MachineId(self.gate.machine());
+                call_owner_settled(
+                    &mut self.gate,
+                    self.owner_key,
+                    &mut self.seq,
+                    NAME_AGENT,
+                    &AgentNamed {
+                        agent: invited.person,
+                        machine,
+                        moved_from: None,
+                    },
+                    vault_place(),
+                );
+            }
+            invited.person
+        }
+
+        fn give_holder(
+            &mut self,
+            holder: Holder,
+            powers: &[Name],
+            reach: Reach,
+            line_maxima: BTreeMap<Id, u64>,
+        ) -> core_grant::GrantId {
+            let before: BTreeSet<core_grant::GrantId> = self
+                .gate
+                .folded
+                .grant
+                .standing_of(&holder)
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                GIVE,
+                &Give {
+                    holder,
+                    role: None,
+                    powers: powers.iter().cloned().collect(),
+                    reach,
+                    kind: GrantKind::Ordinary,
+                    line_maxima,
+                    widens: None,
+                },
+                vault_place(),
+            );
+            self.gate
+                .folded
+                .grant
+                .standing_of(&holder)
+                .into_iter()
+                .map(|g| g.id)
+                .find(|id| !before.contains(id))
+                .expect("new grant for holder")
+        }
+
+        fn widen_grant(
+            &mut self,
+            grant: core_grant::GrantId,
+            holder: Holder,
+            powers: &[Name],
+            reach: Reach,
+            line_maxima: BTreeMap<Id, u64>,
+        ) {
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                GIVE,
+                &Give {
+                    holder,
+                    role: None,
+                    powers: powers.iter().cloned().collect(),
+                    reach,
+                    kind: GrantKind::Ordinary,
+                    line_maxima,
+                    widens: Some(grant),
+                },
+                vault_place(),
+            );
+        }
+
+        fn take_back(&mut self, grant: core_grant::GrantId) {
+            call_owner_settled(
+                &mut self.gate,
+                self.owner_key,
+                &mut self.seq,
+                TAKE_BACK,
+                &TakeBack { grant },
+                vault_place(),
+            );
+        }
+
+        fn read_state(&mut self) -> ReadState {
+            self.seq += 10;
+            self.gate.read_state(at(self.seq))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn bound_seat_cut(
+            &self,
+            read: &ReadState,
+            ceilings: Vec<LaunchCeiling>,
+            starter: Holder,
+            agent: PersonId,
+            launch_place: Place,
+            cut: RunCut,
+            powers: Option<BTreeSet<Name>>,
+            spawn: Option<spawn::SpawnBinding>,
+        ) -> ActiveCut {
+            active_cut(
+                read,
+                RunCutRecord {
+                    binding: tid("seat-inner-binding"),
+                    work: tid("seat-inner-work"),
+                    opening_act: tid("seat-inner-opening"),
+                    run_id: tid("seat-inner-run"),
+                    parent: None,
+                    agent: agent.0,
+                    starter,
+                    pack: spawn::DISPATCH_PACK,
+                    pin: self.dispatch_decl.pin(),
+                    work_kind: spawn::DISPATCH_STEP,
+                    session: None,
+                    launch_place,
+                    cut,
+                    powers,
+                    seat: Some(self.seat_decl.pin()),
+                    spawn,
+                    inputs: InputsOnly::default(),
+                    ceilings,
+                    opening_request: tid("seat-inner-opening-req"),
+                    opening_seq: read.snapshot.seq(),
+                    opened_at: read.times.recording,
+                    case_sources: None,
+                    ancestor_actors: BTreeSet::new(),
+                    contributors: ContributorLedger::default(),
+                },
+            )
+        }
+
+        fn seat_flight(
+            read: &ReadState,
+            verb: &Name,
+            chain: Vec<Holder>,
+            fills: Option<Fill>,
+            for_whom: Option<Holder>,
+            place: Place,
+            input: Vec<u8>,
+        ) -> Flight {
+            let outer = CallId::of(&[b"seat-inner-outer"]);
+            let in_fill = u8::from(fills.is_some());
+            let origin = Origin::Nested {
+                outer,
+                chain: chain.clone(),
+                fills,
+                in_fill,
+                audience: Vec::new(),
+                bound: Vec::new(),
+                read: Vec::new(),
+                carried: None,
+                ordinal: 0,
+            };
+            let actor = ProvedActor::Carried {
+                outer,
+                first: chain[0],
+                chain,
+                owner_grade: false,
+                sign_in_alone: false,
+            };
+            let mut f = make_flight(read, verb, origin, actor, place);
+            f.call = CallId::of(&[b"seat-inner-call", verb.as_str().as_bytes()]);
+            f.for_whom = for_whom;
+            f.input = input;
+            f.from_outer.work_of_try = Some(WorkId(tid("seat-inner-work")));
+            f
+        }
+    }
+
+    fn make_fork_record(def: Id, version: u32) -> spawn::forks::Record {
+        #[derive(Serialize)]
+        struct MirrorForkSeal {
+            request: core_pack_api::ContentHash,
+            resolution: core_pack_api::ContentHash,
+        }
+        #[derive(Serialize)]
+        struct MirrorVersionRef {
+            definition: Id,
+            version: u32,
+        }
+        #[derive(Serialize)]
+        struct MirrorForkRecord {
+            seal: MirrorForkSeal,
+            kind: String,
+            chain: Vec<MirrorVersionRef>,
+            inline: Option<core_pack_api::ContentHash>,
+            digest: core_pack_api::ContentHash,
+            view: Option<()>,
+        }
+        let mirror = MirrorForkRecord {
+            seal: MirrorForkSeal {
+                request: core_pack_api::ContentHash::of(b"fork-req"),
+                resolution: core_pack_api::ContentHash::of(b"fork-res"),
+            },
+            kind: "fork".into(),
+            chain: vec![MirrorVersionRef {
+                definition: def,
+                version,
+            }],
+            inline: None,
+            digest: core_pack_api::ContentHash::of(b"fork-digest"),
+            view: None,
+        };
+        let bytes = postcard::to_allocvec(&mirror).expect("encode mirror fork record");
+        postcard::from_bytes(&bytes).expect("decode spawn::forks::Record")
+    }
+
+    fn encode_agentdef_get_input(definition: Id, version: u32) -> Vec<u8> {
+        #[derive(Serialize)]
+        struct MirrorGetArgs {
+            definition: Id,
+            version: Option<u32>,
+        }
+        ActInput {
+            place: None,
+            args: postcard::to_allocvec(&MirrorGetArgs {
+                definition,
+                version: Some(version),
+            })
+            .expect("encode GetArgs"),
+            ..ActInput::default()
+        }
+        .encode()
+    }
+
+    #[test]
+    fn seat_inner_ceiling_blocks_post_launch_pack_grant_widening_and_regrant() {
+        let mut fx = SeatInnerFixture::open();
+        let starter = fx.admit(PersonKind::Human, "SeatStarter");
+        let agent = fx.admit(PersonKind::Agent, "SeatAgent");
+        let starter_h = Holder::person(starter);
+        let agent_h = Holder::person(agent);
+        let dispatch_h = judge::pack_holder(&spawn::DISPATCH_PACK);
+        let seat_h = judge::pack_holder(&SEAT_PACK);
+        let model_h = judge::pack_holder(&MODEL_PACK);
+        let wirefill_h = judge::pack_holder(&WIREFILL_PACK);
+
+        let home_place = Place {
+            facet: Axis::One(tid("seat-home")),
+            ..vault_place()
+        };
+        let other_place = Place {
+            facet: Axis::One(tid("seat-other")),
+            ..vault_place()
+        };
+        let narrow_cut = RunCut {
+            verbs: Some(BTreeSet::new()),
+            places: Some(BTreeSet::from([home_place])),
+            ..RunCut::default()
+        };
+
+        // At launch:
+        // - `dispatch` and `model` have `model.offers` + `model.generate` at Vault.
+        // - `seat` has ONLY `model.generate` (missing `model.offers`).
+        // - `wirefill` has `wirefill.serve` ONLY at `other_place` (narrower place).
+        fx.give_holder(
+            dispatch_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        fx.give_holder(
+            model_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        let seat_gen_grant =
+            fx.give_holder(seat_h, &[MODEL_GENERATE], Reach::Vault, BTreeMap::new());
+        fx.give_holder(
+            wirefill_h,
+            &[WIREFILL_SERVE],
+            Reach::At(other_place),
+            BTreeMap::new(),
+        );
+
+        let read_launch = fx.read_state();
+        let ceiling_launch =
+            LaunchCeiling::freeze(&read_launch, starter_h, agent_h, None).expect("freeze launch");
+        let active_launch = fx.bound_seat_cut(
+            &read_launch,
+            vec![ceiling_launch.clone()],
+            starter_h,
+            agent,
+            home_place,
+            narrow_cut.clone(),
+            Some(BTreeSet::new()),
+            None,
+        );
+
+        // Post-launch widening while child run is in flight:
+        // 1) Grant missing `model.offers` to `seat`.
+        // 2) Widen `wirefill.serve` to `home_place`.
+        let seat_offers_grant =
+            fx.give_holder(seat_h, &[MODEL_OFFERS], Reach::Vault, BTreeMap::new());
+        fx.give_holder(
+            wirefill_h,
+            &[WIREFILL_SERVE],
+            Reach::At(home_place),
+            BTreeMap::new(),
+        );
+        let read_widened = fx.read_state();
+
+        // 1a. Seat inner read (`model.offers`) widened after launch -> refused at all 3 sites.
+        let offers_row = read_widened
+            .verbs
+            .get(&MODEL_OFFERS)
+            .expect("offers row")
+            .clone();
+        let offers_flight = SeatInnerFixture::seat_flight(
+            &read_widened,
+            &MODEL_OFFERS,
+            vec![dispatch_h, seat_h],
+            None,
+            None,
+            home_place,
+            ActInput::default().encode(),
+        );
+        let offers_power = judge::judge_power(
+            &read_widened,
+            &offers_row.entry.decl,
+            &offers_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("live judge_power succeeds after post-launch grant");
+        let offers_judged = make_judged(
+            &read_widened,
+            &MODEL_OFFERS,
+            offers_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            offers_power.clone(),
+        );
+        assert!(active_launch.is_seat_inner_read_or_model_call(
+            &offers_flight,
+            &offers_judged.owner,
+            &offers_judged.verb,
+        ));
+        assert_eq!(
+            admit_cut_after_power(
+                &read_widened,
+                &active_launch,
+                &offers_flight,
+                &offers_judged
+            )
+            .expect_err("post-launch pack read grant widening must be refused")
+            .word,
+            RUN_NARROWED
+        );
+        assert!(
+            !allows_power_at(
+                &read_widened,
+                &active_launch,
+                &offers_flight,
+                &offers_judged,
+                &offers_row,
+                &offers_power,
+                home_place,
+            ),
+            "allows_power_at must refuse post-launch pack read grant widening"
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_widened,
+                &active_launch,
+                &offers_flight,
+                &offers_judged,
+                &offers_power.allowed,
+                &Batch::new(),
+            )
+            .expect_err("admit_cut_pre_commit must refuse post-launch pack read grant widening")
+            .word,
+            RUN_NARROWED
+        );
+
+        // 1b. `MODEL_SLOT` fill (`wirefill.serve`) widened from narrower place -> refused at all 3 sites.
+        let serve_row = read_widened
+            .verbs
+            .get(&WIREFILL_SERVE)
+            .expect("wirefill.serve row")
+            .clone();
+        let on_the_way = OnTheWay {
+            asked: vec![dispatch_h, seat_h, model_h],
+            power: MODEL_GENERATE,
+            reach: Reach::At(home_place),
+        };
+        let fill = Fill {
+            line: PortCall::new(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
+            by_pack: MODEL_PACK,
+            by_verb: MODEL_GENERATE,
+            depth: 1,
+            on_the_way: on_the_way.clone(),
+        };
+        let fill_flight = SeatInnerFixture::seat_flight(
+            &read_widened,
+            &WIREFILL_SERVE,
+            vec![dispatch_h, seat_h, model_h],
+            Some(fill),
+            None,
+            home_place,
+            ActInput::default().encode(),
+        );
+        let fill_power = judge::judge_fill_power(
+            &read_widened,
+            &serve_row.entry.decl,
+            wirefill_h,
+            &on_the_way,
+            &fill_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("live judge_fill_power succeeds after post-launch place widening");
+        let fill_judged = make_judged(
+            &read_widened,
+            &WIREFILL_SERVE,
+            fill_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            fill_power.clone(),
+        );
+        assert!(active_launch.is_seat_inner_read_or_model_call(
+            &fill_flight,
+            &fill_judged.owner,
+            &fill_judged.verb,
+        ));
+        assert_eq!(
+            admit_cut_after_power(&read_widened, &active_launch, &fill_flight, &fill_judged)
+                .expect_err("post-launch narrower-place fill grant widening must be refused")
+                .word,
+            RUN_NARROWED
+        );
+        assert!(
+            !allows_power_at(
+                &read_widened,
+                &active_launch,
+                &fill_flight,
+                &fill_judged,
+                &serve_row,
+                &fill_power,
+                home_place,
+            ),
+            "allows_power_at must refuse post-launch narrower-place fill grant widening"
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_widened,
+                &active_launch,
+                &fill_flight,
+                &fill_judged,
+                &fill_power.allowed,
+                &Batch::new(),
+            )
+            .expect_err("admit_cut_pre_commit must refuse post-launch narrower-place fill widening")
+            .word,
+            RUN_NARROWED
+        );
+
+        // 1c. Multi-hop ancestor ceiling: child ceiling has post-launch grants, ancestor does not.
+        let ceiling_child =
+            LaunchCeiling::freeze(&read_widened, starter_h, agent_h, None).expect("freeze child");
+        let active_multi = fx.bound_seat_cut(
+            &read_widened,
+            vec![ceiling_launch, ceiling_child.clone()],
+            starter_h,
+            agent,
+            home_place,
+            narrow_cut.clone(),
+            Some(BTreeSet::new()),
+            None,
+        );
+        assert_eq!(
+            admit_cut_after_power(&read_widened, &active_multi, &offers_flight, &offers_judged)
+                .expect_err("ancestor ceiling must refuse post-ancestor-launch pack grant widening")
+                .word,
+            RUN_NARROWED
+        );
+        assert!(
+            !allows_power_at(
+                &read_widened,
+                &active_multi,
+                &offers_flight,
+                &offers_judged,
+                &offers_row,
+                &offers_power,
+                home_place,
+            ),
+            "allows_power_at must enforce ancestor ceiling pack cells"
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_widened,
+                &active_multi,
+                &offers_flight,
+                &offers_judged,
+                &offers_power.allowed,
+                &Batch::new(),
+            )
+            .expect_err("admit_cut_pre_commit must enforce ancestor ceiling pack cells")
+            .word,
+            RUN_NARROWED
+        );
+
+        // 2. Revoke launch-time Grants of `seat` and issue brand-new Grants while run is in flight:
+        //    pinned `live_grant_covers` MUST refuse both read (`model.offers`) and fill (`wirefill.serve`).
+        let active_standing = fx.bound_seat_cut(
+            &read_widened,
+            vec![ceiling_child],
+            starter_h,
+            agent,
+            home_place,
+            narrow_cut,
+            Some(BTreeSet::new()),
+            None,
+        );
+        admit_cut_after_power(
+            &read_widened,
+            &active_standing,
+            &offers_flight,
+            &offers_judged,
+        )
+        .expect("baseline read passes while launch-time grant stands");
+        admit_cut_after_power(&read_widened, &active_standing, &fill_flight, &fill_judged)
+            .expect("baseline fill passes while launch-time grants stand");
+
+        fx.take_back(seat_offers_grant);
+        fx.take_back(seat_gen_grant);
+        fx.give_holder(
+            seat_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        let read_regranted = fx.read_state();
+
+        let offers_power_re = judge::judge_power(
+            &read_regranted,
+            &offers_row.entry.decl,
+            &offers_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("live judge_power succeeds under re-granted pack grant");
+        let offers_judged_re = make_judged(
+            &read_regranted,
+            &MODEL_OFFERS,
+            offers_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            offers_power_re.clone(),
+        );
+        assert_eq!(
+            admit_cut_after_power(
+                &read_regranted,
+                &active_standing,
+                &offers_flight,
+                &offers_judged_re,
+            )
+            .expect_err("revoked-and-regranted pack read must be refused")
+            .word,
+            RUN_NARROWED
+        );
+        assert!(
+            !allows_power_at(
+                &read_regranted,
+                &active_standing,
+                &offers_flight,
+                &offers_judged_re,
+                &offers_row,
+                &offers_power_re,
+                home_place,
+            ),
+            "allows_power_at must refuse revoked-and-regranted pack grant"
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_regranted,
+                &active_standing,
+                &offers_flight,
+                &offers_judged_re,
+                &offers_power_re.allowed,
+                &Batch::new(),
+            )
+            .expect_err("admit_cut_pre_commit must refuse revoked-and-regranted pack grant")
+            .word,
+            RUN_NARROWED
+        );
+
+        let fill_power_re = judge::judge_fill_power(
+            &read_regranted,
+            &serve_row.entry.decl,
+            wirefill_h,
+            &on_the_way,
+            &fill_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("live judge_fill_power succeeds under re-granted on_the_way pack grant");
+        let fill_judged_re = make_judged(
+            &read_regranted,
+            &WIREFILL_SERVE,
+            fill_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            fill_power_re.clone(),
+        );
+        assert_eq!(
+            admit_cut_after_power(
+                &read_regranted,
+                &active_standing,
+                &fill_flight,
+                &fill_judged_re,
+            )
+            .expect_err("revoked-and-regranted on_the_way pack grant must refuse fill")
+            .word,
+            RUN_NARROWED
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_regranted,
+                &active_standing,
+                &fill_flight,
+                &fill_judged_re,
+                &fill_power_re.allowed,
+                &Batch::new(),
+            )
+            .expect_err("admit_cut_pre_commit must refuse revoked-and-regranted fill way grant")
+            .word,
+            RUN_NARROWED
+        );
+    }
+
+    #[test]
+    fn seat_inner_ceiling_blocks_post_launch_budget_line_maxima_raise() {
+        let mut fx = SeatInnerFixture::open();
+        let starter = fx.admit(PersonKind::Human, "BudgetStarter");
+        let agent = fx.admit(PersonKind::Agent, "BudgetAgent");
+        let starter_h = Holder::person(starter);
+        let agent_h = Holder::person(agent);
+        let dispatch_h = judge::pack_holder(&spawn::DISPATCH_PACK);
+        let seat_h = judge::pack_holder(&SEAT_PACK);
+        let machine_h = Holder::machine(fx.gate.machine());
+
+        let home_place = Place {
+            facet: Axis::One(tid("seat-budget-home")),
+            ..vault_place()
+        };
+        let line_id = core_line::LineId(tid("seat-budget-line"));
+        let line_row = core_line::LineRow {
+            line: line_id,
+            payer: starter.0,
+            unit: core_line::Unit::new(core_line::UnitClass::Cash, Name::new("usd")),
+            place: home_place,
+            issuer: MachineId(fx.gate.machine()),
+            generation: 0,
+        };
+        let hold_money = |amount: u64| judge::Money::Hold {
+            line: line_row.clone(),
+            amount,
+            unit: Name::new("usd"),
+            cap: core_line::Cap::AtMost(1_000),
+            person: starter.0,
+        };
+        let narrow_cut = RunCut {
+            verbs: Some(BTreeSet::new()),
+            places: Some(BTreeSet::from([home_place])),
+            ..RunCut::default()
+        };
+
+        // At launch:
+        // - `dispatch` has uncapped `model.offers` + `model.generate`.
+        // - `seat` has `model.offers` + `model.generate` capped at `line_maxima = 100`.
+        // - `machine` has `model.generate` capped at `line_maxima = 50`.
+        fx.give_holder(
+            dispatch_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        let seat_grant = fx.give_holder(
+            seat_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::from([(line_id.0, 100)]),
+        );
+        let machine_grant = fx.give_holder(
+            machine_h,
+            &[MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::from([(line_id.0, 50)]),
+        );
+
+        let read_launch = fx.read_state();
+        let ceiling =
+            LaunchCeiling::freeze(&read_launch, starter_h, agent_h, None).expect("freeze launch");
+        let active = fx.bound_seat_cut(
+            &read_launch,
+            vec![ceiling],
+            starter_h,
+            agent,
+            home_place,
+            narrow_cut,
+            Some(BTreeSet::new()),
+            None,
+        );
+
+        // Raise BOTH pack and machine `line_maxima` after launch (in-place widening keeping GrantId
+        // live, AND granting `model.offers` to machine after launch).
+        fx.widen_grant(
+            seat_grant,
+            seat_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::from([(line_id.0, 500)]),
+        );
+        fx.widen_grant(
+            machine_grant,
+            machine_h,
+            &[MODEL_GENERATE, MODEL_OFFERS],
+            Reach::Vault,
+            BTreeMap::from([(line_id.0, 500)]),
+        );
+        let read_raised = fx.read_state();
+
+        // 1. Paid `MODEL_SLOT` write (`model.generate`) and paid seat inner read (`model.offers`)
+        //    under frozen pack `line_maxima = 100`: amount <= 100 passes, amount > 100 refused.
+        for verb in [MODEL_GENERATE, MODEL_OFFERS] {
+            let row = read_raised.verbs.get(&verb).expect("verb row").clone();
+            let flight = SeatInnerFixture::seat_flight(
+                &read_raised,
+                &verb,
+                vec![dispatch_h, seat_h],
+                None,
+                None,
+                home_place,
+                ActInput::default().encode(),
+            );
+            let power = judge::judge_power(
+                &read_raised,
+                &row.entry.decl,
+                &flight.actor,
+                None,
+                &home_place,
+            )
+            .expect("live judge_power succeeds");
+            assert!(active.is_seat_inner_read_or_model_call(&flight, &row.owner, &row.entry.decl,));
+
+            let mut judged_ok = make_judged(
+                &read_raised,
+                &verb,
+                flight.actor.clone(),
+                dispatch_h,
+                home_place,
+                power.clone(),
+            );
+            judged_ok.money = hold_money(100);
+            admit_cut_after_power(&read_raised, &active, &flight, &judged_ok)
+                .expect("amount within launch-time pack line_maxima must succeed");
+            admit_cut_pre_commit(
+                &read_raised,
+                &active,
+                &flight,
+                &judged_ok,
+                &power.allowed,
+                &Batch::new(),
+            )
+            .expect("pre-commit within launch-time pack line_maxima must succeed");
+
+            let mut judged_over = judged_ok.clone();
+            judged_over.money = hold_money(101);
+            assert_eq!(
+                admit_cut_after_power(&read_raised, &active, &flight, &judged_over)
+                    .expect_err("amount exceeding launch-time pack line_maxima must be refused")
+                    .word,
+                RUN_NARROWED
+            );
+            assert_eq!(
+                admit_cut_pre_commit(
+                    &read_raised,
+                    &active,
+                    &flight,
+                    &judged_over,
+                    &power.allowed,
+                    &Batch::new(),
+                )
+                .expect_err("pre-commit exceeding launch-time pack line_maxima must be refused")
+                .word,
+                RUN_NARROWED
+            );
+        }
+
+        // 2. Frozen `c.machine_cells`: machine `line_maxima = 50` enforced even after raise to 500,
+        //    and post-launch machine widening to `model.offers` is refused.
+        let gen_row = read_raised
+            .verbs
+            .get(&MODEL_GENERATE)
+            .expect("gen row")
+            .clone();
+        let machine_flight = SeatInnerFixture::seat_flight(
+            &read_raised,
+            &MODEL_GENERATE,
+            vec![dispatch_h, seat_h],
+            None,
+            Some(machine_h),
+            home_place,
+            ActInput::default().encode(),
+        );
+        let machine_power = judge::judge_power(
+            &read_raised,
+            &gen_row.entry.decl,
+            &machine_flight.actor,
+            Some(machine_h),
+            &home_place,
+        )
+        .expect("live judge_power with machine holder succeeds");
+        assert!(machine_power.asked.contains(&machine_h));
+
+        let mut machine_ok = make_judged(
+            &read_raised,
+            &MODEL_GENERATE,
+            machine_flight.actor.clone(),
+            machine_h,
+            home_place,
+            machine_power.clone(),
+        );
+        machine_ok.money = hold_money(50);
+        admit_cut_after_power(&read_raised, &active, &machine_flight, &machine_ok)
+            .expect("amount within launch-time machine line_maxima must succeed");
+        admit_cut_pre_commit(
+            &read_raised,
+            &active,
+            &machine_flight,
+            &machine_ok,
+            &machine_power.allowed,
+            &Batch::new(),
+        )
+        .expect("pre-commit within launch-time machine line_maxima must succeed");
+
+        let mut machine_over = machine_ok.clone();
+        machine_over.money = hold_money(51);
+        assert_eq!(
+            admit_cut_after_power(&read_raised, &active, &machine_flight, &machine_over)
+                .expect_err("amount exceeding launch-time machine line_maxima must be refused")
+                .word,
+            RUN_NARROWED
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_raised,
+                &active,
+                &machine_flight,
+                &machine_over,
+                &machine_power.allowed,
+                &Batch::new(),
+            )
+            .expect_err("pre-commit exceeding launch-time machine line_maxima must be refused")
+            .word,
+            RUN_NARROWED
+        );
+
+        let offers_row = read_raised
+            .verbs
+            .get(&MODEL_OFFERS)
+            .expect("offers row")
+            .clone();
+        let machine_offers_flight = SeatInnerFixture::seat_flight(
+            &read_raised,
+            &MODEL_OFFERS,
+            vec![dispatch_h, seat_h],
+            None,
+            Some(machine_h),
+            home_place,
+            ActInput::default().encode(),
+        );
+        let machine_offers_power = judge::judge_power(
+            &read_raised,
+            &offers_row.entry.decl,
+            &machine_offers_flight.actor,
+            Some(machine_h),
+            &home_place,
+        )
+        .expect("live judge_power succeeds after post-launch machine widening");
+        let machine_offers_judged = make_judged(
+            &read_raised,
+            &MODEL_OFFERS,
+            machine_offers_flight.actor.clone(),
+            machine_h,
+            home_place,
+            machine_offers_power.clone(),
+        );
+        assert_eq!(
+            admit_cut_after_power(
+                &read_raised,
+                &active,
+                &machine_offers_flight,
+                &machine_offers_judged,
+            )
+            .expect_err("post-launch machine grant widening must be refused")
+            .word,
+            RUN_NARROWED
+        );
+        assert!(
+            !allows_power_at(
+                &read_raised,
+                &active,
+                &machine_offers_flight,
+                &machine_offers_judged,
+                &offers_row,
+                &machine_offers_power,
+                home_place,
+            ),
+            "allows_power_at must refuse post-launch machine grant widening"
+        );
+    }
+
+    #[test]
+    fn seat_inner_ceiling_preserves_launch_time_pack_grants_and_read_of_own_start() {
+        let mut fx = SeatInnerFixture::open();
+        let starter = fx.admit(PersonKind::Human, "LegitStarter");
+        let agent = fx.admit(PersonKind::Agent, "LegitAgent");
+        let starter_h = Holder::person(starter);
+        let agent_h = Holder::person(agent);
+        let dispatch_h = judge::pack_holder(&spawn::DISPATCH_PACK);
+        let seat_h = judge::pack_holder(&SEAT_PACK);
+        let model_h = judge::pack_holder(&MODEL_PACK);
+        let wirefill_h = judge::pack_holder(&WIREFILL_PACK);
+
+        let home_place = Place {
+            facet: Axis::One(tid("seat-legit-home")),
+            ..vault_place()
+        };
+        let def_id = tid("seat-fork-def");
+        let empty_cut = RunCut {
+            verbs: Some(BTreeSet::new()),
+            places: Some(BTreeSet::from([home_place])),
+            ..RunCut::default()
+        };
+
+        // Starter and agent hold ZERO `model.*`, `wirefill.*`, or `agentdef.*` powers.
+        // Only the packs hold their launch-time Grants at Vault.
+        fx.give_holder(
+            dispatch_h,
+            &[MODEL_OFFERS, MODEL_GENERATE, spawn::AGENTDEF_GET],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        let seat_grant = fx.give_holder(
+            seat_h,
+            &[MODEL_OFFERS, MODEL_GENERATE, spawn::AGENTDEF_GET],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        fx.give_holder(
+            model_h,
+            &[MODEL_OFFERS, MODEL_GENERATE],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        fx.give_holder(wirefill_h, &[WIREFILL_SERVE], Reach::Vault, BTreeMap::new());
+
+        let read_launch = fx.read_state();
+        let ceiling =
+            LaunchCeiling::freeze(&read_launch, starter_h, agent_h, None).expect("freeze launch");
+        let spawn_binding = spawn::SpawnBinding {
+            child: tid("seat-fork-child"),
+            asker: starter_h,
+            parent_binding: None,
+            launch_place: home_place,
+            definition: def_id,
+            requested_version: Some(1),
+            resolved_version: 1,
+            agent: agent.0,
+            seat: SEAT_PACK,
+            need: Name::new("seat.need"),
+            prompt: RowKey::by_id(Name::new("notes.note"), tid("seat-prompt")),
+            narrowing: None,
+            launch_cut: empty_cut.clone(),
+            fork: Some(make_fork_record(def_id, 1)),
+        };
+        let active = fx.bound_seat_cut(
+            &read_launch,
+            vec![ceiling],
+            starter_h,
+            agent,
+            home_place,
+            empty_cut,
+            Some(BTreeSet::new()),
+            Some(spawn_binding),
+        );
+
+        // 1. Legitimate bound seat inner read (`model.offers`), `MODEL_SLOT` call (`model.generate`),
+        //    and `MODEL_SLOT` fill (`wirefill.serve`) succeed cleanly despite starter/agent lacking
+        //    those powers and despite the empty verb/power cut.
+        for verb in [MODEL_OFFERS, MODEL_GENERATE] {
+            let row = read_launch.verbs.get(&verb).expect("verb row").clone();
+            let flight = SeatInnerFixture::seat_flight(
+                &read_launch,
+                &verb,
+                vec![dispatch_h, seat_h],
+                None,
+                None,
+                home_place,
+                ActInput::default().encode(),
+            );
+            let power = judge::judge_power(
+                &read_launch,
+                &row.entry.decl,
+                &flight.actor,
+                None,
+                &home_place,
+            )
+            .expect("launch-time pack grants cover seat inner call");
+            let judged = make_judged(
+                &read_launch,
+                &verb,
+                flight.actor.clone(),
+                dispatch_h,
+                home_place,
+                power.clone(),
+            );
+            admit_cut(&active, &flight, &judged.input, None)
+                .expect("admit_cut allows legitimate seat inner call");
+            admit_cut_after_power(&read_launch, &active, &flight, &judged)
+                .expect("admit_cut_after_power allows legitimate seat inner call");
+            assert!(
+                allows_power_at(
+                    &read_launch,
+                    &active,
+                    &flight,
+                    &judged,
+                    &row,
+                    &power,
+                    home_place,
+                ),
+                "allows_power_at allows legitimate seat inner call"
+            );
+            admit_cut_pre_commit(
+                &read_launch,
+                &active,
+                &flight,
+                &judged,
+                &power.allowed,
+                &Batch::new(),
+            )
+            .expect("admit_cut_pre_commit allows legitimate seat inner call");
+        }
+
+        let serve_row = read_launch
+            .verbs
+            .get(&WIREFILL_SERVE)
+            .expect("wirefill.serve row")
+            .clone();
+        let on_the_way = OnTheWay {
+            asked: vec![dispatch_h, seat_h, model_h],
+            power: MODEL_GENERATE,
+            reach: Reach::At(home_place),
+        };
+        let fill_flight = SeatInnerFixture::seat_flight(
+            &read_launch,
+            &WIREFILL_SERVE,
+            vec![dispatch_h, seat_h, model_h],
+            Some(Fill {
+                line: PortCall::new(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
+                by_pack: MODEL_PACK,
+                by_verb: MODEL_GENERATE,
+                depth: 1,
+                on_the_way: on_the_way.clone(),
+            }),
+            None,
+            home_place,
+            ActInput::default().encode(),
+        );
+        let fill_power = judge::judge_fill_power(
+            &read_launch,
+            &serve_row.entry.decl,
+            wirefill_h,
+            &on_the_way,
+            &fill_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("launch-time pack grants cover MODEL_SLOT fill");
+        let fill_judged = make_judged(
+            &read_launch,
+            &WIREFILL_SERVE,
+            fill_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            fill_power.clone(),
+        );
+        admit_cut(&active, &fill_flight, &fill_judged.input, None)
+            .expect("admit_cut allows legitimate MODEL_SLOT fill");
+        admit_cut_after_power(&read_launch, &active, &fill_flight, &fill_judged)
+            .expect("admit_cut_after_power allows legitimate MODEL_SLOT fill");
+        admit_cut_pre_commit(
+            &read_launch,
+            &active,
+            &fill_flight,
+            &fill_judged,
+            &fill_power.allowed,
+            &Batch::new(),
+        )
+        .expect("admit_cut_pre_commit allows legitimate MODEL_SLOT fill");
+
+        // 2. `is_read_of_own_start` keeps exact pre-66e2c211cd semantics:
+        //    - excluded from `is_seat_inner_read_or_model_call`
+        //    - still skips verb/power cut in `admit_cut`
+        //    - still enforces verb/power cut in `allows_power_at` (no seat-inner shortcut)
+        //    - runs full `admit_ceiling_layer` at `admit_cut_after_power` and `admit_cut_pre_commit`.
+        let get_row = read_launch
+            .verbs
+            .get(&spawn::AGENTDEF_GET)
+            .expect("agentdef.get row")
+            .clone();
+        let own_start_flight = SeatInnerFixture::seat_flight(
+            &read_launch,
+            &spawn::AGENTDEF_GET,
+            vec![dispatch_h, seat_h],
+            None,
+            None,
+            home_place,
+            encode_agentdef_get_input(def_id, 1),
+        );
+        assert!(active.is_read_of_own_start(&own_start_flight));
+        assert!(
+            !active.is_seat_inner_read_or_model_call(
+                &own_start_flight,
+                &get_row.owner,
+                &get_row.entry.decl,
+            ),
+            "is_seat_inner_read_or_model_call must not short-circuit is_read_of_own_start"
+        );
+        let own_start_power = judge::judge_power(
+            &read_launch,
+            &get_row.entry.decl,
+            &own_start_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("launch-time pack grants cover agentdef.get");
+        let own_start_judged = make_judged(
+            &read_launch,
+            &spawn::AGENTDEF_GET,
+            own_start_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            own_start_power.clone(),
+        );
+        admit_cut(&active, &own_start_flight, &own_start_judged.input, None)
+            .expect("admit_cut still admits is_read_of_own_start via skip_verb_cut");
+        admit_cut_after_power(&read_launch, &active, &own_start_flight, &own_start_judged)
+            .expect("is_read_of_own_start succeeds under full admit_ceiling_layer at launch");
+        admit_cut_pre_commit(
+            &read_launch,
+            &active,
+            &own_start_flight,
+            &own_start_judged,
+            &own_start_power.allowed,
+            &Batch::new(),
+        )
+        .expect("pre-commit is_read_of_own_start succeeds under full admit_ceiling_layer");
+
+        // In `allows_power_at`, pre-66e2c211cd `is_read_of_own_start` did NOT bypass `cut.allows_verb`:
+        let offers_row = read_launch
+            .verbs
+            .get(&MODEL_OFFERS)
+            .expect("offers row")
+            .clone();
+        let aux_power = judge::judge_power(
+            &read_launch,
+            &offers_row.entry.decl,
+            &own_start_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("aux power");
+        assert!(
+            !allows_power_at(
+                &read_launch,
+                &active,
+                &own_start_flight,
+                &own_start_judged,
+                &offers_row,
+                &aux_power,
+                home_place,
+            ),
+            "allows_power_at on is_read_of_own_start must NOT bypass cut.allows_verb"
+        );
+
+        // Prove full `admit_ceiling_layer` (including person `c.holders` checks AND pack grant pin)
+        // runs for `is_read_of_own_start`:
+        // (a) Give `starter` `agentdef.get` AFTER launch; an `is_read_of_own_start` flight carrying
+        //     `for_whom = Some(starter_h)` MUST be refused by `admit_ceiling_layer` on `c.holders`.
+        fx.give_holder(
+            starter_h,
+            &[spawn::AGENTDEF_GET],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        let read_starter_widened = fx.read_state();
+        let own_start_for_starter = SeatInnerFixture::seat_flight(
+            &read_starter_widened,
+            &spawn::AGENTDEF_GET,
+            vec![dispatch_h, seat_h],
+            None,
+            Some(starter_h),
+            home_place,
+            encode_agentdef_get_input(def_id, 1),
+        );
+        assert!(active.is_read_of_own_start(&own_start_for_starter));
+        let own_start_starter_power = judge::judge_power(
+            &read_starter_widened,
+            &get_row.entry.decl,
+            &own_start_for_starter.actor,
+            Some(starter_h),
+            &home_place,
+        )
+        .expect("live judge_power succeeds after post-launch starter grant");
+        let own_start_starter_judged = make_judged(
+            &read_starter_widened,
+            &spawn::AGENTDEF_GET,
+            own_start_for_starter.actor.clone(),
+            starter_h,
+            home_place,
+            own_start_starter_power.clone(),
+        );
+        assert_eq!(
+            admit_cut_after_power(
+                &read_starter_widened,
+                &active,
+                &own_start_for_starter,
+                &own_start_starter_judged,
+            )
+            .expect_err("is_read_of_own_start must enforce person ceiling in admit_ceiling_layer")
+            .word,
+            RUN_NARROWED
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_starter_widened,
+                &active,
+                &own_start_for_starter,
+                &own_start_starter_judged,
+                &own_start_starter_power.allowed,
+                &Batch::new(),
+            )
+            .expect_err("pre-commit is_read_of_own_start must enforce person ceiling")
+            .word,
+            RUN_NARROWED
+        );
+
+        // (b) Revoke `seat`'s launch-time `agentdef.get` Grant and re-grant after launch:
+        //     `is_read_of_own_start` is refused by `admit_ceiling_layer`.
+        fx.take_back(seat_grant);
+        fx.give_holder(
+            seat_h,
+            &[spawn::AGENTDEF_GET],
+            Reach::Vault,
+            BTreeMap::new(),
+        );
+        let read_seat_regranted = fx.read_state();
+        let own_start_re_power = judge::judge_power(
+            &read_seat_regranted,
+            &get_row.entry.decl,
+            &own_start_flight.actor,
+            None,
+            &home_place,
+        )
+        .expect("live judge_power succeeds under re-granted seat grant");
+        let own_start_re_judged = make_judged(
+            &read_seat_regranted,
+            &spawn::AGENTDEF_GET,
+            own_start_flight.actor.clone(),
+            dispatch_h,
+            home_place,
+            own_start_re_power.clone(),
+        );
+        assert_eq!(
+            admit_cut_after_power(
+                &read_seat_regranted,
+                &active,
+                &own_start_flight,
+                &own_start_re_judged,
+            )
+            .expect_err("is_read_of_own_start must refuse revoked-and-regranted pack grant")
+            .word,
+            RUN_NARROWED
+        );
+        assert_eq!(
+            admit_cut_pre_commit(
+                &read_seat_regranted,
+                &active,
+                &own_start_flight,
+                &own_start_re_judged,
+                &own_start_re_power.allowed,
+                &Batch::new(),
+            )
+            .expect_err("pre-commit is_read_of_own_start must refuse re-granted pack grant")
+            .word,
+            RUN_NARROWED
         );
     }
 }
