@@ -268,16 +268,64 @@ pub(crate) struct PendingEdit<'a> {
 /// at its own place, moment and the entity's level, with its lineage's marks.
 // TRIAL[memory-17]: a reader who may see an entity but not one edit of its document finds the entity by no word, its label included.
 pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: &Lineage, pending: Option<PendingEdit<'_>>) -> Vec<SourceMark> {
+    let rows = crate::moves::document_rows(view, entity);
+    sources_of_rows(view, &rows, level, own, pending)
+}
+
+fn sources_of_rows(
+    view: &dyn View,
+    rows: &[(RowKey, Row)],
+    level: u8,
+    own: &Lineage,
+    pending: Option<PendingEdit<'_>>,
+) -> Vec<SourceMark> {
     let mut marks = lineage_marks(own);
-    for (key, row) in crate::moves::document_rows(view, entity) {
+    for (key, row) in rows {
         marks.push(SourceMark::Seen { place: row.place, written: row.stamp.when, level });
-        marks.extend(lineage_marks(&lineage_carried(view, &key)));
+        marks.extend(lineage_marks(&lineage_carried(view, key)));
     }
     if let Some(p) = pending {
         marks.push(SourceMark::Seen { place: p.place, written: p.at, level });
         marks.extend(lineage_marks(p.lineage));
     }
     canonical_marks(marks)
+}
+
+/// The order and reader marks of a stored entity. Reuse the document rows for the edit time,
+/// the source marks and, when indexing words, the decision to include layout blocks.
+fn stored_entity_order(
+    view: &dyn View,
+    doc: &mut IndexDoc,
+    row: &Row,
+    id: EntityId,
+    body: &EntityBody,
+    lineage: &Lineage,
+) -> bool {
+    let rows = crate::moves::document_rows(view, id);
+    doc.level = body.level;
+    doc.edited = rows.iter().map(|(_, row)| row.stamp.when).max();
+    doc.sources = sources_of_rows(view, &rows, body.level, lineage, None);
+    doc.facets = crate::index::facets_of(body);
+    let held = crate::holders::is_held(view, &doc.row);
+    crate::index::file_held_by_writer(doc, &row.kind, held, &row.stamp.who);
+    rows.iter().any(|(key, _)| crate::layout_ops::layout_op_of_key(key).is_some())
+}
+
+/// The archive mark is still present in this view, so `stored_doc` cannot be used. Only
+/// entities have time entries. No text or kind declaration is needed to rebuild them.
+pub(crate) fn order_doc_for_restore(view: &dyn View, key: &RowKey) -> Option<IndexDoc> {
+    if key.table != TABLE_ENTITY
+        || !crate::index::order_kept()
+        || crate::marks::mark_of(view, key).is_some_and(|mark| mark.keeps_out())
+    {
+        return None;
+    }
+    let row = view.get(key)?;
+    let body = row.body::<EntityBody>()?;
+    let id = EntityId(Id::from_stored(&key.key)?);
+    let mut doc = IndexDoc::new(key.clone(), row.place, row.stamp.when, body.level);
+    stored_entity_order(view, &mut doc, &row, id, &body, &lineage_carried(view, key));
+    Some(doc)
 }
 
 /// What the index is told of a row of Memory that is stored here and shown, with the name of its
@@ -309,16 +357,8 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     } else if *t == TABLE_ENTITY {
         let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
-        doc.level = b.level;
-        // One scan says when the document was last written and whether it holds a layout, whose blocks have words too.
-        let rows = crate::moves::document_rows(view, id);
-        doc.edited = rows.iter().map(|(_, row)| row.stamp.when).max();
-        let of_layout = |row: &RowKey| crate::layout_ops::layout_op_of_key(row).is_some();
-        let laid_out = rows.iter().any(|(row, _)| of_layout(row));
-        doc.facets = crate::index::facets_of(&b);
-        crate::index::file_held_by_writer(&mut doc, &row.kind, crate::holders::is_held(view, key), &row.stamp.who);
+        let laid_out = stored_entity_order(view, &mut doc, &row, id, &b, &lineage);
         doc.text = Some(entity_text(view, id, &b, None, laid_out));
-        doc.sources = entity_sources(view, id, b.level, &lineage, None);
     } else if *t == TABLE_EDGE {
         let b = row.body::<EdgeBody>()?;
         doc.level = b.level;

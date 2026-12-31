@@ -1751,9 +1751,8 @@ pub fn archive(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch
     Ok(batch.and(ix.finish()))
 }
 
-/// Restores an archived row: the mark is removed, and its index entries are owed
-/// ([`WORK_INDEX_OWED`], drained at `tick` by `crate::index_arrived` with the table of kinds: this
-/// move is not handed the row's kind).
+/// Lift the archive mark and restore the time order in the same commit. Search entries
+/// still need the kind declaration, so the next tick drains [`WORK_INDEX_OWED`] for them.
 pub fn restore(view: &dyn View, key: &RowKey) -> Result<Batch, Refusal> {
     let from = presence(view, key).ok_or_else(no_such_row)?;
     // A restore lifts the local archive mark and nothing else. A row that was archived and then
@@ -1762,10 +1761,16 @@ pub fn restore(view: &dyn View, key: &RowKey) -> Result<Batch, Refusal> {
     if !(from == PS::Sealed && crate::marks::is_archived(view, key)) {
         PRESENCE_LIFE.go(from, PM::Restore, PS::Shown)?;
     }
-    Ok(Batch::new()
+    let batch = Batch::new()
         .expect(archive_key(key), Expected::Present)
         .delete(archive_key(key))
-        .owe(WORK_INDEX_OWED, encode_row_key(key)))
+        .owe(WORK_INDEX_OWED, encode_row_key(key));
+    let Some(doc) = crate::indexing::order_doc_for_restore(view, key) else {
+        return Ok(batch);
+    };
+    let mut ix = Upkeep::new(view);
+    ix.order(&doc);
+    Ok(batch.and(ix.finish()))
 }
 
 /// Why a row is deleted.

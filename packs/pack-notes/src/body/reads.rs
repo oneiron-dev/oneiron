@@ -349,13 +349,8 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let order = args.order.unwrap_or_default();
     // The chain of projects above the call's place, read once (an inner call) where the list reaches above it.
     let ancestors = args.include_above.then(|| ancestor_project_places(act));
-    // Memory's order is filed again for a restored or arrived note at the tick after its commit: a list with a count
-    // or of one indexed tag walks the order (including with `include_above`, which walks the world order and passes
-    // over entries of other places). A list with neither reads its place's notes, which the store's index by kind gives
-    // (`core_memory::read::ENTITY_BY_KIND`).
-    let walked = args.about.is_none()
-        && args.tag.as_deref().is_none_or(tag_is_a_facet)
-        && (args.count.is_some() || args.tag.is_some());
+    // Even a list without an explicit count has a finite cut. Restores refile the order at commit.
+    let walked = args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet);
     let by_order = match (&ancestors, args.since) {
         // Job oneiron-engine-perf-build-opus-20261229: a list that reaches above its place walks the order of the whole
         // world, passing over the entries of other places, instead of reading and judging every note of the world.
@@ -366,8 +361,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         (None, Some(since)) if args.tag.is_none() && args.about.is_none() => {
             listed_since(act, &args, since, Some(bounded as usize))?
         }
-        // A list with a count (B9: never past `notes.list.count_max`) walks the order to its cut: the notes of the
-        // caller's two facets merged, read one by one until no later one can be in.
+        // Merge the caller's facets until no later note can make the cut.
         (None, None) if walked => {
             match listed_in_order(act, &args, order, bounded as usize, None)? {
                 Some(seen) => Some(seen),

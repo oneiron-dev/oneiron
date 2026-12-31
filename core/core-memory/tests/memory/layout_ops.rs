@@ -68,6 +68,89 @@ fn carried(batches: &[&Batch]) -> Vec<Batch> {
     batches.iter().map(|b| op_rows_of(b)).collect()
 }
 
+// Observe only the calling thread, and only allocations made after the Store handed
+// the document rows to the reader. The store's own copy of each row is not decoding.
+thread_local! {
+    static LARGEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct Measuring;
+
+// SAFETY: pass the pointer and layout unchanged to System. The counter is a const TLS
+// cell with no destructor and makes no allocations of its own.
+#[allow(unsafe_code)]
+unsafe impl std::alloc::GlobalAlloc for Measuring {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        LARGEST.with(|largest| largest.set(largest.get().max(layout.size())));
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Measuring = Measuring;
+
+#[test]
+fn head_edited_matches_the_full_document_without_allocating_its_text() {
+    use super::text_ops::{a_page, edit, empty_the_operation, replace};
+    use core_memory::shapes::TABLE_DOCUMENT;
+    use core_memory::text_ops::{head_edited, head_edited_scanned};
+
+    let mut v = Vault::new();
+    let large = "pond ".repeat(8_000);
+    let doc = a_page(&mut v, "page", &large);
+    let compare = |v: &Vault| {
+        let view = v.view();
+        let full = read(v, doc, None);
+        let expected = (
+            Some(full.version),
+            core_memory::moves::document_edited(&view, doc.entity),
+        );
+        assert_eq!(head_edited(&view, doc.entity), expected);
+        let rows = view.scan(&TABLE_DOCUMENT, &doc.entity.0.to_stored());
+        LARGEST.set(0);
+        let result = head_edited_scanned(&view, doc.entity, Some(rows));
+        let largest = LARGEST.get();
+        assert_eq!(result, expected);
+        assert!(
+            largest < large.len(),
+            "allocated {largest} bytes for a head"
+        );
+    };
+    compare(&v); // the birth edit is stored in the legacy form
+    let base = read(&v, doc, None);
+    let replacement = replace(&base, 1, large.len(), &large);
+    let (at, _) = edit(&mut v, 20, doc, &base.version, vec![replacement]);
+    let (fork, batch) = fork_document(&v.view(), &page_kind(), &human(30), doc, &at).unwrap();
+    v.apply(&human(30), batch);
+    let forked = read(&v, fork, None);
+    edit(
+        &mut v,
+        40,
+        fork,
+        &forked.version,
+        vec![replace(&forked, 0, 1, "branch")],
+    );
+    let text = read(&v, doc, None);
+    let (last, _) = edit(&mut v, 50, doc, &at, vec![replace(&text, 1, 2, "short")]);
+    compare(&v);
+    let marked = bold(&read(&v, doc, None), 0, 1, true);
+    change(
+        &mut v,
+        60,
+        DocumentLayout::MarkedText,
+        doc,
+        &Version::default(),
+        vec![marked],
+    );
+    compare(&v);
+    empty_the_operation(&mut v, doc, &last);
+    compare(&v);
+}
+
 #[test]
 fn marks_over_a_text_follow_its_characters_and_meet_alike_on_two_machines() {
     let (mut a, mut b, doc) = two_machines("the heron stands at the pond");

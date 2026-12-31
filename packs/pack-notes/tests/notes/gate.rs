@@ -48,6 +48,117 @@ fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_rest
 }
 
 #[test]
+fn restore_returns_active_and_sealed_notes_to_every_list_before_tick() {
+    let mut n = Notes::open();
+    let active = n.write(None, &locked("diary", "Morning", TEXT));
+    let sealed = n.write(None, &note("diary", "Evening", TEXT));
+    n.status(None, verbs::SEAL, sealed);
+    let before: Vec<NoteSeen> = n.call(None, verbs::LIST, &ListArgs::default());
+    assert_eq!(before.len(), 2);
+    for id in [active, sealed] {
+        n.status(None, verbs::ARCHIVE, id);
+    }
+    assert!(n.listed(None).is_empty());
+    assert_eq!(n.status(None, verbs::RESTORE, sealed), Status::Sealed);
+    assert_eq!(n.status(None, verbs::RESTORE, active), Status::Active);
+    for args in [
+        ListArgs::default(),
+        ListArgs {
+            count: Some(10),
+            ..ListArgs::default()
+        },
+        ListArgs {
+            kind: Some("diary".into()),
+            include_above: true,
+            ..ListArgs::default()
+        },
+    ] {
+        let after: Vec<NoteSeen> = n.call(None, verbs::LIST, &args);
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn default_and_approved_lists_match_a_full_scan_without_reading_the_vault() {
+    use core_pack_api::rows::scope::Moment;
+    use proofs_host::rows_read;
+    use std::time::{Duration, Instant};
+
+    let mut n = Notes::open();
+    let other = Some(n.member("Bea"));
+    let mut approved = Vec::new();
+    for i in 0..2_000 {
+        let kind = if i % 2 == 0 {
+            "observation"
+        } else {
+            "research"
+        };
+        let mut entry = note(kind, &format!("Plot {i}"), TEXT);
+        entry.tags.push(format!("bed-{}", i % 7));
+        n.write(None, &entry);
+        if i % 500 == 0 {
+            let rule = n.write(None, &note("conduct", "Rule", TEXT));
+            n.status(None, verbs::APPROVE, rule);
+            approved.push(rule);
+        }
+    }
+    n.write(None, &note("conduct", "Draft", TEXT));
+    let mine = n.write(None, &locked("diary", "Mine", TEXT));
+    n.write(other, &locked("diary", "Hers", TEXT));
+    let mut start = note("observation", "Start", TEXT);
+    start.tags.push("start-map".into());
+    n.write(None, &start);
+
+    // At the whole world, reaching above it adds no place. Adding `since` at the
+    // beginning of time forces the exhaustive path without excluding a single note.
+    let plain = ListArgs::default();
+    let conduct = ListArgs {
+        kind: Some("conduct".into()),
+        approved_only: true,
+        include_above: true,
+        ..ListArgs::default()
+    };
+    for args in [plain, conduct] {
+        let scan = ListArgs {
+            include_above: true,
+            since: Some(Moment(0)),
+            count: Some(64),
+            ..args.clone()
+        };
+        let expected: Vec<NoteSeen> = n.call(None, verbs::LIST, &scan);
+        if args.approved_only {
+            let ids: Vec<_> = expected.iter().map(|item| item.note).collect();
+            assert_eq!(ids, approved.iter().rev().copied().collect::<Vec<_>>());
+        } else {
+            assert_eq!(expected.len(), 64);
+            assert_eq!(expected[0].note, mine);
+        }
+
+        // The Store counter is process-wide. Take the minimum across repeated calls
+        // to exclude unrelated reads by concurrent tests and scheduling stalls.
+        let mut rows = u64::MAX;
+        let mut elapsed = Duration::MAX;
+        for _ in 0..5 {
+            let before = rows_read();
+            let start = Instant::now();
+            let page: Vec<NoteSeen> = n.call(None, verbs::LIST, &args);
+            elapsed = elapsed.min(start.elapsed());
+            rows = rows.min(rows_read() - before);
+            assert_eq!(page, expected);
+        }
+        let budget = 256 + 32 * expected.len() as u64;
+        eprintln!("{:?}: {rows} rows in {elapsed:?}", args.kind);
+        assert!(rows < budget, "{:?}: {rows} rows read", args.kind);
+        let ms = if cfg!(debug_assertions) { 50 } else { 15 };
+        assert!(
+            elapsed < Duration::from_millis(ms),
+            "{:?}: {elapsed:?}",
+            args.kind
+        );
+    }
+}
+
+#[test]
 fn named_origin_replay_reports_standing_note_bytes_not_retry_input_bytes() {
     let mut n = Notes::open();
     let mut landing = CreateArgs {

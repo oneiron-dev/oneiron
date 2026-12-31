@@ -25,6 +25,7 @@ use core_rows::scope::Moment;
 use core_rows::store::{
     ROWS_A_LOOK, Row, RowKey, StagedEntry, StagedView, View, is_search_index_table,
 };
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -343,11 +344,15 @@ fn bound_op(view: &dyn View, key: &RowKey, row: &Row, entity: EntityId, id: OpId
     if body.op.emptied == 0 && body.redaction_splits.is_empty() && op_id(&body) == id {
         return Some(body);
     }
+    replacement_allowed(view, key, body.op.emptied, body.op.insert.is_empty()).then_some(body)
+}
+
+fn replacement_allowed(view: &dyn View, key: &RowKey, emptied: u32, empty: bool) -> bool {
     // Only a redaction mark authorizes replacement text under the original id.
-    let mark = crate::marks::mark_of(view, key)?;
-    let bound = matches!(mark, crate::marks::Mark::Redacted { .. })
-        || (body.op.emptied > 0 && body.op.insert.is_empty() && mark.keeps_out());
-    bound.then_some(body)
+    crate::marks::mark_of(view, key).is_some_and(|mark| {
+        matches!(mark, crate::marks::Mark::Redacted { .. })
+            || (emptied > 0 && empty && mark.keeps_out())
+    })
 }
 
 /// Every operation row of an entity the view gives, by id. A row whose body does not read as an operation, or
@@ -376,6 +381,110 @@ fn wholes_of<'a>(rows: impl IntoIterator<Item = (OpId, &'a OpRow)>) -> Wholes {
     rows.into_iter().filter_map(whole).collect()
 }
 
+// Postcard is positional: it cannot deserialize_ignored_any. Ask it for a string with
+// IgnoredAny as the visitor, and consume the delete sequence one typed span at a time.
+fn ignore_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IgnoredAny, D::Error> {
+    d.deserialize_str(IgnoredAny)
+}
+
+#[derive(Deserialize)]
+struct EditMetadata {
+    entity: EntityId,
+    offset: usize,
+    remove: usize,
+    #[serde(deserialize_with = "ignore_text")]
+    _insert: IgnoredAny,
+    writer: Writer,
+    source: Source,
+    #[serde(default, deserialize_with = "crate::shapes::number_if_kept")]
+    follows: Option<u64>,
+}
+
+fn edit_metadata(row: &Row) -> Option<DocumentEdit> {
+    let edit = row.read::<EditMetadata>()?;
+    Some(DocumentEdit {
+        entity: edit.entity,
+        offset: edit.offset,
+        remove: edit.remove,
+        insert: String::new(),
+        writer: edit.writer,
+        source: edit.source,
+        follows: edit.follows,
+    })
+}
+
+/// Read the delete count and spans without a Vec. Keep their canonical encoding in place:
+/// postcard accepts overlong integers but the id is always of the shortest encoding.
+fn ignore_deletes(bytes: &mut [u8]) -> Option<(usize, usize)> {
+    let (count, rest) = postcard::take_from_bytes::<usize>(bytes).ok()?;
+    let mut read = bytes.len() - rest.len();
+    let mut written = postcard::to_slice(&count, bytes).ok()?.len();
+    for _ in 0..count {
+        let (span, rest) = postcard::take_from_bytes::<CharSpan>(&bytes[read..]).ok()?;
+        read = bytes.len() - rest.len();
+        written += postcard::to_slice(&span, &mut bytes[written..]).ok()?.len();
+    }
+    Some((read, written))
+}
+
+/// The same fields and key binding as `bound_op`, without ever owning the insert or the
+/// deletes. Hash the scanned buffer itself. An older or noncanonical row can have longer
+/// field encodings or trailing bytes: write the prefix and suffix up against the original
+/// string, which never moves. The buffer belongs to this one scan.
+fn head_op(
+    view: &dyn View,
+    key: &RowKey,
+    row: &mut Row,
+    entity: EntityId,
+    id: OpId,
+) -> Option<OpRow> {
+    let bytes = &mut row.body;
+    let ((document, cause, after), rest) =
+        postcard::take_from_bytes::<(DocumentId, Version, Option<CharId>)>(bytes).ok()?;
+    if document.entity != entity {
+        return None;
+    }
+    let (len, _) = postcard::take_from_bytes::<usize>(rest).ok()?;
+    let mut de = postcard::Deserializer::from_bytes(rest);
+    ignore_text(&mut de).ok()?;
+    let end = bytes.len() - de.finalize().ok()?.len();
+    let (read, written) = ignore_deletes(&mut bytes[end..])?;
+    let tail: OperationRow<(u32, bool)> = postcard::from_bytes(&bytes[end + read..]).ok()?;
+    let (emptied, opens_fork) = tail.op;
+    let bound = if emptied == 0 && tail.redaction_splits.is_empty() {
+        let prefix = (document, &cause, after, len);
+        let size = postcard::experimental::serialized_size(&prefix).ok()?;
+        let start = end.checked_sub(len + size)?;
+        if start != 0 {
+            postcard::to_slice(&prefix, &mut bytes[start..end - len]).ok()?;
+        }
+        let pos = end + written;
+        let size = postcard::to_slice(&tail, &mut bytes[pos..]).ok()?.len();
+        OpId::of(&[&bytes[start..pos + size]]) == id
+    } else {
+        false
+    };
+    if !bound && !replacement_allowed(view, key, emptied, len == 0) {
+        return None;
+    }
+    Some(OperationRow {
+        op: DocumentOp {
+            document,
+            cause,
+            after,
+            insert: String::new(),
+            delete: Vec::new(),
+            emptied,
+            opens_fork,
+        },
+        writer: tail.writer,
+        source: tail.source,
+        at: tail.at,
+        whole: tail.whole,
+        redaction_splits: tail.redaction_splits,
+    })
+}
+
 /// One pass over an entity's rows in `memory.document`: its valid text operations, whole-text metadata,
 /// old-door edits, and the newest stamp among every document row (matching `moves::document_edited`).
 struct ScannedDocument {
@@ -393,6 +502,22 @@ fn scan_document(
     entity: EntityId,
     scanned: Option<Vec<(Vec<u8>, Row)>>,
 ) -> ScannedDocument {
+    scan_document_with(
+        view,
+        entity,
+        scanned,
+        |key, row, id| bound_op(view, key, row, entity, id),
+        |row| row.body::<DocumentEdit>(),
+    )
+}
+
+fn scan_document_with(
+    view: &dyn View,
+    entity: EntityId,
+    scanned: Option<Vec<(Vec<u8>, Row)>>,
+    read_op: impl Fn(&RowKey, &mut Row, OpId) -> Option<OpRow>,
+    read_edit: impl Fn(&Row) -> Option<DocumentEdit>,
+) -> ScannedDocument {
     let rows = scanned.unwrap_or_else(|| view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()));
     let mut ops = BTreeMap::new();
     let mut redaction_splits = HashMap::new();
@@ -404,11 +529,11 @@ fn scan_document(
             newest = Some((row.stamp.when, row.stamp.who));
         }
     };
-    for (k, row) in rows {
+    for (k, mut row) in rows {
         let key = RowKey::new(TABLE_DOCUMENT, k);
         if let Some((of, id)) = op_of_key(&key) {
             note_newest(&row);
-            if of == entity && let Some(body) = bound_op(view, &key, &row, entity, id) {
+            if of == entity && let Some(body) = read_op(&key, &mut row, id) {
                 if let Some(left) = body.whole {
                     wholes.insert(id, (left, body.at));
                 }
@@ -418,7 +543,7 @@ fn scan_document(
                 ops.insert(id, body.op);
             }
         } else if crate::keys::document_key_parts(&key).is_some() {
-            if let Some(edit) = row.body::<DocumentEdit>() {
+            if let Some(edit) = read_edit(&row) {
                 note_newest(&row);
                 edits.push((key, edit));
             }
@@ -1393,7 +1518,13 @@ pub fn head_edited_scanned(
     entity: EntityId,
     scanned: Option<Vec<(Vec<u8>, Row)>>,
 ) -> (Option<Version>, Option<(Moment, Id)>) {
-    let mut doc = scan_document(view, entity, scanned);
+    let mut doc = scan_document_with(
+        view,
+        entity,
+        scanned,
+        |key, row, id| head_op(view, key, row, entity, id),
+        edit_metadata,
+    );
     let newest = doc.newest;
     let Some((_, body)) = crate::read_entity(view, &entity) else {
         return (None, newest);
