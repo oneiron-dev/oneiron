@@ -352,20 +352,193 @@ fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     assert_eq!(first[0].0, id("n1"), "the seed holds the most");
     let rank = |n: &str| first.iter().position(|(x, _)| *x == id(n)).unwrap();
     assert!(rank("n4") < rank("n2"), "the heavier edge carries more");
-    // The condition changed with the port of the old engine's round maths (`crates/oneiron/src/ppr/walk.rs`): a
-    // node's weight is the mass that reached it over all rounds, so the weights no longer sum to the start's 1.
-    assert!(first[0].1 >= 1.0 && first.iter().all(|(_, m)| m.is_finite() && *m > 0.0), "the seed keeps its start, and every weight is a positive number");
+    assert!(first.iter().all(|(_, m)| m.is_finite() && *m > 0.0), "positive finite weights");
+    assert_unit_mass(&first);
     let one_round = graph_walk(&view, &sees_all(), &[id("n1")], 1);
     let weight = |n: &str| one_round.iter().find(|(x, _)| *x == id(n)).map(|(_, m)| *m).unwrap();
     assert!((weight("n4") - 0.85 * 0.75).abs() < 1e-6 && (weight("n2") - 0.85 * 0.25).abs() < 1e-6, "one round sends 1 - RESTART along the edges, by weight");
-    assert!((weight("n1") - 1.15).abs() < 1e-6, "and RESTART of the round's mass back to the seed, on top of its start");
-    // The total in place of the old "the weights sum to 1": the mass of the ported rounds grows, and by how
-    // much is pinned here for one round (the seed's 1.15, and 0.85 along its edges) and for two.
-    let total = |steps: u32| graph_walk(&view, &sees_all(), &[id("n1")], steps).iter().map(|(_, m)| f64::from(*m)).sum::<f64>();
-    assert!((total(1) - 2.0).abs() < 1e-5 && (total(2) - 3.7225).abs() < 1e-4, "the totals of one and of two rounds: {} and {}", total(1), total(2));
+    assert!((weight("n1") - 0.15).abs() < 1e-6, "only the restart returns in the first round");
+    assert_unit_mass(&one_round);
+    assert_unit_mass(&graph_walk(&view, &sees_all(), &[id("n1")], 2));
     assert!(graph_walk(&view, &sees_all(), &[], 5).is_empty());
     assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 0), [(id("n1"), 1.0)]);
-    assert!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4).iter().all(|(n, _)| *n == id("n1")), "no edge is seen");
+    assert_eq!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4), [(id("n1"), 1.0)]);
+}
+
+fn assert_unit_mass(walk: &[(Id, f32)]) {
+    let total: f64 = walk.iter().map(|(_, mass)| f64::from(*mass)).sum();
+    assert!((total - 1.0).abs() < 1e-5, "walk mass was {total}");
+}
+
+fn mass_at(walk: &[(Id, f32)], node: Id) -> f32 {
+    walk.iter().find(|(id, _)| *id == node).map_or(0.0, |&(_, m)| m)
+}
+
+#[test]
+fn ppr_walk_conserves_unit_mass_over_10_rounds_on_bidirectional_graph() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut links = doc(&key(&NOTE, "links"), room("a"), 100, 0, "", &[]);
+    let [seed, near, other, bridge, hub] = ["seed", "near", "other", "bridge", "hub"].map(id);
+    let mut pair = |a, b, weight| {
+        links.edges.push((a, b, weight));
+        links.edges.push((b, a, weight));
+    };
+    pair(seed, near, 2.0);
+    pair(seed, other, 2.0);
+    pair(near, bridge, 0.05);
+    pair(bridge, hub, 1.0);
+    for n in 0..115 {
+        pair(hub, id(&format!("leaf {n}")), 1.0);
+    }
+    index(&store, &mut w, &links);
+    let view = store.snapshot();
+    let walk = |steps| graph_walk(&view, &sees_all(), &[seed], steps);
+    for steps in [1, 2, 4, 10, 16] {
+        let reached = walk(steps);
+        assert_unit_mass(&reached);
+        assert_eq!(reached, walk(steps));
+        if steps >= 4 {
+            assert!(mass_at(&reached, hub) > 0.0);
+        }
+        for local in [near, other] {
+            assert!(mass_at(&reached, local) > mass_at(&reached, hub));
+        }
+    }
+}
+
+#[test]
+fn ppr_walk_returns_dangling_node_mass_to_seeds() {
+    let (store, mut w) = Store::open_in_memory();
+    let edge = [("root", "sink", 1.0)];
+    index(&store, &mut w, &doc(&key(&NOTE, "edge"), world(), 1, 0, "", &edge));
+    let view = store.snapshot();
+    let [alone, root, sink] = ["alone", "root", "sink"].map(id);
+    for steps in 1..=16 {
+        assert_eq!(graph_walk(&view, &sees_all(), &[alone], steps), [(alone, 1.0)]);
+        let reached = graph_walk(&view, &sees_all(), &[root], steps);
+        assert_unit_mass(&reached);
+        assert!(mass_at(&reached, sink) > 0.0);
+        if steps == 2 {
+            assert!((mass_at(&reached, root) - (0.15 + 0.85 * 0.85)).abs() < 1e-6);
+        }
+        let mixed = graph_walk_with(
+            &view,
+            &sees_all(),
+            &[(alone, 1.0), (root, 3.0)],
+            steps,
+            WalkOptions::default(),
+        );
+        assert_unit_mass(&mixed);
+        if steps == 1 {
+            // The isolated quarter goes back to both seeds, not just to itself.
+            let returned = 0.25 + 0.75 * 0.15;
+            assert!((mass_at(&mixed, alone) - returned * 0.25).abs() < 1e-6);
+            assert!((mass_at(&mixed, root) - returned * 0.75).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn ppr_walk_respects_custom_restart_weighted_seeds_pruning_and_degree_cap() {
+    let (store, mut w) = Store::open_in_memory();
+    let edges = [
+        ("a", "heavy", 3.0),
+        ("heavy", "a", 3.0),
+        ("a", "left", 5.0),
+        ("right", "a", 5.0),
+        ("a", "one", 1.0),
+        ("a", "two", 1.0),
+        ("a", "three", 1.0),
+        ("a", "four", 1.0),
+        ("a", "five", 1.0),
+        ("a", "six", 1.0),
+        ("a", "tiny", 0.001),
+        ("tiny", "beyond", 1.0),
+    ];
+    index(&store, &mut w, &doc(&key(&NOTE, "star"), world(), 1, 0, "", &edges));
+    let view = store.snapshot();
+    let (a, b) = (id("a"), id("b"));
+    let walk = |seeds: &[(Id, f64)], steps, options| {
+        let reached = graph_walk_with(&view, &sees_all(), seeds, steps, options);
+        assert_unit_mass(&reached);
+        reached
+    };
+    let defaults = WalkOptions::default();
+    let weighted = [(a, 3.0), (b, 1.0)];
+    let start = walk(&weighted, 0, defaults);
+    assert_eq!(start, [(a, 0.75), (b, 0.25)]);
+    let split = [(a, 1.0), (a, 2.0), (b, 1.0), (b, -1.0), (b, f64::NAN)];
+    assert_eq!(walk(&split, 0, defaults), start);
+    let large = [(a, f64::MAX), (a, f64::MAX), (a, f64::MAX), (b, f64::MAX)];
+    assert_eq!(walk(&large, 0, defaults), start);
+    let equal = graph_walk(&view, &sees_all(), &[a, a, b], 0);
+    assert_eq!(mass_at(&equal, a), 0.5);
+    let biased = walk(&weighted, 4, defaults);
+    assert!(mass_at(&biased, a) > mass_at(&biased, b));
+    assert_eq!(walk(&weighted, 4, WalkOptions { restart: 1.0, ..defaults }), start);
+    assert_eq!(walk(&weighted, 4, WalkOptions { max_neighbours: 0, ..defaults }), start);
+
+    let seed = [(a, 1.0)];
+    let usual = walk(&seed, 1, defaults);
+    let half = walk(&seed, 1, WalkOptions { restart: 0.5, ..defaults });
+    assert!(mass_at(&half, a) > mass_at(&usual, a));
+    assert_eq!(mass_at(&half, a), 0.5);
+
+    let capped = walk(&seed, 1, WalkOptions { max_neighbours: 2, ..defaults });
+    assert_eq!(capped.len(), 3);
+    let tie = id("left").min(id("right"));
+    assert!((mass_at(&capped, id("heavy")) - 0.85 * 6.0 / 11.0).abs() < 1e-6);
+    assert!((mass_at(&capped, tie) - 0.85 * 5.0 / 11.0).abs() < 1e-6);
+
+    let full = walk(&seed, 2, WalkOptions { prune_eps: 0.0, ..defaults });
+    let pruned = walk(&seed, 2, WalkOptions { prune_eps: 1e-3, ..defaults });
+    let tail = mass_at(&full, id("beyond"));
+    assert!(tail > 0.0);
+    assert_eq!(mass_at(&pruned, id("beyond")), 0.0);
+    assert!((mass_at(&pruned, a) - mass_at(&full, a) - tail).abs() < 1e-6);
+}
+
+#[test]
+fn ppr_walk_preserves_reader_isolation_bit_for_bit() {
+    use crate::{EntityBody, EntityId, entity_draft, entity_key};
+
+    let (store, mut w) = Store::open_in_memory();
+    let here = room("here");
+    let away = room("away");
+    let entity = |name| EntityId(id(name));
+    let draft = |name, place| entity_draft(entity(name), place, &EntityBody::new(NOTE, name));
+    let mut rows = Batch::new();
+    for name in ["a", "b", "c"] {
+        rows = rows.put(draft(name, here));
+    }
+    apply(&mut w, rows).unwrap();
+    let links = |name, place, edges: &[(&str, &str, f32)]| {
+        doc(&entity_key(entity(name)), place, 1, 0, "", edges)
+    };
+    let visible = [("a", "b", 1.0), ("c", "a", 3.0)];
+    index(&store, &mut w, &links("a", here, &visible));
+    let without = store.snapshot();
+    let scope = reader(vec![sight(here, None, u8::MAX)]);
+    let seeds = [(id("a"), 1.0), (id("hidden"), 100.0)];
+    let options = WalkOptions { max_neighbours: 2, ..WalkOptions::default() };
+    let expected = graph_walk_shown_with(&without, &scope, &[], &seeds, 8, options);
+    assert_eq!(expected.len(), 3);
+
+    // An outside row between visible nodes, then an inside row leading to an outside node.
+    apply(&mut w, Batch::new().put(draft("hidden", away))).unwrap();
+    index(&store, &mut w, &links("hidden", away, &[("b", "a", 100.0)]));
+    let only_edge = store.snapshot();
+    assert_eq!(graph_walk(&only_edge, &scope, &[id("a")], 8), expected);
+    index(&store, &mut w, &links("b", here, &[("a", "hidden", 100.0)]));
+    let with = store.snapshot();
+    assert_eq!(graph_walk_shown_with(&with, &scope, &[], &seeds, 8, options), expected);
+    assert_eq!(graph_walk_narrowed_with(&with, &[here], &seeds, 8, options), expected);
+    // Even a scan that offers every candidate must not give the outside row any weight.
+    let candidates = graph_walk_narrowed_by_with(&with, &[here], &seeds, 8, options, &|n, each| {
+        graph::scan_edges(&with, Narrowing::View, n, each);
+    });
+    assert_eq!(candidates, expected);
+    assert_ne!(graph_walk_shown_with(&with, &sees_all(), &[], &seeds, 8, options), expected);
 }
 
 #[test]

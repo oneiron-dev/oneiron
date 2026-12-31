@@ -33,8 +33,8 @@
 //! - [`TABLE_TEXT`] and [`TABLE_VECTOR`], keyed by the row's key: the text a vector is made from,
 //!   and the vector.
 
+pub mod graph;
 mod doc_head;
-mod graph;
 mod impact;
 pub use impact::{sights_reach, walk_words, whole_sight};
 mod order;
@@ -51,7 +51,10 @@ mod words;
 mod tests;
 
 pub use doc_head::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key, document_head_owner};
-pub use graph::{EdgeEntry, RESTART, ScanEdges, WALK_STEPS_MAX, edge_key};
+pub use graph::{
+    EdgeEntry, RESTART, ScanEdges, WALK_DEGREE_CAP, WALK_PRUNE_EPS, WALK_STEPS_MAX, WalkOptions,
+    edge_key,
+};
 pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, facet_of_row_kind, facet_of_tag, facet_of_writer, facets_of, file_held_by_writer, keep_no_order, TABLE_ORDER, TABLE_ORDER_ROW, newest_rows, order_built_key, order_kept, order_owed, order_prefix, newest_entries};
 pub use physics_embed::{
     BuiltInPhysicsEmbedder, EmbedQueryOutput, FWHT_DIM, PHYSICS_EMBED_DEFAULT_DIM,
@@ -416,14 +419,36 @@ fn the_cut_breaks_ties_after_rounding_to_the_answer_precision() {
     assert_eq!(hits.into_iter().map(|hit| hit.row).collect::<Vec<_>>(), [key(4), key(2)]);
 }
 
+/// The unweighted API gives each distinct seed one share. Keep duplicate positions for
+/// the deadline check, but do not count their weight again.
+fn equal_seeds(seeds: &[Id]) -> Vec<(Id, f64)> {
+    let mut seen = BTreeSet::new();
+    seeds
+        .iter()
+        .map(|&seed| (seed, if seen.insert(seed) { 1.0 } else { 0.0 }))
+        .collect()
+}
+
 /// A walk of the graph from `seeds`, over edges of rows the reader may see. Gives nodes with a
 /// weight, heaviest first. Replica calls this for the sixth residence level.
 // CHOICE[C74]: Replica calls Memory's walk directly; the predictor is no port.
 pub fn graph_walk(view: &dyn View, scope: &ScopeValue, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+    graph_walk_with(view, scope, &equal_seeds(seeds), steps, WalkOptions::default())
+}
+
+/// [`graph_walk`] with a weighted start and restart. Positive finite weights for the same
+/// seed add. The result is the distribution after `steps` rounds (at most [`WALK_STEPS_MAX`]).
+pub fn graph_walk_with(
+    view: &dyn View,
+    scope: &ScopeValue,
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+) -> Vec<(Id, f32)> {
     let scan = &|node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
         graph::scan_edges(view, Narrowing::Scope(scope), node, each);
     };
-    weighed(view, || graph::walk(view, scan, None, seeds, steps))
+    weighed(view, || graph::walk(view, scan, None, seeds, steps, options))
 }
 
 /// `walk` with every row it reads weighed (`View::weighs`): a walk hands ids and weights, no row's content, so no row
@@ -438,12 +463,24 @@ fn weighed<T>(view: &dyn View, walk: impl FnOnce() -> T) -> T {
 /// [`graph_walk`] for a body, by its reader's scope: it stands only on entities the reader is shown
 /// and crosses only edges whose own row the reader is shown (`crate::read_row`), and of both only
 /// those that stand inside one of `inside`, where places are named.
-pub(crate) fn graph_walk_shown(
+pub fn graph_walk_shown(
     view: &dyn View,
     scope: &ScopeValue,
     inside: &[Place],
     seeds: &[Id],
     steps: u32,
+) -> Vec<(Id, f32)> {
+    graph_walk_shown_with(view, scope, inside, &equal_seeds(seeds), steps, WalkOptions::default())
+}
+
+/// [`graph_walk_shown`] with weighted seeds and explicit walk options.
+pub fn graph_walk_shown_with(
+    view: &dyn View,
+    scope: &ScopeValue,
+    inside: &[Place],
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
 ) -> Vec<(Id, f32)> {
     let row = |key: &RowKey| crate::read_row(view, scope, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
@@ -451,7 +488,7 @@ pub(crate) fn graph_walk_shown(
     let scan = &|node: &Id, each: &mut dyn FnMut(&RowKey, Id, bool, f32)| {
         graph::scan_edges(view, reader.inside(inside), node, each);
     };
-    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps))
+    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps, options))
 }
 
 /// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`]. As a hit of that
@@ -463,7 +500,18 @@ pub fn graph_walk_narrowed(
     seeds: &[Id],
     steps: u32,
 ) -> Vec<(Id, f32)> {
-    graph_walk_narrowed_by(view, inside, seeds, steps, &|node, each| {
+    graph_walk_narrowed_with(view, inside, &equal_seeds(seeds), steps, WalkOptions::default())
+}
+
+/// [`graph_walk_narrowed`] with weighted seeds and explicit walk options.
+pub fn graph_walk_narrowed_with(
+    view: &dyn View,
+    inside: &[Place],
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+) -> Vec<(Id, f32)> {
+    graph_walk_narrowed_by_with(view, inside, seeds, steps, options, &|node, each| {
         graph::scan_edges(view, Narrowing::View.inside(inside), node, each);
     })
 }
@@ -477,9 +525,28 @@ pub fn graph_walk_narrowed_by(
     steps: u32,
     scan: &ScanEdges<'_>,
 ) -> Vec<(Id, f32)> {
+    graph_walk_narrowed_by_with(
+        view,
+        inside,
+        &equal_seeds(seeds),
+        steps,
+        WalkOptions::default(),
+        scan,
+    )
+}
+
+/// [`graph_walk_narrowed_by`] with weighted seeds and explicit walk options.
+pub fn graph_walk_narrowed_by_with(
+    view: &dyn View,
+    inside: &[Place],
+    seeds: &[(Id, f64)],
+    steps: u32,
+    options: WalkOptions,
+    scan: &ScanEdges<'_>,
+) -> Vec<(Id, f32)> {
     let row = |key: &RowKey| crate::narrowed::read_row(view, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
-    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps))
+    weighed(view, || graph::walk(view, scan, Some(&given), seeds, steps, options))
 }
 
 /// How a search narrows to what its reader may see (third pass): by the reader's scope value, or

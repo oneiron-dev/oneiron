@@ -33,13 +33,15 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
   that writes the vector entry with the text entry's place, moment and level, expecting the text entry at the version read. A
   rewrite with the same text keeps the vector (rewritten with the new place, moment and level) and owes no fill. No embedder
   answer: `None` (`VectorFill::NoAnswer`); the word index and the walk answer meanwhile.
-- **The graph.** Each edge of a row is kept twice (under each node). `graph_walk` is a walk with restart (personalised PageRank
-  by fixed steps): the seeds share the restart mass equally; per step a node sends 0.85 of its mass to its neighbours in
-  proportion to the weights of edges whose row the reader may see; the seeds get 0.15 of the whole mass back, and a node with no
-  such edge sends its share back to the seeds. Edges count both ways. Steps are capped at 64. Ordered maps and ordered sums: the
-  same on every run. Heaviest first, ties by id. A body's walk (`graph_walk_narrowed`, `graph_walk_shown`) also asks for the
-  rows: it crosses an edge only where its reader is given the edge's own row and the entity at its other end, and a seed the
-  reader is not given starts nothing. `graph_walk` (Replica's) goes by the entries alone.
+- **The graph.** Each edge of a row is kept twice (under each node). `graph_walk` returns the distribution after the
+  requested number of steps (at most 64), heaviest first, ties by id. Distinct seeds start in equal shares. The `_with`
+  forms take `WalkOptions` and positive finite seed weights; repeated weights for one seed add. Restarts use the same
+  shares as the start. By default, each step returns 0.15 of each node's mass to the seeds and sends 0.85 along one
+  distribution of visible neighbours. Sum both directions per neighbour, keep the 256 heaviest (ties by id), then
+  normalise in id order. A node with no such neighbour or with mass below 1e-6 returns all its mass to the seeds instead.
+  At a deadline, unexpanded nodes keep their mass. A body's walk (`graph_walk_narrowed`, `graph_walk_shown`) also asks
+  for the rows: it crosses an edge only where its reader is given the edge's own row and the entity at its other end,
+  and a seed the reader is not given starts nothing. `graph_walk` (Replica's) goes by the entries alone.
 - **The places a caller names** (`Query::inside`, and `inside` of a body's walk; row
   `recall-and-search-narrow-inside-places-on-the-callers-word`). Held to beside the reader's own narrowing
   (`Narrowing::Inside`) and in the same step, by the place each entry carries of its row: an entry outside is never counted,
@@ -127,7 +129,7 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
 - `CHOICE[C71]` (narrow before any cut, count or score), `CHOICE[C74]` (the embedder is a port with a working empty state;
   Replica calls the walk directly), `CHOICE[C48]` (the fill is work owed by a marker, drained at `tick`).
 - Mine, where the design is silent (no id): the word rule v1; the blend (BM25 + similarity above zero); `limit` 0 gives none;
-  ties by row key; the walk's edges count both ways, the seeds weigh the same, a node with no seen edge sends its mass back to
+  ties by row key; the walk's edges count both ways, seeds weigh the same by default, a node with no seen edge sends its mass back to
   the seeds, at most 64 steps; an edge to itself or with a weight that is not a positive finite number is not indexed; two edges
   of one row between the same nodes are one; a row of a table under `memory.index` is never indexed; every index kind but the
   vector stays on one machine; no index row is taken from a saved image (`OverLive::NotImaged`).
@@ -151,11 +153,11 @@ Nothing copied. Taken as rules from today's engine (the old repository at the co
   seeds; a hidden edge out before the normaliser) and alpha 0.15: `crates/oneiron/src/ppr/walk.rs` (`run_ppr_rounds`),
   `crates/oneiron/src/ppr_community/bridge.rs`.
 Left behind: the multilingual analyser (ICU, stemmers, segmenters), BM25F fields, prefix expansion, recency, room-union
-statistics, the walk's per-kind weights, hub cap and affect multiplier, the vector graph.
+statistics, the walk's per-kind weights and affect multiplier, the vector graph.
 
 ## Left to build
 
-- Per-kind edge weights and a hub fan-out cap for the walk (today a Setting). `Indexed` has no field for kinds of edge.
+- Per-kind edge weights for the walk. `Indexed` has no field for kinds of edge.
 - A vault-keyed term fingerprint (needs a secret Memory does not lean on).
 - A cap on how many nodes one walk may visit.
 

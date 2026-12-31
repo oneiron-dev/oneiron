@@ -1,8 +1,8 @@
 //! The graph: edge entries per indexed row, and a walk with restart from seeds.
 //!
 //! An edge `(from, to, weight)` of a row is kept twice, once under each node, so a walk reads a
-//! node's edges with one prefix scan. The walk follows an edge both ways, each direction of a node
-//! normalised by its own weights.
+//! node's edges with one prefix scan. Both directions contribute to one distribution over the
+//! distinct neighbours the reader may see.
 
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
@@ -10,15 +10,44 @@ use crate::EntityId;
 use core_base::fingerprint::Id;
 use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-/// The share of a round's mass sent back to the seeds (the old engine's value in
-/// `crates/oneiron/src/ppr_community/bridge.rs`; its walk was handed the share as a value).
-// TRIAL[memory-index-8]: the restart share is a constant here; the old walk took it as a value from its caller's configuration, with seed weights, a salience multiplier and edge kinds that Memory's edges do not carry.
+pub use super::{
+    graph_walk, graph_walk_narrowed, graph_walk_narrowed_by, graph_walk_narrowed_by_with,
+    graph_walk_narrowed_with, graph_walk_shown, graph_walk_shown_with, graph_walk_with,
+};
+
+/// Default share of each round's mass sent back to the seeds.
 pub const RESTART: f64 = 0.15;
 
 /// The most steps one walk takes, whatever it is asked for.
 pub const WALK_STEPS_MAX: u32 = 64;
+
+/// Default maximum number of neighbours expanded from each node.
+pub const WALK_DEGREE_CAP: usize = 256;
+/// Default minimum mass for expanding a frontier node.
+pub const WALK_PRUNE_EPS: f64 = 1e-6;
+
+/// Parameters of a personalised PageRank walk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkOptions {
+    /// Share returned to the seeds each round, clamped to `0..=1`. Non-finite uses [`RESTART`].
+    pub restart: f64,
+    /// Keep this many distinct visible neighbours by combined weight, ties by ascending id.
+    pub max_neighbours: usize,
+    /// Return smaller frontier masses to the seeds instead of expanding them. Zero disables this.
+    pub prune_eps: f64,
+}
+
+impl Default for WalkOptions {
+    fn default() -> Self {
+        Self {
+            restart: RESTART,
+            max_neighbours: WALK_DEGREE_CAP,
+            prune_eps: WALK_PRUNE_EPS,
+        }
+    }
+}
 
 /// One edge of one row, as seen from `node`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,83 +112,146 @@ pub(super) fn scan_edges(view: &dyn View, narrowing: Narrowing<'_>, node: &Id, e
     });
 }
 
-/// The edges at `node` that the reader may see, in the two groups the walk normalises apart: the
-/// edges that leave the node and the edges that enter it, each neighbour with the sum of its weights.
-fn neighbours(scan: &ScanEdges<'_>, ground: &mut Ground<'_>, node: &Id) -> [Vec<(Id, f64)>; 2] {
-    let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
-    scan(node, &mut |key, other, outward, weight| {
-        if ground.holds(|| key.clone()) && ground.holds(|| crate::entity_key(EntityId(other))) {
-            *groups[usize::from(outward)].entry(other).or_default() += f64::from(weight);
+/// One transition distribution per node. Filter before combining directions and cutting;
+/// sum in id order even when the cut had to rank the neighbours by weight.
+fn neighbours(
+    scan: &ScanEdges<'_>,
+    ground: &mut Ground<'_>,
+    node: &Id,
+    max_neighbours: usize,
+) -> Vec<(Id, f64)> {
+    if max_neighbours == 0 {
+        return Vec::new();
+    }
+    let mut merged = BTreeMap::<Id, f64>::new();
+    scan(node, &mut |key, other, _, weight| {
+        if weight.is_finite()
+            && weight > 0.0
+            && ground.holds(|| key.clone())
+            && ground.holds(|| crate::entity_key(EntityId(other)))
+        {
+            *merged.entry(other).or_default() += f64::from(weight);
         }
     });
-    groups.map(|group| group.into_iter().collect())
+    let mut around: Vec<_> = merged.into_iter().collect();
+    if around.len() > max_neighbours {
+        around.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        around.truncate(max_neighbours);
+        around.shrink_to_fit();
+        around.sort_unstable_by_key(|&(id, _)| id);
+    }
+    let strength: f64 = around.iter().map(|(_, w)| w).sum();
+    if strength <= 0.0 || !strength.is_finite() {
+        return Vec::new();
+    }
+    for (_, weight) in &mut around {
+        *weight /= strength;
+    }
+    around
 }
 
-// PORTED FROM crates/oneiron/src/ppr/walk.rs @ fc850abbb26
-/// A walk with restart from the seeds, in rounds (the old engine's round maths). The seeds start
-/// with the whole mass in equal shares. In each round a node sends `1 - RESTART` of its mass along
-/// the edges that leave it, in proportion to their weights, and the same again along the edges that
-/// enter it (each direction is normalised by its own sum of weights); `RESTART` of the round's whole
-/// mass goes back to the seeds. A node's weight is the mass that reached it over all rounds, its
-/// start included. An edge the reader may not see adds no weight to any sum, so the walk is the one
-/// it would be without it. Deterministic: every map is ordered and every sum is taken in that order.
-///
-/// A body's walk (`given`) also asks for the rows themselves. An entry carries the marks its edge was
-/// written with and nothing of who reads either end, so it can stand where the reader is not given
-/// the edge's own row (a holders list, a readers field) or the entity at its other end (held,
-/// archived since). Such an edge is not crossed, and a seed that is not given starts nothing.
-///
-/// Past the act's deadline it walks from no further node ([`View::past_deadline`]): the nodes reached by then are the
-/// answer, each with the mass that had reached it.
+/// Only seeds the reader is given enter either the initial distribution or a restart.
+fn seed_weights(
+    view: &dyn View,
+    ground: &mut Ground<'_>,
+    seeds: &[(Id, f64)],
+) -> BTreeMap<Id, f64> {
+    let mut visible = Vec::new();
+    let mut largest = 0.0_f64;
+    for (looked, &(seed, weight)) in seeds.iter().enumerate() {
+        if !view.has_time_for(looked) {
+            break;
+        }
+        if weight.is_finite()
+            && weight > 0.0
+            && ground.holds(|| crate::entity_key(EntityId(seed)))
+        {
+            visible.push((seed, weight));
+            largest = largest.max(weight);
+        }
+    }
+    // Scale before adding even duplicate ids: the sum of finite weights can overflow.
+    let mut weights = BTreeMap::<Id, f64>::new();
+    for (seed, weight) in visible {
+        *weights.entry(seed).or_default() += weight / largest;
+    }
+    let seed_total: f64 = weights.values().sum();
+    for weight in weights.values_mut() {
+        *weight /= seed_total;
+    }
+    weights
+}
+
+/// The distribution after the requested rounds, not a sum of visits. Each node divides its
+/// mass between one cached transition and the seeds. A dangling or pruned node returns it all.
 pub(super) fn walk(
     view: &dyn View,
     scan: &ScanEdges<'_>,
     given: Option<&dyn Fn(&RowKey) -> bool>,
-    seeds: &[Id],
+    seeds: &[(Id, f64)],
     steps: u32,
+    options: WalkOptions,
 ) -> Vec<(Id, f32)> {
     let mut ground = Ground { given, asked: BTreeMap::new() };
-    let mut stands = |seed: &Id| ground.holds(|| crate::entity_key(EntityId(*seed)));
-    let in_time = seeds.iter().enumerate().take_while(|(looked, _)| view.has_time_for(*looked));
-    let seeds: BTreeSet<Id> = in_time.map(|(_, seed)| *seed).filter(|seed| stands(seed)).collect();
-    if seeds.is_empty() {
+    let seed_weights = seed_weights(view, &mut ground, seeds);
+    if seed_weights.is_empty() {
         return Vec::new();
     }
-    let share = 1.0 / seeds.len() as f64;
-    let mut adjacency: BTreeMap<Id, [Vec<(Id, f64)>; 2]> = BTreeMap::new();
-    let mut frontier: BTreeMap<Id, f64> = seeds.iter().map(|s| (*s, share)).collect();
-    let mut reached = frontier.clone();
+    let restart = if options.restart.is_finite() {
+        options.restart.clamp(0.0, 1.0)
+    } else {
+        RESTART
+    };
+    let prune_eps = if options.prune_eps.is_finite() {
+        options.prune_eps.max(0.0)
+    } else {
+        0.0
+    };
+    let mut adjacency = BTreeMap::new();
+    let mut frontier = seed_weights.clone();
     for _ in 0..steps.min(WALK_STEPS_MAX) {
-        let whole: f64 = frontier.values().sum();
-        let mut next: BTreeMap<Id, f64> = BTreeMap::new();
-        let mut walked = 0;
-        for (node, mass) in &frontier {
-            if view.past_deadline() {
-                break;
+        let mut next = BTreeMap::<Id, f64>::new();
+        let mut return_to_seeds = 0.0;
+        let mut completed_all = true;
+        for (node, mass) in frontier {
+            if !completed_all || view.past_deadline() {
+                // Keep discoveries so far and carry each unexpanded node's mass in place.
+                completed_all = false;
+                *next.entry(node).or_default() += mass;
+                continue;
             }
-            walked += 1;
-            let around = || neighbours(scan, &mut ground, node);
-            for group in adjacency.entry(*node).or_insert_with(around).iter() {
-                let strength: f64 = group.iter().map(|(_, w)| w).sum();
-                if strength > 0.0 && strength.is_finite() {
-                    for (other, w) in group {
-                        *next.entry(*other).or_default() += mass * (w / strength) * (1.0 - RESTART);
-                    }
+            if mass < prune_eps || restart == 1.0 {
+                return_to_seeds += mass;
+                continue;
+            }
+            return_to_seeds += mass * restart;
+            let stay = mass * (1.0 - restart);
+            let around = adjacency.entry(node).or_insert_with(|| {
+                neighbours(scan, &mut ground, &node, options.max_neighbours)
+            });
+            if around.is_empty() {
+                return_to_seeds += stay;
+            } else {
+                for &(other, probability) in around.iter() {
+                    *next.entry(other).or_default() += stay * probability;
                 }
             }
         }
-        for seed in &seeds {
-            *next.entry(*seed).or_default() += whole * RESTART * share;
-        }
-        for (node, mass) in &next {
-            *reached.entry(*node).or_default() += mass;
-        }
-        if walked < frontier.len() {
-            break;
+        if return_to_seeds > 0.0 {
+            for (&seed, &share) in &seed_weights {
+                *next.entry(seed).or_default() += return_to_seeds * share;
+            }
         }
         frontier = next;
+        if !completed_all {
+            break;
+        }
     }
-    let mut out: Vec<(Id, f32)> = reached.into_iter().filter(|(_, m)| *m > 0.0 && m.is_finite()).map(|(id, m)| (id, m as f32)).collect();
+    let mut out: Vec<_> = frontier
+        .into_iter()
+        .map(|(id, mass)| (id, mass as f32))
+        .filter(|(_, mass)| *mass > 0.0 && mass.is_finite())
+        .collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
 }
