@@ -123,3 +123,49 @@ fn a_second_process_cannot_open_the_same_folder_as_a_writer() {
     });
     assert!(quiet);
 }
+
+#[test]
+fn sealed_image_cli_oneiron_binary_backup_and_restore_end_to_end() {
+    use proofs_host::program::{Home, said};
+    use serde_json::{Value, json};
+
+    let (mut home, made) = Home::of_a_making(&[]);
+    assert!(made.contains("made vault ") && home.status["rooted"] == true);
+    home.stop();
+    let (data, keys, image) = (
+        home.machine.data(),
+        home.machine.keys(),
+        home.file("backup"),
+    );
+    let command = |verb: &str| -> Value {
+        let mut cmd = home.program();
+        let output = output_of(cmd.args(["host", verb]).arg(&data).arg(&keys).arg(&image));
+        serde_json::from_str(&said(output)).unwrap()
+    };
+    let backup = command("backup");
+    assert_eq!(backup["form"], "Backup");
+    assert_eq!(backup["image"], json!(image));
+    assert_eq!(backup["bytes"], std::fs::metadata(&image).unwrap().len());
+    assert!(backup["seq"].as_u64().unwrap() > 0);
+    std::fs::rename(&data, home.file("original")).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    let restored = command("restore");
+    assert_eq!(restored["mode"], "empty");
+    for id in [
+        &backup["storage"],
+        &backup["content"],
+        &restored["storage"],
+        &restored["brought_back"],
+    ] {
+        assert!(core_base::hex::decode::<33>(id.as_str().unwrap()).is_some());
+    }
+    for count in ["seq", "taken", "acts_added"] {
+        assert!(restored[count].as_u64().unwrap() > 0);
+    }
+    assert_eq!(restored["kept_live"], 0);
+    home.open();
+    let status = home.ask("status", json!({}));
+    assert_eq!(status["result"]["rooted"], true);
+    assert_eq!(status["result"]["vault"], home.status["vault"]);
+    home.stop();
+}

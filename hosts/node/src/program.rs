@@ -101,6 +101,7 @@
 //! A client finds the door by `ONEIRON_DOOR`. A refusal is printed to the standard error with its word, and the exit
 //! code is 1; a command line that does not read gives 2.
 
+mod image;
 mod import_folder;
 pub mod statement;
 pub mod subscribe;
@@ -354,6 +355,8 @@ pub fn main_on(
             eprintln!("clock.unavailable");
             ExitCode::from(1)
         }
+        ["host", "backup", rest @ ..] => image::backup(&program, rest),
+        ["host", "restore", rest @ ..] => image::restore(&program, rest),
         ["host", "update", rest @ ..] => crate::update::main(rest),
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
@@ -473,6 +476,8 @@ impl Program {
                 "usage: {p} host init [[--to <engine-home>] --path <vault-folder>] [--no-shell-changes]"
             );
         }
+        eprintln!("usage: {p} host backup <data> <keys> <image-file> [--force]");
+        eprintln!("usage: {p} host restore <data> <keys> <image-file> [--over-live]");
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
         eprintln!("usage: {p} host update --offer <program file> --record <release record>");
