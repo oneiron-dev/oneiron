@@ -438,6 +438,47 @@ impl Books {
         revoked
     }
 
+    /// Bring every active entry of ONE seat to the projection its Owner set last, so `validate`
+    /// finds no two of them in conflict. Returns `true` if any entry changed.
+    ///
+    /// Touches only a non-revoked entry of the same `(issuer, subject, scope)` that is also bound
+    /// to the same `(key_folder, place)`. An entry bound elsewhere keeps its settings, and
+    /// `validate` goes on refusing the two bindings side by side.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_active_projection(
+        &mut self,
+        issuer: &str,
+        subject: &str,
+        scope: &str,
+        key_folder: &Path,
+        place: &str,
+        tools: Option<&[String]>,
+        reply_budget: Option<usize>,
+        reply_view: Option<&str>,
+    ) -> bool {
+        let canonical = fs::canonicalize(key_folder);
+        let target_folder = canonical.as_deref().unwrap_or(key_folder);
+        let mut changed = false;
+        for entry in &mut self.entries {
+            let same_seat = !entry.revoked
+                && entry.issuer == issuer
+                && entry.subject == subject
+                && entry.scope == scope
+                && same_folder(&entry.key_folder, target_folder)
+                && entry.place == place;
+            let in_step = entry.tools.as_deref() == tools
+                && entry.reply_budget == reply_budget
+                && entry.reply_view.as_deref() == reply_view;
+            if same_seat && !in_step {
+                entry.tools = tools.map(<[String]>::to_vec);
+                entry.reply_budget = reply_budget;
+                entry.reply_view = reply_view.map(str::to_owned);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Effective canonical MCP endpoint URL for one bound loopback socket address.
     pub fn endpoint_for(&self, bound: SocketAddr) -> String {
         self.public_endpoint
@@ -1903,6 +1944,84 @@ mod tests {
         );
         assert_eq!(resolved.reply_budget, Some(24_000));
         assert_eq!(resolved.reply_view.as_deref(), Some("model"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_active_projection_updates_matching_seat_and_preserves_binding_pin() {
+        let dir = temp_dir("projection-sync");
+        let seat_dir = dir.join("seat-alice");
+        let other_dir = dir.join("seat-other");
+        fs::create_dir_all(&seat_dir).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+        let issuer = "https://front.example.test";
+        let place = r#"{"world":"w1"}"#;
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        for (bearer, subject, scope, revoked, expires_at) in [
+            ("tok-live", "alice", DEFAULT_SCOPE, false, None),
+            ("tok-expired", "alice", DEFAULT_SCOPE, false, Some(1)),
+            ("tok-revoked", "alice", DEFAULT_SCOPE, true, None),
+            ("tok-bob", "bob", DEFAULT_SCOPE, false, None),
+            ("tok-other-scope", "alice", "other-scope", false, None),
+        ] {
+            let mut entry = sample_entry(issuer, bearer, subject, scope, seat_dir.clone());
+            entry.revoked = revoked;
+            entry.expires_at = expires_at;
+            entry.tools = Some(vec!["notes.list".into()]);
+            entry.reply_budget = Some(12_000);
+            entry.reply_view = Some("model".into());
+            books.add_entry(entry, None).unwrap();
+        }
+        let before = books.clone();
+        let tools = vec!["notes.list".to_string(), "notes.create".to_string()];
+        let sync = |books: &mut Books, key_folder: &Path, place: &str| {
+            books.sync_active_projection(
+                issuer,
+                "alice",
+                DEFAULT_SCOPE,
+                key_folder,
+                place,
+                Some(tools.as_slice()),
+                Some(24_000),
+                Some("whole"),
+            )
+        };
+
+        // Another key folder or place is another seat: no entry follows it, and it stays refused.
+        for (key_folder, place) in [(&other_dir, place), (&seat_dir, r#"{"world":"w2"}"#)] {
+            assert!(!sync(&mut books, key_folder, place));
+            assert_eq!(books, before);
+            let mut moved = sample_entry(
+                issuer,
+                "tok-moved",
+                "alice",
+                DEFAULT_SCOPE,
+                key_folder.clone(),
+            );
+            moved.place = place.into();
+            let refused = books.add_entry(moved.clone(), None).unwrap_err();
+            assert!(
+                refused.to_string().contains("conflicting seats"),
+                "{refused}"
+            );
+            let mut raw = books.clone();
+            raw.entries.push(moved);
+            assert!(raw.validate().is_err());
+        }
+
+        // The seat's active entries converge, the expired one too, by any spelling of its folder.
+        assert!(sync(&mut books, &seat_dir.join("../seat-alice"), place));
+        for (old, new) in before.entries.iter().zip(&books.entries) {
+            let mut want = old.clone();
+            if !old.revoked && old.subject == "alice" && old.scope == DEFAULT_SCOPE {
+                want.tools = Some(tools.clone());
+                want.reply_budget = Some(24_000);
+                want.reply_view = Some("whole".into());
+            }
+            assert_eq!(new, &want);
+        }
+        books.validate().unwrap();
 
         let _ = fs::remove_dir_all(&dir);
     }

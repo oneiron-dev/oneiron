@@ -1605,7 +1605,10 @@ impl OAuthService {
                 resp
             }
             Ok(Err(err_resp)) => err_resp,
-            Err(_) => error_json(500, "server_error", "failed to issue tokens"),
+            Err(err) => {
+                eprintln!("mcp-oauth: failed to issue tokens: {err}");
+                error_json(500, "server_error", "failed to issue tokens")
+            }
         }
     }
 
@@ -1736,6 +1739,37 @@ impl OAuthService {
                     };
                     session_length = length;
                 }
+                // Only a clean vault listing ends a connection. A sibling it shows ended is marked
+                // revoked here and dropped from the books below, not carried along.
+                let listing = if self.config.managed
+                    || state.families[idx].connection.is_some()
+                    || state.families.iter().any(|f| f.connection.is_some())
+                    || books.entries.iter().any(|e| e.connection.is_some())
+                {
+                    bridge::list_connections(&self.config.keys_dir).ok()
+                } else {
+                    None
+                };
+                if let Some(listing) = &listing
+                    && let Some(id) = &state.families[idx].connection
+                    && !listing.is_active(id)
+                {
+                    reconcile_locked_state_and_books(
+                        &mut state,
+                        &state_path,
+                        &books_path,
+                        listing,
+                    )?;
+                    return Ok(Err(error_json(
+                        400,
+                        "invalid_grant",
+                        "connection unavailable",
+                    )));
+                }
+                let reconcile_ctx = listing.map(|listing| {
+                    let (_, dead_digests) = apply_vault_listing_to_state(&mut state, &listing);
+                    (listing, dead_digests)
+                });
                 let fam = &state.families[idx];
                 let new_access = mint_opaque_token()?;
                 let new_refresh = mint_opaque_token()?;
@@ -1780,7 +1814,24 @@ impl OAuthService {
                     if !active_ok {
                         return Ok(true);
                     }
+                    if let Some((listing, dead_digests)) = &reconcile_ctx {
+                        live_books.entries.retain(|existing| {
+                            existing.digest.ct_eq(&old_access_digest)
+                                || !is_dead_managed_book_entry(existing, dead_digests, listing)
+                        });
+                    }
                     live_books.revoke_by_digest(&old_access_digest);
+                    // The Owner may have edited the seat's projection since a sibling was minted.
+                    live_books.sync_active_projection(
+                        &new_entry.issuer,
+                        &new_entry.subject,
+                        &new_entry.scope,
+                        &new_entry.key_folder,
+                        &new_entry.place,
+                        new_entry.tools.as_deref(),
+                        new_entry.reply_budget,
+                        new_entry.reply_view.as_deref(),
+                    );
                     live_books.add_entry(new_entry, Some(&self.config.keys_dir))?;
                     live_books.save_atomic(&books_path)?;
                     Ok(false)
@@ -1838,7 +1889,10 @@ impl OAuthService {
                 resp
             }
             Ok(Err(err_resp)) => err_resp,
-            Err(_) => error_json(500, "server_error", "failed to rotate refresh token"),
+            Err(err) => {
+                eprintln!("mcp-oauth: failed to rotate refresh token: {err}");
+                error_json(500, "server_error", "failed to rotate refresh token")
+            }
         }
     }
 
@@ -1948,7 +2002,10 @@ impl OAuthService {
 
         match revoke_res {
             Ok(()) => empty_200(),
-            Err(_) => error_json(500, "server_error", "failed to process revocation"),
+            Err(err) => {
+                eprintln!("mcp-oauth: failed to process revocation: {err}");
+                error_json(500, "server_error", "failed to process revocation")
+            }
         }
     }
 

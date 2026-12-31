@@ -154,6 +154,14 @@ fn post_revoke_token(svc: &OAuthService, token: &str, now: u64) -> Response {
     )
 }
 
+/// The Owner edits alice's registered seat in `mcp-oauth-seats.json`.
+fn edit_alice_seat(bx: &TestBox, edit: impl FnOnce(&mut OAuthSeat)) {
+    let seats_path = oauth_seats_in(&bx.keys_dir);
+    let mut seats = OAuthSeats::load(&seats_path).unwrap();
+    edit(seats.seats.get_mut("alice").expect("alice is registered"));
+    seats.save_atomic(&seats_path).unwrap();
+}
+
 #[test]
 fn connection_day_lengths_set_initial_expiry_and_slide_on_refresh() {
     assert_eq!(
@@ -1558,4 +1566,164 @@ fn oauth_hold_reauthorize_after_vault_revoke_with_changed_projection_and_place_s
             .any(|e| e.connection.as_deref() == Some("conn_3") && !e.revoked),
         "genuinely active conn_3 must remain intact when conflicting conn_4 is rejected"
     );
+}
+
+#[test]
+fn oauth_refresh_rotates_after_seat_projection_edit_with_sibling_expired_and_live_families() {
+    use crate::http::{Access, books::BooksAccess};
+    use crate::model_reply::View;
+
+    let bx = TestBox::new("refresh-projection-edit");
+    bx.register_alice();
+    edit_alice_seat(&bx, |seat| {
+        seat.tools = Some(vec!["notes.list".into()]);
+        seat.reply_budget = Some(12_000);
+        seat.reply_view = Some("model".into());
+    });
+    let svc = bx.make_service();
+    let now = 1_801_000_000;
+    let client = register_public_client(&svc, now);
+    let mint = |state_val: &str, at: u64| {
+        let (_, _, access, refresh) =
+            approve_and_exchange(&svc, &client, RFC7636_VERIFIER, state_val, at);
+        (access, refresh)
+    };
+    // One device's access token runs out, never revoked, while two later devices are still live.
+    let (access_expired, _) = mint("edit-expired", now);
+    let later = now + DEFAULT_ACCESS_TTL_SECS / 2;
+    let (access_live, refresh_live) = mint("edit-live", later);
+    let (access_old, refresh_old) = mint("edit-rotating", later);
+    let refresh_now = now + 1 + DEFAULT_ACCESS_TTL_SECS;
+
+    let books_path = mcp_books_in(&bx.keys_dir);
+    let token = |access: &str| {
+        Books::load(&books_path)
+            .unwrap()
+            .lookup_token(PUBLIC_ISSUER, access, PUBLIC_RESOURCE)
+            .expect("access token entry in Books")
+    };
+    let (expired, live) = (token(&access_expired), token(&access_live));
+    assert!(!expired.revoked && expired.expires_at <= refresh_now);
+    assert!(!live.revoked && live.expires_at > refresh_now);
+
+    let mut gate = BooksAccess::new(
+        books_path.clone(),
+        bx.keys_dir.clone(),
+        bx.root.join("seats"),
+        host_node::forms::Forms::walked(&[]),
+        PUBLIC_RESOURCE.to_owned(),
+        Arc::new(Mutex::new(BTreeMap::new())),
+    );
+    let mut replies = || {
+        let seat = gate
+            .seat(PUBLIC_ISSUER, "alice", DEFAULT_SCOPE)
+            .expect("alice resolves to one seat");
+        let tools = seat.replies.exposed_tools().to_vec();
+        (seat.replies.view(), seat.replies.budget, tools)
+    };
+    assert_eq!(
+        replies(),
+        (View::Model, 12_000, vec!["notes.list".to_string()])
+    );
+
+    // The Owner widens the projection; key folder and place stay as they are.
+    let tools = vec!["notes.list".to_string(), "notes.create".to_string()];
+    edit_alice_seat(&bx, |seat| {
+        seat.tools = Some(tools.clone());
+        seat.reply_budget = Some(24_000);
+        seat.reply_view = Some("whole".into());
+    });
+    let (access_new, refresh_new) = refresh_pair(&post_refresh_token(
+        &svc,
+        &client,
+        &refresh_old,
+        refresh_now,
+    ));
+    assert!(token(&access_old).revoked);
+    assert!(!token(&access_new).revoked);
+
+    let books = Books::load(&books_path).expect("books stay valid");
+    let resolved = books
+        .resolve_seat_entry(PUBLIC_ISSUER, "alice", DEFAULT_SCOPE)
+        .expect("one projection for alice");
+    let active: Vec<_> = books.entries.iter().filter(|e| !e.revoked).collect();
+    assert_eq!(active.len(), 3, "no sibling is revoked or dropped");
+    for entry in active.into_iter().chain([resolved]) {
+        assert_eq!(entry.tools.as_ref(), Some(&tools));
+        assert_eq!(entry.reply_budget, Some(24_000));
+        assert_eq!(entry.reply_view.as_deref(), Some("whole"));
+    }
+    assert_eq!(replies(), (View::Whole, 24_000, tools));
+
+    // Neither the rotated family nor its live sibling is stuck.
+    for refresh in [&refresh_new, &refresh_live] {
+        refresh_pair(&post_refresh_token(&svc, &client, refresh, refresh_now + 1));
+    }
+}
+
+#[test]
+fn oauth_refresh_reconciles_dead_managed_sibling_and_refuses_seat_binding_change() {
+    // Part A: the vault ended conn_1. The refresh of conn_2 drops it instead of syncing it.
+    let bx = TestBox::new("refresh-dead-sibling");
+    bx.register_alice();
+    let door = MockVaultDoor::start(&bx.keys_dir, vec!["proj_alpha".to_string()]);
+    let svc = bx.make_service();
+    let now = 1_801_100_000;
+    let client = register_public_client(&svc, now);
+    let (_, refresh_1) = managed_mint_grant(&svc, &client, RFC7636_VERIFIER, "dead-1", now);
+    let (_, refresh_2) = managed_mint_grant(&svc, &client, RFC7636_VERIFIER, "dead-2", now + 10);
+    door.set_state("conn_1", "revoked");
+    edit_alice_seat(&bx, |seat| {
+        seat.tools = Some(vec!["notes.list".into()]);
+        seat.reply_budget = Some(24_000);
+        seat.reply_view = Some("whole".into());
+    });
+    let (_, refresh_2b) = refresh_pair(&post_refresh_token(&svc, &client, &refresh_2, now + 20));
+    assert!(family_by_refresh_token(&bx.keys_dir, &refresh_1).revoked);
+    assert!(!family_by_refresh_token(&bx.keys_dir, &refresh_2b).revoked);
+    let books = Books::load(&mcp_books_in(&bx.keys_dir)).unwrap();
+    assert!(
+        books
+            .entries
+            .iter()
+            .all(|e| e.connection.as_deref() == Some("conn_2")),
+        "dead conn_1 must be purged from mcp-books.json"
+    );
+    let entry = books
+        .resolve_seat_entry(PUBLIC_ISSUER, "alice", DEFAULT_SCOPE)
+        .expect("one projection for alice");
+    assert_eq!(entry.tools, Some(vec!["notes.list".to_string()]));
+    assert_eq!(entry.reply_budget, Some(24_000));
+    assert_eq!(entry.reply_view.as_deref(), Some("whole"));
+
+    // Part B: a new place or key folder is no projection edit. No vault door stands in front here,
+    // so the refresh meets the books' own (key_folder, place) pin: refused, and nothing written.
+    let bx = TestBox::new("refresh-binding-pin");
+    bx.register_alice();
+    let svc = bx.make_service();
+    let client = register_public_client(&svc, now);
+    let (_, _, _, refresh) = approve_and_exchange(&svc, &client, RFC7636_VERIFIER, "pin-1", now);
+    let _ = approve_and_exchange(&svc, &client, RFC7636_VERIFIER, "pin-2", now);
+    let moved_dir = bx.root.join("seat-alice-moved");
+    fs::create_dir_all(&moved_dir).unwrap();
+    let _ = OwnKey::make(&moved_dir).unwrap();
+    let books_path = mcp_books_in(&bx.keys_dir);
+    let before = fs::read(&books_path).unwrap();
+    for (key_folder, place) in [
+        (&bx.seat_dir, r#"{"world":"w2"}"#),
+        (&moved_dir, r#"{"world":"w1"}"#),
+    ] {
+        edit_alice_seat(&bx, |seat| {
+            seat.key_folder = key_folder.clone();
+            seat.place = place.into();
+            seat.reply_budget = Some(24_000);
+        });
+        let refused = post_refresh_token(&svc, &client, &refresh, now + 20);
+        assert_ne!(refused.status, 200, "{}", refused.body);
+        assert_eq!(fs::read(&books_path).unwrap(), before);
+    }
+    Books::load(&books_path).expect("books stay valid");
+    // With the seat's own folder back the same token rotates: the binding alone was refused.
+    edit_alice_seat(&bx, |seat| seat.key_folder = bx.seat_dir.clone());
+    refresh_pair(&post_refresh_token(&svc, &client, &refresh, now + 30));
 }
