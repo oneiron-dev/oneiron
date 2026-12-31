@@ -5012,7 +5012,7 @@ fn run_body_with_input(
             }
             ran
         }
-        VerbBody::Pack(_) | VerbBody::Sandboxed { .. } => {
+        VerbBody::Pack(_) | VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } => {
             // Only the declared program path uses the judgement without adding this pack.
             let holders = judged.power.holders.as_slice();
             let runs_caller_program =
@@ -5147,6 +5147,7 @@ fn run_body_with_input(
                 VerbBody::Sandboxed { code } => {
                     calls.run_sandboxed(&read, &judged.verb, *code, input)
                 }
+                VerbBody::Organ { build } => calls.run_organ(&read, &judged.verb, *build, input),
                 _ => unreachable!("only pack bodies receive GateCalls"),
             };
             let answer = body_span(steps.as_ref(), owner, called);
@@ -7487,7 +7488,8 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
         // The keyed fold, as at `open`: one signing key names this machine (card T26), so a vault with no root does not
         // get a second name for its one machine after a call that changed a part's rows.
         if let Ok(next) = gate.with_mldsa87(|| crate::open::fold_at_open(&read.snapshot, &cx)) {
-            gate.folded = std::sync::Arc::new(next);
+            let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
+            gate.end_organs_of_ended_grants(&before);
         }
     }
     if changed(&core_pack::TABLE_CATALOGUE) {

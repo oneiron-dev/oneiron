@@ -2,10 +2,13 @@
 //! (`tables::tests`): they stood in `verbs.rs` before the Gate was cut in three, and a test below this crate cannot name it.
 
 use super::*;
-use crate::tables::tests::{apply, core, core_verbs, mail, n, place, store_with_core};
+use crate::tables::tests::{
+    apply, core, core_verbs, install_active, mail, n, place, store_with_core,
+};
 use crate::tables::{build_tables, jobs_for_schedule};
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ActContext, Answer, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, Version};
+use core_pack_api::{BodyForm, ContentHash, VerbDecl};
 use core_pack_api::CompiledBody;
 use core_pack::{CORE, Here, Tables};
 use core_rows::store::View;
@@ -102,4 +105,50 @@ fn pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matc
     let (_, verbs) = table_for(&store, compiled, &[body_of(&m)]);
     assert_eq!(verbs.here_of(&n("mail")), Some(Here::Removed));
     assert!(verbs.get(&n("mail.message.send")).is_none());
+}
+
+/// Need G32 (PK6, PK22): an organ pack in force is passed on until the Gate's organ host has the build it pins, and
+/// then its verbs and jobs run here. The runner and the organ host are bound apart: either may come first, and
+/// neither undoes what the other bound.
+#[test]
+fn up5_organ_and_runner_attach_in_either_order() {
+    let (store, mut w) = store_with_core();
+    let build = ContentHash::of(b"the organ's build");
+    let mut organ = mail(Version::new(1, 0, 0));
+    organ.body = BodyForm::Organ { build };
+    let mut sandbox = Declaration::new(n("lamp"), Version::new(1, 0, 0));
+    sandbox.body = BodyForm::Sandboxed {
+        code: ContentHash::of(b"the lamp's code"),
+    };
+    sandbox.verbs = vec![VerbDecl::read(n("lamp.look"), n("lamp.query"), n("lamp.seen"))];
+    install_active(&store, &mut w, &organ);
+    install_active(&store, &mut w, &sandbox);
+    let body = |verbs: &VerbTable, verb| verbs.get(&n(verb)).map(|row| row.body.clone());
+    let has_build: &dyn Fn(&ContentHash) -> bool = &|pinned| *pinned == build;
+
+    for organ_first in [true, false] {
+        let (tables, verbs) = table_for(&store, &[], &[]);
+        assert!(matches!(body(&verbs, "mail.message.send"), Some(VerbBody::NotHere)));
+        assert_eq!(verbs.here_of(&n("mail")), Some(Here::PassedOn));
+        assert!(!jobs_for_schedule(&tables, &verbs).contains(&n("mail.sweep")));
+        if organ_first {
+            verbs.attach_organ_host(has_build);
+            verbs.attach_runner();
+        } else {
+            verbs.attach_runner();
+            verbs.attach_organ_host(has_build);
+        }
+        let sent = body(&verbs, "mail.message.send");
+        assert!(matches!(sent, Some(VerbBody::Organ { build: pinned }) if pinned == build));
+        assert_eq!(verbs.here_of(&n("mail")), Some(Here::Active));
+        assert!(jobs_for_schedule(&tables, &verbs).contains(&n("mail.sweep")));
+        assert!(matches!(body(&verbs, "lamp.look"), Some(VerbBody::Sandboxed { .. })));
+        assert!(verbs.runs_here(&n("mail")) && verbs.runs_here(&n("lamp")));
+    }
+
+    // A host that did not declare the pinned build: the pack stays passed on.
+    let (_, verbs) = table_for(&store, &[], &[]);
+    verbs.attach_organ_host(&|_| false);
+    assert!(matches!(body(&verbs, "mail.message.send"), Some(VerbBody::NotHere)));
+    assert!(!verbs.runs_here(&n("mail")));
 }

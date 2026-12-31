@@ -1019,7 +1019,8 @@ fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<()
     let verbs = build_verb_table(&tables, &crate::core_body::all(), &gate.bodies, &view)?;
     commit::set_kinds(gate, kinds_for_store(&tables))?;
     gate.tables = Arc::new(tables);
-    gate.verbs = Arc::new(verbs);
+    let before = std::mem::replace(&mut gate.verbs, Arc::new(verbs));
+    gate.stop_organs_out_of_force(&before);
     let folded = Arc::make_mut(&mut gate.folded);
     folded.refresh_role_table(&view, &gate.tables.keys);
     folded.refresh_active_catalogue(&view, &gate.tables);

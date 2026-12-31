@@ -332,7 +332,8 @@ fn retry_and_fold(gate: &mut Gate, pass: &mut Pass<'_>) {
         Ok(done) => {
             if let Some(mut next) = next {
                 next.store_seq = done.committed.seq;
-                gate.folded = std::sync::Arc::new(next);
+                let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
+                gate.end_organs_of_ended_grants(&before);
             }
             pass.landed(done);
             pass.drained(n);

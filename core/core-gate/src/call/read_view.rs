@@ -90,9 +90,7 @@ impl Gate {
     ///
     /// Holds no write handle and no signing key handle.
     pub fn read_view(&self) -> GateReadView {
-        if self.ports.runner.is_some() {
-            self.verbs.attach_runner();
-        }
+        self.ports.attach_bodies(&self.verbs);
         let (snapshot_epoch, snapshot) = self.store.snapshot_with_epoch();
         let parent_fields = Arc::new(crate::tables::parent_fields(self, &self.tables));
         GateReadView {
@@ -232,7 +230,7 @@ impl GateReadView {
                     || (marks.contains(&VerbMark::ListsRows)
                         && marks.contains(&VerbMark::ReadBesideOnTheGatesThread))
             }
-            VerbBody::Sandboxed { .. } | VerbBody::NotHere => false,
+            VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } | VerbBody::NotHere => false,
         }
     }
 
@@ -530,7 +528,9 @@ impl GateReadView {
                 }
                 output
             }
-            VerbBody::Sandboxed { .. } | VerbBody::NotHere => return PureReadOutcome::Fallback,
+            VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } | VerbBody::NotHere => {
+                return PureReadOutcome::Fallback;
+            }
         };
 
         // 6. Bind audience sources and fail closed on any snapshot fault or stopped store.

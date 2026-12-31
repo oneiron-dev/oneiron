@@ -166,7 +166,9 @@ pub(crate) fn judge_power_for_flight(
             };
             body.select_power(&verb.name, &cx, &view, &f.input, &pick)
         }
-        VerbBody::Sandboxed { .. } | VerbBody::NotHere => Ok(PowerRequirement::act_power()),
+        VerbBody::Sandboxed { .. } | VerbBody::Organ { .. } | VerbBody::NotHere => {
+            Ok(PowerRequirement::act_power())
+        }
     };
 
     let requirement = match requirement {

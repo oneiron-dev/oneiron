@@ -3,10 +3,15 @@
 //! never answers a host, so these stay in the crate of the entries.
 
 use crate::types::{HeldId, Receipt, Times};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::Value;
-use core_pack_api::runner::{RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
+use core_pack_api::ContentHash;
+use core_pack_api::runner::{
+    ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep,
+};
 use core_secret::custody::{NoRecipient, NoSandbox, RevealRecipient, Sandbox};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub mod model_channel;
@@ -89,6 +94,73 @@ pub trait LocalPort: Send + Sync {
     fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal>;
 }
 
+/// What the Gate asks of an organ, one message of its pipe (need G32; DESIGN.md 4.6). The Gate
+/// makes every field from the act it judged: an organ is never handed an actor, a Grant, a
+/// check-in or a place.
+///
+/// ```text
+/// let start = OrganRequest::Start { verb: verb.name.clone(), args: frame.args };
+/// let reply = host.call(build, grant, &start)?;
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrganRequest {
+    /// A new call of the organ's verb `verb` with the act's arguments. An organ that still waits
+    /// on an answer of an earlier call is not asked: that call was left, and its child is ended.
+    Start {
+        verb: Name,
+        #[serde(with = "core_rows::form::bytes")]
+        args: Vec<u8>,
+    },
+    /// The answer to the nested act the organ asked for at `step`.
+    Resume { step: u64, answer: ImportAnswer },
+}
+
+/// What an organ says to one [`OrganRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrganReply {
+    /// The verb's output: the call is over.
+    Done {
+        #[serde(with = "core_rows::form::bytes")]
+        output: Vec<u8>,
+    },
+    /// The organ asks for a nested act of `verb` with `args`, and waits for its answer under
+    /// `step`. Its steps of one call rise, and stay at or below [`ORGAN_STEP_CEILING`].
+    CallVerb {
+        step: u64,
+        verb: Name,
+        #[serde(with = "core_rows::form::bytes")]
+        args: Vec<u8>,
+    },
+    /// The organ refuses the call with a word and a plain sentence: the call is over.
+    Refused { word: Name, why: String },
+}
+
+/// The highest step one call of an organ's verb may ask a nested act under.
+pub const ORGAN_STEP_CEILING: u64 = 1024;
+
+/// The organ host (need G32): the host's port that runs the pinned build of an organ as a process
+/// of its own behind the host's fence, and carries the Gate's messages to it. `grant` is the Grant
+/// the Gate proved for the act (never a value of the organ's): the host keeps one child for each
+/// build under each Grant, so two Grants never share a child. It can NOT reach a row, a verb or a
+/// port: an organ asks the Gate for a nested act through its reply, and the Gate judges it.
+pub trait OrganHost: Send + Sync {
+    /// Whether this host declared the build `build`. A pack whose build it lacks does not run here.
+    fn has_build(&self, build: &ContentHash) -> bool;
+    /// One message to the child of `build` under `grant`, and its one reply. A [`OrganRequest::Start`]
+    /// starts the child when none lives; a refusal ends the child.
+    fn call(
+        &self,
+        build: ContentHash,
+        grant: Id,
+        request: &OrganRequest,
+    ) -> Result<OrganReply, Refusal>;
+    /// The Grant `grant` was taken back: every child under it is ended before this returns, and none
+    /// starts under it again.
+    fn revoke_grant(&self, grant: Id);
+    /// The pack that pins `build` is switched off or removed: every child of the build is ended.
+    fn stop_build(&self, build: ContentHash);
+}
+
 /// Host-supplied rules, readable on the open Gate without exposing the host's ports.
 #[derive(Default)]
 pub struct ScheduleRules {
@@ -146,6 +218,9 @@ pub struct Ports {
     /// On-demand read and search forwarding port for shallow copies ([`PeerFetchPort`]).
     /// Empty by default (offline / standalone).
     pub peer_fetch: Option<Arc<dyn PeerFetchPort + Send + Sync>>,
+    /// The organ host (need G32; empty: the verbs of a pack whose body is an organ are reported as
+    /// not available here, and no organ starts).
+    pub organ_host: Option<Arc<dyn OrganHost>>,
 }
 
 impl std::ops::Deref for Ports {
@@ -163,6 +238,17 @@ impl std::ops::DerefMut for Ports {
 }
 
 impl Ports {
+    /// Binds what this host runs a pack's body with to a new or rebuilt table of verbs: its runner
+    /// of guests and its organ host. A catalogue rebuild replaces the whole table, not these ports.
+    pub(crate) fn attach_bodies(&self, verbs: &crate::verbs::VerbTable) {
+        if self.runner.is_some() {
+            verbs.attach_runner();
+        }
+        if let Some(organs) = &self.organ_host {
+            verbs.attach_organ_host(&|build| organs.has_build(build));
+        }
+    }
+
     /// Supply this machine's civil time rules. By default no zone is known.
     pub fn with_known_zones(mut self, zones: core_schedule::KnownZones) -> Self {
         self.known_zones = zones;

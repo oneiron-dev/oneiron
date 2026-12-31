@@ -1920,7 +1920,8 @@ pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut Recei
             Ok(done) => {
                 if let Some(mut next) = next {
                     next.store_seq = done.committed.seq;
-                    gate.folded = std::sync::Arc::new(next);
+                    let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
+                    gate.end_organs_of_ended_grants(&before);
                     gate.refresh_read_handle();
                 }
                 report.receipts.push(done.receipt);
@@ -2633,13 +2634,15 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     let mut next = step.next;
     if step.batch.is_empty() {
         next.store_seq = gate.folded.store_seq;
-        gate.folded = std::sync::Arc::new(next);
+        let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
+        gate.end_organs_of_ended_grants(&before);
         return;
     }
     match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
         Ok(done) => {
             next.store_seq = done.committed.seq;
-            gate.folded = std::sync::Arc::new(next);
+            let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
+            gate.end_organs_of_ended_grants(&before);
             report.receipts.push(done.receipt);
         }
         Err(refusal) => report.refused.push(refusal),

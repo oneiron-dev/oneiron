@@ -44,6 +44,7 @@ pub mod library_job;
 pub mod local_models;
 pub mod native_job;
 pub mod native_serving;
+pub mod organ_host;
 pub mod outside;
 pub mod pool;
 pub mod pool_io;

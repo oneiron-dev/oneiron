@@ -1167,7 +1167,8 @@ fn land_with_outcomes(
             }
             // h. Only now does the live folded state move.
             if let Some(next) = folded {
-                gate.folded = std::sync::Arc::new(next);
+                let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
+                gate.end_organs_of_ended_grants(&before);
             }
             if !leaves_nothing {
                 std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;

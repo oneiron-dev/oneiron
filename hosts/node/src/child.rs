@@ -985,6 +985,11 @@ impl Supervisor {
         }
     }
 
+    /// Whether this supervisor declared the build `build` under one meaning, so that a start may name it.
+    pub fn has_build(&self, build: ContentHash) -> bool {
+        self.builds.get(&build).is_some_and(Option::is_some)
+    }
+
     /// Starts the child `spec` names. Refused, with nothing started: a fence not proved here, a guest behind a fence
     /// that does not confine it, a build not declared, a program whose bytes are not its pin's, a Grant taken back.
     pub fn start(&self, spec: &ChildSpec) -> Result<ChildLease, Refusal> {

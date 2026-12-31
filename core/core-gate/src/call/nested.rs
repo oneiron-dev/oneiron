@@ -181,6 +181,7 @@ mod gate_facts;
 mod inner_act;
 mod model_reads;
 pub(crate) mod opening;
+mod organ;
 pub(crate) mod runner;
 pub(super) mod sandboxed;
 mod seat;

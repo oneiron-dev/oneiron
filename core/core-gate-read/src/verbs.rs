@@ -25,6 +25,9 @@ pub enum VerbBody {
     Pack(Arc<dyn core_pack_api::CompiledBody + Send + Sync>),
     /// The in-force declaration pins the source. Only the Gate can start it.
     Sandboxed { code: ContentHash },
+    /// The in-force declaration pins the build of an organ, a process of its own, and the organ host
+    /// attached to this table has that build. Only the Gate can start it.
+    Organ { build: ContentHash },
     /// Declared, installed and on, but the body is not on this machine or does not match the pin:
     /// the verb is passed on to a machine that has it, or reported as not available here.
     NotHere,
@@ -90,6 +93,11 @@ struct VerbTableInner {
     sandboxes: BTreeMap<Name, (ContentHash, BTreeSet<Name>)>,
     /// Only the rows which change when the Gate supplies its local runner.
     running: OnceLock<BTreeMap<Name, VerbRow>>,
+    /// The catalogue can pin an organ's build even on a machine without an organ host: an absent
+    /// host or build is a visible non-start, never a success (PK6 and PK22).
+    organs: BTreeMap<Name, ContentHash>,
+    /// The organ packs whose build the Gate's organ host has, and only the rows which change with it.
+    organs_here: OnceLock<(BTreeSet<Name>, BTreeMap<Name, VerbRow>)>,
     /// The role presets in force, by role (`core_pack_api::RolePreset`): of the presets the tables carry, the powers
     /// whose verb is in this table.
     role_presets: BTreeMap<Name, BTreeSet<Name>>,
@@ -132,12 +140,45 @@ impl VerbTable {
             });
         }
     }
+    /// Bind this Gate's organ host before sharing a read of a new or rebuilt table: an organ pack
+    /// in force runs here when `has_build` says the host has the build its declaration pins.
+    /// Without the host or the build it stays PassedOn, including in listings. The runner and the
+    /// organ host are bound apart, in either order: neither changes what the other bound.
+    pub fn attach_organ_host(&self, has_build: &dyn Fn(&ContentHash) -> bool) {
+        if !self.inner.organs.is_empty() {
+            self.inner.organs_here.get_or_init(|| {
+                let organs = &self.inner.organs;
+                let here = |pack: &Name| organs.get(pack).filter(|build| has_build(build));
+                let packs = organs.keys().filter(|pack| here(pack).is_some());
+                let rows = self.inner.rows.iter().filter_map(|(name, row)| {
+                    let row = VerbRow {
+                        body: VerbBody::Organ {
+                            build: *here(&row.owner)?,
+                        },
+                        ..row.clone()
+                    };
+                    Some((name.clone(), row))
+                });
+                (packs.cloned().collect(), rows.collect())
+            });
+        }
+    }
+    /// The builds the organ packs in force pin, whether or not this machine has them: what an
+    /// organ host may run for this table.
+    pub fn organ_builds(&self) -> impl Iterator<Item = ContentHash> + '_ {
+        self.inner.organs.values().copied()
+    }
     fn resolve<'a>(&'a self, row: &'a VerbRow) -> &'a VerbRow {
-        if matches!(row.body, VerbBody::NotHere)
-            && let Some(running) = self.inner.running.get()
-            && let Some(here) = running.get(&row.entry.decl.name)
-        {
-            return here;
+        if matches!(row.body, VerbBody::NotHere) {
+            let name = &row.entry.decl.name;
+            if let Some(here) = self.inner.running.get().and_then(|rows| rows.get(name)) {
+                return here;
+            }
+            if let Some((_, rows)) = self.inner.organs_here.get()
+                && let Some(here) = rows.get(name)
+            {
+                return here;
+            }
         }
         row
     }
@@ -193,6 +234,11 @@ impl VerbTable {
     /// What the pack is on this machine; `None` when the vault has not installed it.
     pub fn here_of(&self, pack: &Name) -> Option<Here> {
         if self.inner.running.get().is_some() && self.inner.sandboxes.contains_key(pack) {
+            return Some(Here::Active);
+        }
+        if let Some((packs, _)) = self.inner.organs_here.get()
+            && packs.contains(pack)
+        {
             return Some(Here::Active);
         }
         self.inner.packs.get(pack).copied()
@@ -291,13 +337,21 @@ pub fn build_verb_table(
             && let Some(pin) = row.pin_in_force()
             && tables.pins.contains(&pin)
             && let Ok(decl) = row.declaration(&pin.hash)
-            && let BodyForm::Sandboxed { code } = decl.body
         {
-            // Even a linked body claiming this pin cannot stand in for the sandbox.
-            table
-                .sandboxes
-                .insert(pack.clone(), (code, decl.grant_asked.powers));
-            here = Here::PassedOn;
+            // Even a linked body claiming this pin cannot stand in for the sandbox or the organ.
+            match decl.body {
+                BodyForm::Sandboxed { code } => {
+                    table
+                        .sandboxes
+                        .insert(pack.clone(), (code, decl.grant_asked.powers));
+                    here = Here::PassedOn;
+                }
+                BodyForm::Organ { build } => {
+                    table.organs.insert(pack.clone(), build);
+                    here = Here::PassedOn;
+                }
+                BodyForm::None | BodyForm::Compiled => {}
+            }
         }
         table.packs.insert(pack.clone(), here);
         let body = match here {
