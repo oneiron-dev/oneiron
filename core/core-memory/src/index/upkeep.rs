@@ -160,10 +160,17 @@ impl<'v> Upkeep<'v> {
             return;
         };
         let key = doc_head_key(id);
-        self.order_now(&key.key);
         if let Some(head) = DocumentHeadSummary::from_view(after, id) {
+            self.order_now(&key.key);
             self.put(key, &TABLE_DOC_HEAD, &head.of, &head);
-        } else {
+        } else if self.view.get(&key).is_some()
+            || self
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key == key))
+        {
+            self.order_now(&key.key);
             self.delete(key);
         }
     }

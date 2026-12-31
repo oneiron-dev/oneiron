@@ -369,3 +369,72 @@ fn stored_head_follows_the_document_and_the_order_across_arrivals_and_reopening(
     a.apply(&human(80), erase);
     assert!(a.view().get(&head).is_none());
 }
+
+#[test]
+fn doc_head_skips_entities_without_document_rows_across_arrival_and_order_owed() {
+    use super::body_moves::{page, whole};
+    use super::erased_with::register;
+    use super::text_ops::{edit, replace};
+    use core_memory::index::{DocumentHeadSummary, doc_head_key, order_owed};
+    use core_memory::text_ops::op_key;
+    use core_rows::store::Want;
+
+    let (mut a, mut b) = (Vault::new(), Vault::new());
+    let kinds = register(vec![page_kind()]);
+    let mut send = |new| {
+        let (id, birth) =
+            put_entity_with_document(&a.view(), &|_| true, &page_kind(), &human(10), new).unwrap();
+        // Only the entity and its edits travel. B builds its own index.
+        let edits = op_rows_of(&birth);
+        a.apply(&human(10), birth);
+        let (row, body) = read_entity(&a.view(), &id).unwrap();
+        b.apply(&human(10), edits.put(entity_draft(id, row.place, &body)));
+        b.apply(&human(11), index_arrived(&b.view(), &entity_key(id), &kinds));
+        id
+    };
+    let empty = doc_head_key(send(page("empty", None, vec![])));
+    let entity = send(page("notes", Some("pond"), vec![]));
+    assert!(a.view().get(&empty).is_none());
+    assert!(b.view().get(&empty).is_none());
+
+    let doc = DocumentId::head(entity);
+    let head = doc_head_key(entity);
+    let saved = |v: &Vault| {
+        v.view()
+            .get(&head)
+            .unwrap()
+            .read::<DocumentHeadSummary>()
+            .unwrap()
+    };
+    let base = read(&a, doc, None);
+    assert_eq!(saved(&a).version.as_ref(), Some(&base.version));
+    assert_eq!(saved(&b), saved(&a));
+
+    let changes = vec![replace(&base, 0, 1, "b")];
+    let (version, edits) = edit(&mut a, 20, doc, &base.version, changes);
+    let op = op_key(entity, version.heads[0]);
+    assert_eq!(saved(&a).version, Some(version));
+    b.apply(&human(20), op_rows_of(&edits));
+    b.apply(&human(21), index_arrived(&b.view(), &op, &kinds));
+    assert_eq!(saved(&b), saved(&a));
+
+    b.apply(&human(30), Batch::new().delete(head.clone()));
+    let owed = order_owed(&b.view(), whole().world);
+    assert!(
+        !owed
+            .wants
+            .iter()
+            .any(|w| matches!(w, Want::Delete(k) if k == &empty))
+    );
+    b.apply(&human(31), owed);
+    assert!(b.view().get(&empty).is_none());
+    assert_eq!(saved(&b), saved(&a));
+
+    let removed = document_rows(&b.view(), entity)
+        .into_iter()
+        .fold(Batch::new(), |batch, (key, _)| batch.delete(key));
+    b.apply(&human(40), removed);
+    assert!(b.view().get(&head).is_some());
+    b.apply(&human(41), index_arrived(&b.view(), &op, &kinds));
+    assert!(b.view().get(&head).is_none());
+}

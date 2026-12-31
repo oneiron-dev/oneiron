@@ -91,6 +91,9 @@ impl DocumentHeadSummary {
             sources: crate::lineage::lineage_carried(view, &key).marks(),
         };
         let rows = view.scan(&TABLE_DOCUMENT, &entity.0.to_stored());
+        if rows.is_empty() {
+            return None;
+        }
         let doc_row_count = u32::try_from(rows.len()).ok()?;
         let times = rows.iter().map(|(_, r)| r.stamp.when);
         let min_when = times.clone().min().unwrap_or_default();
