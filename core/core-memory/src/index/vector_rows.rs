@@ -150,6 +150,13 @@ impl<'v> SpaceGraph<'v> {
         self.entry().filter(|node| self.vector(node).is_some())
     }
 
+    /// A move to another space already put a blind delete in the batch. Hide
+    /// both the old node and its vector while linking other rows in this space.
+    pub(super) fn exclude(&mut self, node: Node) {
+        self.lists.insert(node.clone(), None);
+        self.vectors.insert(node, None);
+    }
+
     /// Links the node of `row` with `vector` (a node already there is taken out and put again).
     /// Every list it rewrites loses the names of rows that have no vector of this space any more:
     /// the lazy mend of a removal (the module's notes).
@@ -158,7 +165,14 @@ impl<'v> SpaceGraph<'v> {
         self.places.insert(row.to_vec(), place);
         let change = kernel::insert(self, Sizes::DEFAULT, row, &vector);
         for (node, list) in change.lists {
-            let list = list.map(|names| names.into_iter().filter(|name| self.vector(name).is_some()).collect());
+            let list = list.map(|mut names| {
+                // Testing membership must not clone every vector already in this batch.
+                names.retain(|name| match self.vectors.get(name) {
+                    Some(vector) => vector.is_some(),
+                    None => self.vector(name).is_some(),
+                });
+                names
+            });
             self.lists.insert(node, list);
         }
     }
@@ -167,6 +181,9 @@ impl<'v> SpaceGraph<'v> {
     /// a moment another change of the graph has passed is refused as stale.
     pub(super) fn onto(self, mut batch: Batch) -> Batch {
         for (node, list) in self.lists {
+            if list.is_none() && matches!(self.vectors.get(&node), Some(None)) {
+                continue; // Already deleted by the move, not a list to write or expect.
+            }
             let key = node_key(&self.space, &node);
             let stored = self.view.get(&key);
             if list.is_none() && stored.is_none() {

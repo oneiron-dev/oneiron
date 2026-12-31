@@ -16,13 +16,14 @@ use super::vector_rows::{SpaceGraph, node_gone, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::store::{Batch, Expected, Row, RowKey, View};
+use core_rows::store::{Batch, Expectation, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::rc::Rc;
 
 use super::vector_codec::{PreparedQuery, VectorRow, VectorRowRef};
+use super::vector_index::VectorUpdate;
 use super::{Embedder, GraphVectorIndex, MrlFunnel, VectorEncoding, VectorIndex, read_vector_entry};
 
 /// The purpose of a text's fingerprint: which text a vector was made from.
@@ -178,44 +179,150 @@ pub fn vector_fill_with_encoding(
     embedder: &dyn Embedder,
     encoding: VectorEncoding,
 ) -> VectorFill {
-    let Some(row) = decode_row_key(marker_key) else { return VectorFill::NothingOwed };
-    let encoded = encode_row_key(&row);
-    let key = text_key(&encoded);
-    let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
-    let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
-    let space = embedder.space();
-    if text.of.row != row {
+    let Some(row) = decode_row_key(marker_key) else {
         return VectorFill::NothingOwed;
+    };
+    let encoded = encode_row_key(&row);
+    match plan_fill(view, &row, &encoded, embedder, true) {
+        FillPlan::NothingOwed => VectorFill::NothingOwed,
+        FillPlan::NoAnswer => VectorFill::NoAnswer,
+        FillPlan::Upsert(entry, guard) => {
+            let batch = GraphVectorIndex::new(view).upsert(entry, encoding);
+            VectorFill::Filled(batch.expect(guard.key, guard.is))
+        }
+        FillPlan::Relink(have, guard) => link_held(view, &encoded, guard, have),
     }
-    if let Some(have) = view.get(&vector_key(&encoded)).as_ref().and_then(VectorRow::read)
+}
+
+/// Result of filling a batch of `WORK_VECTOR` markers into one Store commit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VectorFillBatch {
+    /// Vector puts, shared graph updates, and per-row `TextEntry` version guards.
+    pub batch: Batch,
+    /// Resolved marker keys (`Filled` or `NothingOwed`): clear these with `batch`.
+    pub cleared: Vec<Vec<u8>>,
+    /// Marker keys with no usable embedding: keep these for a later tick.
+    pub no_answer: Vec<Vec<u8>>,
+}
+
+/// Fill several markers, sharing the neighbour lists changed in each space.
+pub fn vector_fill_batch(
+    view: &dyn View,
+    marker_keys: &[Vec<u8>],
+    embedder: &dyn Embedder,
+) -> VectorFillBatch {
+    vector_fill_batch_with_encoding(view, marker_keys, embedder, VectorEncoding::default())
+}
+
+/// Choose the encoding for new vectors only. Relinks never rewrite a stored vector.
+pub fn vector_fill_batch_with_encoding(
+    view: &dyn View,
+    marker_keys: &[Vec<u8>],
+    embedder: &dyn Embedder,
+    encoding: VectorEncoding,
+) -> VectorFillBatch {
+    let mut result = VectorFillBatch::default();
+    let mut seen = BTreeSet::new();
+    let mut updates = Vec::new();
+    for marker in marker_keys {
+        let Some(row) = decode_row_key(marker).filter(|row| seen.insert(row.clone())) else {
+            // Even a repeated raw marker must be accounted for, but only the
+            // first occurrence can ask the embedder or expect the text row.
+            result.cleared.push(marker.clone());
+            continue;
+        };
+        let encoded = encode_row_key(&row);
+        match plan_fill(view, &row, &encoded, embedder, false) {
+            FillPlan::NoAnswer => {
+                result.no_answer.push(marker.clone());
+                continue;
+            }
+            FillPlan::NothingOwed => {}
+            FillPlan::Upsert(entry, guard) => {
+                updates.push((encoded, VectorUpdate::Upsert(entry)));
+                result.batch.expects.push(guard);
+            }
+            FillPlan::Relink(have, guard) => {
+                updates.push((encoded, VectorUpdate::Relink(have)));
+                result.batch.expects.push(guard);
+            }
+        }
+        result.cleared.push(marker.clone());
+    }
+    result.batch = GraphVectorIndex::new(view).link_many(updates, encoding, result.batch);
+    result
+}
+
+enum FillPlan {
+    NothingOwed,
+    NoAnswer,
+    Upsert(VectorEntry, Expectation),
+    Relink(VectorRow, Expectation),
+}
+
+fn plan_fill(
+    view: &dyn View,
+    row: &RowKey,
+    encoded: &[u8],
+    embedder: &dyn Embedder,
+    relink_blank: bool,
+) -> FillPlan {
+    let key = text_key(encoded);
+    let Some(text_row) = view.get(&key) else {
+        return FillPlan::NothingOwed;
+    };
+    let Some(text) = text_row.body::<TextEntry>() else {
+        return FillPlan::NothingOwed;
+    };
+    let space = embedder.space();
+    // Single fills historically relink even a held vector of blank text.
+    // In a batch a blank marker is always resolved without work.
+    let blank = text.is_blank();
+    if text.of.row != *row || (blank && !relink_blank) {
+        return FillPlan::NothingOwed;
+    }
+    let guard = || Expectation {
+        key,
+        is: Expected::Version(text_row.version()),
+    };
+    if let Some(have) = view
+        .get(&vector_key(encoded))
+        .as_ref()
+        .and_then(VectorRow::read)
         && have.text == text.fingerprint
         && have.of == text.of
         && have.space == space
     {
-        return link_held(view, &encoded, key, &text_row, have);
+        return if view.get(&node_key(&space, encoded)).is_some() {
+            FillPlan::NothingOwed
+        } else {
+            FillPlan::Relink(have, guard())
+        };
     }
-    if text.is_blank() {
-        return VectorFill::NothingOwed;
+    if blank {
+        return FillPlan::NothingOwed;
     }
-    let Some(vector) = embedder.embed(&text.text) else { return VectorFill::NoAnswer };
+    let Some(vector) = embedder.embed(&text.text) else {
+        return FillPlan::NoAnswer;
+    };
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
-        return VectorFill::NoAnswer;
+        return FillPlan::NoAnswer;
     }
-    let entry = VectorEntry { of: text.of, vector, text: text.fingerprint, space };
-    let batch = GraphVectorIndex::new(view).upsert(entry, encoding);
-    VectorFill::Filled(batch.expect(key, Expected::Version(text_row.version())))
+    let entry = VectorEntry {
+        of: text.of,
+        vector,
+        text: text.fingerprint,
+        space,
+    };
+    FillPlan::Upsert(entry, guard())
 }
 
-/// The vector of the row's text is there. Its node may not be: a vector that arrived from another
-/// machine has none here, and neither has one whose graph is being made again. Then the node is
-/// linked in the vector's own space, and no embedder is asked.
-fn link_held(view: &dyn View, encoded: &[u8], text_key: RowKey, text_row: &Row, have: VectorRow) -> VectorFill {
-    if view.get(&node_key(&have.space, encoded)).is_some() {
-        return VectorFill::NothingOwed;
-    }
+/// A vector that arrived from another machine has no node here. Link it in
+/// its own space without asking the embedder or rewriting the vector.
+fn link_held(view: &dyn View, encoded: &[u8], guard: Expectation, have: VectorRow) -> VectorFill {
     let mut graph = SpaceGraph::new(view, have.space);
     graph.link(encoded, have.vector.decode(), have.of.place);
-    VectorFill::Filled(graph.onto(Batch::new().expect(text_key, Expected::Version(text_row.version()))))
+    VectorFill::Filled(graph.onto(Batch::new().expect(guard.key, guard.is)))
 }
 
 /// [`vector_fill`] when the host has no embedder: links the node of a vector that is there for the
@@ -223,13 +330,32 @@ fn link_held(view: &dyn View, encoded: &[u8], text_key: RowKey, text_row: &Row, 
 /// `NoAnswer` when a vector must be made: the marker stays for an embedder. A marker of a row that
 /// is gone is `NothingOwed`, as in [`vector_fill`].
 pub fn vector_relink(view: &dyn View, marker_key: &[u8]) -> VectorFill {
-    let Some(row) = decode_row_key(marker_key) else { return VectorFill::NothingOwed };
+    let Some(row) = decode_row_key(marker_key) else {
+        return VectorFill::NothingOwed;
+    };
     let encoded = encode_row_key(&row);
     let key = text_key(&encoded);
-    let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
-    let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
-    match view.get(&vector_key(&encoded)).as_ref().and_then(VectorRow::read) {
-        Some(have) if have.text == text.fingerprint && have.of == text.of => link_held(view, &encoded, key, &text_row, have),
+    let Some(text_row) = view.get(&key) else {
+        return VectorFill::NothingOwed;
+    };
+    let Some(text) = text_row.body::<TextEntry>() else {
+        return VectorFill::NothingOwed;
+    };
+    match view
+        .get(&vector_key(&encoded))
+        .as_ref()
+        .and_then(VectorRow::read)
+    {
+        Some(have) if have.text == text.fingerprint && have.of == text.of => {
+            if view.get(&node_key(&have.space, &encoded)).is_some() {
+                return VectorFill::NothingOwed;
+            }
+            let guard = Expectation {
+                key,
+                is: Expected::Version(text_row.version()),
+            };
+            link_held(view, &encoded, guard, have)
+        }
         _ => VectorFill::NoAnswer,
     }
 }

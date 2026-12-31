@@ -65,7 +65,8 @@ pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};
 pub use vector::{
-    mrl_prefix_space, rows_without_vector, vector_fill_with_encoding, vectors_standing_in,
+    VectorFillBatch, mrl_prefix_space, rows_without_vector, vector_fill_batch,
+    vector_fill_batch_with_encoding, vector_fill_with_encoding, vectors_standing_in,
 };
 pub use vector_codec::{
     StoredVector, VectorEncoding, decode_vector_entry_bytes, read_vector_entry, vector_entry_owner,

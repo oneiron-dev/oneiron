@@ -2,8 +2,9 @@
 
 use super::graph_selected::Written;
 use super::*;
-use crate::index::vector_codec::VectorRow;
+use crate::index::vector_codec::{VectorRow, VectorRowRef};
 use crate::stored;
+use core_rows::store::{Expected, Want};
 
 #[test]
 fn mixed_encodings_stand_together_and_survive_a_metadata_edit() {
@@ -262,4 +263,272 @@ fn erase_then_rebuild_only_relinks_surviving_half_vectors() {
     let key = node_key(&unnamed_space(), &encode_row_key(&stays));
     let node: NodeEntry = rebuilt.get(&key).unwrap().body().unwrap();
     assert!(node.neighbours.is_empty());
+}
+
+#[test]
+fn vector_i8_batch_codec_rejects_bad_scales_and_truncated_headers() {
+    let of = IndexedRow::of(&doc(&key(&NOTE, "v"), world(), 1, 0, "1", &[]));
+    let body = |data: &[u8]| {
+        stored::bytes(&(
+            0u8,
+            2u8,
+            &of,
+            text_fingerprint("1"),
+            unnamed_space(),
+            VectorEncoding::I8,
+            data,
+        ))
+    };
+    let valid = body(&[0; 5]);
+    assert_eq!(VectorRowRef::parse(&valid).unwrap().dimensions(), 1);
+    assert!(VectorRowRef::parse(&body(&[])).is_some());
+    for len in 1..=3 {
+        assert!(VectorRowRef::parse(&body(&[0; 3][..len])).is_none());
+    }
+    for scale in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut data = scale.to_le_bytes().to_vec();
+        data.push(1);
+        let invalid = body(&data);
+        assert!(VectorRowRef::parse(&invalid).is_none());
+        assert!(postcard::from_bytes::<VectorEntry>(&invalid).is_err());
+    }
+}
+
+#[test]
+fn vector_i8_batch_mixed_encodings_search_and_funnel() {
+    let (store, mut w) = Store::open_in_memory();
+    let rows = [
+        ("legacy", "1 2 1", VectorEncoding::F32),
+        ("half", "1 1 1", VectorEncoding::F16),
+        ("full", "1 0 0", VectorEncoding::F32),
+        ("byte", "1 0.25 1", VectorEncoding::I8),
+    ];
+    let space = unnamed_space();
+    for (name, text, encoding) in rows {
+        let row = key(&NOTE, name);
+        let document = doc(&row, world(), 1, 0, text, &[]);
+        index(&store, &mut w, &document);
+        let entry = VectorEntry {
+            of: IndexedRow::of(&document),
+            vector: Written.embed(text).unwrap(),
+            text: text_fingerprint(text),
+            space,
+        };
+        let view = store.snapshot();
+        let batch = if name == "legacy" {
+            Flat(&view).upsert(entry, encoding)
+        } else {
+            GraphVectorIndex::new(&view).upsert(entry, encoding)
+        };
+        apply(&mut w, batch).unwrap();
+    }
+    let search_rows = |view: &Snapshot, funnel| {
+        GraphVectorIndex::new(view).search(&[1.0, 0.0, 1.0], space, 4, funnel, &sees_all())
+    };
+    let before = store.snapshot();
+    let exact = search_rows(&before, None);
+    assert_eq!(
+        exact.iter().map(|hit| hit.row.clone()).collect::<Vec<_>>(),
+        ["byte", "half", "full", "legacy"].map(|name| key(&NOTE, name))
+    );
+    // The full vector wins on the prefix alone; rescoring puts the I8 row first.
+    let funnel = Some(MrlFunnel::new(2, 2));
+    assert_eq!(
+        search_rows(&before, funnel),
+        [exact[0].clone(), exact[2].clone()]
+    );
+    for (name, text, encoding) in rows {
+        let row = key(&NOTE, name);
+        let vector = vector_key(&encode_row_key(&row));
+        let old = VectorRow::read(&before.get(&vector).unwrap()).unwrap();
+        assert_eq!(old.vector.encoding(), encoding);
+        index(&store, &mut w, &doc(&row, room("next"), 2, 1, text, &[]));
+        let new = store.snapshot().get(&vector).unwrap();
+        assert_eq!(VectorRow::read(&new).unwrap().vector, old.vector);
+        assert_eq!(
+            stored::read_whole::<VectorEntry>(&new.body).is_some(),
+            name == "legacy"
+        );
+    }
+    assert_eq!(search_rows(&store.snapshot(), None), exact);
+}
+
+#[test]
+fn vector_i8_batch_upsert_many_cuts_node_writes_and_matches_search() {
+    let (single, mut sw) = Store::open_in_memory();
+    let (many, mut mw) = Store::open_in_memory();
+    let mut keys = Vec::new();
+    let mut single_puts = 0;
+    let node_puts = |batch: &Batch| {
+        batch
+            .wants
+            .iter()
+            .filter(|want| matches!(want, Want::Put(draft) if draft.key.table == TABLE_VECTOR_NODE))
+            .count()
+    };
+    for n in 0..64 {
+        let row = key(&NOTE, &format!("r{n:02}"));
+        // Scale one: the default F16 and I8 represent these components exactly.
+        let document = doc(&row, world(), 1, 0, &format!("127 {n} 0"), &[]);
+        index(&single, &mut sw, &document);
+        index(&many, &mut mw, &document);
+        let encoded = encode_row_key(&row);
+        let VectorFill::Filled(batch) = vector_fill(&single.snapshot(), &encoded, &Written) else {
+            panic!("owed")
+        };
+        single_puts += node_puts(&batch);
+        apply(&mut sw, batch).unwrap();
+        keys.push(encoded);
+    }
+    let fill =
+        vector_fill_batch_with_encoding(&many.snapshot(), &keys, &Written, VectorEncoding::I8);
+    assert_eq!(fill.cleared, keys);
+    assert!(fill.no_answer.is_empty());
+    assert_eq!(node_puts(&fill.batch), keys.len());
+    assert!(node_puts(&fill.batch) < single_puts);
+    let mut expected = BTreeSet::new();
+    for guard in &fill.batch.expects {
+        assert!(expected.insert(&guard.key));
+    }
+    assert_eq!(expected.len(), keys.len() * 2);
+    apply(&mut mw, fill.batch).unwrap();
+    let view = many.snapshot();
+    let space = unnamed_space();
+    for encoded in &keys {
+        let node = view.get(&node_key(&space, encoded)).unwrap();
+        assert_eq!(
+            node.body::<NodeEntry>().unwrap().neighbours.len(),
+            keys.len() - 1
+        );
+        let row = view.get(&vector_key(encoded)).unwrap();
+        assert_eq!(
+            VectorRowRef::parse(&row.body).unwrap().encoding,
+            VectorEncoding::I8
+        );
+    }
+    let top = |view: &Snapshot| {
+        GraphVectorIndex::new(view).search(&[127.0, 31.0, 0.0], space, 10, None, &sees_all())
+    };
+    let hits = top(&single.snapshot());
+    assert_eq!(hits.len(), 10);
+    assert_eq!(top(&view), hits);
+}
+
+#[test]
+fn vector_i8_batch_relinks_and_new_vectors_share_one_guarded_graph() {
+    let (store, mut w) = Store::open_in_memory();
+    let space = unnamed_space();
+    let [linked, held, fresh, empty, nan, blank] = [
+        ("linked", "1 0"),
+        ("held", "1 0.5"),
+        ("fresh", "0 1"),
+        ("empty", "none"),
+        ("nan", "1 NaN"),
+        ("blank", " "),
+    ]
+    .map(|(name, text)| {
+        let row = key(&NOTE, name);
+        index(&store, &mut w, &doc(&row, world(), 1, 0, text, &[]));
+        encode_row_key(&row)
+    });
+    let unanswered = vector_fill_batch(&store.snapshot(), std::slice::from_ref(&fresh), &Silent);
+    assert_eq!(unanswered.no_answer, [fresh.clone()]);
+    assert!(unanswered.cleared.is_empty() && unanswered.batch.is_empty());
+    let initial = [linked.clone(), held.clone()];
+    let fill = vector_fill_batch(&store.snapshot(), &initial, &Written);
+    apply(&mut w, fill.batch).unwrap();
+    apply(&mut w, Batch::new().delete(node_key(&space, &held))).unwrap();
+    let wrong = encode_row_key(&key(&NOTE, "wrong"));
+    let text = store.snapshot().get(&text_key(&fresh)).unwrap();
+    let copy = stored::draft(
+        text_key(&wrong),
+        TABLE_TEXT,
+        world(),
+        &text.body::<TextEntry>().unwrap(),
+    );
+    apply(&mut w, Batch::new().put(copy)).unwrap();
+    let view = store.snapshot();
+    let missing = encode_row_key(&key(&NOTE, "missing"));
+    let resolved = vec![
+        linked.clone(),
+        held.clone(),
+        fresh.clone(),
+        fresh.clone(),
+        held.clone(),
+        vec![],
+        missing,
+        wrong,
+        blank,
+    ];
+    let mut markers = resolved.clone();
+    markers.extend([empty.clone(), nan.clone()]);
+    let fill = vector_fill_batch_with_encoding(&view, &markers, &Written, VectorEncoding::I8);
+    assert_eq!(fill.cleared, resolved);
+    assert_eq!(fill.no_answer, [empty, nan]);
+    let mut expected = BTreeMap::new();
+    for guard in &fill.batch.expects {
+        assert!(expected.insert(guard.key.clone(), guard.is).is_none());
+    }
+    for key in [text_key(&held), text_key(&fresh), node_key(&space, &linked)] {
+        assert_eq!(
+            expected[&key],
+            Expected::Version(view.get(&key).unwrap().version())
+        );
+    }
+    assert_eq!(expected.len(), 5);
+    assert_eq!(fill.batch.wants.len(), 4); // One vector, three node lists.
+    apply(&mut w, fill.batch).unwrap();
+    let after = store.snapshot();
+    assert_eq!(after.get(&vector_key(&held)), view.get(&vector_key(&held)));
+    for encoded in [linked, held, fresh] {
+        let node = after.get(&node_key(&space, &encoded)).unwrap();
+        assert_eq!(node.body::<NodeEntry>().unwrap().neighbours.len(), 2);
+    }
+}
+
+#[test]
+fn vector_i8_batch_upsert_many_last_write_moves_between_active_spaces() {
+    let (store, mut w) = Store::open_in_memory();
+    let old = unnamed_space();
+    let new = id("new");
+    let entry = |name, space| VectorEntry {
+        of: IndexedRow::of(&doc(&key(&NOTE, name), world(), 1, 0, "1", &[])),
+        text: text_fingerprint("1"),
+        vector: vec![1.0],
+        space,
+    };
+    let seed = GraphVectorIndex::new(&store.snapshot())
+        .upsert_many(vec![entry("a", old), entry("b", old)], VectorEncoding::I8);
+    apply(&mut w, seed).unwrap();
+    let batch = GraphVectorIndex::new(&store.snapshot()).upsert_many(
+        vec![
+            entry("a", old),
+            entry("c", old),
+            entry("d", new),
+            entry("a", new),
+        ],
+        VectorEncoding::I8,
+    );
+    let mut written = BTreeSet::new();
+    for want in &batch.wants {
+        let key = match want {
+            Want::Put(draft) => &draft.key,
+            Want::Delete(key) => key,
+            Want::Owe { .. } => panic!("no marker owed"),
+        };
+        assert!(written.insert(key));
+    }
+    apply(&mut w, batch).unwrap();
+    let view = store.snapshot();
+    let encoded = |name| encode_row_key(&key(&NOTE, name));
+    assert!(view.get(&node_key(&old, &encoded("a"))).is_none());
+    let moved = view.get(&vector_key(&encoded("a"))).unwrap();
+    assert_eq!(read_vector_entry(&moved).unwrap().space, new);
+    for (space, name, neighbour) in [(old, "b", "c"), (new, "a", "d")] {
+        let node = view.get(&node_key(&space, &encoded(name))).unwrap();
+        assert_eq!(
+            node.body::<NodeEntry>().unwrap().neighbours,
+            [encoded(neighbour)]
+        );
+    }
 }

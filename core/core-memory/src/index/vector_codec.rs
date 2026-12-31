@@ -16,18 +16,44 @@ pub enum VectorEncoding {
     #[default]
     F16,
     F32,
+    /// Signed components with one symmetric scale for the whole vector.
+    I8,
 }
 
 impl VectorEncoding {
-    pub(super) fn width(self) -> usize {
+    fn valid_data(&self, data: &[u8]) -> bool {
         match self {
-            VectorEncoding::F16 => 2,
-            VectorEncoding::F32 => 4,
+            Self::F16 => data.len().is_multiple_of(2),
+            Self::F32 => data.len().is_multiple_of(4),
+            Self::I8 => {
+                data.is_empty()
+                    || data.first_chunk::<4>().is_some_and(|&bytes| {
+                        let scale = f32::from_le_bytes(bytes);
+                        scale.is_finite() && scale >= 0.0
+                    })
+            }
+        }
+    }
+
+    fn dimensions_of(&self, data_len: usize) -> usize {
+        match self {
+            Self::F16 => data_len / 2,
+            Self::F32 => data_len / 4,
+            Self::I8 => data_len.saturating_sub(4),
+        }
+    }
+
+    /// Bytes needed to score a non-empty prefix, including any scale.
+    fn bytes_for(self, dims: usize) -> usize {
+        match self {
+            Self::F16 => dims.saturating_mul(2),
+            Self::F32 => dims.saturating_mul(4),
+            Self::I8 => dims.saturating_add(4),
         }
     }
 }
 
-/// Little-endian IEEE components. Keep the payload opaque until the search knows
+/// Packed components. Keep the payload opaque until the search knows
 /// how many components it needs. In particular, reading an owner expands none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredVector {
@@ -44,6 +70,7 @@ impl StoredVector {
                 .flat_map(|&v| to_half(v).to_le_bytes())
                 .collect(),
             VectorEncoding::F32 => vector.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            VectorEncoding::I8 => quantize_i8(vector),
         };
         Self { encoding, data }
     }
@@ -56,35 +83,60 @@ impl StoredVector {
         &self.data
     }
 
-    fn width(&self) -> usize {
-        self.encoding.width()
-    }
-
     pub fn dimensions(&self) -> usize {
-        self.data.len() / self.width()
+        self.encoding.dimensions_of(self.data.len())
     }
 
     pub fn prefix(&self, dims: usize) -> Vec<f32> {
-        let bytes = &self.data[..dims.min(self.dimensions()) * self.width()];
+        let dims = dims.min(self.dimensions());
         match self.encoding {
-            VectorEncoding::F16 => bytes
-                .as_chunks::<2>()
-                .0
+            VectorEncoding::F16 => self.data.as_chunks::<2>().0[..dims]
                 .iter()
                 .map(|&b| from_half(u16::from_le_bytes(b)))
                 .collect(),
-            VectorEncoding::F32 => bytes
-                .as_chunks::<4>()
-                .0
+            VectorEncoding::F32 => self.data.as_chunks::<4>().0[..dims]
                 .iter()
                 .map(|&b| f32::from_le_bytes(b))
                 .collect(),
+            VectorEncoding::I8 => {
+                let Some((&bytes, values)) = self.data.split_first_chunk::<4>() else {
+                    return Vec::new();
+                };
+                let scale = f32::from_le_bytes(bytes);
+                values[..dims]
+                    .iter()
+                    .map(|&b| f32::from(b as i8) * scale)
+                    .collect()
+            }
         }
     }
 
     pub fn decode(&self) -> Vec<f32> {
         self.prefix(self.dimensions())
     }
+}
+
+fn quantize_i8(vector: &[f32]) -> Vec<u8> {
+    if vector.is_empty() {
+        return Vec::new();
+    }
+    let max_abs = vector.iter().fold(
+        0.0f32,
+        |m, &v| {
+            if v.is_finite() { m.max(v.abs()) } else { m }
+        },
+    );
+    let scale = max_abs / 127.0;
+    let mut data = Vec::with_capacity(4 + vector.len());
+    data.extend_from_slice(&scale.to_le_bytes());
+    data.extend(vector.iter().map(|&v| {
+        if scale == 0.0 || !v.is_finite() {
+            0
+        } else {
+            (v / scale).round().clamp(-127.0, 127.0) as i8 as u8
+        }
+    }));
+    data
 }
 
 /// Round to nearest, ties to even. Finite overflow saturates, never turning a
@@ -152,23 +204,34 @@ impl<'a> PreparedQuery<'a> {
         if dims == 0 || !self.norm.is_finite() || self.norm == 0.0 {
             return 0.0;
         }
-        let Some(need) = dims.checked_mul(encoding.width()) else {
+        let Some(bytes) = data.get(..encoding.bytes_for(dims)) else {
             return 0.0;
         };
-        if data.len() < need {
-            return 0.0;
-        }
-        let bytes = &data[..need];
         let (dot, norm_b_sq) = match encoding {
-            VectorEncoding::F16 => dot_norm_f16(self.query, bytes),
-            VectorEncoding::F32 => dot_norm_f32(self.query, bytes),
+            VectorEncoding::F16 => dot_norm(self.query, bytes.as_chunks::<2>().0, |b| {
+                f64::from(from_half(u16::from_le_bytes(b)))
+            }),
+            VectorEncoding::F32 => dot_norm(self.query, bytes.as_chunks::<4>().0, |b| {
+                f64::from(f32::from_le_bytes(b))
+            }),
+            VectorEncoding::I8 => {
+                let Some((&scale, values)) = bytes.split_first_chunk::<4>() else {
+                    return 0.0;
+                };
+                let scale = f32::from_le_bytes(scale);
+                if !scale.is_finite() || scale <= 0.0 {
+                    return 0.0;
+                }
+                // A positive scale cancels between the dot product and the norm.
+                dot_norm_i8(self.query, values)
+            }
         };
         finish_cosine(dot, self.norm, norm_b_sq)
     }
 
     /// Exact-length cosine similarity directly over packed bytes (`0.0` on dimension mismatch).
     pub(super) fn cosine_exact(&self, encoding: VectorEncoding, data: &[u8]) -> f32 {
-        if data.len() != self.query.len().saturating_mul(encoding.width()) {
+        if data.len() != encoding.bytes_for(self.query.len()) {
             return 0.0;
         }
         self.cosine_bytes(encoding, data)
@@ -183,7 +246,7 @@ impl<'a> PreparedQuery<'a> {
         {
             return 0.0;
         }
-        let (dot, norm_b_sq) = dot_norm_slice(self.query, other);
+        let (dot, norm_b_sq) = dot_norm(self.query, other, f64::from);
         finish_cosine(dot, self.norm, norm_b_sq)
     }
 }
@@ -198,69 +261,13 @@ fn finish_cosine(dot: f64, norm_a: f64, norm_b_sq: f64) -> f32 {
 }
 
 #[inline]
-fn dot_norm_f16(query: &[f32], bytes: &[u8]) -> (f64, f64) {
-    let chunks = bytes.as_chunks::<2>().0;
-    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let q_quads = query.chunks_exact(4);
-    let b_quads = chunks.chunks_exact(4);
-    let q_rem = q_quads.remainder();
-    let b_rem = b_quads.remainder();
-    for (q, b) in q_quads.zip(b_quads) {
-        let v0 = f64::from(from_half(u16::from_le_bytes(b[0])));
-        let v1 = f64::from(from_half(u16::from_le_bytes(b[1])));
-        let v2 = f64::from(from_half(u16::from_le_bytes(b[2])));
-        let v3 = f64::from(from_half(u16::from_le_bytes(b[3])));
-        d0 += f64::from(q[0]) * v0;
-        d1 += f64::from(q[1]) * v1;
-        d2 += f64::from(q[2]) * v2;
-        d3 += f64::from(q[3]) * v3;
-        n0 += v0 * v0;
-        n1 += v1 * v1;
-        n2 += v2 * v2;
-        n3 += v3 * v3;
-    }
-    for (&q, &b) in q_rem.iter().zip(b_rem.iter()) {
-        let v = f64::from(from_half(u16::from_le_bytes(b)));
-        d0 += f64::from(q) * v;
-        n0 += v * v;
-    }
-    ((d0 + d1) + (d2 + d3), (n0 + n1) + (n2 + n3))
+fn dot_norm_i8(query: &[f32], bytes: &[u8]) -> (f64, f64) {
+    dot_norm(query, bytes, |b| f64::from(b as i8))
 }
 
+/// Use the same four independent accumulators for packed and decoded components.
 #[inline]
-fn dot_norm_f32(query: &[f32], bytes: &[u8]) -> (f64, f64) {
-    let chunks = bytes.as_chunks::<4>().0;
-    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let q_quads = query.chunks_exact(4);
-    let b_quads = chunks.chunks_exact(4);
-    let q_rem = q_quads.remainder();
-    let b_rem = b_quads.remainder();
-    for (q, b) in q_quads.zip(b_quads) {
-        let v0 = f64::from(f32::from_le_bytes(b[0]));
-        let v1 = f64::from(f32::from_le_bytes(b[1]));
-        let v2 = f64::from(f32::from_le_bytes(b[2]));
-        let v3 = f64::from(f32::from_le_bytes(b[3]));
-        d0 += f64::from(q[0]) * v0;
-        d1 += f64::from(q[1]) * v1;
-        d2 += f64::from(q[2]) * v2;
-        d3 += f64::from(q[3]) * v3;
-        n0 += v0 * v0;
-        n1 += v1 * v1;
-        n2 += v2 * v2;
-        n3 += v3 * v3;
-    }
-    for (&q, &b) in q_rem.iter().zip(b_rem.iter()) {
-        let v = f64::from(f32::from_le_bytes(b));
-        d0 += f64::from(q) * v;
-        n0 += v * v;
-    }
-    ((d0 + d1) + (d2 + d3), (n0 + n1) + (n2 + n3))
-}
-
-#[inline]
-fn dot_norm_slice(query: &[f32], other: &[f32]) -> (f64, f64) {
+fn dot_norm<T: Copy>(query: &[f32], other: &[T], value: impl Fn(T) -> f64) -> (f64, f64) {
     let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let q_quads = query.chunks_exact(4);
@@ -268,10 +275,10 @@ fn dot_norm_slice(query: &[f32], other: &[f32]) -> (f64, f64) {
     let q_rem = q_quads.remainder();
     let o_rem = o_quads.remainder();
     for (q, o) in q_quads.zip(o_quads) {
-        let v0 = f64::from(o[0]);
-        let v1 = f64::from(o[1]);
-        let v2 = f64::from(o[2]);
-        let v3 = f64::from(o[3]);
+        let v0 = value(o[0]);
+        let v1 = value(o[1]);
+        let v2 = value(o[2]);
+        let v3 = value(o[3]);
         d0 += f64::from(q[0]) * v0;
         d1 += f64::from(q[1]) * v1;
         d2 += f64::from(q[2]) * v2;
@@ -282,7 +289,7 @@ fn dot_norm_slice(query: &[f32], other: &[f32]) -> (f64, f64) {
         n3 += v3 * v3;
     }
     for (&q, &o) in q_rem.iter().zip(o_rem.iter()) {
-        let v = f64::from(o);
+        let v = value(o);
         d0 += f64::from(q) * v;
         n0 += v * v;
     }
@@ -314,7 +321,7 @@ impl<'a> VectorRowRef<'a> {
                 return None;
             }
             let data_len = head.6;
-            if rest.len() != data_len || !data_len.is_multiple_of(head.5.width()) {
+            if rest.len() != data_len || !head.5.valid_data(rest) {
                 return None;
             }
             if body[..body.len() - rest.len()] != stored::bytes(&head) {
@@ -350,7 +357,7 @@ impl<'a> VectorRowRef<'a> {
     }
 
     pub(super) fn dimensions(&self) -> usize {
-        self.data.len() / self.encoding.width()
+        self.encoding.dimensions_of(self.data.len())
     }
 
     pub(super) fn to_owned_row(self) -> VectorRow {
@@ -394,7 +401,7 @@ impl VectorRow {
     }
 
     fn valid(&self) -> bool {
-        self.vector.data.len().is_multiple_of(self.vector.width())
+        self.vector.encoding.valid_data(&self.vector.data)
     }
 
     fn parse(body: &[u8]) -> Option<Self> {
@@ -550,6 +557,53 @@ mod tests {
         assert_eq!(from_half(0x0001), unit);
         assert_eq!(from_half(0x7bff), 65504.0);
         assert_eq!(from_half(0xfc00), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn vector_i8_batch_codec_round_trip_size_and_prefix_cosines() {
+        let encoding = VectorEncoding::I8;
+        let vector: Vec<_> = (-10..9).map(|i| i as f32 / 7.0).collect();
+        let scale = vector[0].abs() / 127.0;
+        let stored = StoredVector::encode(&vector, encoding);
+        let half = StoredVector::encode(&vector, VectorEncoding::F16);
+        assert_eq!(&stored.data()[..4], &scale.to_le_bytes());
+        assert_eq!((stored.data().len() - 4) * 2, half.data().len());
+        assert_eq!(stored.dimensions(), vector.len());
+        let decoded = stored.decode();
+        for (original, value) in vector.iter().zip(&decoded) {
+            assert!((original - value).abs() <= scale);
+        }
+
+        let query: Vec<_> = vector.iter().rev().copied().collect();
+        for dims in 1..=query.len() {
+            let prepared = PreparedQuery::new(&query[..dims]);
+            let expected = cosine_similarity(&query[..dims], &decoded[..dims]);
+            assert_eq!(stored.prefix(dims), decoded[..dims]);
+            let prefix = prepared.cosine_bytes(encoding, stored.data());
+            assert!((prefix - expected).abs() < 1e-5);
+            let exact = prepared.cosine_exact(encoding, &stored.data()[..4 + dims]);
+            assert!((exact - expected).abs() < 1e-5);
+            if dims < query.len() {
+                assert_eq!(prepared.cosine_exact(encoding, stored.data()), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn vector_i8_batch_codec_empty_zero_and_nonfinite_components() {
+        let encoding = VectorEncoding::I8;
+        for vector in [vec![], vec![0.0; 16]] {
+            let stored = StoredVector::encode(&vector, encoding);
+            assert_eq!(stored.dimensions(), vector.len());
+            assert_eq!(stored.data().is_empty(), vector.is_empty());
+            assert_eq!(stored.decode(), vector);
+            let query = vec![1.0; vector.len()];
+            let prepared = PreparedQuery::new(&query);
+            assert_eq!(prepared.cosine_exact(encoding, stored.data()), 0.0);
+        }
+        let values = [127.0, -2.5, 2.5, f32::NAN, f32::INFINITY];
+        let stored = StoredVector::encode(&values, encoding);
+        assert_eq!(stored.decode(), [127.0, -3.0, 3.0, 0.0, 0.0]);
     }
 
     proptest! {
