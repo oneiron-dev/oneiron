@@ -45,7 +45,7 @@ futures-util = { version = "0.3.34", features = ["alloc", "async-await", "async-
 generic-array = { version = "0.14.7", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-0-3-4 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 getrandom-0-4-3 = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
-hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "default-hasher", "inline-more"] }
+hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "default-hasher", "inline-more", "serde"] }
 hybrid-array = { version = "0.4.15", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "zeroize"] }
 icu_collections = { version = "2.3.0", default-features = false, features = ["alloc"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc", "zerovec"] }
@@ -121,7 +121,6 @@ security-framework-sys = { version = "2.17.0", features = ["OSX_10_13", "OSX_10_
 
 [build-dependencies]
 cc = { version = "1.12.0", default-features = false, features = ["parallel"] }
-hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "default-hasher", "inline-more", "serde"] }
 proc-macro2 = { version = "1.0.107", features = ["proc-macro"] }
 quote = { version = "1.0.47", features = ["proc-macro"] }
 semver = { version = "1.0.28", features = ["serde", "std"] }

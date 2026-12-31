@@ -75,12 +75,12 @@ rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tungstenite = { workspace = true }
-wasmtime = { version = "=48.0.11", default-features = false, features = ["async", "component-model", "runtime", "std"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
 webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 zstd = { version = "0.13", default-features = false }
 
-# The build compiles the Code Mode component (build.rs) for the machine it builds for; no running host holds a compiler.
+# The build compiles the Code Mode component (build.rs) for the machine it builds for.
 [build-dependencies]
 # Named for its two features alone: wasmtime's compiler for both processors the engine ships for, on either builder.
 cranelift-codegen = { version = "=0.135.11", default-features = false, features = ["arm64", "x86"] }

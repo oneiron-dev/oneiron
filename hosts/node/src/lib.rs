@@ -32,6 +32,7 @@ pub mod detached;
 pub mod door;
 pub mod fenced_code;
 pub mod fenced_js;
+pub mod fenced_wasm;
 pub mod forms;
 pub mod git_organ;
 mod handover;
