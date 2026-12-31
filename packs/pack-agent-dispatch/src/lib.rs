@@ -1,6 +1,7 @@
 //! The **agent-dispatch** pack (`dispatch`): starts one bound child run for an already admitted
-//! agent definition (`dispatch.spawn`), drives its queued tries (`dispatch.step`), records
-//! idempotent wakes (`dispatch.wake`), gives an agent the wakes that wait for it
+//! agent definition (`dispatch.spawn`), drives queued tries (`dispatch.step`), coordinates
+//! team starts and anchored verdicts (`dispatch.team.*`), records idempotent wakes
+//! (`dispatch.wake`), gives an agent the wakes that wait for it
 //! (`dispatch.inbox`), and advances a held task's current holder through its own inside seat
 //! (`dispatch.advance`) over the `dispatch.seat` port.
 
@@ -35,6 +36,8 @@ pub mod kinds {
     pub const NOTICE: Name = Name::new("dispatch.notice");
     /// Private per-try stream references and unacknowledged wake ids.
     pub const EXHAUST: Name = Name::new("dispatch.exhaust");
+    pub const TEAM_RUN: Name = Name::new("dispatch.team_run");
+    pub const TEAM_OUTCOME: Name = Name::new("dispatch.team_outcome");
 }
 
 /// Its verbs: `dispatch.spawn`, `dispatch.step` (CoreOnly work entry), `dispatch.wake`,
@@ -42,6 +45,9 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const SPAWN: Name = Name::new("dispatch.spawn");
+    pub const TEAM_VALIDATE: Name = Name::new("dispatch.team.validate");
+    pub const TEAM_LAUNCH: Name = Name::new("dispatch.team.launch");
+    pub const TEAM_RECORD_OUTCOME: Name = Name::new("dispatch.team.record_outcome");
     pub const STEP: Name = Name::new("dispatch.step");
     pub const WAKE: Name = Name::new("dispatch.wake");
     pub const ADVANCE: Name = Name::new("dispatch.advance");
@@ -76,10 +82,14 @@ pub mod purposes {
     pub const RUN_ID: Purpose = Purpose::new("dispatch.run.id");
     pub const WAKE_ID: Purpose = Purpose::new("dispatch.wake.id");
     pub const HOLDER_RUN_ID: Purpose = Purpose::new("dispatch.holder_run.id");
-    pub const ALL: [Name; 3] = [
+    pub const TEAM_RUN_ID: Purpose = Purpose::new("dispatch.team_run.id");
+    pub const TEAM_OUTCOME_ID: Purpose = Purpose::new("dispatch.team_outcome.id");
+    pub const ALL: [Name; 5] = [
         Name::new("dispatch.run.id"),
         Name::new("dispatch.wake.id"),
         Name::new("dispatch.holder_run.id"),
+        Name::new("dispatch.team_run.id"),
+        Name::new("dispatch.team_outcome.id"),
     ];
 }
 
@@ -104,7 +114,13 @@ pub mod words {
     pub const RUN_BUSY: Name = Name::new("dispatch.run_busy");
     pub const RUN_ENDED: Name = Name::new("dispatch.run_ended");
     pub const OUTCOME_UNKNOWN: Name = Name::new("dispatch.outcome_unknown");
-    pub const ERRORS: [Name; 18] = [
+    pub const RECIPE_INVALID: Name = Name::new("dispatch.recipe_invalid");
+    pub const SLIP_WIDENED: Name = Name::new("dispatch.slip_widened");
+    pub const BUDGET_EXCEEDED: Name = Name::new("dispatch.budget_exceeded");
+    pub const APPROVAL_REQUIRED: Name = Name::new("dispatch.approval_required");
+    pub const NO_SUCH_TEAM_RUN: Name = Name::new("dispatch.no_such_team_run");
+    pub const SELF_AGREEMENT_REFUSED: Name = Name::new("dispatch.self_agreement_refused");
+    pub const ERRORS: [Name; 24] = [
         UNREADABLE,
         NO_SUCH_AGENT,
         SPAWN_CONFLICT,
@@ -123,6 +139,12 @@ pub mod words {
         RUN_BUSY,
         RUN_ENDED,
         OUTCOME_UNKNOWN,
+        RECIPE_INVALID,
+        SLIP_WIDENED,
+        BUDGET_EXCEEDED,
+        APPROVAL_REQUIRED,
+        NO_SUCH_TEAM_RUN,
+        SELF_AGREEMENT_REFUSED,
     ];
 }
 

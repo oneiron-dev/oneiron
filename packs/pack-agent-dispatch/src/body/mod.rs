@@ -1,6 +1,6 @@
 //! Compiled body of the `dispatch` pack (`dispatch.spawn`, CoreOnly `dispatch.step`,
 //! `dispatch.wake`, `dispatch.advance`, internal self-only `dispatch.cursor.move`, and the read
-//! `dispatch.inbox`).
+//! `dispatch.inbox`, plus team validation, launch and outcome recording).
 
 pub mod advance;
 mod exhaust;
@@ -8,6 +8,7 @@ pub mod inbox;
 pub mod seat;
 pub mod spawn;
 pub mod step;
+mod team_recipe;
 pub mod wake;
 
 use crate::{kinds, verbs, words};
@@ -89,6 +90,20 @@ impl CompiledBody for AgentDispatch {
         if name == &verbs::SPAWN {
             return spawn::run_spawn(cx, view, core, &args);
         }
+        if name == &verbs::TEAM_VALIDATE {
+            return team_recipe::validate(cx, core, decode_exact(&args, name.as_str())?);
+        }
+        if name == &verbs::TEAM_LAUNCH {
+            return team_recipe::launch(cx, view, core, decode_exact(&args, name.as_str())?);
+        }
+        if name == &verbs::TEAM_RECORD_OUTCOME {
+            return team_recipe::record_outcome(
+                cx,
+                view,
+                core,
+                decode_exact(&args, name.as_str())?,
+            );
+        }
         if name == &verbs::WAKE {
             return wake::run_wake(cx, view, core, self.cursor_kind(), &args);
         }
@@ -139,6 +154,21 @@ impl CompiledBody for AgentDispatch {
         };
         if verb == &verbs::SPAWN {
             return decode_frame().is_some_and(|args| spawn::decode(&args).is_ok());
+        }
+        if verb == &verbs::TEAM_VALIDATE {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::TeamValidateArgs>(&args, verb.as_str()).is_ok()
+            });
+        }
+        if verb == &verbs::TEAM_LAUNCH {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::TeamLaunchArgs>(&args, verb.as_str()).is_ok()
+            });
+        }
+        if verb == &verbs::TEAM_RECORD_OUTCOME {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::TeamOutcomeInput>(&args, verb.as_str()).is_ok()
+            });
         }
         if verb == &verbs::WAKE {
             return decode_frame()

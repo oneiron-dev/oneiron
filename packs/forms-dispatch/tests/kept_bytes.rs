@@ -5,6 +5,7 @@
 mod kept_bytes;
 
 use forms_dispatch as forms;
+use pack_agent_dispatch::forms as published;
 
 #[test]
 fn kept_bytes_read_and_write_the_same() {
@@ -29,5 +30,31 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::StreamLeft, pack_agent_dispatch::forms::StreamLeft>("StreamLeft");
     kept.holds::<forms::WakeArgs, pack_agent_dispatch::forms::WakeArgs>("WakeArgs");
     kept.holds::<forms::WakeCarried, pack_agent_dispatch::forms::WakeCarried>("WakeCarried");
+    kept.holds::<Vec<forms::TeamDecisionMode>, Vec<published::TeamDecisionMode>>(
+        "TeamDecisionMode, every case",
+    );
+    kept.holds::<Vec<forms::TeamConvergence>, Vec<published::TeamConvergence>>(
+        "TeamConvergence, every case",
+    );
+    kept.holds::<forms::TeamRoleSlip, published::TeamRoleSlip>("TeamRoleSlip");
+    kept.holds::<forms::TeamRoleSpec, published::TeamRoleSpec>("TeamRoleSpec");
+    kept.holds::<forms::TeamPromise, published::TeamPromise>("TeamPromise");
+    kept.holds::<forms::TeamRecipe, published::TeamRecipe>("TeamRecipe");
+    kept.holds::<forms::TeamCallerBounds, published::TeamCallerBounds>("TeamCallerBounds");
+    kept.holds::<forms::TeamValidateArgs, published::TeamValidateArgs>("TeamValidateArgs");
+    kept.holds::<forms::TeamRoleCard, published::TeamRoleCard>("TeamRoleCard");
+    kept.holds::<forms::TeamApprovalCard, published::TeamApprovalCard>("TeamApprovalCard");
+    kept.holds::<forms::TeamValidationReport, published::TeamValidationReport>(
+        "TeamValidationReport",
+    );
+    kept.holds::<forms::TeamLaunchArgs, published::TeamLaunchArgs>("TeamLaunchArgs");
+    kept.holds::<forms::TeamRoleSpawned, published::TeamRoleSpawned>("TeamRoleSpawned");
+    kept.holds::<forms::TeamLaunched, published::TeamLaunched>("TeamLaunched");
+    kept.holds::<Vec<forms::TeamOutcomeAnchor>, Vec<published::TeamOutcomeAnchor>>(
+        "TeamOutcomeAnchor, every case",
+    );
+    kept.holds::<forms::TeamOutcomeArgs, published::TeamOutcomeArgs>("TeamOutcomeArgs");
+    kept.holds::<forms::TeamOutcomeRecorded, published::TeamOutcomeRecorded>("TeamOutcomeRecorded");
+    kept.holds::<forms::TeamOutcomeInput, published::TeamOutcomeInput>("TeamOutcomeInput");
     kept.all_were_read();
 }

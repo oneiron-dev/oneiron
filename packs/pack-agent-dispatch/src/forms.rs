@@ -1,5 +1,5 @@
 //! Wire forms of `dispatch.spawn`, `dispatch.step`, `dispatch.wake`, `dispatch.advance`,
-//! `dispatch.inbox`, and the `dispatch.seat` port.
+//! `dispatch.inbox`, `dispatch.team.*`, and the `dispatch.seat` port.
 //!
 //! The forms another pack sends or reads (a start, a wake and the whole port) stand in the crate
 //! `forms-dispatch`, written once, and keep their path here. Below them stand this pack's own.
@@ -11,7 +11,10 @@ use core_pack_api::rows::store::{BlobHash, RowKey};
 pub use forms_dispatch::{
     Cause, ChildStart, InboxArgs, InboxMark, InboxShown, MessageClass, Narrowing, RunRef,
     SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted, SeatRun, SpawnArgs, Spawned,
-    StreamLeft, WakeArgs, WakeCarried, WakeShown,
+    StreamLeft, TeamApprovalCard, TeamCallerBounds, TeamConvergence, TeamDecisionMode,
+    TeamLaunchArgs, TeamLaunched, TeamOutcomeAnchor, TeamOutcomeArgs, TeamOutcomeInput,
+    TeamOutcomeRecorded, TeamPromise, TeamRecipe, TeamRoleCard, TeamRoleSlip, TeamRoleSpawned,
+    TeamRoleSpec, TeamValidateArgs, TeamValidationReport, WakeArgs, WakeCarried, WakeShown,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +22,12 @@ pub mod names {
     use core_pack_api::base::register::Name;
     pub const SPAWN: Name = Name::new("dispatch.form.spawn");
     pub const SPAWNED: Name = Name::new("dispatch.form.spawned");
+    pub const TEAM_VALIDATE: Name = Name::new("dispatch.form.team_validate");
+    pub const TEAM_VALIDATION_REPORT: Name = Name::new("dispatch.form.team_validation_report");
+    pub const TEAM_LAUNCH: Name = Name::new("dispatch.form.team_launch");
+    pub const TEAM_LAUNCHED: Name = Name::new("dispatch.form.team_launched");
+    pub const TEAM_RECORD_OUTCOME: Name = Name::new("dispatch.form.team_record_outcome");
+    pub const TEAM_OUTCOME_RECORDED: Name = Name::new("dispatch.form.team_outcome_recorded");
     pub const STEP: Name = Name::new("dispatch.form.step");
     pub const NOTHING: Name = Name::new("dispatch.form.nothing");
     pub const WAKE: Name = Name::new("dispatch.form.wake");
@@ -81,6 +90,31 @@ pub(crate) struct ChildRecord {
     pub need: Name,
     pub prompt: RowKey,
     pub narrowing: Option<Narrowing>,
+}
+
+/// Durable references only. Neither the prompts nor the promises are copied into a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TeamRunRecord {
+    pub team_run: Id,
+    pub asker: Id,
+    pub place: Place,
+    pub recipe_hash: [u8; 32],
+    pub who_decides: TeamDecisionMode,
+    pub total_budget_ceiling: Option<u64>,
+    pub spawned: Vec<TeamRoleSpawned>,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TeamOutcomeRecord {
+    pub outcome: Id,
+    pub team_run: Id,
+    pub recorded_by: Id,
+    pub anchor: TeamOutcomeAnchor,
+    pub reliability: u32,
+    pub edit_cost: u32,
+    pub succeeded: bool,
+    pub at: Moment,
 }
 
 /// The try number is the count after settlement (`Advanced.landed`), starting at one.
@@ -467,6 +501,12 @@ pub(crate) enum CursorMoved {
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<crate::fork_forms::SpawnInput>(names::SPAWN);
     w.form::<Spawned>(names::SPAWNED);
+    w.form::<TeamValidateArgs>(names::TEAM_VALIDATE);
+    w.form::<TeamValidationReport>(names::TEAM_VALIDATION_REPORT);
+    w.form::<TeamLaunchArgs>(names::TEAM_LAUNCH);
+    w.form::<TeamLaunched>(names::TEAM_LAUNCHED);
+    w.form::<TeamOutcomeInput>(names::TEAM_RECORD_OUTCOME);
+    w.form::<TeamOutcomeRecorded>(names::TEAM_OUTCOME_RECORDED);
     w.form::<StepWork>(names::STEP);
     w.form::<()>(names::NOTHING);
     w.form::<WakeArgs>(names::WAKE);

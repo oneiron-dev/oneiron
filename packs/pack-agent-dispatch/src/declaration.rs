@@ -20,6 +20,8 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = vec![
         KindDecl::new(kinds::CHILD, kinds::CHILD, Shape::Table),
+        KindDecl::new(kinds::TEAM_RUN, kinds::TEAM_RUN, Shape::Table),
+        KindDecl::new(kinds::TEAM_OUTCOME, kinds::TEAM_OUTCOME, Shape::Table),
         KindDecl::new(kinds::CURSOR, kinds::CURSOR, Shape::Table)
             .read_by(ReaderRule::ReadersOfSources),
         // Private to this pack: not a source other packs can hear. The verb checks
@@ -78,6 +80,9 @@ pub fn declaration() -> Declaration {
                 role: roles::ADMIN,
                 powers: vec![
                     verbs::SPAWN,
+                    verbs::TEAM_VALIDATE,
+                    verbs::TEAM_LAUNCH,
+                    verbs::TEAM_RECORD_OUTCOME,
                     verbs::WAKE,
                     verbs::INBOX,
                     verbs::EXHAUST,
@@ -89,6 +94,9 @@ pub fn declaration() -> Declaration {
                 role: roles::MEMBER,
                 powers: vec![
                     verbs::SPAWN,
+                    verbs::TEAM_VALIDATE,
+                    verbs::TEAM_LAUNCH,
+                    verbs::TEAM_RECORD_OUTCOME,
                     verbs::CURSOR_MOVE,
                     verbs::WAKE,
                     verbs::INBOX,
@@ -101,6 +109,9 @@ pub fn declaration() -> Declaration {
                 role: roles::DELEGATE,
                 powers: vec![
                     verbs::SPAWN,
+                    verbs::TEAM_VALIDATE,
+                    verbs::TEAM_LAUNCH,
+                    verbs::TEAM_RECORD_OUTCOME,
                     verbs::WAKE,
                     verbs::INBOX,
                     verbs::EXHAUST,
@@ -151,6 +162,30 @@ fn declared_verbs() -> Vec<VerbDecl> {
         verbs::SPAWN,
         form::SPAWN,
         form::SPAWNED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    );
+    let team_validate = VerbDecl {
+        answer_not_kept: true,
+        ..VerbDecl::read(
+            verbs::TEAM_VALIDATE,
+            form::TEAM_VALIDATE,
+            form::TEAM_VALIDATION_REPORT,
+        )
+    };
+    let team_launch = VerbDecl::write(
+        verbs::TEAM_LAUNCH,
+        form::TEAM_LAUNCH,
+        form::TEAM_LAUNCHED,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &fx,
+    );
+    let team_record_outcome = VerbDecl::write(
+        verbs::TEAM_RECORD_OUTCOME,
+        form::TEAM_RECORD_OUTCOME,
+        form::TEAM_OUTCOME_RECORDED,
         REVERSIBLE_WORK,
         Undo::Unstated,
         &fx,
@@ -216,6 +251,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     .filling(core_pack_api::notifier::PORT, core_pack_api::notifier::SEND);
     vec![
         spawn,
+        team_validate,
+        team_launch,
+        team_record_outcome,
         step,
         wake,
         advance,

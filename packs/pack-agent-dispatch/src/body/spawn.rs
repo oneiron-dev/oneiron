@@ -33,7 +33,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<SpawnInput, Refusal> {
     }
 }
 
-fn conflict() -> Refusal {
+pub(super) fn conflict() -> Refusal {
     Refusal::new(
         words::SPAWN_CONFLICT,
         "this spawn repeat key is already bound to different start terms",
@@ -60,14 +60,22 @@ pub(crate) fn run_spawn(
             return forks::launch(cx, view, core, anchor, args, Some(&context), request);
         }
     };
+    let (seen, agent) = resident(core, &args)?;
+    let seat = resolve_seat(core, &args, &seen, agent)?;
+    enqueue(cx, view, core, args, seen, agent, seat, None)
+}
+
+pub(super) fn resident(
+    core: &dyn CoreCalls,
+    args: &SpawnArgs,
+) -> Result<(DefinitionSeen, Id), Refusal> {
     let saved = read_definition(core, args.definition, args.version)?;
-    let agent = resolve_admitted_agent(core, &args, &saved)?;
-    let seat = resolve_seat(core, &args, &saved.seen, agent)?;
-    enqueue(cx, view, core, args, saved.seen, agent, seat, None)
+    let agent = resolve_admitted_agent(core, args, &saved)?;
+    Ok((saved.seen, agent))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn enqueue(
+pub(super) fn enqueue(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
@@ -258,13 +266,29 @@ fn resolve_seat(
     if let Some(seat) = &seen.fields.seat {
         return Ok(seat.clone());
     }
+    read_seat(core, args, seen, agent)
+}
+
+pub(super) fn read_seat(
+    core: &dyn CoreCalls,
+    args: &SpawnArgs,
+    seen: &DefinitionSeen,
+    agent: Id,
+) -> Result<Name, Refusal> {
     let out: SeatOf = call_read(
         core,
         &outside::AGENTDEF_SEAT_OF,
         &SeatOfArgs { agent },
         "the answer of agentdef.seat_of",
     )?;
-    if out.definition != args.definition || out.version != seen.made.version {
+    if out.definition != args.definition
+        || out.version != seen.made.version
+        || seen
+            .fields
+            .seat
+            .as_ref()
+            .is_some_and(|seat| *seat != out.seat)
+    {
         return Err(Refusal::new(
             words::NO_SUCH_AGENT,
             "agentdef.seat_of does not match the resolved definition version",
