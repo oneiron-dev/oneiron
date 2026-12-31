@@ -292,6 +292,8 @@ impl Builder {
             base_commit,
             branch: "row".into(),
             writable_file: FILE.into(),
+            writable_files: Vec::new(),
+            allow_new_files: false,
             done_command: command.into(),
             done_expect: "green".into(),
             work_key: task.to_hex(),
@@ -310,11 +312,14 @@ impl Builder {
 
     /// The Owner lets code from outside run without his review, and the builder claims its task.
     fn claimed(command: &str) -> (Builder, NativeToolRunner) {
-        let mut b = Builder::new(command);
-        b.review(false);
-        let mut runner = NativeToolRunner::new(b.a.clone()).unwrap();
-        assert!(runner.run_json(&mut b, r#"{"op":"claim"}"#).unwrap().ok);
-        (b, runner)
+        Self::new(command).claim()
+    }
+
+    fn claim(mut self) -> (Builder, NativeToolRunner) {
+        self.review(false);
+        let mut runner = NativeToolRunner::new(self.a.clone()).unwrap();
+        assert!(runner.run_json(&mut self, r#"{"op":"claim"}"#).unwrap().ok);
+        (self, runner)
     }
 
     fn review(&mut self, on: bool) {
@@ -359,6 +364,7 @@ impl Builder {
 
 fn edit(before: &str, after: &str) -> ToolAction {
     ToolAction::Edit {
+        path: None,
         before: before.into(),
         after: after.into(),
     }
@@ -435,6 +441,122 @@ fn happy_path_plan_edit_check_hand_in() {
         [PLAN, "change me", after]
             .iter()
             .all(|text| !b.codes.contains(text))
+    );
+}
+
+#[test]
+fn native_multifile_c6_edits_three_files_and_creates_one_new_file_in_one_commit_and_hands_in() {
+    let mut b = Builder::new(
+        "grep -qx a src/a.txt && grep -qx b src/b.txt && grep -qx c src/c.txt && test -f src/new/added.txt && echo green",
+    );
+    let repo = b.a.repo_dir.clone();
+    for path in ["src/a.txt", "src/b.txt", "src/c.txt"] {
+        fs::write(repo.join(path), "old\n").unwrap();
+    }
+    git(&repo, &["add", "src"]);
+    git(&repo, &["commit", "-qm", "three"]);
+    b.a.base_commit = git(&repo, &["rev-parse", "HEAD"]);
+    b.a.writable_file = "src/a.txt".into();
+    b.a.writable_files = vec!["src/b.txt".into(), "src/c.txt".into(), "src/new/".into()];
+    b.a.allow_new_files = true;
+    let (mut b, mut runner) = b.claim();
+    for action in [
+        r#"{"op":"plan","text":"Change a, b, c and add a file"}"#,
+        r#"{"op":"edit","before":"old","after":"a"}"#,
+        r#"{"op":"edit","path":"src/b.txt","before":"old","after":"b"}"#,
+        r#"{"op":"edit","path":"src/c.txt","before":"old","after":"c"}"#,
+    ] {
+        assert!(runner.run_json(&mut b, action).unwrap().ok);
+    }
+    let content = "verbatim: $(echo text) 語\nsecond line\0no final newline";
+    let new = json!({"op":"create_file", "path":"src/new/added.txt", "content":content});
+    let head = runner
+        .run_json(&mut b, &new.to_string())
+        .unwrap()
+        .commit
+        .unwrap();
+    let checked = runner.step(&mut b, ToolAction::Check).unwrap();
+    assert_eq!(checked.check_passed, Some(true));
+    assert_eq!(checked.commit.as_ref(), Some(&head));
+    let late = ToolAction::CreateFile {
+        path: "src/new/late.txt".into(),
+        content: "late".into(),
+    };
+    assert!(runner.step(&mut b, late).is_err());
+    let handed = runner.step(&mut b, hand_in()).unwrap();
+    assert!(handed.ok);
+    assert_eq!(handed.commit.as_ref(), Some(&head));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git(&repo, &["show", "-s", "--format=%P", "HEAD"]),
+        b.a.base_commit
+    );
+    assert_eq!(
+        git(&repo, &["diff", "--name-only", "HEAD^", "HEAD"]),
+        "src/a.txt\nsrc/b.txt\nsrc/c.txt\nsrc/new/added.txt"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("src/new/added.txt")).unwrap(),
+        content
+    );
+    assert!(git(&repo, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn native_multifile_c6_rejects_traversal_symlink_unauthorized_and_overwrite_on_create() {
+    let mut b = Builder::new(GREEN);
+    let repo = b.a.repo_dir.clone();
+    fs::create_dir(repo.join("src/new")).unwrap();
+    std::os::unix::fs::symlink("../answer.txt", repo.join("src/new/link")).unwrap();
+    std::os::unix::fs::symlink("..", repo.join("src/new/dir")).unwrap();
+    fs::write(repo.join("src/other.txt"), "change me").unwrap();
+    fs::write(repo.join("src/new/original"), "change me").unwrap();
+    fs::hard_link(repo.join("src/new/original"), repo.join("src/new/hard")).unwrap();
+    git(&repo, &["add", "src"]);
+    git(&repo, &["commit", "-qm", "links"]);
+    b.a.base_commit = git(&repo, &["rev-parse", "HEAD"]);
+    b.a.writable_files = vec!["src/new/".into()];
+    let create = |path: &str| ToolAction::CreateFile {
+        path: path.into(),
+        content: "replacement".into(),
+    };
+    let (mut b, mut runner) = b.claim();
+    assert!(runner.step(&mut b, create("src/new/added.txt")).is_err());
+
+    b.reassign(b.b.person.into());
+    b.a.allow_new_files = true;
+    let (mut b, mut runner) = b.claim();
+    for path in [
+        "../escape.txt",
+        ".git/config",
+        "src/forbidden.txt",
+        "src/newer/added.txt",
+        "src/new/../escape.txt",
+        "src/new/./escape.txt",
+        "src/new//escape.txt",
+        "src/new/bad\\path",
+        "src/new/bad\0path",
+        "src/new/.git/config",
+        "src/new/dir/escape.txt",
+        "src/new/link",
+        FILE,
+    ] {
+        assert!(runner.step(&mut b, create(path)).is_err(), "{path}");
+    }
+    for path in ["src/other.txt", "src/new/link", "src/new/hard"] {
+        let change = ToolAction::Edit {
+            path: Some(path.into()),
+            before: "change me".into(),
+            after: "changed".into(),
+        };
+        assert!(runner.step(&mut b, change).is_err(), "{path}");
+    }
+    assert_eq!(b.times(program::RUN), 0);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), b.a.base_commit);
+    assert!(git(&repo, &["status", "--porcelain"]).is_empty());
+    assert_eq!(
+        fs::read_to_string(repo.join(FILE)).unwrap(),
+        "answer: change me\n"
     );
 }
 

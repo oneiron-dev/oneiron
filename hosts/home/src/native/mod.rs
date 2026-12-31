@@ -109,11 +109,13 @@ struct WebFetchArgs {
     address: String,
 }
 
-/// What the model is told of its answers: the one form each phase takes.
+/// What the model is told of its answers: the forms each phase takes.
 const CONTRACT: &str = r#"You are the builder of ONE task. The host runs it in phases and names the phase of each ask. Answer with ONE JSON object and nothing beside it:
 claim: {"op":"claim"} takes the task as yours.
 plan: {"op":"plan","text":"..."} keeps your plan as a note.
-edit: {"op":"edit","before":"...","after":"..."} replaces text of the one writable file: `before` is text that stands in it once, `after` is what stands there instead.
+edit: {"op":"edit","before":"...","after":"..."} replaces `before` (which must occur exactly once) with `after` in the default writable file. Add "path":"src/a.rs" to select an assigned file.
+edit: {"op":"create_file","path":"src/new.rs","content":"..."} creates a new file only where the assignment permits creation.
+On either edit or create_file, add "more": true to stay in edit after success. Omit "more" or set it to false to move to check.
 check: {"op":"check"} runs the task's own done command.
 hand_in: {"op":"hand_in","text":"..."} hands your commit in with what you did.
 end: {"op":"end","text":"..."} closes the turn with your last words.
@@ -671,6 +673,14 @@ fn word_of(phase: Phase) -> &'static str {
         Phase::Check => "check",
         Phase::HandIn => "hand_in",
         Phase::End => "end",
+    }
+}
+
+fn phase_after_edit(ok_with_commit: bool, more: bool) -> Phase {
+    if ok_with_commit && !more {
+        Phase::Check
+    } else {
+        Phase::Edit
     }
 }
 
@@ -1491,6 +1501,8 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
         base_commit: order.work.base.clone(),
         branch: order.work.branch.clone(),
         writable_file: order.work.file.clone(),
+        writable_files: Vec::new(),
+        allow_new_files: false,
         done_command: order.work.command.clone(),
         done_expect: order.work.expect.clone(),
         work_key: builder.target.task.to_hex(),
@@ -1549,11 +1561,27 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
                 outcome if outcome.ok => Phase::Edit,
                 _ => Phase::Plan,
             },
-            Action::Edit { before, after } => {
-                match open.step(&mut runner, ToolAction::Edit { before, after })? {
-                    outcome if outcome.ok && outcome.commit.is_some() => Phase::Check,
-                    _ => Phase::Edit,
-                }
+            Action::Edit {
+                path,
+                before,
+                after,
+                more,
+            } => {
+                let action = ToolAction::Edit {
+                    path,
+                    before,
+                    after,
+                };
+                let outcome = open.step(&mut runner, action)?;
+                phase_after_edit(outcome.ok && outcome.commit.is_some(), more)
+            }
+            Action::CreateFile {
+                path,
+                content,
+                more,
+            } => {
+                let outcome = open.step(&mut runner, ToolAction::CreateFile { path, content })?;
+                phase_after_edit(outcome.ok && outcome.commit.is_some(), more)
             }
             Action::Check {} => match open.step(&mut runner, ToolAction::Check)? {
                 outcome if outcome.ok && outcome.check_passed == Some(true) => {
@@ -1758,12 +1786,66 @@ mod tests {
             let before: String = before.into_iter().collect();
             let after: String = after.into_iter().collect();
             let input = json!({"op": "edit", "before": before, "after": after}).to_string();
-            let expected = Action::Edit { before, after };
+            let expected = Action::Edit { path: None, before, after, more: false };
             prop_assert_eq!(action::decode(Phase::Edit, &input), Some(expected));
             for other in [Phase::Claim, Phase::Plan, Phase::Check, Phase::HandIn, Phase::End] {
                 prop_assert_eq!(action::decode(other, &input), None);
             }
         }
+    }
+
+    #[test]
+    fn native_multifile_c6_action_decode_keeps_edit_and_create_in_edit_phase_with_more_flag() {
+        for (input, expected) in [
+            (
+                r#"{"op":"edit","before":"a","after":"b"}"#,
+                Action::Edit {
+                    path: None,
+                    before: "a".into(),
+                    after: "b".into(),
+                    more: false,
+                },
+            ),
+            (
+                r#"{"op":"edit","path":"src/b.rs","before":"a","after":"b","more":true}"#,
+                Action::Edit {
+                    path: Some("src/b.rs".into()),
+                    before: "a".into(),
+                    after: "b".into(),
+                    more: true,
+                },
+            ),
+            (
+                r#"{"op":"create_file","path":"src/new.rs","content":"hi"}"#,
+                Action::CreateFile {
+                    path: "src/new.rs".into(),
+                    content: "hi".into(),
+                    more: false,
+                },
+            ),
+            (
+                r#"{"op":"create_file","path":"src/new.rs","content":"hi","more":true}"#,
+                Action::CreateFile {
+                    path: "src/new.rs".into(),
+                    content: "hi".into(),
+                    more: true,
+                },
+            ),
+        ] {
+            assert_eq!(action::decode(Phase::Edit, input), Some(expected));
+            for other in [
+                Phase::Claim,
+                Phase::Plan,
+                Phase::Check,
+                Phase::HandIn,
+                Phase::End,
+            ] {
+                assert_eq!(action::decode(other, input), None, "{other:?}: {input}");
+            }
+        }
+        assert_eq!(phase_after_edit(true, true), Phase::Edit);
+        assert_eq!(phase_after_edit(true, false), Phase::Check);
+        assert_eq!(phase_after_edit(false, false), Phase::Edit);
     }
 
     #[test]

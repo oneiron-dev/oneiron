@@ -26,6 +26,7 @@ pub struct Input<'a> {
     pub notice: Option<&'a str>,
     pub reason: &'a str,
     pub brief: &'a str,
+    /// One extract per file supplied by the host, in opening order.
     pub extracts: &'a [&'a str],
     pub window: usize,
     pub reserve: usize,
@@ -56,8 +57,9 @@ pub fn open(i: &Input<'_>) -> Result<First, String> {
     let fields = [i.entries]
         .into_iter()
         .chain(i.notice)
-        .chain([i.reason, i.brief]);
-    for field in fields.chain(i.extracts.iter().copied()) {
+        .chain([i.reason, i.brief])
+        .chain(i.extracts.iter().copied());
+    for field in fields {
         data.push('\n');
         data.push_str(field);
     }

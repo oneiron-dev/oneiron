@@ -38,6 +38,11 @@ pub struct Assignment {
     pub base_commit: String,
     pub branch: String,
     pub writable_file: String,
+    /// Additional files or directory prefixes (ending in `/`) assigned by the host.
+    #[serde(default)]
+    pub writable_files: Vec<String>,
+    #[serde(default)]
+    pub allow_new_files: bool,
     pub done_command: String,
     pub done_expect: String,
     pub work_key: String,
@@ -49,10 +54,23 @@ pub struct Assignment {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolAction {
     Claim,
-    Plan { text: String },
-    Edit { before: String, after: String },
+    Plan {
+        text: String,
+    },
+    Edit {
+        #[serde(default)]
+        path: Option<String>,
+        before: String,
+        after: String,
+    },
+    CreateFile {
+        path: String,
+        content: String,
+    },
     Check,
-    HandIn { text: String },
+    HandIn {
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,7 +321,12 @@ impl NativeToolRunner {
                 a.note(port, "plan", text)?;
                 Ok(ToolOutcome::success("plan"))
             }
-            ToolAction::Edit { before, after } => self.edit(port, &before, &after),
+            ToolAction::Edit {
+                path,
+                before,
+                after,
+            } => self.edit(port, path.as_deref(), &before, &after),
+            ToolAction::CreateFile { path, content } => self.create_file(port, &path, &content),
             ToolAction::Check => self.check(port),
             ToolAction::HandIn { text } => self.hand_in(port, text),
         }
@@ -342,24 +365,49 @@ impl NativeToolRunner {
     fn edit(
         &mut self,
         port: &mut dyn CallerPort,
+        path: Option<&str>,
         before: &str,
         after: &str,
     ) -> Result<ToolOutcome, Refusal> {
+        self.commit(port, "edit", |a, from| {
+            let path = a.resolve_target_path(path, false)?;
+            a.edit_request(from, &path, before, after)
+        })
+    }
+
+    fn create_file(
+        &mut self,
+        port: &mut dyn CallerPort,
+        path: &str,
+        content: &str,
+    ) -> Result<ToolOutcome, Refusal> {
+        self.commit(port, "create_file", |a, from| {
+            let path = a.resolve_target_path(Some(path), true)?;
+            a.create_file_request(from, &path, content)
+        })
+    }
+
+    // Every change mends the same commit until a check passes. Never change a head under a running check.
+    fn commit(
+        &mut self,
+        port: &mut dyn CallerPort,
+        op: &str,
+        prepare: impl FnOnce(&Assignment, &str) -> Result<RunArgs, Refusal>,
+    ) -> Result<ToolOutcome, Refusal> {
         let (a, claim) = self.current(port)?;
-        if let Some(edit) = &claim.edit {
-            edit.unwatched()?;
-        }
-        // An edit that no check passed on is mended from where it stands; a checked one is not touched again.
         let from = match &claim.edit {
             None => &a.base_commit,
-            Some(edit) if edit.passing.is_none() => &edit.head,
-            Some(_) => {
-                return Err(problem(
-                    "The edit is checked: nothing is changed after that",
-                ));
+            Some(edit) => {
+                edit.unwatched()?;
+                if edit.passing.is_some() {
+                    return Err(problem(
+                        "The edit is checked: nothing is changed after that",
+                    ));
+                }
+                &edit.head
             }
         };
-        let request = a.edit_request(from, before, after)?;
+        let request = prepare(a, from)?;
         let seen = a.run(port, claim.holder, from, request)?;
         if !runs::passed(&seen) {
             return Err(problem(format!("Edit failed: {}", seen.reads)));
@@ -372,7 +420,7 @@ impl NativeToolRunner {
         });
         Ok(ToolOutcome {
             commit: Some(head),
-            ..ToolOutcome::success("edit")
+            ..ToolOutcome::success(op)
         })
     }
 

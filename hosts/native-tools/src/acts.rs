@@ -74,7 +74,14 @@ impl NativeToolRunner {
                 ("the plan is kept", None)
             }
             Act::Edit(Change { before, after }) => {
-                let edited = self.step(port, ToolAction::Edit { before, after })?;
+                let edited = self.step(
+                    port,
+                    ToolAction::Edit {
+                        path: None,
+                        before,
+                        after,
+                    },
+                )?;
                 ("the edit is committed", edited.commit)
             }
             Act::Check => {
@@ -252,6 +259,8 @@ mod tests {
                 base_commit: git(repo.path(), "rev-parse HEAD"),
                 branch: "row".into(),
                 writable_file: "pears".into(),
+                writable_files: Vec::new(),
+                allow_new_files: false,
                 done_command: "sh check.sh".into(),
                 done_expect: EXPECT.into(),
                 work_key: id("task").to_hex(),

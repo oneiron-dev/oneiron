@@ -18,8 +18,18 @@ pub(crate) enum Action {
         text: String,
     },
     Edit {
+        #[serde(default)]
+        path: Option<String>,
         before: String,
         after: String,
+        #[serde(default)]
+        more: bool,
+    },
+    CreateFile {
+        path: String,
+        content: String,
+        #[serde(default)]
+        more: bool,
     },
     Check {},
     HandIn {
@@ -54,6 +64,7 @@ pub(crate) fn decode(phase: Phase, input: &str) -> Option<Action> {
         | (Phase::Claim, Action::Claim {})
         | (Phase::Plan, Action::Plan { .. })
         | (Phase::Edit, Action::Edit { .. })
+        | (Phase::Edit, Action::CreateFile { .. })
         | (Phase::Check, Action::Check {})
         | (Phase::HandIn, Action::HandIn { .. })
         | (Phase::End, Action::End { .. }) => Some(action),
