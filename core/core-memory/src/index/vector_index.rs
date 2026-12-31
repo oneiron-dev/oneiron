@@ -4,9 +4,13 @@
 use super::vector::{self, VectorEntry};
 use super::vector_codec::{StoredVector, VectorEncoding, VectorRow, VectorRowRef};
 use super::vector_rows::{SpaceGraph, node_gone};
-use super::{Hit, Narrowing, encode_row_key, finish_hits, remove_entries, vector_key};
+use super::{
+    Hit, Narrowing, TABLE_VECTOR, VECTOR_PARTITION_TAG, encode_row_key, finish_hits,
+    remove_entries, vector_key, vector_partition_key,
+};
 use core_base::fingerprint::Id;
-use core_rows::store::{Batch, RowKey, View};
+use core_base::register::Name;
+use core_rows::store::{Batch, Draft, Expectation, Expected, Row, RowKey, View, Want};
 use core_scope::ScopeValue;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,24 +69,65 @@ impl<'a> GraphVectorIndex<'a> {
         Self { view }
     }
 
+    /// Store an additional embedding. The first space establishes the primary;
+    /// subsequent writes to a different space change only its directory entry.
+    pub fn upsert_space(&self, entry: VectorEntry, encoding: VectorEncoding) -> Batch {
+        self.one(VectorUpdate::Add(entry), encoding)
+    }
+
+    pub(super) fn one(&self, update: VectorUpdate, encoding: VectorEncoding) -> Batch {
+        let of = match &update {
+            VectorUpdate::Upsert(entry) | VectorUpdate::Add(entry) => &entry.of,
+            VectorUpdate::Relink(row) => &row.of,
+        };
+        let encoded = encode_row_key(&of.row);
+        self.link_many([(encoded, update)], encoding, Batch::new())
+    }
+
     fn prepare(
         &self,
         encoded: &[u8],
         entry: VectorEntry,
         encoding: VectorEncoding,
+        additive: bool,
+        batch: &mut Batch,
     ) -> (VectorRow, Option<Id>) {
         let data = StoredVector::encode(&entry.vector, encoding);
-        let row = VectorRow::new(entry.of, entry.text, entry.space, data);
-        let left = self
-            .view
-            .get(&vector_key(encoded))
-            .and_then(|old| VectorRowRef::parse(&old.body).map(|v| v.space))
-            .filter(|&space| space != row.space);
+        let mut row = VectorRow::new(entry.of, entry.text, entry.space, data);
+        let key = vector_key(encoded);
+        let held = self.view.get(&key);
+        // Two fills of different spaces need not touch a common graph node.
+        // Serialize the directory itself, including the first write.
+        let is = held
+            .as_ref()
+            .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+        batch.expects.push(Expectation { key, is });
+        let mut left = None;
+        if let Some(mut old) = held.as_ref().and_then(VectorRow::read) {
+            let moved = |space, place| Want::Delete(vector_partition_key(&space, &place, encoded));
+            if let Some(place) = old.extras.remove(&row.space)
+                && place != row.of.place
+            {
+                batch.wants.push(moved(row.space, place));
+            }
+            if additive && old.space != row.space {
+                old.extras.insert(row.space, row.of.place);
+                batch.wants.push(Want::Put(old.primary(encoded)));
+                batch.wants.push(Want::Put(row.partition(encoded)));
+                return (row, None);
+            }
+            if old.space != row.space || old.of.place != row.of.place {
+                batch.wants.push(moved(old.space, old.of.place));
+            }
+            left = (old.space != row.space).then_some(old.space);
+            row.extras = old.extras;
+        }
+        row.write_primary(encoded, batch);
         (row, left)
     }
 
-    /// Each key occurs once. A held row joins the same graph as a new vector but
-    /// needs neither a vector put nor a change to its encoding.
+    /// Each key occurs once. A held row joins the same graph as a new vector
+    /// without rewriting its primary or changing its encoding.
     pub(super) fn link_many(
         &self,
         updates: impl IntoIterator<Item = (Vec<u8>, VectorUpdate)>,
@@ -92,22 +137,36 @@ impl<'a> GraphVectorIndex<'a> {
         let mut links = BTreeMap::<Id, Vec<(Vec<u8>, VectorRow)>>::new();
         let mut departures = BTreeMap::<Id, Vec<Vec<u8>>>::new();
         for (encoded, update) in updates {
+            let additive = matches!(update, VectorUpdate::Add(_));
             let row = match update {
-                VectorUpdate::Upsert(entry) => {
-                    let (row, left) = self.prepare(&encoded, entry, encoding);
-                    batch = batch.put(row.draft());
+                VectorUpdate::Upsert(entry) | VectorUpdate::Add(entry) => {
+                    let (row, left) = self.prepare(&encoded, entry, encoding, additive, &mut batch);
                     if let Some(space) = left {
                         batch.wants.push(node_gone(&space, &encoded));
                         departures.entry(space).or_default().push(encoded.clone());
                     }
                     row
                 }
-                VectorUpdate::Relink(row) => row,
+                VectorUpdate::Relink(row) => {
+                    let key = vector_partition_key(&row.space, &row.of.place, &encoded);
+                    if self.view.get(&key).is_none() {
+                        let owner = vector_key(&encoded);
+                        if let Some(held) = self.view.get(&owner) {
+                            batch = batch.expect(owner, Expected::Version(held.version()));
+                        }
+                        batch = batch.put(row.partition(&encoded));
+                    }
+                    row
+                }
             };
             links.entry(row.space).or_default().push((encoded, row));
         }
+        if !links.is_empty() && !vector::has_partition(self.view, &[VECTOR_PARTITION_TAG]) {
+            self.partition_legacy(&mut batch);
+        }
         for (space, rows) in links {
-            let mut graph = SpaceGraph::new(self.view, space);
+            let view = GraphView::new(self.view, space);
+            let mut graph = SpaceGraph::new(&view, space);
             if let Some(gone) = departures.remove(&space) {
                 for node in gone {
                     graph.exclude(node);
@@ -120,25 +179,105 @@ impl<'a> GraphVectorIndex<'a> {
         }
         batch
     }
+
+    /// The first partition switches searches off the legacy range. Copy the
+    /// remaining legacy vectors in that same commit, not on every query.
+    fn partition_legacy(&self, batch: &mut Batch) {
+        let legacy = self.view.scan(&TABLE_VECTOR, &[]);
+        if legacy.is_empty() {
+            return;
+        }
+        let changed: BTreeSet<_> = batch
+            .wants
+            .iter()
+            .filter_map(|want| match want {
+                Want::Put(d) => Some(d.key.clone()),
+                Want::Delete(key) => Some(key.clone()),
+                Want::Owe { .. } => None,
+            })
+            .collect();
+        for (encoded, row) in legacy {
+            let Some(old) = VectorRowRef::parse(&row.body) else {
+                continue;
+            };
+            let key = vector_partition_key(&old.space, &old.of.place, &encoded);
+            if changed.contains(&key) || encode_row_key(&old.of.row) != encoded {
+                continue;
+            }
+            let primary = vector_key(&encoded);
+            if !changed.contains(&primary) {
+                batch.expects.push(Expectation {
+                    key: primary,
+                    is: Expected::Version(row.version()),
+                });
+            }
+            let draft =
+                Draft::new(key, TABLE_VECTOR, row.place, row.body).with_readers(row.readers);
+            batch.wants.push(Want::Put(draft));
+        }
+    }
 }
 
 pub(super) enum VectorUpdate {
     Upsert(VectorEntry),
+    Add(VectorEntry),
     Relink(VectorRow),
+}
+
+/// SpaceGraph asks for a vector by owner key. Resolve that point read through
+/// the primary's directory, without changing how it reads neighbour lists.
+pub(super) struct GraphView<'a> {
+    view: &'a dyn View,
+    space: Id,
+}
+
+impl<'a> GraphView<'a> {
+    pub(super) fn new(view: &'a dyn View, space: Id) -> Self {
+        Self { view, space }
+    }
+}
+
+impl View for GraphView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        let row = self.view.get(key)?;
+        if key.table != TABLE_VECTOR || !VectorRowRef::has_directory(&row.body) {
+            return Some(row);
+        }
+        let primary = VectorRowRef::parse(&row.body)?;
+        if primary.space == self.space {
+            return Some(row);
+        }
+        let place = *primary.extras()?.get(&self.space)?;
+        let partition = vector_partition_key(&self.space, &place, &key.key);
+        self.view.get(&partition)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.view.scan(table, prefix)
+    }
+
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        self.view.scan_range(table, from, to, limit)
+    }
+
+    fn past_deadline(&self) -> bool {
+        self.view.past_deadline()
+    }
+
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
 }
 
 impl VectorIndex for GraphVectorIndex<'_> {
     fn upsert(&self, entry: VectorEntry, encoding: VectorEncoding) -> Batch {
-        let encoded = encode_row_key(&entry.of.row);
-        let (row, left) = self.prepare(&encoded, entry, encoding);
-        let mut batch = Batch::new().put(row.draft());
-        if let Some(space) = left {
-            batch.wants.push(node_gone(&space, &encoded));
-        }
-        // Link by the values the search will see, including any quantization.
-        let mut graph = SpaceGraph::new(self.view, row.space);
-        graph.link(&encoded, row.vector.decode(), row.of.place);
-        graph.onto(batch)
+        self.one(VectorUpdate::Upsert(entry), encoding)
     }
 
     fn upsert_many(&self, entries: Vec<VectorEntry>, encoding: VectorEncoding) -> Batch {

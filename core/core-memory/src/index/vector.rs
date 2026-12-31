@@ -16,6 +16,7 @@ use super::vector_rows::{SpaceGraph, node_gone, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_rows::scope::{Axis, Place};
 use core_rows::store::{Batch, Expectation, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -23,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, btree_map::Entry
 use std::rc::Rc;
 
 use super::vector_codec::{PreparedQuery, VectorRow, VectorRowRef};
-use super::vector_index::VectorUpdate;
+use super::vector_index::{GraphView, VectorUpdate};
 use super::{Embedder, GraphVectorIndex, MrlFunnel, VectorEncoding, VectorIndex, read_vector_entry};
 
 /// The purpose of a text's fingerprint: which text a vector was made from.
@@ -91,8 +92,11 @@ pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
 /// nothing to embed and is none of them.
 pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
     let stands = |key: &[u8]| {
-        view.get(&vector_key(key))
-            .is_some_and(|row| VectorRowRef::parse(&row.body).is_some_and(|have| have.space == space))
+        GraphView::new(view, space)
+            .get(&vector_key(key))
+            .is_some_and(|row| {
+                VectorRowRef::parse(&row.body).is_some_and(|have| have.space == space)
+            })
     };
     let blank = |row: &Row| row.body::<TextEntry>().is_some_and(|entry| entry.is_blank());
     let texts = view.scan(&TABLE_TEXT, b"").into_iter();
@@ -101,7 +105,12 @@ pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
 
 /// How many vectors of `space` stand: what a question of that space is compared with.
 pub fn vectors_standing_in(view: &dyn View, space: Id) -> usize {
-    view.scan(&TABLE_VECTOR, b"").into_iter()
+    let prefix = if has_partition(view, &[VECTOR_PARTITION_TAG]) {
+        vector_space_prefix(&space)
+    } else {
+        Vec::new()
+    };
+    view.scan(&TABLE_VECTOR, &prefix).into_iter()
         .filter(|(_, row)| VectorRowRef::parse(&row.body).is_some_and(|have| have.space == space))
         .count()
 }
@@ -133,6 +142,10 @@ pub fn vector_arrived(view: &dyn View, row: &[u8]) -> Batch {
 /// row before the landing (`None`: it held none). Reads nothing and expects nothing, so the landing
 /// is refused by no other change of the graph.
 pub fn vector_arrived_over(row: &[u8], held_space: Option<Id>) -> Batch {
+    // A travelling search copy is not an independent owner or marker.
+    if row.first() == Some(&VECTOR_PARTITION_TAG) {
+        return Batch::new();
+    }
     let mut batch = Batch::new().owe(super::WORK_VECTOR, row.to_vec());
     if let Some(space) = held_space {
         batch.wants.push(node_gone(&space, row));
@@ -148,6 +161,68 @@ pub fn text_key(row: &[u8]) -> RowKey {
 /// The key of a row's vector entry.
 pub fn vector_key(row: &[u8]) -> RowKey {
     RowKey::new(TABLE_VECTOR, row)
+}
+
+/// Encoded row keys start with a nonempty table name, never this byte.
+pub const VECTOR_PARTITION_TAG: u8 = 0x00;
+
+pub fn vector_space_prefix(space: &Id) -> Vec<u8> {
+    let mut key = vec![VECTOR_PARTITION_TAG];
+    key.extend_from_slice(&space.to_stored());
+    key
+}
+
+// Project first. The room and thread positions in this index are the
+// relationship and facet axes. They may vary independently in a Place.
+fn place_key(space: &Id, place: &Place, scan: bool) -> Vec<u8> {
+    let mut key = vector_space_prefix(space);
+    key.extend_from_slice(&place.world.to_stored());
+    for axis in [place.project, place.relationship, place.facet] {
+        match axis {
+            Axis::Whole if scan => break,
+            Axis::Whole => key.push(0),
+            Axis::One(id) => {
+                key.push(1);
+                key.extend_from_slice(&id.to_stored());
+            }
+        }
+    }
+    key
+}
+
+/// Stop before the first wildcard: a narrower row can name any id there.
+pub fn vector_place_scan_prefix(space: &Id, place: &Place) -> Vec<u8> {
+    place_key(space, place, true)
+}
+
+pub fn vector_partition_key(space: &Id, place: &Place, encoded: &[u8]) -> RowKey {
+    let mut key = place_key(space, place, false);
+    key.extend_from_slice(encoded);
+    RowKey::new(TABLE_VECTOR, key)
+}
+
+pub(super) fn owner_suffix(bytes: &[u8]) -> Option<&[u8]> {
+    let Some(mut rest) = bytes.strip_prefix(&[VECTOR_PARTITION_TAG]) else {
+        return Some(bytes);
+    };
+    let skip_id = |bytes: &mut &[u8]| {
+        let (id, tail) = bytes.split_first_chunk::<33>()?;
+        Id::from_stored(id)?;
+        *bytes = tail;
+        Some(())
+    };
+    skip_id(&mut rest)?; // space
+    skip_id(&mut rest)?; // world
+    for _ in 0..3 {
+        let (tag, tail) = rest.split_first()?;
+        rest = tail;
+        match tag {
+            0 => (),
+            1 => skip_id(&mut rest)?,
+            _ => return None,
+        }
+    }
+    Some(rest)
 }
 
 /// What a vector fill came to.
@@ -179,18 +254,48 @@ pub fn vector_fill_with_encoding(
     embedder: &dyn Embedder,
     encoding: VectorEncoding,
 ) -> VectorFill {
+    fill_one(view, marker_key, embedder, encoding, false)
+}
+
+/// Fill this space without replacing a different primary space.
+pub fn vector_fill_space(
+    view: &dyn View,
+    marker_key: &[u8],
+    embedder: &dyn Embedder,
+    encoding: VectorEncoding,
+) -> VectorFill {
+    fill_one(view, marker_key, embedder, encoding, true)
+}
+
+fn fill_one(
+    view: &dyn View,
+    marker_key: &[u8],
+    embedder: &dyn Embedder,
+    encoding: VectorEncoding,
+    additive: bool,
+) -> VectorFill {
     let Some(row) = decode_row_key(marker_key) else {
         return VectorFill::NothingOwed;
     };
     let encoded = encode_row_key(&row);
-    match plan_fill(view, &row, &encoded, embedder, true) {
+    let mode = if additive {
+        FillMode::Add
+    } else {
+        FillMode::Primary
+    };
+    match plan_fill(view, &row, &encoded, embedder, mode) {
         FillPlan::NothingOwed => VectorFill::NothingOwed,
         FillPlan::NoAnswer => VectorFill::NoAnswer,
         FillPlan::Upsert(entry, guard) => {
-            let batch = GraphVectorIndex::new(view).upsert(entry, encoding);
+            let index = GraphVectorIndex::new(view);
+            let batch = if additive {
+                index.upsert_space(entry, encoding)
+            } else {
+                index.upsert(entry, encoding)
+            };
             VectorFill::Filled(batch.expect(guard.key, guard.is))
         }
-        FillPlan::Relink(have, guard) => link_held(view, &encoded, guard, have),
+        FillPlan::Relink(have, guard) => link_held(view, guard, have),
     }
 }
 
@@ -235,7 +340,7 @@ pub fn vector_fill_batch_with_encoding(
                 // Only the first occurrence of a row can ask the embedder or
                 // expect the text row; repeats follow its recorded outcome.
                 let encoded = encode_row_key(slot.key());
-                let outcome = match plan_fill(view, slot.key(), &encoded, embedder, false) {
+                let outcome = match plan_fill(view, slot.key(), &encoded, embedder, FillMode::Batch) {
                     FillPlan::NoAnswer => BatchOutcome::NoAnswer,
                     FillPlan::NothingOwed => BatchOutcome::Cleared,
                     FillPlan::Upsert(entry, guard) => {
@@ -267,6 +372,12 @@ enum BatchOutcome {
     NoAnswer,
 }
 
+enum FillMode {
+    Primary,
+    Add,
+    Batch,
+}
+
 enum FillPlan {
     NothingOwed,
     NoAnswer,
@@ -279,7 +390,7 @@ fn plan_fill(
     row: &RowKey,
     encoded: &[u8],
     embedder: &dyn Embedder,
-    relink_blank: bool,
+    mode: FillMode,
 ) -> FillPlan {
     let key = text_key(encoded);
     let Some(text_row) = view.get(&key) else {
@@ -292,14 +403,19 @@ fn plan_fill(
     // Single fills historically relink even a held vector of blank text.
     // In a batch a blank marker is always resolved without work.
     let blank = text.is_blank();
-    if text.of.row != *row || (blank && !relink_blank) {
+    if text.of.row != *row || (blank && matches!(mode, FillMode::Batch)) {
         return FillPlan::NothingOwed;
     }
     let guard = || Expectation {
         key,
         is: Expected::Version(text_row.version()),
     };
-    if let Some(have) = view
+    let resolver = GraphView::new(view, space);
+    let source: &dyn View = match mode {
+        FillMode::Add => &resolver,
+        _ => view,
+    };
+    if let Some(have) = source
         .get(&vector_key(encoded))
         .as_ref()
         .and_then(VectorRow::read)
@@ -333,10 +449,10 @@ fn plan_fill(
 
 /// A vector that arrived from another machine has no node here. Link it in
 /// its own space without asking the embedder or rewriting the vector.
-fn link_held(view: &dyn View, encoded: &[u8], guard: Expectation, have: VectorRow) -> VectorFill {
-    let mut graph = SpaceGraph::new(view, have.space);
-    graph.link(encoded, have.vector.decode(), have.of.place);
-    VectorFill::Filled(graph.onto(Batch::new().expect(guard.key, guard.is)))
+fn link_held(view: &dyn View, guard: Expectation, have: VectorRow) -> VectorFill {
+    let encoding = have.vector.encoding();
+    let batch = GraphVectorIndex::new(view).one(VectorUpdate::Relink(have), encoding);
+    VectorFill::Filled(batch.expect(guard.key, guard.is))
 }
 
 /// [`vector_fill`] when the host has no embedder: links the node of a vector that is there for the
@@ -368,7 +484,7 @@ pub fn vector_relink(view: &dyn View, marker_key: &[u8]) -> VectorFill {
                 key,
                 is: Expected::Version(text_row.version()),
             };
-            link_held(view, &encoded, guard, have)
+            link_held(view, guard, have)
         }
         _ => VectorFill::NoAnswer,
     }
@@ -417,7 +533,8 @@ pub(super) fn score(
         score_by_funnel(view, narrowing, tables, wanted, space, funnel, scores);
         return;
     }
-    let graph = SpaceGraph::new(view, space);
+    let graph_view = GraphView::new(view, space);
+    let graph = SpaceGraph::new(&graph_view, space);
     let has_graph =
         || graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM && graph.usable_entry().is_some();
     if limit <= BEAM_SEARCH && matches!(narrowing, Narrowing::Scope(_)) && has_graph() {
@@ -470,30 +587,113 @@ pub fn mrl_prefix_space(space: Id, dimensions: usize, fast_dims: usize) -> Id {
     Id::of(PURPOSE_SPACE, &[b"mrl", &space.to_stored(), &dimensions, &fast_dims])
 }
 
-/// Narrow before scoring or shortlisting. Keep the scan's usual batched reads
-/// of the indexed rows and its deadline, but do not expand any components yet.
-fn scan_vectors(
-    view: &dyn View,
-    narrowing: Narrowing<'_>,
-    tables: &BTreeSet<Name>,
-    matches: impl Fn(&VectorRowRef<'_>) -> bool,
-    mut visit: impl FnMut(VectorRow),
-) {
-    let entries = |take: &mut dyn FnMut(VectorRow) -> bool| {
-        scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
+/// Both the partition tag and the space prefix are followed by a stored
+/// Id. Its leading rule byte is below 0xff, so both range ends share the
+/// whole prefix even on a View backed by prefix scans.
+pub(super) fn has_partition(view: &dyn View, prefix: &[u8]) -> bool {
+    let mut end = prefix.to_vec();
+    end.push(u8::MAX);
+    !view
+        .scan_range(&TABLE_VECTOR, prefix, Some(&end), 1)
+        .is_empty()
+}
+
+/// Sort the covering prefixes, not the places: even incomparable places may
+/// share a prefix when an outer axis is Whole. Dropping descendants here makes
+/// the ranges disjoint, so no per-hit seen set is needed.
+fn covering_prefixes(space: &Id, places: &[Place]) -> Vec<Vec<u8>> {
+    let mut prefixes: Vec<_> = places
+        .iter()
+        .map(|place| vector_place_scan_prefix(space, place))
+        .collect();
+    prefixes.sort_unstable();
+    prefixes.dedup_by(|next, previous| next.starts_with(previous));
+    prefixes
+}
+
+struct VectorScan<'a> {
+    view: &'a dyn View,
+    narrowing: Narrowing<'a>,
+    tables: &'a BTreeSet<Name>,
+    space: Id,
+    projection: bool,
+}
+
+impl VectorScan<'_> {
+    fn each(&self, mut visit: impl FnMut(VectorRowRef<'_>)) {
+        let view = self.view;
+        if view.past_deadline() {
+            return;
+        }
+        let mut read = |row: Row| {
             if let Some(entry) = VectorRowRef::parse(&row.body)
-                && (tables.is_empty() || tables.contains(&entry.of.row.table))
-                && matches(&entry)
+                && (self.tables.is_empty() || self.tables.contains(&entry.of.row.table))
             {
-                take(entry.to_owned_row());
+                visit(entry);
+            }
+        };
+        let prefix = vector_space_prefix(&self.space);
+        // An inside scan's first row is already proof of the space. Probe
+        // more broadly only on a miss: a View with the default scan_range
+        // materializes the shared prefix even when its limit is one.
+        if let Narrowing::Inside(places, _) = self.narrowing {
+            let mut found = false;
+            for range in covering_prefixes(&self.space, places) {
+                if view.past_deadline()
+                    || !view.scan_in_time(&TABLE_VECTOR, &range, &mut |row| {
+                        found = true;
+                        read(row);
+                    })
+                {
+                    return;
+                }
+            }
+            if found || view.past_deadline() || has_partition(view, &prefix) {
+                return;
+            }
+        } else if has_partition(view, &prefix) {
+            if !view.past_deadline() {
+                view.scan_in_time(&TABLE_VECTOR, &prefix, &mut read);
+            }
+            return;
+        }
+        if !view.past_deadline() {
+            let tag = [VECTOR_PARTITION_TAG];
+            let partitioned = has_partition(view, &tag);
+            if view.past_deadline() {
+                return;
+            }
+            if !partitioned {
+                scan_by_table(view, &TABLE_VECTOR, &[], self.tables, &mut read);
+            } else if self.projection {
+                // A projection id is a fingerprint, not a reversible parent id.
+                view.scan_in_time(&TABLE_VECTOR, &tag, &mut read);
+            }
+        }
+    }
+
+    /// Batch the admission reads for scoped searches. Behind a narrowed view
+    /// the caller uses `each` directly to score the borrowed bytes.
+    fn scan_vectors(
+        &self,
+        matches: impl Fn(&VectorRowRef<'_>) -> bool,
+        mut visit: impl FnMut(VectorRow),
+    ) {
+        let entries = |take: &mut dyn FnMut(VectorRow) -> bool| {
+            self.each(|entry| {
+                if matches(&entry)
+                    && let Some(row) = entry.to_owned_row()
+                {
+                    take(row);
+                }
+            });
+        };
+        super::judge_entries(self.view, self.narrowing, entries, |entry, admitted| {
+            if admitted {
+                visit(entry);
             }
         });
-    };
-    super::judge_entries(view, narrowing, entries, |entry, admitted| {
-        if admitted {
-            visit(entry);
-        }
-    });
+    }
 }
 
 fn add_similarity(prepared: &PreparedQuery<'_>, entry: &VectorRow, scores: &mut BTreeMap<RowKey, f64>) {
@@ -591,13 +791,15 @@ fn score_by_scan_limit(
             *scores.entry(row).or_default() += raw;
         }
     };
+    let scan = VectorScan {
+        view,
+        narrowing,
+        tables,
+        space,
+        projection: !wanted.is_empty(),
+    };
     if !narrowing.reads_any() {
-        // Behind a Gate-narrowed view, score directly from borrowed bytes with zero vector payload copies.
-        scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
-            let Some(entry) = VectorRowRef::parse(&row.body) else { return };
-            if !(tables.is_empty() || tables.contains(&entry.of.row.table)) {
-                return;
-            }
+        scan.each(|entry| {
             if !matches_space(entry.space, entry.dimensions()) {
                 return;
             }
@@ -613,7 +815,7 @@ fn score_by_scan_limit(
         });
     } else {
         let matches = |entry: &VectorRowRef<'_>| matches_space(entry.space, entry.dimensions());
-        scan_vectors(view, narrowing, tables, matches, |entry| {
+        scan.scan_vectors(matches, |entry| {
             let raw = if entry.space == space {
                 f64::from(prepared.cosine_exact(entry.vector.encoding(), entry.vector.data()))
             } else {
@@ -665,12 +867,15 @@ fn score_by_funnel(
     let prepared_full = PreparedQuery::new(wanted);
     let mut shortlist: BinaryHeap<Candidate> =
         BinaryHeap::with_capacity(funnel.shortlist_k.min(1024));
+    let scan = VectorScan {
+        view,
+        narrowing,
+        tables,
+        space,
+        projection: false,
+    };
     if !narrowing.reads_any() {
-        scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
-            let Some(entry) = VectorRowRef::parse(&row.body) else { return };
-            if !(tables.is_empty() || tables.contains(&entry.of.row.table)) {
-                return;
-            }
+        scan.each(|entry| {
             if entry.space != space || entry.dimensions() != wanted.len() {
                 return;
             }
@@ -679,22 +884,23 @@ fn score_by_funnel(
             }
             let sim = prepared_prefix.cosine_bytes(entry.encoding, entry.data);
             if shortlist.len() < funnel.shortlist_k {
-                shortlist.push(Candidate(sim, entry.to_owned_row()));
+                if let Some(row) = entry.to_owned_row() {
+                    shortlist.push(Candidate(sim, row));
+                }
             } else if let Some(mut worst) = shortlist.peek_mut() {
                 let better = sim
                     .total_cmp(&worst.0)
                     .then_with(|| worst.1.of.row.cmp(&entry.of.row))
                     .is_gt();
-                if better {
-                    *worst = Candidate(sim, entry.to_owned_row());
+                if better && let Some(row) = entry.to_owned_row() {
+                    *worst = Candidate(sim, row);
                 }
             }
         });
     } else {
-        let matches = |entry: &VectorRowRef<'_>| {
-            entry.space == space && entry.dimensions() == wanted.len()
-        };
-        scan_vectors(view, narrowing, tables, matches, |entry| {
+        let matches =
+            |entry: &VectorRowRef<'_>| entry.space == space && entry.dimensions() == wanted.len();
+        scan.scan_vectors(matches, |entry| {
             let sim = prepared_prefix.cosine_bytes(entry.vector.encoding(), entry.vector.data());
             let candidate = Candidate(sim, entry);
             if shortlist.len() < funnel.shortlist_k {
@@ -760,9 +966,10 @@ impl GraphRead for SearchedGraph<'_> {
 /// the words scored.
 pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
     let prepared = PreparedQuery::new(wanted);
+    let graph_view = GraphView::new(view, space);
     let graph = SearchedGraph {
-        graph: SpaceGraph::new(view, space),
-        view,
+        graph: SpaceGraph::new(&graph_view, space),
+        view: &graph_view,
         space,
         entries: RefCell::new(HashMap::new()),
     };

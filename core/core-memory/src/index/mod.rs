@@ -31,7 +31,7 @@
 //!   summed at read time from its word documents ([`counts_in`]), one per row (gate-j7c-1).
 //! - [`TABLE_EDGE`]: two entries per edge of a row (outward and inward), keyed by the node first.
 //! - [`TABLE_TEXT`] and [`TABLE_VECTOR`], keyed by the row's key: the text a vector is made from,
-//!   and the vector.
+//!   and its primary vector. A second key per space files the vector under its place.
 
 pub mod graph;
 mod doc_head;
@@ -66,7 +66,9 @@ pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};
 pub use vector::{
     VectorFillBatch, mrl_prefix_space, rows_without_vector, vector_fill_batch,
-    vector_fill_batch_with_encoding, vector_fill_with_encoding, vectors_standing_in,
+    VECTOR_PARTITION_TAG, vector_fill_batch_with_encoding, vector_fill_space,
+    vector_fill_with_encoding, vector_partition_key, vector_place_scan_prefix, vector_space_prefix,
+    vectors_standing_in,
 };
 pub use vector_codec::{
     StoredVector, VectorEncoding, decode_vector_entry_bytes, read_vector_entry, vector_entry_owner,
@@ -230,8 +232,10 @@ pub fn encode_row_key(row: &RowKey) -> Vec<u8> {
     out
 }
 
-/// The row key back from [`encode_row_key`]'s form. `None` when the bytes are not one.
+/// The row key from its encoded form, including the owner suffix of a travelling
+/// vector partition. Arrival must judge both keys by the same erase mark.
 pub fn decode_row_key(bytes: &[u8]) -> Option<RowKey> {
+    let bytes = vector::owner_suffix(bytes)?;
     let zero = bytes.iter().position(|b| *b == 0)?;
     let table = Name::parse(std::str::from_utf8(&bytes[..zero]).ok()?).ok()?;
     Some(RowKey::new(table, &bytes[zero + 1..]))

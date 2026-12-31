@@ -14,7 +14,7 @@
 use crate::stored::Body;
 use super::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};
 use super::graph::{EdgeEntry, edge_key, edges_of};
-use super::vector::{TextEntry, text_fingerprint, text_key, vector_key};
+use super::vector::{TextEntry, text_fingerprint, text_key, vector_key, vector_partition_key};
 use super::vector_codec::VectorRow;
 use super::vector_rows::node_gone;
 use super::words::{channel_terms, document_key, posting_key, term_id};
@@ -61,9 +61,8 @@ pub struct Upkeep<'v> {
     /// Per encoded row key: whether the view has a list, and the list as it stands now.
     lists: BTreeMap<Vec<u8>, (bool, Option<RowEntries>)>,
     vectors: BTreeMap<Vec<u8>, Option<VectorRow>>,
-    /// The nodes of the vector graph this batch takes out: per encoded row key, the space of the
-    /// vector it takes out. Read from nothing of the graph (the notes of `vector_rows`).
-    gone_nodes: BTreeMap<Vec<u8>, Id>,
+    /// All graph nodes to take out, read from the primary, never from the graph.
+    gone_nodes: BTreeMap<Vec<u8>, Vec<Id>>,
     /// Row hole-list-index: per encoded row key, whether the view has its order list, and the list as it stands now.
     orders: BTreeMap<Vec<u8>, (bool, Option<OrderEntries>)>,
 }
@@ -241,7 +240,12 @@ impl<'v> Upkeep<'v> {
         // The node goes by its key, whatever the view shows of the graph: a pack's body sees its
         // vector and never a node (cw4-1).
         if let Some(vector) = vector {
-            self.gone_nodes.insert(encoded.clone(), vector.space);
+            let mut spaces = Vec::new();
+            for (space, place) in vector.partitions() {
+                self.delete(vector_partition_key(&space, &place, &encoded));
+                spaces.push(space);
+            }
+            self.gone_nodes.insert(encoded.clone(), spaces);
         }
         self.vectors.insert(encoded, None);
         self
@@ -290,9 +294,9 @@ impl<'v> Upkeep<'v> {
             list.text = true;
             match kept {
                 Some(mut entry) => {
-                    // Keep the encoding and every component bit, even on a legacy row.
+                    // Resolve the old extra keys once, at finish, even if this
+                    // row changes place several times within the batch.
                     entry.of = of.clone();
-                    self.batch.wants.push(Want::Put(entry.draft()));
                     self.gone_nodes.remove(&encoded);
                     self.vectors.insert(encoded.clone(), Some(entry));
                 }
@@ -319,6 +323,25 @@ impl<'v> Upkeep<'v> {
     /// tick drains with the kinds in force (`crate::index_arrived`).
     pub(crate) fn owe(&mut self, row: &RowKey) {
         self.batch.wants.push(Want::Owe { work: super::WORK_INDEX_OWED, key: encode_row_key(row) });
+    }
+
+    /// Refile all surviving vectors with the new admission metadata. Keep the
+    /// encoding and every component bit, even on a legacy row.
+    fn keep_vectors(&mut self, encoded: &[u8], mut primary: VectorRow) {
+        for (space, place) in std::mem::take(&mut primary.extras) {
+            let key = vector_partition_key(&space, &place, encoded);
+            let stored = self.read_row(&key);
+            if let Some(mut extra) = stored.as_ref().and_then(VectorRow::read)
+                && extra.space == space && extra.of.row == primary.of.row && extra.text == primary.text
+            {
+                extra.of = primary.of.clone();
+                primary.extras.insert(space, extra.of.place);
+                self.batch.wants.push(Want::Put(extra.partition(encoded)));
+            } else {
+                self.batch.wants.push(node_gone(&space, encoded));
+            }
+        }
+        primary.write_primary(encoded, &mut self.batch);
     }
 
     /// The batch: the entries' deletes and puts in the order they were made, then the per-row
@@ -348,8 +371,15 @@ impl<'v> Upkeep<'v> {
         }
         // The vector graph: the node of every vector this batch takes out goes by its key. No list
         // is read or expected; the fill mends the lists that name it.
-        for (row, space) in std::mem::take(&mut self.gone_nodes) {
-            self.batch.wants.push(node_gone(&space, &row));
+        for (row, spaces) in std::mem::take(&mut self.gone_nodes) {
+            for space in spaces {
+                self.batch.wants.push(node_gone(&space, &row));
+            }
+        }
+        for (row, kept) in std::mem::take(&mut self.vectors) {
+            if let Some(vector) = kept {
+                self.keep_vectors(&row, vector);
+            }
         }
         // Need CASE-INDEX-STRIKE: ONE step at each key, the last. A row indexed again takes its entries out and puts
         // them back at the same keys (its postings, its word document); the Store keeps the later step, so the

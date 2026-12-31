@@ -1,14 +1,19 @@
 //! The on-disk vector format. The leading zero is impossible as the length of a
 //! legacy table name. Neither unknown versions nor truncated bodies fall back to v1.
 
-use super::{IndexedRow, TABLE_VECTOR, VectorEntry, encode_row_key, vector_key};
+use super::{IndexedRow, TABLE_VECTOR, VectorEntry, vector_key, vector_partition_key};
 use crate::stored;
 use core_base::fingerprint::Id;
-use core_rows::store::{Draft, Row};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Draft, Row, Want};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const TAG: u8 = 0;
 const VERSION: u8 = 2;
+// Only the primary key can carry a directory. Its length-delimited bytes follow
+// the ordinary payload, so owner checks need not walk the attached spaces.
+const MULTI_VERSION: u8 = 3;
 
 /// The payload tag in version 2. Append new encodings; never reorder existing tags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,7 +301,7 @@ fn dot_norm<T: Copy>(query: &[f32], other: &[T], value: impl Fn(T) -> f64) -> (f
     ((d0 + d1) + (d2 + d3), (n0 + n1) + (n2 + n3))
 }
 
-/// Zero-copy borrowed view of a stored v1 or v2 vector row body. Validates the variable-length
+/// Zero-copy borrowed view of a stored vector row body. Validates the variable-length
 /// header fields canonically without copying or re-serializing the raw component payload bytes.
 pub(super) struct VectorRowRef<'a> {
     pub of: IndexedRow,
@@ -304,10 +309,15 @@ pub(super) struct VectorRowRef<'a> {
     pub space: Id,
     pub encoding: VectorEncoding,
     pub data: &'a [u8],
+    directory: Option<&'a [u8]>,
     legacy: bool,
 }
 
 impl<'a> VectorRowRef<'a> {
+    pub(super) fn has_directory(body: &[u8]) -> bool {
+        body.starts_with(&[TAG, MULTI_VERSION])
+    }
+
     pub(super) fn parse(body: &'a [u8]) -> Option<Self> {
         if body.first() == Some(&TAG) {
             // v2 wire layout: (TAG, VERSION, of, text, space, encoding, varint(data.len()), data[..]).
@@ -317,11 +327,22 @@ impl<'a> VectorRowRef<'a> {
                     body,
                 )
                 .ok()?;
-            if head.0 != TAG || head.1 != VERSION {
-                return None;
-            }
-            let data_len = head.6;
-            if rest.len() != data_len || !head.5.valid_data(rest) {
+            let (data, tail) = rest.split_at_checked(head.6)?;
+            let directory = match head.1 {
+                VERSION if tail.is_empty() => None,
+                MULTI_VERSION => {
+                    let (len, bytes) = postcard::take_from_bytes::<usize>(tail).ok()?;
+                    if len == 0
+                        || len != bytes.len()
+                        || tail[..tail.len() - len] != stored::bytes(&len)
+                    {
+                        return None;
+                    }
+                    Some(bytes)
+                }
+                _ => return None,
+            };
+            if !head.5.valid_data(data) {
                 return None;
             }
             if body[..body.len() - rest.len()] != stored::bytes(&head) {
@@ -333,7 +354,8 @@ impl<'a> VectorRowRef<'a> {
                 text,
                 space,
                 encoding,
-                data: rest,
+                data,
+                directory,
                 legacy: false,
             });
         }
@@ -352,6 +374,7 @@ impl<'a> VectorRowRef<'a> {
             space,
             encoding: VectorEncoding::F32,
             data,
+            directory: None,
             legacy: true,
         })
     }
@@ -360,8 +383,17 @@ impl<'a> VectorRowRef<'a> {
         self.encoding.dimensions_of(self.data.len())
     }
 
-    pub(super) fn to_owned_row(self) -> VectorRow {
-        VectorRow {
+    pub(super) fn extras(&self) -> Option<BTreeMap<Id, Place>> {
+        let Some(bytes) = self.directory else {
+            return Some(BTreeMap::new());
+        };
+        let entries: BTreeMap<Id, Place> = stored::read_whole(bytes)?;
+        (!entries.is_empty() && !entries.contains_key(&self.space)).then_some(entries)
+    }
+
+    pub(super) fn to_owned_row(self) -> Option<VectorRow> {
+        Some(VectorRow {
+            extras: self.extras()?,
             of: self.of,
             text: self.text,
             space: self.space,
@@ -370,7 +402,7 @@ impl<'a> VectorRowRef<'a> {
                 data: self.data.to_vec(),
             },
             legacy: self.legacy,
-        }
+        })
     }
 }
 
@@ -382,6 +414,8 @@ pub(super) struct VectorRow {
     pub space: Id,
     pub vector: StoredVector,
     #[serde(skip)]
+    pub extras: BTreeMap<Id, Place>,
+    #[serde(skip)]
     legacy: bool,
 }
 
@@ -392,6 +426,7 @@ impl VectorRow {
             text,
             space,
             vector,
+            extras: BTreeMap::new(),
             legacy: false,
         }
     }
@@ -405,11 +440,17 @@ impl VectorRow {
     }
 
     fn parse(body: &[u8]) -> Option<Self> {
-        VectorRowRef::parse(body).map(VectorRowRef::to_owned_row)
+        VectorRowRef::parse(body)?.to_owned_row()
     }
 
-    pub fn draft(&self) -> Draft {
-        let key = vector_key(&encode_row_key(&self.of.row));
+    pub fn partitions(&self) -> impl Iterator<Item = (Id, Place)> + '_ {
+        std::iter::once((self.space, self.of.place))
+            .chain(self.extras.iter().map(|(&space, &place)| (space, place)))
+    }
+
+    /// Search copies never carry a directory, even when the primary does.
+    pub fn partition(&self, encoded: &[u8]) -> Draft {
+        let key = vector_partition_key(&self.space, &self.of.place, encoded);
         if !self.legacy {
             return stored::draft(key, TABLE_VECTOR, self.of.place, &(TAG, VERSION, self));
         }
@@ -417,6 +458,33 @@ impl VectorRow {
         bytes.extend_from_slice(&self.vector.data);
         bytes.extend(stored::bytes(&(self.text, self.space)));
         Draft::new(key, TABLE_VECTOR, self.of.place, bytes)
+    }
+
+    pub fn primary(&self, encoded: &[u8]) -> Draft {
+        let key = vector_key(encoded);
+        if self.extras.is_empty() {
+            return Draft {
+                key,
+                ..self.partition(encoded)
+            };
+        }
+        let directory = stored::bytes(&self.extras);
+        let body = (TAG, MULTI_VERSION, self, directory.as_slice());
+        stored::draft(key, TABLE_VECTOR, self.of.place, &body)
+    }
+
+    pub fn write_primary(&self, encoded: &[u8], batch: &mut Batch) {
+        let partition = self.partition(encoded);
+        let primary = if self.extras.is_empty() {
+            Draft {
+                key: vector_key(encoded),
+                ..partition.clone()
+            }
+        } else {
+            self.primary(encoded)
+        };
+        batch.wants.push(Want::Put(primary));
+        batch.wants.push(Want::Put(partition));
     }
 
     pub fn decoded(self) -> VectorEntry {
@@ -470,7 +538,7 @@ impl<'de> Deserialize<'de> for VectorEntry {
                 space,
             });
         }
-        decoder.deserialize_tuple(2, EntryReader)
+        decoder.deserialize_tuple(3, EntryReader)
     }
 }
 
@@ -492,9 +560,17 @@ impl<'de> serde::de::Visitor<'de> for EntryReader {
         let invalid = || A::Error::custom("invalid vector entry");
         let table = seq.next_element::<String>()?.ok_or_else(invalid)?;
         if table.is_empty() {
-            let Some((VERSION, row)) = seq.next_element::<(u8, VectorRow)>()? else {
-                return Err(invalid());
-            };
+            let (version, row) = seq.next_element::<(u8, VectorRow)>()?.ok_or_else(invalid)?;
+            match version {
+                VERSION => (),
+                MULTI_VERSION => {
+                    let bytes = seq.next_element::<&[u8]>()?.ok_or_else(invalid)?;
+                    if bytes.is_empty() {
+                        return Err(invalid());
+                    }
+                }
+                _ => return Err(invalid()),
+            }
             return row.valid().then(|| row.decoded()).ok_or_else(invalid);
         }
         let table = core_base::register::Name::parse(&table).map_err(A::Error::custom)?;

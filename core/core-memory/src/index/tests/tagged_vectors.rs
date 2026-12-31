@@ -390,7 +390,7 @@ fn vector_i8_batch_upsert_many_cuts_node_writes_and_matches_search() {
     for guard in &fill.batch.expects {
         assert!(expected.insert(&guard.key));
     }
-    assert_eq!(expected.len(), keys.len() * 2);
+    assert_eq!(expected.len(), keys.len() * 3); // Text, vector owner, and node.
     apply(&mut mw, fill.batch).unwrap();
     let view = many.snapshot();
     let space = unnamed_space();
@@ -475,8 +475,9 @@ fn vector_i8_batch_relinks_and_new_vectors_share_one_guarded_graph() {
             Expected::Version(view.get(&key).unwrap().version())
         );
     }
-    assert_eq!(expected.len(), 5);
-    assert_eq!(fill.batch.wants.len(), 4); // One vector, three node lists.
+    assert_eq!(expected[&vector_key(&fresh)], Expected::Absent);
+    assert_eq!(expected.len(), 6);
+    assert_eq!(fill.batch.wants.len(), 5); // Both vector keys, three node lists.
     apply(&mut w, fill.batch).unwrap();
     let after = store.snapshot();
     assert_eq!(after.get(&vector_key(&held)), view.get(&vector_key(&held)));
@@ -656,4 +657,428 @@ fn vector_batch_no_answer_repeat_never_places_unanswered_marker_in_cleared_and_c
     for unanswered in [&none, &empty, &nan] {
         assert!(after.get(&vector_key(unanswered)).is_none());
     }
+}
+
+struct CountingView<'a> {
+    view: &'a Snapshot,
+    visited: std::cell::Cell<usize>,
+}
+
+impl View for CountingView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        let row = self.view.get(key);
+        if key.table == TABLE_VECTOR && row.is_some() {
+            self.visited.set(self.visited.get() + 1);
+        }
+        row
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let rows = self.view.scan(table, prefix);
+        if *table == TABLE_VECTOR {
+            self.visited.set(self.visited.get() + rows.len());
+        }
+        rows
+    }
+
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        let rows = self.view.scan_range(table, from, to, limit);
+        if *table == TABLE_VECTOR {
+            self.visited.set(self.visited.get() + rows.len());
+        }
+        rows
+    }
+
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+}
+
+#[test]
+fn inside_visits_only_the_selected_project_in_the_selected_space() {
+    let (store, mut w) = Store::open_in_memory();
+    let (a, b) = (room("a"), room("b"));
+    let space = id("one");
+    let mut entries = Vec::new();
+    for (place, model, count) in [(b, space, 200), (a, id("two"), 200), (a, space, 5)] {
+        for _ in 0..count {
+            let row = key(&NOTE, &format!("r{:03}", entries.len()));
+            entries.push(VectorEntry {
+                of: IndexedRow::of(&doc(&row, place, 1, 0, "1 0", &[])),
+                vector: vec![1.0, 0.0],
+                text: text_fingerprint("1 0"),
+                space: model,
+            });
+        }
+    }
+    let batch = GraphVectorIndex::new(&store.snapshot()).upsert_many(entries, VectorEncoding::F16);
+    apply(&mut w, batch).unwrap();
+    let query = Query {
+        vector: Some(vec![1.0, 0.0]),
+        vector_space: Some(space),
+        tables: vec![NOTE],
+        limit: 10,
+        inside: vec![a],
+        ..Query::default()
+    };
+    let view = CountingView {
+        view: &store.snapshot(),
+        visited: Default::default(),
+    };
+    let expected: Vec<_> = (400..405)
+        .map(|n| Hit {
+            row: key(&NOTE, &format!("r{n}")),
+            score: 1.0,
+        })
+        .collect();
+    assert_eq!(search(&view, &sees_all(), &query), expected);
+    assert!(view.visited.take() <= 10);
+    assert_eq!(
+        search_with_funnel(&view, &sees_all(), &query, MrlFunnel::new(1, 10)),
+        expected
+    );
+    assert!(view.visited.get() <= 10);
+}
+
+#[test]
+fn overlapping_places_score_each_enclosed_vector_once_even_after_a_wildcard() {
+    let (store, mut w) = Store::open_in_memory();
+    let project = room("project");
+    let room = Place {
+        relationship: Axis::One(id("room")),
+        ..project
+    };
+    let thread = Place {
+        facet: Axis::One(id("thread")),
+        ..room
+    };
+    let places = [world(), project, room, thread];
+    for (n, place) in places.into_iter().enumerate() {
+        index(
+            &store,
+            &mut w,
+            &doc(&key(&NOTE, &n.to_string()), place, 1, 0, "3 4", &[]),
+        );
+    }
+    drain_vectors(&store, &mut w, &Written);
+    let view = store.snapshot();
+    let across_rooms = Place {
+        relationship: Axis::Whole,
+        ..thread
+    };
+    for inside in [
+        vec![project, room],
+        vec![room, across_rooms],
+        vec![thread],
+        vec![world()],
+    ] {
+        let expected: Vec<_> = places
+            .iter()
+            .enumerate()
+            .filter(|(_, place)| place.is_inside_one_of(&inside))
+            .map(|(n, _)| Hit {
+                row: key(&NOTE, &n.to_string()),
+                score: 0.6,
+            })
+            .collect();
+        let query = Query {
+            inside,
+            vector: Some(vec![1.0, 0.0]),
+            limit: 10,
+            ..Query::default()
+        };
+        assert_eq!(search_narrowed(&view, &query), expected);
+        assert_eq!(search(&view, &sees_all(), &query), expected);
+    }
+}
+
+#[test]
+fn additive_fills_keep_the_primary_and_search_the_two_spaces_independently() {
+    struct Other;
+    impl Embedder for Other {
+        fn embed(&self, _: &str) -> Option<Vec<f32>> {
+            Some(vec![0.0, 1.0])
+        }
+        fn space(&self) -> Id {
+            id("other")
+        }
+    }
+    let (store, mut w) = Store::open_in_memory();
+    let row = key(&NOTE, "two models");
+    let encoded = encode_row_key(&row);
+    index(&store, &mut w, &doc(&row, world(), 1, 0, "1 0", &[]));
+    drain_vectors(&store, &mut w, &Written);
+    let before = store.snapshot();
+    let primary = vector_key(&encoded);
+    let kept = before.get(&primary).unwrap().body::<VectorEntry>().unwrap();
+    let fill = |view: &Snapshot| vector_fill_space(view, &encoded, &Other, VectorEncoding::I8);
+    let VectorFill::Filled(batch) = fill(&before) else {
+        panic!("additional space owed")
+    };
+    apply(&mut w, batch).unwrap();
+    let view = store.snapshot();
+    assert_eq!(fill(&view), VectorFill::NothingOwed);
+    let owner = view.get(&primary).unwrap();
+    assert_eq!(owner.body::<VectorEntry>(), Some(kept.clone()));
+    assert_eq!(entry_of(&primary, &owner), Some(kept.of.clone()));
+    let backend = GraphVectorIndex::new(&view);
+    for (space, hit, miss) in [
+        (kept.space, [1.0, 0.0], [0.0, 1.0]),
+        (Other.space(), [0.0, 1.0], [1.0, 0.0]),
+    ] {
+        assert!(view.get(&node_key(&space, &encoded)).is_some());
+        assert_eq!(vectors_standing_in(&view, space), 1);
+        assert_eq!(vectors_owed_in(&view, space), 0);
+        let part = vector_partition_key(&space, &world(), &encoded);
+        assert_eq!(decode_row_key(&part.key), Some(row.clone()));
+        assert_eq!(
+            entry_of(&part, &view.get(&part).unwrap()),
+            Some(kept.of.clone())
+        );
+        assert_eq!(
+            backend.search(&hit, space, 1, None, &sees_all()),
+            [Hit {
+                row: row.clone(),
+                score: 1.0
+            }]
+        );
+        assert!(
+            backend
+                .search(&miss, space, 1, None, &sees_all())
+                .is_empty()
+        );
+    }
+    let promoted = VectorEntry {
+        space: Other.space(),
+        vector: vec![0.0, 1.0],
+        ..kept
+    };
+    apply(&mut w, backend.upsert(promoted, VectorEncoding::F32)).unwrap();
+    let after = store.snapshot();
+    assert_eq!(vectors_standing_in(&after, unnamed_space()), 0);
+    assert_eq!(vectors_standing_in(&after, Other.space()), 1);
+    assert_eq!(after.get(&primary).unwrap().body[1], 2);
+}
+
+#[test]
+fn erasure_and_text_changes_take_every_space_even_after_a_move() {
+    for erase in [true, false] {
+        let (store, mut w) = Store::open_in_memory();
+        let row = key(&NOTE, "all spaces");
+        let document = doc(&row, world(), 1, 0, "1 2", &[]);
+        index(&store, &mut w, &document);
+        drain_vectors(&store, &mut w, &Written);
+        let stale = remove_entries(&store.snapshot(), &row);
+        for space in [id("second"), id("third")] {
+            let entry = VectorEntry {
+                of: IndexedRow::of(&document),
+                vector: vec![2.0, 1.0],
+                text: text_fingerprint("1 2"),
+                space,
+            };
+            let batch =
+                GraphVectorIndex::new(&store.snapshot()).upsert_space(entry, VectorEncoding::F32);
+            apply(&mut w, batch).unwrap();
+        }
+        assert!(apply(&mut w, stale).is_err());
+        let moved = room("next");
+        index(&store, &mut w, &doc(&row, moved, 2, 1, "1 2", &[]));
+        let view = store.snapshot();
+        let vectors = view.scan(&TABLE_VECTOR, &[]);
+        assert_eq!(vectors.len(), 4);
+        assert!(vectors.iter().all(|(_, vector)| vector.place == moved));
+        assert_eq!(view.scan(&TABLE_VECTOR_NODE, &[]).len(), 3);
+        if erase {
+            remove(&store, &mut w, &row);
+        } else {
+            index(&store, &mut w, &doc(&row, moved, 3, 1, "changed", &[]));
+        }
+        for table in [TABLE_VECTOR, TABLE_VECTOR_NODE] {
+            assert!(store.snapshot().scan(&table, &[]).is_empty());
+        }
+    }
+}
+
+#[test]
+fn legacy_only_recall_and_partitioned_mrl_keep_the_same_vector() {
+    let (store, mut w) = Store::open_in_memory();
+    let row = key(&NOTE, "old");
+    let space = id("parent");
+    let entry = VectorEntry {
+        of: IndexedRow::of(&doc(&row, room("a"), 1, 0, "1 0 1", &[])),
+        vector: vec![1.0, 0.0, 1.0],
+        text: text_fingerprint("1 0 1"),
+        space,
+    };
+    let legacy = Flat(&store.snapshot()).upsert(entry.clone(), VectorEncoding::F32);
+    apply(&mut w, legacy).unwrap();
+    let query = Query {
+        vector: Some(entry.vector.clone()),
+        vector_space: Some(space),
+        inside: vec![room("a")],
+        limit: 5,
+        ..Query::default()
+    };
+    let hits = search(&store.snapshot(), &sees_all(), &query);
+    assert_eq!(
+        hits,
+        [Hit {
+            row: row.clone(),
+            score: 1.0
+        }]
+    );
+    let batch = GraphVectorIndex::new(&store.snapshot()).upsert(entry, VectorEncoding::F16);
+    apply(&mut w, batch).unwrap();
+    let view = store.snapshot();
+    assert_eq!(
+        search_with_funnel(&view, &sees_all(), &query, MrlFunnel::new(2, 1)),
+        hits
+    );
+    let projected = Query {
+        vector: Some(vec![1.0, 0.0]),
+        vector_space: Some(mrl_prefix_space(space, 3, 2)),
+        ..query
+    };
+    assert_eq!(
+        search_narrowed(&view, &projected),
+        [Hit { row, score: 3.0 }]
+    );
+}
+
+/// Check the prefix implication over every combination of wildcard, equal,
+/// and unequal names on the three independent axes of this world.
+#[test]
+fn every_enclosed_place_has_the_search_prefix_and_the_owners_erase_key() {
+    let axes = [Axis::Whole, Axis::One(id("a")), Axis::One(id("b"))];
+    let mut places = Vec::new();
+    for project in axes {
+        for relationship in axes {
+            for facet in axes {
+                places.push(Place {
+                    project,
+                    relationship,
+                    facet,
+                    ..world()
+                });
+            }
+        }
+    }
+    let space = unnamed_space();
+    let row = key(&NOTE, "with\0separator");
+    let encoded = encode_row_key(&row);
+    let mut distinct = BTreeSet::new();
+    for inner in &places {
+        let stored = vector_partition_key(&space, inner, &encoded);
+        assert_eq!(decode_row_key(&stored.key), Some(row.clone()));
+        for outer in &places {
+            if inner.is_inside(outer) {
+                assert!(
+                    stored
+                        .key
+                        .starts_with(&vector_place_scan_prefix(&space, outer))
+                );
+            }
+        }
+        assert!(distinct.insert(stored));
+    }
+}
+
+#[test]
+fn unscoped_scan_skips_primary_duplicates_and_foreign_spaces() {
+    let (store, mut w) = Store::open_in_memory();
+    let wanted = id("wanted");
+    let row = key(&NOTE, "match");
+    let entries = [row.clone(), key(&NOTE, "foreign")]
+        .into_iter()
+        .zip([wanted, id("elsewhere")])
+        .map(|(row, space)| VectorEntry {
+            of: IndexedRow::of(&doc(&row, world(), 1, 0, "1", &[])),
+            vector: vec![1.0],
+            text: text_fingerprint("1"),
+            space,
+        })
+        .collect();
+    let batch = GraphVectorIndex::new(&store.snapshot()).upsert_many(entries, VectorEncoding::F16);
+    apply(&mut w, batch).unwrap();
+    let view = CountingView {
+        view: &store.snapshot(),
+        visited: Default::default(),
+    };
+    let query = Query {
+        vector_space: Some(wanted),
+        vector: Some(vec![1.0]),
+        limit: 5,
+        ..Query::default()
+    };
+    let expected = [Hit { row, score: 1.0 }];
+    assert_eq!(search_narrowed(&view, &query), expected);
+    assert!(view.visited.take() <= 2);
+    assert_eq!(search(&view, &sees_all(), &query), expected);
+    assert!(view.visited.get() <= 2);
+}
+
+#[test]
+fn multi_space_owner_borrows_the_original_payload_and_rejects_truncated_directories() {
+    let (store, mut w) = Store::open_in_memory();
+    let row = key(&NOTE, "packed");
+    let encoded = encode_row_key(&row);
+    let document = doc(&row, room("packed"), 1, 0, "1 -0.2", &[]);
+    index(&store, &mut w, &document);
+    drain_vectors(&store, &mut w, &Written);
+    let before = store.snapshot();
+    let owner = vector_key(&encoded);
+    let original = before.get(&owner).unwrap();
+    let extra = VectorEntry {
+        space: id("second"),
+        ..read_vector_entry(&original).unwrap()
+    };
+    let batch = GraphVectorIndex::new(&before).upsert_space(extra, VectorEncoding::I8);
+    apply(&mut w, batch).unwrap();
+    let body = store.snapshot().get(&owner).unwrap().body;
+    let borrowed = VectorRowRef::parse(&body).unwrap();
+    assert_eq!(
+        borrowed.data,
+        VectorRowRef::parse(&original.body).unwrap().data
+    );
+    assert!(body.as_ptr_range().contains(&borrowed.data.as_ptr()));
+    assert_eq!(vector_entry_owner(&body), Some(IndexedRow::of(&document)));
+    for end in original.body.len()..body.len() {
+        assert!(vector_entry_owner(&body[..end]).is_none());
+    }
+}
+
+#[test]
+fn concurrent_additions_in_disjoint_graphs_cannot_lose_a_partition_from_erasure() {
+    let (store, mut w) = Store::open_in_memory();
+    let row = key(&NOTE, "concurrent");
+    let document = doc(&row, world(), 1, 0, "1", &[]);
+    index(&store, &mut w, &document);
+    drain_vectors(&store, &mut w, &Written);
+    let add = |view: &Snapshot, space| {
+        let entry = VectorEntry {
+            of: IndexedRow::of(&document),
+            vector: vec![1.0],
+            text: text_fingerprint("1"),
+            space,
+        };
+        GraphVectorIndex::new(view).upsert_space(entry, VectorEncoding::F32)
+    };
+    let before = store.snapshot();
+    let stale = add(&before, id("later"));
+    apply(&mut w, add(&before, id("first"))).unwrap();
+    assert!(apply(&mut w, stale).is_err());
+    apply(&mut w, add(&store.snapshot(), id("later"))).unwrap();
+    let view = store.snapshot();
+    let body = view.get(&vector_key(&encode_row_key(&row))).unwrap().body;
+    let held = VectorRowRef::parse(&body).unwrap();
+    assert_eq!(
+        held.extras().unwrap(),
+        BTreeMap::from([(id("first"), world()), (id("later"), world())])
+    );
 }
