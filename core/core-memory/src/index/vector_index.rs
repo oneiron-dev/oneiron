@@ -183,38 +183,52 @@ impl<'a> GraphVectorIndex<'a> {
     /// The first partition switches searches off the legacy range. Copy the
     /// remaining legacy vectors in that same commit, not on every query.
     fn partition_legacy(&self, batch: &mut Batch) {
-        let legacy = self.view.scan(&TABLE_VECTOR, &[]);
-        if legacy.is_empty() {
-            return;
+        partition_legacy_into(self.view, batch, None, true);
+    }
+}
+
+/// Copy the legacy range without overwriting partitions written or removed in
+/// this batch. A replica carries its own partition outside the batch and must
+/// not depend on the versions of unrelated local primaries.
+pub(super) fn partition_legacy_into(
+    view: &dyn View,
+    batch: &mut Batch,
+    skip_partition_key: Option<&[u8]>,
+    add_expects: bool,
+) {
+    let legacy = view.scan(&TABLE_VECTOR, &[]);
+    if legacy.is_empty() {
+        return;
+    }
+    let changed: BTreeSet<_> = batch
+        .wants
+        .iter()
+        .filter_map(|want| match want {
+            Want::Put(d) => Some(d.key.clone()),
+            Want::Delete(key) => Some(key.clone()),
+            Want::Owe { .. } => None,
+        })
+        .collect();
+    for (encoded, row) in legacy {
+        let Some(old) = VectorRowRef::parse(&row.body) else {
+            continue;
+        };
+        let key = vector_partition_key(&old.space, &old.of.place, &encoded);
+        if skip_partition_key == Some(key.key.as_slice())
+            || changed.contains(&key)
+            || encode_row_key(&old.of.row) != encoded
+        {
+            continue;
         }
-        let changed: BTreeSet<_> = batch
-            .wants
-            .iter()
-            .filter_map(|want| match want {
-                Want::Put(d) => Some(d.key.clone()),
-                Want::Delete(key) => Some(key.clone()),
-                Want::Owe { .. } => None,
-            })
-            .collect();
-        for (encoded, row) in legacy {
-            let Some(old) = VectorRowRef::parse(&row.body) else {
-                continue;
-            };
-            let key = vector_partition_key(&old.space, &old.of.place, &encoded);
-            if changed.contains(&key) || encode_row_key(&old.of.row) != encoded {
-                continue;
-            }
-            let primary = vector_key(&encoded);
-            if !changed.contains(&primary) {
-                batch.expects.push(Expectation {
-                    key: primary,
-                    is: Expected::Version(row.version()),
-                });
-            }
-            let draft =
-                Draft::new(key, TABLE_VECTOR, row.place, row.body).with_readers(row.readers);
-            batch.wants.push(Want::Put(draft));
+        let primary = vector_key(&encoded);
+        if add_expects && !changed.contains(&primary) {
+            batch.expects.push(Expectation {
+                key: primary,
+                is: Expected::Version(row.version()),
+            });
         }
+        let draft = Draft::new(key, TABLE_VECTOR, row.place, row.body).with_readers(row.readers);
+        batch.wants.push(Want::Put(draft));
     }
 }
 

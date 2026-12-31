@@ -2455,9 +2455,8 @@ fn changes_nothing(view: &dyn View, taken: &Taken) -> bool {
     carried_same && batch_same
 }
 
-/// What Memory asks for each vector row that a unit lands over another vector or over none (Memory's
-/// `index::vector_arrived`): the node of the vector this machine held leaves its graph, and the vector work is
-/// owed, so that the fill links the node of the vector that arrived. A vector that lands as it is held owes nothing.
+/// Use the directory held before the unit lands. A primary that lands
+/// unchanged owes no work; a partition never owes a marker of its own.
 fn vector_upkeep(view: &dyn View, carried: &[Op], batch: &Batch) -> Batch {
     let landed = carried.iter().filter_map(|op| match op {
         Op::Put { key, row } => Some((key, &row.body)),
@@ -2467,10 +2466,25 @@ fn vector_upkeep(view: &dyn View, carried: &[Op], batch: &Batch) -> Batch {
         Want::Put(draft) => Some((&draft.key, &draft.body)),
         _ => None,
     });
-    landed
-        .chain(put)
-        .filter(|(key, body)| key.table == index::TABLE_VECTOR && view.get(key).is_none_or(|held| held.body != **body))
-        .fold(Batch::new(), |upkeep, (key, _)| upkeep.and(index::vector_arrived(view, &key.key)))
+    let mut upkeep = Batch::new();
+    let mut migration = Batch::new();
+    let mut partitions = BTreeSet::new();
+    for (key, body) in landed.chain(put).filter(|(key, _)| key.table == index::TABLE_VECTOR) {
+        if key.key.first() == Some(&index::VECTOR_PARTITION_TAG) {
+            // Replica may already have copied the other legacy rows into
+            // the batch. Migrate at most once, never over a landed copy.
+            if partitions.is_empty() {
+                migration = index::vector_arrived_body(view, &key.key, Some(body));
+            }
+            partitions.insert(key);
+        } else if view.get(key).is_none_or(|held| held.body != *body) {
+            upkeep = upkeep.and(index::vector_arrived_body(view, &key.key, Some(body)));
+        }
+    }
+    migration.wants.retain(|want| {
+        !matches!(want, Want::Put(draft) if partitions.contains(&draft.key))
+    });
+    migration.and(upkeep)
 }
 
 /// Lays one unit's answer over the run. Since Replica's second pass an arriving row's index

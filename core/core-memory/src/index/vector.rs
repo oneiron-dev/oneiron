@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, btree_map::Entry
 use std::rc::Rc;
 
 use super::vector_codec::{PreparedQuery, VectorRow, VectorRowRef};
-use super::vector_index::{GraphView, VectorUpdate};
+use super::vector_index::{GraphView, VectorUpdate, partition_legacy_into};
 use super::{Embedder, GraphVectorIndex, MrlFunnel, VectorEncoding, VectorIndex, read_vector_entry};
 
 /// The purpose of a text's fingerprint: which text a vector was made from.
@@ -127,20 +127,43 @@ pub(crate) fn vector_held(
     of_the_row.then(|| (entry.vector.decode(), entry.space))
 }
 
-/// What the landing of a vector row that arrived from another machine owes, to be joined onto the
-/// batch that lands it (`row` is the vector row's key, the encoded key of the row it is of): the
-/// node of the vector this machine held for the row leaves its graph, since the arriving vector
-/// may be of another space, and the vector work is owed, so that the fill links the node of the
-/// vector that arrived ([`vector_fill`]). Reads the held vector through `view` (the moment before
-/// the landing) and gives [`vector_arrived_over`].
+/// Join the upkeep for a travelling vector to its landing. Without the arriving
+/// body, drop the old partitions and let the fill restore the active one.
 pub fn vector_arrived(view: &dyn View, row: &[u8]) -> Batch {
-    let held = view.get(&vector_key(row)).as_ref().and_then(VectorRow::read);
-    vector_arrived_over(row, held.map(|held| held.space))
+    vector_arrived_body(view, row, None)
 }
 
-/// [`vector_arrived`] on values: `held_space` is the space of the vector this machine held for the
-/// row before the landing (`None`: it held none). Reads nothing and expects nothing, so the landing
-/// is refused by no other change of the graph.
+/// Read the directory before the landing. The first travelling partition
+/// switches the whole vault to partition scans; a primary instead retires
+/// the held graph nodes and only the partitions it no longer names.
+pub fn vector_arrived_body(view: &dyn View, row: &[u8], arriving_body: Option<&[u8]>) -> Batch {
+    if row.first() == Some(&VECTOR_PARTITION_TAG) {
+        let mut batch = Batch::new();
+        if !has_partition(view, &[VECTOR_PARTITION_TAG]) {
+            partition_legacy_into(view, &mut batch, Some(row), false);
+        }
+        return batch;
+    }
+    let mut batch = Batch::new().owe(super::WORK_VECTOR, row.to_vec());
+    let Some(held) = view.get(&vector_key(row)).as_ref().and_then(VectorRow::read) else {
+        return batch;
+    };
+    let arriving_parts: Vec<(Id, Place)> = arriving_body
+        .and_then(VectorRowRef::parse)
+        .and_then(VectorRowRef::to_owned_row)
+        .map(|arriving| arriving.partitions().collect())
+        .unwrap_or_default();
+    for (space, place) in held.partitions() {
+        batch.wants.push(node_gone(&space, row));
+        if !arriving_parts.contains(&(space, place)) {
+            batch = batch.delete(vector_partition_key(&space, &place, row));
+        }
+    }
+    batch
+}
+
+/// Node and marker upkeep when only the previous space is known. Without a
+/// view this cannot retire old partitions or migrate legacy vectors.
 pub fn vector_arrived_over(row: &[u8], held_space: Option<Id>) -> Batch {
     // A travelling search copy is not an independent owner or marker.
     if row.first() == Some(&VECTOR_PARTITION_TAG) {
@@ -423,7 +446,10 @@ fn plan_fill(
         && have.of == text.of
         && have.space == space
     {
-        return if view.get(&node_key(&space, encoded)).is_some() {
+        return if view.get(&node_key(&space, encoded)).is_some()
+            && (view.get(&vector_partition_key(&space, &have.of.place, encoded)).is_some()
+                || !has_partition(view, &[VECTOR_PARTITION_TAG]))
+        {
             FillPlan::NothingOwed
         } else {
             FillPlan::Relink(have, guard())

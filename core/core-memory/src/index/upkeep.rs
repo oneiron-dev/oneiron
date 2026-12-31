@@ -14,7 +14,11 @@
 use crate::stored::Body;
 use super::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};
 use super::graph::{EdgeEntry, edge_key, edges_of};
-use super::vector::{TextEntry, text_fingerprint, text_key, vector_key, vector_partition_key};
+use super::vector::{
+    self, TextEntry, VECTOR_PARTITION_TAG, text_fingerprint, text_key, vector_key,
+    vector_partition_key,
+};
+use super::vector_index::partition_legacy_into;
 use super::vector_codec::VectorRow;
 use super::vector_rows::node_gone;
 use super::words::{channel_terms, document_key, posting_key, term_id};
@@ -327,7 +331,29 @@ impl<'v> Upkeep<'v> {
 
     /// Refile all surviving vectors with the new admission metadata. Keep the
     /// encoding and every component bit, even on a legacy row.
-    fn keep_vectors(&mut self, encoded: &[u8], mut primary: VectorRow) {
+    fn keep_vectors(&mut self) {
+        let vectors = std::mem::take(&mut self.vectors);
+        if vectors.values().all(Option::is_none) {
+            return;
+        }
+        // Decide once for the whole batch. An edit must not switch legacy
+        // searches to the partition range unless we can file every vector.
+        let partitioned = vector::has_partition(self.view, &[VECTOR_PARTITION_TAG]);
+        let migrate = !partitioned && vectors.values().flatten().any(|v| !v.extras.is_empty());
+        for (encoded, primary) in vectors {
+            let Some(primary) = primary else { continue };
+            if partitioned || migrate {
+                self.keep_partitioned(&encoded, primary);
+            } else {
+                self.batch.wants.push(Want::Put(primary.primary(&encoded)));
+            }
+        }
+        if migrate {
+            partition_legacy_into(self.view, &mut self.batch, None, true);
+        }
+    }
+
+    fn keep_partitioned(&mut self, encoded: &[u8], mut primary: VectorRow) {
         for (space, place) in std::mem::take(&mut primary.extras) {
             let key = vector_partition_key(&space, &place, encoded);
             let stored = self.read_row(&key);
@@ -376,11 +402,7 @@ impl<'v> Upkeep<'v> {
                 self.batch.wants.push(node_gone(&space, &row));
             }
         }
-        for (row, kept) in std::mem::take(&mut self.vectors) {
-            if let Some(vector) = kept {
-                self.keep_vectors(&row, vector);
-            }
-        }
+        self.keep_vectors();
         // Need CASE-INDEX-STRIKE: ONE step at each key, the last. A row indexed again takes its entries out and puts
         // them back at the same keys (its postings, its word document); the Store keeps the later step, so the
         // earlier one changes nothing, and the Gate takes no move whose own steps differ at one key.

@@ -1082,3 +1082,166 @@ fn concurrent_additions_in_disjoint_graphs_cannot_lose_a_partition_from_erasure(
         BTreeMap::from([(id("first"), world()), (id("later"), world())])
     );
 }
+
+fn legacy_pair(store: &Store, w: &mut WriteHandle) -> [IndexDoc; 2] {
+    ["a", "b"].map(|name| {
+        let document = doc(&key(&NOTE, name), room(name), 1, 0, "1 0", &[]);
+        index(store, w, &document);
+        let entry = VectorEntry {
+            of: IndexedRow::of(&document),
+            vector: vec![1.0, 0.0],
+            text: text_fingerprint("1 0"),
+            space: unnamed_space(),
+        };
+        let batch = Flat(&store.snapshot()).upsert(entry, VectorEncoding::F32);
+        apply(w, batch).unwrap();
+        document
+    })
+}
+
+fn assert_searchable(view: &Snapshot, docs: &[IndexDoc]) {
+    let query = Query {
+        vector: Written.embed("1 0"),
+        limit: 10,
+        ..Query::default()
+    };
+    let expected: Vec<_> = docs
+        .iter()
+        .map(|d| Hit {
+            row: d.row.clone(),
+            score: 1.0,
+        })
+        .collect();
+    assert_eq!(vectors_standing_in(view, unnamed_space()), docs.len());
+    assert_eq!(search_narrowed(view, &query), expected);
+    for (doc, hit) in docs.iter().zip(expected) {
+        let inside = Query {
+            inside: vec![doc.place],
+            ..query.clone()
+        };
+        assert_eq!(search_narrowed(view, &inside), [hit]);
+    }
+}
+
+#[test]
+fn moving_one_legacy_vector_keeps_both_visible_until_a_fill_partitions_all_three() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut pair = legacy_pair(&store, &mut w);
+    pair[0].place = room("moved");
+    index(&store, &mut w, &pair[0]);
+    let moved = store.snapshot();
+    assert!(
+        moved
+            .scan(&TABLE_VECTOR, &[VECTOR_PARTITION_TAG])
+            .is_empty()
+    );
+    assert_searchable(&moved, &pair);
+
+    let third = doc(&key(&NOTE, "c"), room("c"), 2, 0, "1 0", &[]);
+    index(&store, &mut w, &third);
+    let encoded = encode_row_key(&third.row);
+    let VectorFill::Filled(batch) = vector_fill(&store.snapshot(), &encoded, &Written) else {
+        panic!("third vector owed")
+    };
+    apply(&mut w, batch).unwrap();
+    let after = store.snapshot();
+    assert_eq!(after.scan(&TABLE_VECTOR, &[VECTOR_PARTITION_TAG]).len(), 3);
+    let [first, second] = pair;
+    assert_searchable(&after, &[first, second, third]);
+}
+
+#[test]
+fn the_first_arriving_partition_files_legacy_vectors_without_overwriting_the_arrival() {
+    let (store, mut w) = Store::open_in_memory();
+    let pair = legacy_pair(&store, &mut w);
+    let view = store.snapshot();
+    let encoded = encode_row_key(&pair[0].row);
+    let arriving = VectorRow::new(
+        IndexedRow::of(&pair[0]),
+        text_fingerprint("1 0"),
+        unnamed_space(),
+        StoredVector::encode(&[1.0, 0.0], VectorEncoding::F16),
+    )
+    .partition(&encoded);
+    let batch = vector_arrived_body(&view, &arriving.key.key, Some(&arriving.body));
+    assert!(batch.expects.is_empty());
+    apply(&mut w, Batch::new().put(arriving.clone()).and(batch)).unwrap();
+    let after = store.snapshot();
+    assert_eq!(after.get(&arriving.key).unwrap().body, arriving.body);
+    let second = encode_row_key(&pair[1].row);
+    let other = vector_partition_key(&unnamed_space(), &pair[1].place, &second);
+    assert!(after.get(&other).is_some());
+    assert_searchable(&after, &pair);
+}
+
+#[test]
+fn a_replacement_primary_retires_the_old_space_and_extras_before_erase() {
+    let (store, mut w) = Store::open_in_memory();
+    let row = key(&NOTE, "multiple");
+    let encoded = encode_row_key(&row);
+    let document = doc(&row, world(), 1, 0, "1 0", &[]);
+    index(&store, &mut w, &document);
+    drain_vectors(&store, &mut w, &Written);
+    let extra = VectorEntry {
+        of: IndexedRow::of(&document),
+        vector: vec![0.0, 1.0],
+        text: text_fingerprint("1 0"),
+        space: id("third"),
+    };
+    let batch = GraphVectorIndex::new(&store.snapshot()).upsert_space(extra, VectorEncoding::I8);
+    apply(&mut w, batch).unwrap();
+    let before = store.snapshot();
+    let arriving = VectorRow::new(
+        IndexedRow::of(&document),
+        text_fingerprint("1 0"),
+        id("second"),
+        StoredVector::encode(&[1.0, 1.0], VectorEncoding::F16),
+    );
+    let primary = arriving.primary(&encoded);
+    let upkeep = vector_arrived_body(&before, &encoded, Some(&primary.body));
+    let landed = Batch::new().put(arriving.partition(&encoded)).put(primary);
+    apply(&mut w, landed.and(upkeep)).unwrap();
+    let after = store.snapshot();
+    for space in [unnamed_space(), id("third")] {
+        let node = node_key(&space, &encoded);
+        let part = vector_partition_key(&space, &world(), &encoded);
+        assert!(before.get(&node).is_some() && before.get(&part).is_some());
+        assert!(after.get(&node).is_none() && after.get(&part).is_none());
+    }
+    remove(&store, &mut w, &row);
+    for table in [TABLE_VECTOR, TABLE_VECTOR_NODE] {
+        assert!(store.snapshot().scan(&table, &[]).is_empty());
+    }
+}
+
+#[test]
+fn owing_vectors_again_relinks_a_missing_partition_even_when_the_node_stands() {
+    let (store, mut w) = Store::open_in_memory();
+    for name in ["a", "b"] {
+        index(
+            &store,
+            &mut w,
+            &doc(&key(&NOTE, name), world(), 1, 0, "1 0", &[]),
+        );
+    }
+    drain_vectors(&store, &mut w, &Written);
+    let encoded = encode_row_key(&key(&NOTE, "a"));
+    let part = vector_partition_key(&unnamed_space(), &world(), &encoded);
+    apply(&mut w, Batch::new().delete(part.clone())).unwrap();
+    let before = store.snapshot();
+    let owner = vector_key(&encoded);
+    assert!(before.get(&node_key(&unnamed_space(), &encoded)).is_some());
+    apply(&mut w, owe_vectors_again(&before)).unwrap();
+    let marker = store
+        .markers(&WORK_VECTOR)
+        .into_iter()
+        .find(|m| m.key == encoded)
+        .unwrap();
+    let VectorFill::Filled(batch) = vector_fill(&store.snapshot(), &marker.key, &Silent) else {
+        panic!("a missing search copy must relink without embedding")
+    };
+    apply(&mut w, batch).unwrap();
+    let after = store.snapshot();
+    assert_eq!(after.get(&owner), before.get(&owner));
+    assert!(after.get(&part).is_some());
+}

@@ -590,7 +590,9 @@ fn take_row(
                 };
                 let (taken, lineage_changed) = take_companions(view, taken, c, kind, standing, cuts)?;
                 let taken = drop_stale_thin_index(view, taken, &c.key);
-                let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
+                // A set-aside lands only when the arriving row stands instead of the held one.
+                let body = landed.then_some(c.row.body.as_slice());
+                let taken = with_vector_node(view, taken, &c.key, body, h);
                 return Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h));
             }
             // Two copies that do not merge by their own rule (a roster whose roles differ):
@@ -625,7 +627,8 @@ fn take_row(
     let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
     taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
-    let taken = with_vector_node(taken, &c.key, held.as_ref(), landed, h);
+    let body = landed.then_some(c.row.body.as_slice());
+    let taken = with_vector_node(view, taken, &c.key, body, h);
     Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h))
 }
 
@@ -643,15 +646,17 @@ fn drop_stale_thin_index(view: &dyn View, mut taken: Taken, key: &RowKey) -> Tak
     taken
 }
 
-/// A vector entry that lands takes the node of the vector held before it out of the graph of that
-/// vector's space, and owes the fill that links the node of the one that arrived (Memory's move for
-/// an arrived vector, `index::vector_arrived_over`, on values: `held` is the row held before the
-/// landing). Without it an arrived vector of another space leaves its old node in the graph and its
-/// new one unlinked. A machine that keeps no index has no graph.
-fn with_vector_node(mut taken: Taken, key: &RowKey, held: Option<&Row>, landed: bool, h: &Handed<'_>) -> Taken {
-    if landed && key.table == index::TABLE_VECTOR && keeps_index(h.kinds) {
-        let held_space = held.and_then(|r| r.body::<index::VectorEntry>()).map(|v| v.space);
-        taken.batch = taken.batch.and(index::vector_arrived_over(&key.key, held_space));
+/// Join Memory's partition and graph upkeep to the commit of a landed vector.
+/// A machine that keeps no index has no graph.
+fn with_vector_node(
+    view: &dyn View,
+    mut taken: Taken,
+    key: &RowKey,
+    landed_body: Option<&[u8]>,
+    h: &Handed<'_>,
+) -> Taken {
+    if landed_body.is_some() && key.table == index::TABLE_VECTOR && keeps_index(h.kinds) {
+        taken.batch = taken.batch.and(index::vector_arrived_body(view, &key.key, landed_body));
     }
     taken
 }
