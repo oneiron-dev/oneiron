@@ -209,14 +209,18 @@ pub(super) fn walk(
     };
     let mut adjacency = BTreeMap::new();
     let mut frontier = seed_weights.clone();
-    for _ in 0..steps.min(WALK_STEPS_MAX) {
+    for round in 0..steps.min(WALK_STEPS_MAX) {
         let mut next = BTreeMap::<Id, f64>::new();
         let mut return_to_seeds = 0.0;
         let mut completed_all = true;
-        for (node, mass) in frontier {
+        for (&node, &mass) in &frontier {
             if !completed_all || view.past_deadline() {
-                // Keep discoveries so far and carry each unexpanded node's mass in place.
                 completed_all = false;
+                if round > 0 {
+                    // Keep the last complete round's frontier untouched.
+                    break;
+                }
+                // Keep round-0 discoveries so far and carry each unexpanded seed's mass in place.
                 *next.entry(node).or_default() += mass;
                 continue;
             }
@@ -236,6 +240,9 @@ pub(super) fn walk(
                     *next.entry(other).or_default() += stay * probability;
                 }
             }
+        }
+        if !completed_all && round > 0 {
+            break;
         }
         if return_to_seeds > 0.0 {
             for (&seed, &share) in &seed_weights {

@@ -541,6 +541,205 @@ fn ppr_walk_preserves_reader_isolation_bit_for_bit() {
     assert_ne!(graph_walk_shown_with(&with, &sees_all(), &[], &seeds, 8, options), expected);
 }
 
+struct WalkDeadline<'a> {
+    store: &'a Snapshot,
+    left: std::cell::Cell<usize>,
+    cut: std::cell::Cell<bool>,
+}
+
+impl core_rows::store::View for WalkDeadline<'_> {
+    fn past_deadline(&self) -> bool {
+        match self.left.get() {
+            0 => self.cut.set(true),
+            left => self.left.set(left - 1),
+        }
+        self.cut.get()
+    }
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.store.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.store.scan(table, prefix)
+    }
+    fn seq(&self) -> u64 {
+        self.store.seq()
+    }
+}
+
+fn walk_cut_at_every_look(
+    store: &Snapshot,
+    whole: &[(Id, f32)],
+    run: impl Fn(&WalkDeadline<'_>) -> Vec<(Id, f32)>,
+) -> Vec<Vec<(Id, f32)>> {
+    let mut cuts = Vec::new();
+    loop {
+        let view = WalkDeadline {
+            store,
+            left: std::cell::Cell::new(cuts.len()),
+            cut: std::cell::Cell::new(false),
+        };
+        let reached = run(&view);
+        assert_unit_mass(&reached);
+        if !view.cut.get() {
+            assert_eq!(reached, whole);
+            return cuts;
+        }
+        cuts.push(reached);
+    }
+}
+
+#[test]
+fn ppr_walk_deadline_minimal_star_preserves_round_one_on_round_two_cut() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut pair = [id("a"), id("z")];
+    pair.sort();
+    let [a, z] = pair;
+    assert!(a < z);
+
+    let mut links = doc(&key(&NOTE, "z-a"), room("a"), 100, 0, "", &[]);
+    links.edges.push((z, a, 1.0));
+    index(&store, &mut w, &links);
+    let snap = store.snapshot();
+
+    let round_one = graph_walk(&snap, &sees_all(), &[z], 1);
+    let whole = graph_walk(&snap, &sees_all(), &[z], 2);
+    let cuts = walk_cut_at_every_look(&snap, &whole, |view| {
+        graph_walk(view, &sees_all(), &[z], 2)
+    });
+
+    // Looks 0..=1 cut round 0 (before or while scanning z); looks 2..=4 cut round 1,
+    // including look 4 after `a` expanded and before `z` expanded.
+    assert_eq!(cuts.len(), 5);
+    assert_eq!(cuts[0], [(z, 1.0)]);
+    assert_eq!(cuts[1], [(z, 1.0)]);
+    for (look, reached) in cuts.iter().enumerate().skip(2) {
+        assert_eq!(
+            reached, &round_one,
+            "mid-round-2 cut at look {look} must return round-1 distribution"
+        );
+        assert!(
+            (mass_at(reached, a) - 0.85).abs() < 1e-6,
+            "cut at look {look} dropped or altered `a`: {reached:?}"
+        );
+        assert!(
+            (mass_at(reached, z) - 0.15).abs() < 1e-6,
+            "cut at look {look} altered `z`: {reached:?}"
+        );
+    }
+}
+
+#[test]
+fn ppr_walk_deadline_multi_leaf_star_never_drops_round_zero_leaves() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut nodes: Vec<Id> = (0..9).map(|n| id(&format!("star-node-{n}"))).collect();
+    nodes.sort();
+    let seed = nodes.pop().unwrap();
+    let leaves = nodes;
+    assert_eq!(leaves.len(), 8);
+    assert!(leaves.iter().all(|&leaf| leaf < seed));
+
+    let mut links = doc(&key(&NOTE, "star"), room("a"), 100, 0, "", &[]);
+    for &leaf in &leaves {
+        links.edges.push((seed, leaf, 1.0));
+    }
+    index(&store, &mut w, &links);
+    let snap = store.snapshot();
+
+    let round_one = graph_walk(&snap, &sees_all(), &[seed], 1);
+    let round_two = graph_walk(&snap, &sees_all(), &[seed], 2);
+    let whole = graph_walk(&snap, &sees_all(), &[seed], 3);
+    let cuts = walk_cut_at_every_look(&snap, &whole, |view| {
+        graph_walk(view, &sees_all(), &[seed], 3)
+    });
+
+    // Looks 0..=1 cut round 0; looks 2..=18 cut round 1; looks 19..=27 cut round 2.
+    assert_eq!(cuts.len(), 28);
+    let mut saw_round_one = 0;
+    let mut saw_round_two = 0;
+    for (look, reached) in cuts.iter().enumerate() {
+        if look < 2 {
+            assert_eq!(reached, &[(seed, 1.0)]);
+            continue;
+        }
+        assert!(
+            mass_at(reached, seed) > 0.0,
+            "cut at look {look} dropped seed"
+        );
+        for &leaf in &leaves {
+            assert!(
+                mass_at(reached, leaf) > 0.0,
+                "cut at look {look} dropped leaf {leaf:?} discovered in round 0"
+            );
+        }
+        if reached == &round_one {
+            saw_round_one += 1;
+        } else if reached == &round_two {
+            saw_round_two += 1;
+        } else {
+            panic!("cut at look {look} returned unexpected distribution: {reached:?}");
+        }
+    }
+    assert_eq!(saw_round_one, 17);
+    assert_eq!(saw_round_two, 9);
+}
+
+#[test]
+fn ppr_walk_deadline_multi_seed_partial_round_zero_preserves_mass_and_discoveries() {
+    let (store, mut w) = Store::open_in_memory();
+    let mut nodes = [
+        id("hop-first"),
+        id("hop-second"),
+        id("seed-first"),
+        id("seed-second"),
+    ];
+    nodes.sort();
+    let [first_hop, second_hop, first_seed, second_seed] = nodes;
+    assert!(first_hop < second_hop && second_hop < first_seed && first_seed < second_seed);
+
+    let mut links = doc(&key(&NOTE, "two-seeds"), room("a"), 100, 0, "", &[]);
+    links.edges.push((first_seed, first_hop, 1.0));
+    links.edges.push((second_seed, second_hop, 1.0));
+    index(&store, &mut w, &links);
+    let snap = store.snapshot();
+
+    let seeds = [(first_seed, 3.0), (second_seed, 1.0)];
+    let options = WalkOptions::default();
+    let round_one = graph_walk_with(&snap, &sees_all(), &seeds, 1, options);
+    let whole = graph_walk_with(&snap, &sees_all(), &seeds, 2, options);
+    let cuts = walk_cut_at_every_look(&snap, &whole, |view| {
+        graph_walk_with(view, &sees_all(), &seeds, 2, options)
+    });
+
+    // Look 0 cuts before expanding either seed: normalized seeds with total mass 1.0.
+    assert_eq!(cuts[0], [(first_seed, 0.75), (second_seed, 0.25)]);
+
+    // Look 2 cuts mid-round 0 after `first_seed` expanded (looks 0..=1) and before `second_seed`.
+    let mid_round_zero = &cuts[2];
+    let returned = 0.75 * RESTART;
+    assert!(
+        (mass_at(mid_round_zero, first_hop) - (0.75 * (1.0 - RESTART)) as f32).abs() < 1e-6,
+        "mid-round-0 cut must keep already-expanded 1-hop neighbor: {mid_round_zero:?}"
+    );
+    assert!(
+        (mass_at(mid_round_zero, second_seed) - (0.25 + returned * 0.25) as f32).abs() < 1e-6,
+        "mid-round-0 cut must keep unexpanded seed mass plus restart share: {mid_round_zero:?}"
+    );
+    assert!(
+        (mass_at(mid_round_zero, first_seed) - (returned * 0.75) as f32).abs() < 1e-6,
+        "mid-round-0 cut must flush restart share to expanded seed: {mid_round_zero:?}"
+    );
+    assert_eq!(mass_at(mid_round_zero, second_hop), 0.0);
+
+    // Once round 0 finishes (look >= 4), every round-1 cut preserves complete round-1 distribution.
+    assert_eq!(cuts.len(), 10);
+    for (look, reached) in cuts.iter().enumerate().skip(4) {
+        assert_eq!(
+            reached, &round_one,
+            "mid-round-2 cut at look {look} must preserve complete round-1 distribution"
+        );
+    }
+}
+
 #[test]
 fn st_3_a_vector_made_for_an_older_version_is_not_written() {
     let (store, mut w) = Store::open_in_memory();
