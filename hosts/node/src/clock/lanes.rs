@@ -1,10 +1,10 @@
 //! A lead seated in many rooms (`Profile::rooms`) and the gate of one room's lane (`Profile::gate`).
 //!
 //! ROOMS. One profile names the lead's rooms: `room`, the rooms of `rooms.rooms`, and with `rooms.member` every room
-//! the lead stands in now in the profile's world (`scope.read_rooms` as the lead, read again each minute). Each room is
-//! one lane: a process of its own (`oneiron host clock <the lane's profile>`), with the lane's own lock, journal and
-//! harness session (`resume`, then `-` and the room's first 16 hex), so a long turn in one room never holds another
-//! room back and no two turns share a session. The lanes' profiles are written, private, under
+//! the lead stands in now in the profile's world and `rooms.worlds` (`scope.read_rooms` as the lead, read again
+//! each minute). Each room is one lane: a process of its own (`oneiron host clock <the lane's profile>`), with
+//! its own lock, journal and harness session (`resume`, then `-` and the room's first 16 hex), so a long turn in
+//! one room never holds another back and no two turns share a session. Lane profiles are written, private, under
 //! `$HOME/.oneiron/clock-rooms/<vault>/<world>/<lead>/`. A lane that ends is started again after a pause that grows to five
 //! minutes; one whose profile is refused is not; a room the lead left is stopped; a stop of this process stops every
 //! lane and waits for it.
@@ -23,6 +23,7 @@
 //! clock's standard error.
 
 use super::{ClockError, ClockResult, Profile, fresh_name, stopping};
+use core_base::Id;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -107,15 +108,21 @@ pub struct LaneOf {
     pub room: String,
     pub new: PathBuf,
     pub place: Place,
+    /// The lane's room is in another world than the lead's install.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_worlds: bool,
 }
 
 /// The rooms of a lead beside the profile's `room`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomSet {
-    /// Every room the lead stands in now, in the profile's world, each with the gate its kind calls for.
+    /// Every room the lead stands in now in the chosen worlds, with the gate its kind calls for.
     #[serde(default)]
     pub member: bool,
+    /// Additional worlds to ask for rooms when `member` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worlds: Vec<String>,
     /// Rooms named one by one, before those `member` finds.
     #[serde(default)]
     pub rooms: Vec<RoomLane>,
@@ -406,9 +413,27 @@ fn ask(p: &Profile, decide: &Decide, pings: &[Ping]) -> Option<Word> {
         "tools": [], "params": {"max_output_tokens": "8"}, "schema": null, "deadline": deadline_ms,
         "nobody_waits": false, "voice": null,
     });
-    let reply = p
-        .call(&p.lead_key, "model.generate.unkept", call, &fresh_name())
-        .ok()?;
+    // Only the model call follows the lead's grant home. The turn reads above stay in the room.
+    let verb = "model.generate.unkept";
+    let home = p.lane_of.as_ref().filter(|set| set.place != p.place);
+    let reply = home
+        .and_then(|set| {
+            p.call_at(
+                &p.lead_key,
+                &json!(set.place),
+                verb,
+                call.clone(),
+                &fresh_name(),
+            )
+            .ok()
+        })
+        .filter(|r| {
+            r["result"]["answer"] == "done"
+                && r["result"]["output"]["parts"]
+                    .as_array()
+                    .is_some_and(|parts| !parts.is_empty())
+        })
+        .or_else(|| p.call(&p.lead_key, verb, call, &fresh_name()).ok())?;
     let parts = reply.pointer("/result/output/parts")?.as_array()?;
     let answer: String = parts
         .iter()
@@ -459,15 +484,45 @@ pub(super) fn lanes(p: &Profile, standing: &[RoomLane]) -> Vec<RoomLane> {
     out
 }
 
-/// The rooms the lead stands in now in the profile's world, each with the gate its kind calls for. `None`: the read
-/// gave no answer (the lanes already running stay).
+/// Read the primary world first. Only its failure leaves the supervisor without a fresh list.
 fn standing(p: &Profile) -> Option<Vec<RoomLane>> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    standing_at(p, p.place, &mut seen, &mut out)?;
+    if let Some(set) = p
+        .rooms
+        .as_ref()
+        .filter(|set| set.member && !set.worlds.is_empty())
+    {
+        let mut worlds = BTreeSet::from([p.place.world]);
+        for w in &set.worlds {
+            if let Some(world) = core_base::hex::decode::<33>(w).and_then(|b| Id::from_stored(&b))
+                && worlds.insert(world)
+            {
+                let _ = standing_at(p, Place::whole_world(world), &mut seen, &mut out);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn standing_at(
+    p: &Profile,
+    place: Place,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<RoomLane>,
+) -> Option<()> {
     let reply = p
-        .call(&p.lead_key, "scope.read_rooms", Value::Null, &fresh_name())
+        .call_at(
+            &p.lead_key,
+            &json!(place),
+            "scope.read_rooms",
+            Value::Null,
+            &fresh_name(),
+        )
         .ok()?;
     let rooms = reply.pointer("/result/output")?.as_array()?;
-    let world = p.place.world.to_hex();
-    let mut out = Vec::new();
+    let world = place.world.to_hex();
     for room in rooms {
         let (Some(id), true) = (room["room"].as_str(), room["in_now"] == json!(true)) else {
             continue;
@@ -475,6 +530,12 @@ fn standing(p: &Profile) -> Option<Vec<RoomLane>> {
         if room["place"]["world"].as_str() != Some(world.as_str())
             || room["status"].as_str().is_some_and(|s| s != "Active")
         {
+            continue;
+        }
+        let Ok(place) = Place::deserialize(&room["place"]) else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
             continue;
         }
         // `scope.read_rooms` gives each room flat: its description's `kind` and `title` beside `room` and `place`.
@@ -489,10 +550,10 @@ fn standing(p: &Profile) -> Option<Vec<RoomLane>> {
             room: id.to_owned(),
             gate,
             reply_in_thread: false,
-            place: serde_json::from_value(room["place"].clone()).ok(),
+            place: Some(place),
         });
     }
-    Some(out)
+    Some(())
 }
 
 /// Whether the lead holds the lead seat of the project of this place (`project.read_seats` as the lead).
@@ -550,6 +611,7 @@ pub(super) fn lane_profile(p: &Profile, lane: &RoomLane, workspace: Option<PathB
             room: p.room.clone(),
             new: p.new.clone(),
             place: p.place,
+            all_worlds: one.place.world != p.place.world,
         });
     }
     one
@@ -894,7 +956,181 @@ pub(super) fn serve_rooms(p: &Profile) -> ClockResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hold_defect_tests::Seat;
     use super::*;
+    use crate::test_door::TestDoor;
+    use core_rows::scope::Axis;
+    use proofs_host::seats::id;
+
+    #[test]
+    fn only_a_lane_in_another_world_marks_its_profile_all_worlds() {
+        let seat = Seat::new("");
+        let p = &seat.profile;
+        let empty: RoomSet = serde_json::from_value(json!({"member": true})).unwrap();
+        assert!(empty.worlds.is_empty());
+        assert!(json!(empty).get("worlds").is_none());
+        let project = Place {
+            project: Axis::One(id("project")),
+            ..p.place
+        };
+        let other = Place::whole_world(id("other"));
+        let set: RoomSet = serde_json::from_value(json!({
+            "worlds": [other.world],
+            "rooms": [{"room": id("local"), "place": project}, {"room": id("away"), "place": other}]
+        }))
+        .unwrap();
+        assert_eq!(set.worlds, [other.world.to_hex()]);
+        let local = lane_profile(p, &set.rooms[0], None).lane_of.unwrap();
+        assert!(!local.all_worlds);
+        assert!(json!(local).get("all_worlds").is_none());
+        let away = lane_profile(p, &set.rooms[1], None).lane_of.unwrap();
+        assert!(away.all_worlds);
+        assert_eq!(away.place, p.place);
+    }
+
+    #[test]
+    fn decide_reads_the_room_but_tries_the_leads_model_at_home_first() {
+        let seat = Seat::new("");
+        let home = seat.profile.place;
+        let room = Place::whole_world(id("away"));
+        let lane = serde_json::from_value(json!({"room": id("room"), "place": room})).unwrap();
+        let mut p = lane_profile(&seat.profile, &lane, None);
+        let decide = serde_json::from_value(json!({})).unwrap();
+        let ping = serde_json::from_value(json!({"turn": id("turn")})).unwrap();
+        let answer =
+            |word: &str| json!({"answer": "done", "output": {"parts": [{"Text": {"text": word}}]}});
+        let cases = [
+            (answer("WAKE"), Word::Wake),
+            (
+                json!({"answer": "refused", "output": answer("WAKE")["output"]}),
+                Word::Quiet,
+            ),
+            (json!({"answer": "done", "output": {}}), Word::Quiet),
+        ];
+        for (i, (first, expected)) in cases.into_iter().enumerate() {
+            p.seats = p.seats.with_file_name(format!("decide-{i}"));
+            let door = TestDoor::open(&p.seats, move |verb, call| {
+                let result = match verb {
+                    "talk.read.turn" => json!({"answer": "done", "output": {
+                        "turn": {"messages": [{"text": "room words"}]}
+                    }}),
+                    "model.generate.unkept" if call["place"] == json!(home) => first.clone(),
+                    "model.generate.unkept" => answer("QUIET"),
+                    _ => Value::Null,
+                };
+                Some(json!({"result": result}))
+            });
+            assert_eq!(
+                ask(&p, &decide, std::slice::from_ref(&ping)),
+                Some(expected)
+            );
+            let turns = door.told("talk.read.turn");
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0]["place"], json!(room));
+            assert_eq!(turns[0]["args"]["room"], p.room);
+            let calls = door.told("model.generate.unkept");
+            assert_eq!(calls[0]["place"], json!(home));
+            assert!(
+                calls[0]["args"]["messages"]
+                    .to_string()
+                    .contains("room words")
+            );
+            if expected == Word::Wake {
+                assert_eq!(calls.len(), 1);
+            } else {
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[1]["place"], json!(room));
+                assert_eq!(calls[1]["args"], calls[0]["args"]);
+            }
+        }
+    }
+
+    #[test]
+    fn membership_asks_each_named_world_once_and_keeps_the_first_active_room() {
+        let seat = Seat::new("");
+        let mut p = seat.profile.clone();
+        p.seats = p.seats.with_file_name("membership");
+        let home = p.place;
+        let other = Place::whole_world(id("other"));
+        let project = Place {
+            project: Axis::One(id("project")),
+            ..other
+        };
+        let lead = p.lead.clone();
+        let door = TestDoor::open(&p.seats, move |verb, call| {
+            let output = match verb {
+                "scope.read_rooms" if call["place"] == json!(home) => json!([
+                    {"room": id("a"), "place": home, "in_now": true, "kind": "direct"},
+                    {"room": id("wrong"), "place": other, "in_now": true}
+                ]),
+                "scope.read_rooms" => json!([
+                    {"room": id("a"), "place": other, "in_now": true},
+                    {"room": id("b"), "place": other, "in_now": true, "status": "Active"},
+                    {"room": id("c"), "place": project, "in_now": true},
+                    {"room": id("left"), "place": other, "in_now": false},
+                    {"room": id("old"), "place": other, "in_now": true, "status": "Closed"},
+                    {"room": id("wrong"), "place": home, "in_now": true}
+                ]),
+                "project.read_seats" if call["place"] == json!(project) => json!({"lead": lead}),
+                _ => Value::Null,
+            };
+            Some(json!({"result": {"answer": "done", "output": output}}))
+        });
+        let worlds = [home.world, other.world, other.world];
+        let mut read = |member: bool, worlds: &[Id]| {
+            p.rooms =
+                Some(serde_json::from_value(json!({"member": member, "worlds": worlds})).unwrap());
+            standing(&p).unwrap()
+        };
+        let rooms = read(true, &worlds);
+        let found: Vec<_> = rooms
+            .iter()
+            .map(|r| (r.room.clone(), r.place, r.gate))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (id("a").to_hex(), Some(home), None),
+                (id("b").to_hex(), Some(other), Some(LaneGate::Mentions)),
+                (
+                    id("c").to_hex(),
+                    Some(project),
+                    Some(LaneGate::MentionsAndOwner)
+                ),
+            ]
+        );
+        assert_eq!(read(true, &[]), rooms[..1]);
+        assert_eq!(read(false, &worlds), rooms[..1]);
+        let calls = door.told("scope.read_rooms");
+        let places: Vec<_> = calls.iter().map(|call| call["place"].clone()).collect();
+        assert_eq!(places, [home, other, home, home].map(|place| json!(place)));
+    }
+
+    #[test]
+    fn only_failure_of_the_primary_world_loses_the_membership_read() {
+        let seat = Seat::new("");
+        let mut p = seat.profile.clone();
+        let home = p.place;
+        let other = Place::whole_world(id("unavailable"));
+        p.seats = p.seats.with_file_name("membership");
+        p.rooms = Some(
+            serde_json::from_value(json!({
+                "member": true, "worlds": [other.world, home.world]
+            }))
+            .unwrap(),
+        );
+        let door = TestDoor::open(&p.seats, move |_, call| {
+            if call["place"] != json!(home) {
+                return Some(json!({"error": {"data": {"word": "unavailable"}}}));
+            }
+            let room = json!({"room": id("room"), "in_now": true, "place": home});
+            Some(json!({"result": {"answer": "done", "output": [room]}}))
+        });
+        assert_eq!(standing(&p).unwrap()[0].place, Some(home));
+        p.place = other;
+        assert_eq!(standing(&p), None);
+        assert_eq!(door.told("scope.read_rooms").len(), 3);
+    }
 
     #[test]
     fn a_models_first_word_is_its_answer() {

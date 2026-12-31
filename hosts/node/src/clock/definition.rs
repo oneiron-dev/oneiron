@@ -10,6 +10,7 @@ use super::{
     boxed_turn, open_key, resolve_entry, valid, validate_entries,
 };
 use core_gate::types::CallId;
+use core_rows::scope::Place;
 use host_door_client::{
     OwnKey, ROUNDS, SIGN_THIS_FIRST, ask_calls, fresh_name, proofs_as, sign_asked,
 };
@@ -72,6 +73,16 @@ pub(super) fn resolve_again(
 }
 
 impl Profile {
+    /// The first definition read and, only within one world, its possible fallback. A lane
+    /// across worlds reads the definition at the lead's install alone.
+    fn definition_places(&self) -> (Place, Option<Place>) {
+        match &self.lane_of {
+            Some(set) if set.all_worlds && set.place.world != self.place.world => (set.place, None),
+            Some(set) if set.place != self.place => (self.place, Some(set.place)),
+            _ => (self.place, None),
+        }
+    }
+
     /// The lead's key is proven and it reads its bound definition now: what that says, `None` for a
     /// lead bound to none. With a definition that it cannot run from, this is no profile to run
     /// with: neither its own list nor the old command stands in.
@@ -80,11 +91,22 @@ impl Profile {
         let Some(definition) = &self.definition else {
             return Ok(None);
         };
-        let name = fresh_name();
-        let args = json!({"definition": definition, "version": null});
-        let reply = self.call(&self.lead_key, GET, args, &name)?;
-        let sampled = self.sampled(definition, &name, &reply);
-        sampled.map(Some).ok_or(InvalidProfile)
+        let (place, fallback) = self.definition_places();
+        let read = |at: Place| {
+            let name = fresh_name();
+            let args = json!({"definition": definition, "version": null});
+            self.call_at(&self.lead_key, &json!(at), GET, args, &name)
+                .map(|reply| (name, reply))
+        };
+        let (name, reply) = read(place)?;
+        if let Some(sampled) = self.sampled(definition, &name, &reply) {
+            return Ok(Some(sampled));
+        }
+        let home = fallback.ok_or(InvalidProfile)?;
+        let (name, reply) = read(home)?;
+        self.sampled_at(definition, &name, &reply, home, &[home])
+            .map(Some)
+            .ok_or(InvalidProfile)
     }
 
     /// The take named `call`, told on one line behind the lead's fresh read of `definition`. The
@@ -99,30 +121,54 @@ impl Profile {
         expect_entry: Option<&str>,
     ) -> ClockResult<(Reply, Option<Sampled>)> {
         let (lead, carrier) = (open_key(&self.lead_key)?, open_key(&self.carrier_key)?);
+        let (place, fallback) = self.definition_places();
         for _round in 0..=ROUNDS {
             let read = fresh_name();
-            let args = json!({"definition": definition, "version": null});
-            let line = [
-                self.told(&lead, GET, args, &read)?,
-                self.told(&carrier, TAKE, self.wake_args(expect_entry), call)?,
-            ];
+            let args = || json!({"definition": definition, "version": null});
+            let mut line = vec![self.told_at(&lead, place, GET, args(), &read)?];
+            // A fallback must be on the taking line too: a later read could see a later save.
+            // Use it only for a non-done room read, never to override a bad or inactive definition.
+            let retry = fallback.map(|home| (home, fresh_name()));
+            if let Some((home, name)) = &retry {
+                line.push(self.told_at(&lead, *home, GET, args(), name)?);
+            }
+            line.push(self.told_at(
+                &carrier,
+                self.place,
+                TAKE,
+                self.wake_args(expect_entry),
+                call,
+            )?);
             let answers = ask_calls(&self.seats, &line)?;
-            if answers[1]["error"]["data"]["word"] == SIGN_THIS_FIRST
+            let take = answers.last().ok_or(Unavailable)?;
+            if take["error"]["data"]["word"] == SIGN_THIS_FIRST
                 && sign_asked(&self.seats, &carrier, call)? > 0
             {
                 continue;
             }
-            let sampled = self.sampled(definition, &read, &answers[0]);
-            return Ok((self.wake_reply(TAKE, call, &answers[1])?, sampled));
+            let sampled = match retry {
+                Some((home, name)) if answers[0]["result"]["answer"] != "done" => {
+                    self.sampled_at(definition, &name, &answers[1], home, &[home])
+                }
+                _ => self.sampled(definition, &read, &answers[0]),
+            };
+            return Ok((self.wake_reply(TAKE, call, take)?, sampled));
         }
         Err(Unavailable)
     }
 
     /// One call of a line, with a proof of its own.
-    fn told(&self, key: &OwnKey, verb: &str, args: Value, name: &str) -> ClockResult<String> {
+    fn told_at(
+        &self,
+        key: &OwnKey,
+        place: Place,
+        verb: &str,
+        args: Value,
+        name: &str,
+    ) -> ClockResult<String> {
         let proof = proofs_as(&self.seats, key, &[name.to_owned()])?;
         let params = json!({
-            "as": proof[0], "place": self.place, "verb": verb, "args": args, "call": name,
+            "as": proof[0], "place": place, "verb": verb, "args": args, "call": name,
         });
         Ok(params.to_string())
     }
@@ -131,6 +177,23 @@ impl Profile {
     /// at this place, and the definition is on, not retired, shown in its newest version and names
     /// only models a turn can be run with: a boxed lead's kit may be for one model alone.
     fn sampled(&self, definition: &str, name: &str, reply: &Value) -> Option<Sampled> {
+        let (place, fallback) = self.definition_places();
+        match fallback {
+            Some(home) => self.sampled_at(definition, name, reply, place, &[place, home]),
+            None => self.sampled_at(definition, name, reply, place, &[place]),
+        }
+    }
+
+    /// The receipt must name the exact call place. A definition saved at home may also be
+    /// visible from a project room, but a read at home can only name home.
+    fn sampled_at(
+        &self,
+        definition: &str,
+        name: &str,
+        reply: &Value,
+        expected_call_place: Place,
+        allowed_seen_places: &[Place],
+    ) -> Option<Sampled> {
         #[derive(Deserialize)]
         struct Saved {
             name: String,
@@ -142,10 +205,12 @@ impl Profile {
         let read = result["answer"] == "done"
             && receipt["actor"] == json!({"kind": "Person", "id": self.lead})
             && receipt["verb"] == GET
-            && receipt["place"] == json!(self.place)
+            && receipt["place"] == json!(expected_call_place)
             && receipt["call"] == CallId::of(&[name.as_bytes()]).id().to_hex();
         let current = seen["made"]["definition"] == definition
-            && seen["place"] == json!(self.place)
+            && allowed_seen_places
+                .iter()
+                .any(|place| seen["place"] == json!(place))
             && seen["on"] == true
             && seen["retired"] == false
             && seen["made"]["version"] == seen["newest"];
@@ -611,6 +676,7 @@ mod tests {
                 room: house.room.clone(),
                 new: house.new.clone(),
                 place: house.place,
+                all_worlds: false,
             }),
             ..house.clone()
         };
@@ -678,6 +744,129 @@ mod tests {
             secondary.lead_ready().unwrap().map(|own| own.version),
             Some(2)
         );
+    }
+
+    #[test]
+    fn a_project_lane_can_see_its_home_definition_or_fall_back_to_a_home_read() {
+        use super::super::lanes::lane_profile;
+
+        let bound = Bound::new();
+        let home = bound.profile.place;
+        let project = |name| Place {
+            project: Axis::One(proofs_host::seats::id(name)),
+            ..home
+        };
+        let (room, third) = (project("room"), project("third"));
+        let lane = serde_json::from_value(json!({"room": id("room"), "place": room})).unwrap();
+        let mut p = lane_profile(&bound.profile, &lane, None);
+        // The first read may see home. Only a non-done first read lets the taking line use
+        // the second read, and that read must see home, not the room or any third place.
+        for (local_seen, home_seen, ready, taken) in [
+            (Some(home), third, true, true),
+            (None, home, true, true),
+            (None, room, false, false),
+            (Some(third), third, false, false),
+            (Some(third), home, true, false),
+        ] {
+            bound.begin(FIRST, vec![], 0);
+            let vault = bound.vault.clone();
+            let door = StandInDoor::new(move |method, params| {
+                let mut answer = vault.lock().unwrap().answer(method, params);
+                let show = |call: &Value, reply: &mut Value| {
+                    if call["verb"] != GET {
+                        return;
+                    }
+                    let seen = if call["place"] == json!(room) {
+                        local_seen
+                    } else {
+                        Some(home_seen)
+                    };
+                    if let Some(place) = seen {
+                        reply["result"]["output"]["place"] = json!(place);
+                    } else {
+                        *reply = refused("agentdef.no_such_definition");
+                    }
+                };
+                if method == "calls" {
+                    for (i, call) in params["calls"].as_array().unwrap().iter().enumerate() {
+                        show(call, &mut answer["result"]["answers"][i]);
+                    }
+                } else if method == "call" {
+                    show(params, &mut answer);
+                }
+                answer
+            });
+            p.seats = door.door.clone();
+            let result = p.lead_ready();
+            if ready {
+                assert_eq!(result.unwrap().unwrap().version, 1);
+            } else {
+                assert_eq!(result, Err(InvalidProfile));
+            }
+            let (wake, sampled) = p
+                .take_with_definition(&id("definition"), "take", None)
+                .unwrap();
+            assert!(matches!(wake, Reply::Done(w, _) if w.taken && w.takes == 1));
+            assert_eq!(sampled.map(|s| s.version), taken.then_some(1));
+            let heard = door.heard();
+            let reads: Vec<_> = heard
+                .iter()
+                .filter(|(_, call)| call["verb"] == GET)
+                .map(|(_, call)| call["place"].clone())
+                .collect();
+            if local_seen == Some(home) {
+                assert_eq!(reads, [json!(room)]);
+            } else {
+                assert_eq!(reads, [json!(room), json!(home)]);
+            }
+            let (_, batch) = heard.iter().find(|(method, _)| method == "calls").unwrap();
+            assert_eq!(batch["calls"][0]["place"], json!(room));
+        }
+    }
+
+    #[test]
+    fn a_cross_world_lane_reads_only_at_home_and_takes_only_in_the_room() {
+        use super::super::lanes::lane_profile;
+
+        let bound = Bound::new();
+        let home = bound.profile.place;
+        let room = Place::whole_world(proofs_host::seats::id("away"));
+        let lane = serde_json::from_value(json!({"room": id("room"), "place": room})).unwrap();
+        let p = lane_profile(&bound.profile, &lane, None);
+        let definition = id("definition");
+        let ready = p.lead_ready().unwrap().unwrap();
+        let (wake, sampled) = p.take_with_definition(&definition, "take", None).unwrap();
+        assert!(matches!(wake, Reply::Done(w, _) if w.taken));
+        assert_eq!(sampled, Some(ready));
+        let heard = bound._door.heard();
+        let calls: Vec<_> = heard
+            .iter()
+            .filter(|(_, call)| call["verb"] == GET)
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1["place"], json!(home));
+        let (_, batch) = heard.iter().find(|(method, _)| method == "calls").unwrap();
+        let line = batch["calls"].as_array().unwrap();
+        assert_eq!(line.len(), 2);
+        assert_eq!(line[0]["verb"], GET);
+        assert_eq!(line[0]["place"], json!(home));
+        assert_eq!(line[1]["verb"], TAKE);
+        assert_eq!(line[1]["place"], json!(room));
+
+        for act in [Act::Off, Act::Retire, Act::EraseTheNewest] {
+            bound.begin(FIRST.after(act), vec![], 0);
+            assert_eq!(p.lead_ready(), Err(InvalidProfile));
+            let (_, sampled) = p.take_with_definition(&definition, "take", None).unwrap();
+            assert_eq!(sampled, None);
+        }
+        bound.begin(FIRST, vec![], 0);
+        let call = json!({"verb": GET, "call": "read", "place": home});
+        let good = bound.vault.lock().unwrap().call(&call);
+        for field in ["receipt", "output"] {
+            let mut wrong = good.clone();
+            wrong["result"][field]["place"] = json!(room);
+            assert_eq!(p.sampled(&definition, "read", &wrong), None);
+        }
     }
 
     /// Only the lead's own read of this definition at this place counts, and only its newest list.

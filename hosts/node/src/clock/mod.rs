@@ -452,13 +452,17 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
     validate_raw_entries(&raw)?;
     let mut p: Profile = serde_json::from_value(raw.clone()).map_err(|_| InvalidProfile)?;
     p.entries.as_deref().map_or(Ok(()), validate_entries)?;
-    // A lane of a set acts at its room's own place, inside the set's world (the Owner's limits and word are by place).
-    let in_set = p.lane_of.as_ref().is_some_and(|set| {
-        set.place == Place::whole_world(p.place.world) && p.place.is_inside(&set.place)
-    });
-    valid(
-        raw["place"] == json!(p.place) && (p.place == Place::whole_world(p.place.world) || in_set),
-    )?;
+    // Even a lane at a whole-world place must agree with its set about crossing worlds.
+    valid(raw["place"] == json!(p.place))?;
+    valid(match &p.lane_of {
+        None => p.place == Place::whole_world(p.place.world),
+        Some(set) if set.all_worlds => {
+            set.place == Place::whole_world(set.place.world) && p.place.world != set.place.world
+        }
+        Some(set) => {
+            set.place == Place::whole_world(p.place.world) && p.place.is_inside(&set.place)
+        }
+    })?;
     valid(
         [&p.vault, &p.room, &p.lead, &p.carrier]
             .into_iter()
@@ -472,7 +476,8 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
             p.native.is_none()
                 && p.lane_of.is_none()
                 && !p.uses_box()
-                && set.rooms.iter().all(|lane| id(&lane.room)),
+                && set.rooms.iter().all(|lane| id(&lane.room))
+                && set.worlds.iter().all(|w| id(w)),
         )?;
     }
     if let Some(set) = &p.lane_of {
@@ -2417,6 +2422,53 @@ mod hold_defect_tests {
             let world = self.profile.place.world.to_hex();
             Store::open(&self.dir.path().join("store"), &self.profile.vault, &world).unwrap()
         }
+    }
+
+    #[test]
+    fn read_profile_checks_every_world_of_a_room_set() {
+        let seat = Seat::new("");
+        let read = |worlds: Value| {
+            let mut raw = json!(seat.profile);
+            raw["rooms"] = json!({"member": true, "worlds": worlds});
+            write_private(&seat.profile_path, &raw.to_string(), 0o600);
+            read_profile(&seat.profile_path)
+        };
+        let world = test_id(5);
+        assert!(read(json!([world])).is_ok());
+        assert_eq!(read(json!([world, "not-hex"])), Err(InvalidProfile));
+    }
+
+    #[test]
+    fn read_profile_requires_a_whole_world_home_and_explicit_cross_world_lane() {
+        use core_rows::scope::Axis;
+
+        let seat = Seat::new("");
+        let p = &seat.profile;
+        let read = |raw: &Value| {
+            write_private(&seat.profile_path, &raw.to_string(), 0o600);
+            read_profile(&seat.profile_path)
+        };
+        let mut raw = json!(p);
+        raw["room"] = json!(test_id(5));
+        raw["lane_of"] = json!({"room": p.room, "new": p.new, "place": p.place});
+        let other = Place::whole_world(test_id(6));
+        let project = Axis::One(test_id(7));
+        for place in [other, Place { project, ..other }] {
+            raw["place"] = json!(place);
+            raw["lane_of"]["all_worlds"] = json!(false);
+            assert_eq!(read(&raw), Err(InvalidProfile));
+            raw["lane_of"]["all_worlds"] = json!(true);
+            assert_eq!(read(&raw).unwrap().place, place);
+        }
+        raw["lane_of"]["place"] = json!(Place { project, ..p.place });
+        assert_eq!(read(&raw), Err(InvalidProfile));
+        raw["lane_of"]["place"] = json!(p.place);
+        raw["place"] = json!(Place { project, ..p.place });
+        assert_eq!(read(&raw), Err(InvalidProfile));
+        raw["lane_of"].as_object_mut().unwrap().remove("all_worlds");
+        assert!(read(&raw).is_ok());
+        raw["place"] = json!(other);
+        assert_eq!(read(&raw), Err(InvalidProfile));
     }
 
     fn control(due: bool) -> Control {
