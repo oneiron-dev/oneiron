@@ -340,7 +340,7 @@ fn cm11_loop_execute_wire_sets_model_ids_true() {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.6.0 1fe5978fa130491a58f869d13964d50957e8d3c15e8bbdca8751b954d178efda",
+        "0.7.0 2bd36c4583c43104aa3f1aa09535344ab367d8030ca45772c1ef04f5e1018843",
     );
 }
 
