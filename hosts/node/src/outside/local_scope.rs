@@ -195,7 +195,7 @@ pub fn install(
     scope: LocalScope,
     backend: Arc<dyn Backend + Send + Sync>,
 ) -> Result<(), String> {
-    install_with(opening, scope, backend, None)
+    install_with(opening, scope, backend, None).map(|_| ())
 }
 
 /// Installs the adapter as [`install`] does, with `node` to read this machine's own load: the
@@ -208,7 +208,17 @@ pub fn install_measured(
     backend: Arc<dyn Backend + Send + Sync>,
     node: measure::Node,
 ) -> Result<(), String> {
-    install_with(opening, scope, backend, Some(node))
+    install_measured_with_leases(opening, scope, backend, node).map(|_| ())
+}
+
+/// Install the measured scope and share its admission and job journal with local CUDA workers.
+pub fn install_measured_with_leases(
+    opening: &mut crate::Opening,
+    scope: LocalScope,
+    backend: Arc<dyn Backend + Send + Sync>,
+    node: measure::Node,
+) -> Result<Arc<dyn crate::local_models::GpuLeases>, String> {
+    Ok(install_with(opening, scope, backend, Some(node))?)
 }
 
 /// Installs the adapter as [`install`] does, or as [`install_measured`] does with a `node`, with `cards` as the watch
@@ -225,7 +235,7 @@ pub fn install_watching(
     let mut watches = watches.lock().unwrap_or_else(PoisonError::into_inner);
     watches.insert(scope.state.clone(), cards);
     drop(watches);
-    install_with(opening, scope, backend, node)
+    install_with(opening, scope, backend, node).map(|_| ())
 }
 
 /// The watch on the cards of each scope installed with one, by the scope's state folder. A port is made of fields an
@@ -244,7 +254,7 @@ fn install_with(
     scope: LocalScope,
     backend: Arc<dyn Backend + Send + Sync>,
     node: Option<measure::Node>,
-) -> Result<(), String> {
+) -> Result<Arc<LocalScopePort>, String> {
     validate_descriptor(&scope)?;
     let clock = opening.clock.clone();
     // A training run's take asks whether its attempts held their cards alone: this scope's word on its own attempts.
@@ -254,8 +264,11 @@ fn install_with(
         .local
         .insert(pack_model_training::ports::CARDS, cards);
     let port = Arc::new(LocalScopePort::new(scope, backend, clock, node));
-    opening.ports.outside.insert(Name::new(HOST_PORT), port);
-    Ok(())
+    opening
+        .ports
+        .outside
+        .insert(Name::new(HOST_PORT), port.clone());
+    Ok(port)
 }
 
 /// Exact structural and filesystem checks on `LocalScope` before opening the vault.
@@ -1388,6 +1401,7 @@ impl LocalScopePort {
             warm,
             devices: cards
                 .iter()
+                .filter(|_| !held.cuda)
                 .map(|card| card.offered(held.cards.get(&card.id)))
                 .collect(),
             threads_total,
@@ -1978,6 +1992,60 @@ impl LocalScopePort {
                 answer: far_answer(404, Vec::new()),
             },
         }
+    }
+}
+
+impl crate::local_models::GpuLeases for LocalScopePort {
+    fn acquire(&self, memory_bytes: u64) -> Result<crate::local_models::GpuLease, Refusal> {
+        use pack_gpu_jobs::forms::{DeviceClaim, Request, Sharing};
+
+        let node = self
+            .node
+            .as_ref()
+            .ok_or_else(|| Refusal::new(gpu_words::NO_DEVICE, "no local card reader"))?;
+        let cards = node.programs.cards();
+        let guard = self.lock_runtime();
+        let rt = guard
+            .as_ref()
+            .ok_or_else(|| invalid_scope("local scope is not bound"))?;
+        if !matches!(self.scope.drained_since(), Ok(None)) {
+            return Err(invalid_scope("local scope is draining"));
+        }
+        let held = held_here(rt);
+        let load = node.read_with_cards(host_threads(), &held, &cards);
+        let now = self.clock.now().authority;
+        if let Some(word) = start_barred(self.scope.machine, Some(load), &rt.facts, now) {
+            return Err(Refusal::new(word, "local GPU admission is closed"));
+        }
+
+        // No ordinal in neon-decode's strict launch schema. Require every visible
+        // card to fit its budget, and reserve the set exclusively in the journal.
+        let request = Request {
+            devices: vec![DeviceClaim {
+                kind: Name::new("gpu"),
+                count: u32::try_from(cards.len()).unwrap_or(u32::MAX).max(1),
+                memory_mib: memory_bytes.div_ceil(MIB),
+                features: Vec::new(),
+                sharing: Sharing::Exclusive,
+            }],
+            ..Request::default()
+        };
+        let devices: Vec<_> = cards
+            .iter()
+            .map(|card| card.offered(held.cards.get(&card.id)))
+            .collect();
+        pack_gpu_jobs::device::place_devices(&request, &devices, &[]).map_err(|reasons| {
+            let word = reasons
+                .into_iter()
+                .next()
+                .map_or(gpu_words::NO_DEVICE, |r| r.word);
+            Refusal::new(word, "no available GPU set for local inference")
+        })?;
+        let lease = rt.journal.lease_cuda().map_err(|err| match err {
+            job_journal::Error::Capacity => Refusal::new(gpu_words::DEVICE_BUSY, "GPU in use"),
+            _ => invalid_scope("cannot reserve the local GPU set"),
+        })?;
+        Ok(Box::new(lease))
     }
 }
 
@@ -3883,7 +3951,10 @@ fn start_barred(machine: Id, load: Option<Load>, facts: &VaultFacts, now: Moment
 /// What the units this host still holds have booked, by the job journal; an attempt that ended
 /// books nothing.
 fn held_here(rt: &Runtime) -> measure::Held {
-    let mut held = measure::Held::default();
+    let mut held = measure::Held {
+        cuda: job_journal::cuda_held(&rt.journal_dir),
+        ..measure::Held::default()
+    };
     for (key, meta) in &rt.durable.attempts {
         if meta.forgotten || meta.observed_end.is_some() {
             continue;
@@ -5429,6 +5500,39 @@ mod tests {
             is_look_up: false,
             within_ms: None,
         })
+    }
+
+    #[test]
+    fn local_models_cuda_lease_and_gpu_jobs_exclude_each_other() {
+        use crate::local_models::GpuLeases;
+
+        let machine = proofs_host::Machine::new();
+        let (port, unit) = scope_on(machine.folder(), two_cards());
+        let journal =
+            Journal::open(&machine.folder().join("journal"), MachineId(tid("machine"))).unwrap();
+        port.lock_runtime().as_mut().unwrap().facts.marks = EffectiveMarks::unproved();
+        assert!(port.acquire(4 * MIB).is_err());
+        port.lock_runtime().as_mut().unwrap().facts.marks = EffectiveMarks::defaults();
+        assert!(port.acquire(24_564 * MIB + 1).is_err());
+        let lease = port.acquire(4 * MIB).unwrap();
+        assert!(offer_of(&port).devices.is_empty());
+        assert_eq!(
+            journal.lease_cuda().unwrap_err(),
+            job_journal::Error::Capacity
+        );
+        // A placement based on a stale offer must also be stopped at actual launch.
+        let blocked = launch(&port, tid("blocked"), &CARDS[..1]);
+        assert!(matches!(blocked, SendOutcome::Failed { .. }));
+        assert!(unit.launches().is_empty());
+        drop(lease);
+        assert_eq!(offer_of(&port).devices.len(), 2);
+        let started: ScopeState = answered(launch(&port, tid("job"), &CARDS[..1]));
+        assert!(matches!(started, ScopeState::Running { .. }));
+        assert!(port.acquire(4 * MIB).is_err());
+        assert_eq!(
+            journal.lease_cuda().unwrap_err(),
+            job_journal::Error::Capacity
+        );
     }
 
     #[test]

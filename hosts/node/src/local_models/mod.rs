@@ -13,7 +13,8 @@ pub use device::{DeviceHandle, DeviceStats, DeviceWorker, LoadHandles};
 pub use organ::{LocalInferenceBody, LocalModelRuntime, ServeError};
 pub use pack_local_inference::device_talk::InputEncoding;
 pub use pool::{
-    GenerateError, LocalModelPool, PoolSettings, PoolStats, WorkerChannel, WorkerLauncher,
+    GenerateError, GpuLease, GpuLeases, LocalModelPool, PoolSettings, PoolStats, WorkerChannel,
+    WorkerLauncher,
 };
 pub use release::{
     GGUF_V3_MAGIC, LocalModelCatalog, LocalModelEntry, LocalModelsConfig, ModelLookupError,
@@ -32,7 +33,8 @@ use std::time::Duration;
 pub const LOCAL_RUNTIME_ENV: &str = "ONEIRON_LOCAL_RUNTIME";
 /// Environment variable naming the approved release record JSON for the local runtime.
 pub const LOCAL_RELEASE_ENV: &str = "ONEIRON_LOCAL_RELEASE";
-/// Environment variable listing local models (`<name>=<path>[:<sha256>]`, separated by `;`).
+/// Vault's weight cache directory, or the original `;` list of `<name>=<path>[:<sha256>]`.
+/// Use `--local-model` with a directory, or `--local-weights-cache` with a list.
 pub const LOCAL_MODELS_ENV: &str = "ONEIRON_LOCAL_MODELS";
 /// Environment variable naming an optional private run root directory for local workers.
 pub const LOCAL_RUN_ROOT_ENV: &str = "ONEIRON_LOCAL_RUN_ROOT";
@@ -42,6 +44,11 @@ pub const LOCAL_IDLE_UNLOAD_ENV: &str = "ONEIRON_LOCAL_IDLE_UNLOAD_SECS";
 fn parse_models_env(raw: &str) -> (LocalModelsConfig, Vec<String>) {
     let mut cfg = LocalModelsConfig::default();
     let mut warnings = Vec::new();
+    let raw = raw.trim();
+    if !raw.is_empty() && !raw.contains(['=', ';']) {
+        cfg.weights_cache = Some(PathBuf::from(raw));
+        return (cfg, warnings);
+    }
     for (index, item) in raw.split(';').map(str::trim).enumerate() {
         if item.is_empty() {
             continue;
@@ -98,6 +105,13 @@ pub fn apply_cli_flag(
             Some(Ok(()))
         }
         "--local-model" => Some(parse_model_spec(val).map(|entry| config.models.push(entry))),
+        "--local-weights-cache" => {
+            if val.trim().is_empty() {
+                return Some(Err("--local-weights-cache needs a directory".into()));
+            }
+            config.weights_cache = Some(PathBuf::from(val));
+            Some(Ok(()))
+        }
         "--local-run-root" => {
             config.run_root = Some(PathBuf::from(val));
             Some(Ok(()))
@@ -126,16 +140,18 @@ pub fn apply_cli_flag(
 /// - the `model.slot` `LocalPort` (`opening.ports.local`), and
 /// - the `pack-local-inference` `CompiledBody` (`opening.bodies`).
 ///
-/// If either file is missing or verification fails, registers NO `model.slot` port (unavailable).
+/// Missing files, failed verification or a CUDA release without a lease provider
+/// leave the port unavailable. A configured cache still supports fetching weights.
 pub fn install_on_opening(opening: &mut Opening, config: &LocalModelsConfig) -> bool {
-    let (Some(exe), Some(record)) = (&config.runtime_executable, &config.release_record) else {
+    let verified = config
+        .runtime_executable
+        .as_deref()
+        .zip(config.release_record.as_deref())
+        .and_then(|(exe, record)| VerifiedRuntime::load(exe, record).ok())
+        .filter(|release| !release.needs_cuda_lease() || config.gpu_leases.is_some());
+    let Some(verified) = verified else {
         opening.ports.local.remove(&MODEL_SLOT);
-        ensure_local_body(opening, None);
-        return false;
-    };
-    let Ok(verified) = VerifiedRuntime::load(exe, record) else {
-        opening.ports.local.remove(&MODEL_SLOT);
-        ensure_local_body(opening, None);
+        ensure_local_body(opening, None, config);
         return false;
     };
     let settings = PoolSettings {
@@ -143,6 +159,7 @@ pub fn install_on_opening(opening: &mut Opening, config: &LocalModelsConfig) -> 
         step_timeout: config.step_timeout,
         memory_bytes: config.memory_bytes,
         run_root: config.run_root.clone(),
+        gpu_leases: config.gpu_leases.clone(),
         idle_unload_timeout: config.idle_unload_timeout,
     };
     let runtime = Arc::new(LocalModelRuntime::native(
@@ -151,18 +168,24 @@ pub fn install_on_opening(opening: &mut Opening, config: &LocalModelsConfig) -> 
         settings,
     ));
     opening.ports.local.insert(MODEL_SLOT, runtime.clone());
-    ensure_local_body(opening, Some(runtime));
+    ensure_local_body(opening, Some(runtime), config);
     true
 }
 
-fn ensure_local_body(opening: &mut Opening, runtime: Option<Arc<LocalModelRuntime>>) {
+fn ensure_local_body(
+    opening: &mut Opening,
+    runtime: Option<Arc<LocalModelRuntime>>,
+    config: &LocalModelsConfig,
+) {
     let local_pin = pack_local_inference::declaration().pin();
     let has_local_decl = opening.compiled.iter().any(|d| d.pin() == local_pin);
     if !has_local_decl {
         return;
     }
     opening.bodies.retain(|body| body.pin() != local_pin);
-    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(LocalInferenceBody::new(runtime));
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(
+        LocalInferenceBody::with_weights_cache(runtime, config.weights_cache.clone()),
+    );
     opening.bodies.push(body);
 }
 
@@ -199,6 +222,33 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn local_models_directory_and_legacy_list_both_allow_a_cache_and_named_models() {
+        let (mut cfg, warnings) = parse_models_env("/vault/cache");
+        assert!(warnings.is_empty());
+        assert_eq!(cfg.weights_cache, Some(PathBuf::from("/vault/cache")));
+        assert!(cfg.models.is_empty());
+        apply_cli_flag(&mut cfg, "--local-model", "a=one.gguf")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.models.len(), 1);
+        apply_cli_flag(&mut cfg, "--local-weights-cache", "/vault/override")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.weights_cache, Some(PathBuf::from("/vault/override")));
+        assert!(parse_models_env("   ").0.weights_cache.is_none());
+        assert!(parse_models_env("/vault/cache;").0.weights_cache.is_none());
+
+        let (mut cfg, warnings) = parse_models_env("a=one.gguf;b=two.gguf");
+        assert!(warnings.is_empty());
+        assert!(cfg.weights_cache.is_none());
+        apply_cli_flag(&mut cfg, "--local-weights-cache", "/vault/cache")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.models.len(), 2);
+        assert_eq!(cfg.weights_cache, Some(PathBuf::from("/vault/cache")));
+    }
 
     #[test]
     fn local_models_env_parser_reports_invalid_spec_instead_of_silent_drop() {
@@ -341,6 +391,10 @@ mod tests {
             let req_id = frame["request_id"].as_u64().unwrap();
             let op = frame["op"].as_str().unwrap();
             let reply = match op {
+                "hello" if self.state.pins.model == "device" => json!({
+                    "v": 1, "op": "hello", "request_id": req_id,
+                    "epoch": self.state.epoch, "body": {"mode": "device"}
+                }),
                 "hello" => json!({
                     "v": 1,
                     "op": "hello",
@@ -400,6 +454,18 @@ mod tests {
                     .fetch_sub(1, Ordering::SeqCst);
                 self.state.alive.store(false, Ordering::SeqCst);
                 return Err(Refusal::new(CHILD_ENDED, "simulated mid-call crash"));
+            }
+            if self.state.pins.model == "device" {
+                let refused = json!({
+                    "v": 1, "op": "refused", "request_id": req_id,
+                    "epoch": self.state.epoch, "body": {"code": "not_loaded"}
+                });
+                self.state
+                    .outbound
+                    .lock()
+                    .unwrap()
+                    .push_back(serde_json::to_vec(&refused).unwrap());
+                return Ok(());
             }
             let max_tokens = frame["body"]["params"]["max_tokens"].as_u64().unwrap_or(1);
             let out_tokens = if is_probe { 1 } else { max_tokens.min(4) };
@@ -562,6 +628,12 @@ mod tests {
             Ok(Box::new(MockChannel { state }))
         }
 
+        fn serve_device(&self, spec: &NativeLaunchSpec) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            let mut pins = test_verified_runtime().pins_for_model(BlobHash::of(b"device"));
+            pins.model = "device".into();
+            self.serve(spec, &pins, &[])
+        }
+
         fn revoke(&self, _grant: &Id) -> usize {
             self.revoked.store(true, Ordering::SeqCst);
             let live = self.live.lock().unwrap();
@@ -579,6 +651,243 @@ mod tests {
         let path = machine.folder().join("local-a.gguf");
         fs::write(&path, bytes).unwrap();
         parse_model_spec(&format!("local-a={}", path.display())).unwrap()
+    }
+
+    fn slot_request() -> SlotRequest {
+        SlotRequest {
+            kind: CallKind::Generate,
+            model: "local-a".into(),
+            route: Route {
+                provider: "this-machine".into(),
+                codec: CODEC_LOCAL.into(),
+                host: None,
+                base_path: String::new(),
+                login: None,
+            },
+            messages: vec![Message {
+                role: Role::User,
+                parts: vec![Part::Text {
+                    text: "hello".into(),
+                    signature: None,
+                }],
+            }],
+            tools: Vec::new(),
+            params: BTreeMap::from([("max_tokens".into(), "4".into())]),
+            provider_options: BTreeMap::new(),
+            schema: None,
+            deadline: None,
+            limits: ModelLimits::default(),
+            voice: None,
+            raw_controls: Vec::new(),
+        }
+    }
+
+    // One GPU. A second acquisition fails while the first worker is alive, so
+    // crash recovery also proves release happened before the replacement launch.
+    struct TestGpu {
+        busy: Arc<AtomicBool>,
+        acquired: AtomicUsize,
+        released: std::sync::mpsc::Sender<()>,
+    }
+
+    struct Reservation(Arc<AtomicBool>, std::sync::mpsc::Sender<()>);
+
+    impl Drop for Reservation {
+        fn drop(&mut self) {
+            assert!(self.0.swap(false, Ordering::SeqCst));
+            let _ = self.1.send(());
+        }
+    }
+
+    impl GpuLeases for TestGpu {
+        fn acquire(&self, bytes: u64) -> Result<GpuLease, Refusal> {
+            assert_eq!(bytes, PoolSettings::default().memory_bytes);
+            if self.busy.swap(true, Ordering::SeqCst) {
+                return Err(Refusal::new(pack_gpu_jobs::words::DEVICE_BUSY, "busy"));
+            }
+            self.acquired.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Reservation(
+                self.busy.clone(),
+                self.released.clone(),
+            )))
+        }
+    }
+
+    fn test_gpu() -> (Arc<TestGpu>, std::sync::mpsc::Receiver<()>) {
+        let (released, rx) = std::sync::mpsc::channel();
+        let gpu = TestGpu {
+            busy: Arc::default(),
+            acquired: AtomicUsize::new(0),
+            released,
+        };
+        (Arc::new(gpu), rx)
+    }
+
+    fn test_pool(
+        launcher: &Arc<MockLauncher>,
+        backend: &str,
+        gpu: Option<Arc<TestGpu>>,
+    ) -> LocalModelPool {
+        let mut runtime = test_verified_runtime();
+        runtime.pins.backend = backend.into();
+        LocalModelPool::with_launcher(
+            launcher.clone(),
+            runtime,
+            id("test-grant"),
+            PoolSettings {
+                gpu_leases: gpu.map(|provider| provider as Arc<dyn GpuLeases>),
+                ..PoolSettings::default()
+            },
+        )
+    }
+
+    fn draw(pool: &LocalModelPool) -> Result<(), GenerateError> {
+        pool.generate(
+            BlobHash::of(b"model"),
+            Box::new(|| Ok(b"model".to_vec())),
+            generate_ask(),
+        )
+        .map(|_| ())
+    }
+
+    #[test]
+    fn cuda_configuration_requires_a_provider_but_does_not_book_until_launch() {
+        let machine = Machine::new();
+        let (exe, record) = write_release_pair(machine.folder(), b"binary", |r| {
+            r["backend"] = json!("cuda");
+        });
+        let mut config = LocalModelsConfig {
+            runtime_executable: Some(exe),
+            release_record: Some(record),
+            ..Default::default()
+        };
+        let mut opening =
+            Opening::on_this_machine(machine.folder().join("data"), machine.folder().join("keys"));
+        assert!(!install_on_opening(&mut opening, &config));
+        assert!(!opening.ports.local.contains_key(&MODEL_SLOT));
+        let (gpu, _) = test_gpu();
+        config.gpu_leases = Some(gpu.clone());
+        assert!(install_on_opening(&mut opening, &config));
+        assert!(opening.ports.local.contains_key(&MODEL_SLOT));
+        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn cuda_admission_precedes_launch_and_cpu_never_reserves() {
+        let launcher = Arc::new(MockLauncher::new());
+        let (gpu, _) = test_gpu();
+        let missing = test_pool(&launcher, "cuda", None);
+        assert!(matches!(draw(&missing), Err(GenerateError::NotReady(_))));
+        gpu.busy.store(true, Ordering::SeqCst);
+        let denied = test_pool(&launcher, "cuda", Some(gpu.clone()));
+        assert!(matches!(draw(&denied), Err(GenerateError::NotReady(_))));
+        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 0);
+        let cpu = test_pool(&launcher, "cpu", Some(gpu.clone()));
+        draw(&cpu).unwrap();
+        let metal = test_pool(&launcher, "metal", Some(gpu.clone()));
+        metal.set_device(Box::new(|_| Ok(())));
+        let call = pack_local_inference::device_talk::DeviceCall::of(
+            &slot_request(),
+            InputEncoding::TextJson,
+        )
+        .unwrap();
+        metal.talk(call, None).unwrap();
+        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn cuda_lease_survives_reuse_and_returns_on_crash_evict_and_shutdown() {
+        let launcher = Arc::new(MockLauncher::new());
+        let (gpu, releases) = test_gpu();
+        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
+        let hash = BlobHash::of(b"model");
+        draw(&pool).unwrap();
+        draw(&pool).unwrap();
+        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 1);
+        assert!(gpu.busy.load(Ordering::SeqCst));
+        launcher.arm_mid_call_crash(pool.stats().worker_pids[&hash].0);
+        draw(&pool).unwrap();
+        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 2);
+        assert!(pool.evict_model(hash));
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+        draw(&pool).unwrap();
+        drop(pool);
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert_eq!(releases.try_iter().count(), 3);
+    }
+
+    #[test]
+    fn cuda_lease_returns_even_on_a_quiet_crash_and_a_failed_start() {
+        let launcher = Arc::new(MockLauncher::new());
+        let (gpu, releases) = test_gpu();
+        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
+        draw(&pool).unwrap();
+        launcher.kill_all_workers();
+        // No pool command (even stats) and idle unload is disabled.
+        releases.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+        draw(&pool).unwrap();
+        pool.set_idle_unload_timeout(Some(Duration::from_millis(1)));
+        releases.recv_timeout(Duration::from_secs(5)).unwrap();
+        pool.set_idle_unload_timeout(None);
+        draw(&pool).unwrap();
+        pool.revoke();
+        releases.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(draw(&pool), Err(GenerateError::Revoked(_))));
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn device_worker_keeps_one_cuda_lease_until_stream_loss_or_stop() {
+        use pack_local_inference::device_talk::{DeviceCall, Ended};
+
+        let launcher = Arc::new(MockLauncher::new());
+        let (gpu, releases) = test_gpu();
+        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
+        pool.set_device(Box::new(|_| Ok(())));
+        let call = DeviceCall::of(&slot_request(), InputEncoding::TextJson).unwrap();
+        // A clean request refusal leaves the process and its lease standing.
+        for _ in 0..2 {
+            assert!(matches!(
+                pool.talk(call.clone(), None),
+                Ok(Ended::NotServed(_))
+            ));
+        }
+        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 1);
+        assert!(gpu.busy.load(Ordering::SeqCst));
+        let pid = launcher.live.lock().unwrap()[0].pid;
+        launcher.arm_mid_call_crash(pid);
+        assert!(matches!(
+            pool.talk(call.clone(), None),
+            Ok(Ended::NotServed(_))
+        ));
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+        pool.talk(call, None).unwrap();
+        assert!(gpu.busy.load(Ordering::SeqCst));
+        assert!(pool.evict(pool::WorkerKey::Device));
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert_eq!(releases.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn failed_device_load_returns_the_reservation() {
+        use pack_local_inference::device_talk::DeviceCall;
+
+        let launcher = Arc::new(MockLauncher::new());
+        let (gpu, releases) = test_gpu();
+        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
+        let busy = gpu.busy.clone();
+        pool.set_device(Box::new(move |_| {
+            assert!(busy.load(Ordering::SeqCst));
+            Err(Refusal::new(CHILD_ENDED, "failed load"))
+        }));
+        let call = DeviceCall::of(&slot_request(), InputEncoding::TextJson).unwrap();
+        assert!(matches!(
+            pool.talk(call, None),
+            Err(GenerateError::NotReady(_))
+        ));
+        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert_eq!(releases.try_iter().count(), 1);
     }
 
     fn generate_ask() -> TextGenerateAsk {
@@ -695,7 +1004,9 @@ mod tests {
             vec![model.clone()],
             PoolSettings::default(),
         ));
-        let body = LocalInferenceBody::new(Some(runtime.clone()));
+        let cache = machine.folder().join("weights");
+        let body =
+            LocalInferenceBody::with_weights_cache(Some(runtime.clone()), Some(cache.clone()));
         let place = Place::whole_world(id("home"));
         let cx = call_of_a_person(place, machine.now(), BTreeMap::new());
         let http = |status, body: &[u8]| {
@@ -758,11 +1069,40 @@ mod tests {
                 due_at: lab.cx.at,
             }]
         );
-        lab.rows.0.insert(key.clone(), stored);
         let subject = encode(&key);
         let direct = row.pin_digest.as_bytes().to_vec();
 
-        // No partial write when the second file is held, unavailable or refused.
+        // A valid pin substituted under another pin's key must not reach disk or the source.
+        let mut other = row.clone();
+        other.pin.files[1].bytes += 1;
+        let wrong =
+            core_pack_api::rows::store::Draft::in_form(key.clone(), kinds::WEIGHTS, place, &other)
+                .unwrap()
+                .stamped(&stamp("weights"));
+        lab.rows.0.insert(wrong.0, wrong.1);
+        lab.ports.borrow_mut().clear();
+        let error = lab.call(&jobs::FETCH, subject.clone()).unwrap_err();
+        assert_eq!(error.word, words::PIN_REFUSED);
+        assert!(lab.ports.borrow().is_empty());
+        assert!(!cache.exists());
+        lab.rows.0.insert(key.clone(), stored);
+
+        let no_cache = LocalInferenceBody::unavailable();
+        let no_cache_lab = BodyAlone::new(
+            &no_cache,
+            call_of_a_person(place, machine.now(), BTreeMap::new()),
+            lab.rows.clone(),
+            [],
+        );
+        let error = no_cache_lab
+            .call(&jobs::FETCH, subject.clone())
+            .unwrap_err();
+        assert_eq!(error.word, words::NOT_READY);
+        assert!(no_cache_lab.ports.borrow().is_empty());
+
+        let dir = cache.join(&row.pin_digest);
+        let cached = dir.join("local-a.gguf");
+        // A held, unavailable or refused file publishes no partial data or Present row.
         let held = HeldAct(id("waiting"));
         lab.answers
             .borrow_mut()
@@ -770,24 +1110,22 @@ mod tests {
         let waiting = lab.call(&jobs::FETCH, subject.clone()).unwrap();
         assert_eq!(waiting.waits_on, Some(held));
         assert!(waiting.batch.is_empty());
+        assert_eq!(fs::read(dir.join("LICENSE")).unwrap(), licence);
+        assert!(!cached.exists());
         let refusal = Refusal::new(words::PIN_REFUSED, "source refused");
         for (answer, word) in [
             (http(503, &bytes), words::NOT_READY),
             (PortAnswer::Answered(Vec::new()), words::NOT_READY),
             (PortAnswer::Refused(refusal), words::PIN_REFUSED),
         ] {
-            lab.answers
-                .borrow_mut()
-                .extend([http(200, licence), answer]);
+            lab.answers.borrow_mut().push_back(answer);
             let error = lab.call(&jobs::FETCH, subject.clone()).unwrap_err();
             assert_eq!(error.word, word);
         }
 
         let mut tampered = bytes.clone();
         tampered[0] ^= 1;
-        lab.answers
-            .borrow_mut()
-            .extend([http(200, licence), http(200, &tampered)]);
+        lab.answers.borrow_mut().push_back(http(200, &tampered));
         let failed = lab.call(&jobs::FETCH, direct.clone()).unwrap();
         let mismatch = WeightsState::Failed {
             word: "local.hash_mismatch".into(),
@@ -795,7 +1133,12 @@ mod tests {
         };
         assert_eq!(written(&failed).2.state, mismatch);
 
-        for args in [subject, direct] {
+        assert!(!cached.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Even a Present row must fetch every file again after losing the cache.
+        for args in [subject, direct.clone()] {
+            fs::remove_dir_all(&dir).unwrap();
             lab.ports.borrow_mut().clear();
             lab.answers
                 .borrow_mut()
@@ -817,6 +1160,29 @@ mod tests {
             }
             lab.rows.0.insert(updated, stored);
         }
+        assert_eq!(fs::read(&cached).unwrap(), bytes);
+        assert_eq!(fs::read(dir.join("LICENSE")).unwrap(), licence);
+
+        // No source calls or rewrites on a hit; a same-length corrupt file is not a hit.
+        use std::os::unix::fs::MetadataExt;
+        for folder in [&cache, &dir] {
+            assert_eq!(fs::metadata(folder).unwrap().mode() & 0o777, 0o700);
+        }
+        let before = fs::metadata(&cached).unwrap();
+        assert_eq!(before.mode() & 0o777, 0o600);
+        let hit = lab.call(&jobs::FETCH, direct.clone()).unwrap();
+        assert_eq!(fs::metadata(&cached).unwrap().ino(), before.ino());
+        assert_eq!(written(&hit).2.state, WeightsState::Present);
+        assert!(lab.ports.take().is_empty());
+        fs::write(&cached, &tampered).unwrap();
+        lab.answers.borrow_mut().push_back(http(200, &bytes));
+        let repaired = lab.call(&jobs::FETCH, direct).unwrap();
+        assert_eq!(written(&repaired).2.state, WeightsState::Present);
+        let calls = lab.ports.take();
+        assert_eq!(calls.len(), 1);
+        let request = RequestFrame::read(&calls[0].1).unwrap();
+        assert_eq!(request.path, fetch_path(&want.pin, "local-a.gguf").unwrap());
+        assert_eq!(fs::read(&cached).unwrap(), bytes);
         runtime
             .serve_named_model(&model.model, generate_ask(), None)
             .unwrap();
@@ -1069,32 +1435,7 @@ mod tests {
         };
 
         // 1. Named local model via `local.slot.serve` loads worker once.
-        let req = SlotRequest {
-            kind: CallKind::Generate,
-            model: "local-a".into(),
-            route: Route {
-                provider: "this-machine".into(),
-                codec: CODEC_LOCAL.into(),
-                host: None,
-                base_path: String::new(),
-                login: None,
-            },
-            messages: vec![Message {
-                role: Role::User,
-                parts: vec![Part::Text {
-                    text: "hello".into(),
-                    signature: None,
-                }],
-            }],
-            tools: Vec::new(),
-            params: BTreeMap::from([("max_tokens".into(), "4".into())]),
-            provider_options: BTreeMap::new(),
-            schema: None,
-            deadline: None,
-            limits: ModelLimits::default(),
-            voice: None,
-            raw_controls: Vec::new(),
-        };
+        let req = slot_request();
         let input = ActInput {
             args: postcard::to_allocvec(&req).unwrap(),
             ..ActInput::default()

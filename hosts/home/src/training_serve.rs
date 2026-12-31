@@ -46,6 +46,7 @@ pub fn configure_ports(ports: &mut Ports) {
             step_timeout: told.step_timeout,
             memory_bytes: told.memory_bytes,
             run_root: told.run_root,
+            gpu_leases: told.gpu_leases,
             idle_unload_timeout: None,
         };
         let named = NamedRuntime {
@@ -133,6 +134,8 @@ impl LocalPort for DeviceEvaluator {
         let texts: Texts = serde_json::from_str(&ask.region).map_err(|_| unreadable())?;
         let texts = (texts.probes.len() + texts.tasks.len()) as u32;
         let step = self.settings.step_timeout;
+        // This one-shot worker bypasses the pool. Drop the talk before its reservation.
+        let _lease = self.settings.reserve(&self.runtime)?;
         let mut talk = Talk {
             channel: self.launcher.serve_device(&self.launch())?,
             step,
@@ -394,6 +397,25 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::thread;
+
+    #[test]
+    fn cuda_evaluation_cannot_bypass_admission_by_launching_outside_the_pool() {
+        use proofs_host::models::decision_worker::{DecisionWorker, Refuses};
+
+        let worker = DecisionWorker::new(Refuses::Nothing);
+        let mut runtime = worker.runtime();
+        runtime.pins.backend = "cuda".into();
+        let evaluator = DeviceEvaluator::new(worker.launcher(), runtime, worker.settings());
+        let ask = EvaluatorAsk {
+            models: Vec::new(),
+            top_k: 1,
+            score_ids: Vec::new(),
+            region: json!({"probes": [], "tasks": []}).to_string(),
+        };
+        let request = postcard::to_allocvec(&ask).unwrap();
+        let error = evaluator.call(&EVALUATOR_RUN, &request).unwrap_err();
+        assert_eq!(error.word, host_node::child::CHILD_NOT_STARTED);
+    }
 
     struct StepFrame {
         op: &'static str,

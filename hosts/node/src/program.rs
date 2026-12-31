@@ -688,8 +688,6 @@ impl Program {
         peers.extend(mesh.peer_machines());
         let mut opening = self.opening(data, keys);
         opening.embedders = embedders;
-        let _local_models_ready =
-            crate::local_models::install_on_opening(&mut opening, &local_models);
         let mut native = None;
         if let Some(file) = local_scope_file {
             let text = match std::fs::read_to_string(file) {
@@ -717,16 +715,20 @@ impl Program {
                 || Arc::new(host_job_unit::Linux::new()) as _,
                 |units| units.backend.clone(),
             );
-            if let Err(e) = crate::outside::local_scope::install_measured(
+            match crate::outside::local_scope::install_measured_with_leases(
                 &mut opening,
                 scope,
                 units,
                 crate::outside::local_scope::measure::Node::proc(),
             ) {
-                eprintln!("host.local_scope_invalid: {e}");
-                return ExitCode::from(1);
+                Ok(leases) => local_models.gpu_leases = Some(leases),
+                Err(e) => {
+                    eprintln!("host.local_scope_invalid: {e}");
+                    return ExitCode::from(1);
+                }
             }
         }
+        crate::local_models::install_on_opening(&mut opening, &local_models);
         if let Some(native) = &native {
             // The Gate keeps no output of an off-the-record ask: the serving host keeps the routing pack's own
             // answer until its taker says that it holds it.

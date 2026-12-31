@@ -34,6 +34,8 @@ pub(super) struct Held {
     pub cards: BTreeMap<String, (Id, Moment)>,
     /// Total booked on each shared card. A held card with no share is booked whole.
     pub shared_mib: BTreeMap<String, u64>,
+    /// The native inference worker has no per-card selector.
+    pub cuda: bool,
 }
 
 impl Held {
@@ -44,6 +46,7 @@ impl Held {
         let device = card.offered(self.cards.get(&card.id));
         let total = device.memory_mib;
         let leased = match device.held_by {
+            _ if self.cuda => total,
             None => 0,
             Some(_) => self.shared_mib.get(&card.id).copied().unwrap_or(total),
         };
@@ -94,6 +97,15 @@ impl Node {
     /// One fresh reading. The free memory is what the kernel calls available, with no booking
     /// taken off it; the bookings stand beside it.
     pub(super) fn read(&self, threads: u32, held: &Held) -> Load {
+        self.read_with_cards(threads, held, &self.programs.cards())
+    }
+
+    pub(super) fn read_with_cards(
+        &self,
+        threads: u32,
+        held: &Held,
+        cards: &[super::cards::Card],
+    ) -> Load {
         let threads = u64::from(threads);
         let ram = self.ram_mib().map(|(total, free)| Capacity {
             total,
@@ -104,12 +116,7 @@ impl Node {
         let unheld_mib = ram
             .as_ref()
             .map(|r| r.total.saturating_sub(r.free).saturating_sub(r.leased));
-        let cards: Vec<_> = self
-            .programs
-            .cards()
-            .iter()
-            .map(|card| held.card_load(card))
-            .collect();
+        let cards: Vec<_> = cards.iter().map(|card| held.card_load(card)).collect();
         let strengths: BTreeSet<_> = cards.iter().map(|card| card.kind.clone()).collect();
         Load {
             threads: Some(Capacity {

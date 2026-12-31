@@ -35,8 +35,10 @@ use std::time::{Duration, Instant};
 const LOCAL_MODEL_BUDGET_SETTING: Name = Name::new("local.on");
 const SHUTDOWN_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROBE_EVENTS: usize = 64;
+const SWEEP_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Portable framed channel to one supervised native worker process.
+/// Portable framed channel to one supervised native worker process. Dropping a
+/// channel must stop its process before the pool returns its GPU reservation.
 pub trait WorkerChannel: Send {
     fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal>;
     fn send_frame_with_region(
@@ -140,6 +142,21 @@ impl WorkerLauncher for NativeSupervisor {
     }
 }
 
+/// A reservation lives from before launch through the channel's last drop (or reap).
+/// The concrete guard and how it releases the device belong to the host scheduler.
+pub type GpuLease = Box<dyn Send>;
+
+/// Admission for a verified CUDA runtime. A refusal must not start an unleased worker.
+pub trait GpuLeases: Send + Sync {
+    fn acquire(&self, memory_bytes: u64) -> Result<GpuLease, Refusal>;
+}
+
+impl std::fmt::Debug for dyn GpuLeases {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GpuLeases")
+    }
+}
+
 /// Runtime parameters for the persistent worker pool.
 #[derive(Clone, Debug)]
 pub struct PoolSettings {
@@ -147,6 +164,8 @@ pub struct PoolSettings {
     pub step_timeout: Duration,
     pub memory_bytes: u64,
     pub run_root: Option<PathBuf>,
+    /// Required for CUDA only. Admission happens once per worker, not per request.
+    pub gpu_leases: Option<Arc<dyn GpuLeases>>,
     /// Idle unload timeout from Setting; `None` = never evict idle workers.
     pub idle_unload_timeout: Option<Duration>,
 }
@@ -158,8 +177,22 @@ impl Default for PoolSettings {
             step_timeout: Duration::from_secs(60),
             memory_bytes: 4 << 30,
             run_root: None,
+            gpu_leases: None,
             idle_unload_timeout: None,
         }
+    }
+}
+
+impl PoolSettings {
+    /// Reserve the verified backend before launch. Keep the guard until the channel is gone.
+    pub fn reserve(&self, release: &VerifiedRuntime) -> Result<Option<GpuLease>, Refusal> {
+        if !release.needs_cuda_lease() {
+            return Ok(None);
+        }
+        let leases = self.gpu_leases.as_ref().ok_or_else(|| {
+            Refusal::new(CHILD_NOT_STARTED, "CUDA workers need a GPU lease provider")
+        })?;
+        leases.acquire(self.memory_bytes).map(Some)
     }
 }
 
@@ -221,7 +254,9 @@ enum PoolCommand {
 }
 
 struct ActiveWorker {
+    // Fields drop in declaration order: kill/reap the child before returning the GPU.
     channel: Box<dyn WorkerChannel>,
+    _lease: Option<GpuLease>,
     epoch: String,
     model_pin: String,
     worker_json: JsonValue,
@@ -467,17 +502,29 @@ impl PoolState {
     }
 
     fn sweep_idle(&mut self) {
-        let Some(timeout) = self.settings.idle_unload_timeout else {
+        let timeout = self.settings.idle_unload_timeout;
+        let watch = self.release.needs_cuda_lease();
+        if timeout.is_none() && !watch {
             return;
-        };
+        }
         let expired: Vec<BlobHash> = self
             .workers
             .iter()
-            .filter(|(_, worker)| worker.last_used.elapsed() >= timeout)
+            .filter(|(_, worker)| {
+                timeout.is_some_and(|limit| worker.last_used.elapsed() >= limit)
+                    || (watch && !worker.channel.is_alive())
+            })
             .map(|(hash, _)| *hash)
             .collect();
         for hash in expired {
             self.evict(WorkerKey::Model(hash));
+        }
+        if self
+            .device
+            .as_ref()
+            .is_some_and(|d| d.expired(timeout, watch))
+        {
+            self.evict(WorkerKey::Device);
         }
     }
 
@@ -512,6 +559,9 @@ impl PoolState {
             &pins,
             &model_bytes,
             self.settings.step_timeout,
+            self.settings
+                .reserve(&self.release)
+                .map_err(map_start_refusal)?,
         )?;
         self.spawns = self.spawns.saturating_add(1);
         self.epoch.fetch_add(1, Ordering::Relaxed);
@@ -524,7 +574,6 @@ impl PoolState {
         mut loader: ModelBytesLoader,
         ask: TextGenerateAsk,
     ) -> Result<TextGenerateOutcome, GenerateError> {
-        self.sweep_idle();
         if let Some(existing) = self.workers.get(&model_hash)
             && !existing.channel.is_alive()
         {
@@ -577,7 +626,9 @@ impl PoolState {
     fn handle_talk(&mut self, asked: &Asked) -> Result<Ended, GenerateError> {
         let spec = self.launch_spec();
         match &mut self.device {
-            Some(device) => device.talk(self.launcher.as_ref(), &spec, asked),
+            Some(device) => device.talk(self.launcher.as_ref(), &spec, asked, || {
+                self.settings.reserve(&self.release)
+            }),
             None => Err(GenerateError::NotReady("no device worker is set".into())),
         }
     }
@@ -611,15 +662,19 @@ impl PoolState {
 
 fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
     loop {
+        // A quiet CUDA worker can die with no commands pending and idle unload disabled.
+        // Bound how long that can strand its lease. CPU-only pools still sleep indefinitely.
+        let watch = state.release.needs_cuda_lease()
+            && (!state.workers.is_empty() || state.device.as_ref().is_some_and(Device::loaded));
         let next = match state.settings.idle_unload_timeout {
+            None if watch => rx.recv_timeout(SWEEP_INTERVAL),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(timeout) => {
-                let slice = timeout
-                    .min(Duration::from_millis(250))
-                    .max(Duration::from_millis(10));
+                let slice = timeout.min(SWEEP_INTERVAL).max(Duration::from_millis(10));
                 rx.recv_timeout(slice)
             }
         };
+        state.sweep_idle();
         match next {
             Ok(PoolCommand::Generate {
                 model_hash,
@@ -648,16 +703,13 @@ fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
                 let _ = reply.send(state.evict(worker));
             }
             Ok(PoolCommand::Stats { reply }) => {
-                state.sweep_idle();
                 let _ = reply.send(state.stats());
             }
             Ok(PoolCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 state.shutdown_all();
                 return;
             }
-            Err(RecvTimeoutError::Timeout) => {
-                state.sweep_idle();
-            }
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -684,6 +736,7 @@ fn spawn_and_qualify(
     pins: &NativePins,
     model_bytes: &[u8],
     timeout: Duration,
+    lease: Option<GpuLease>,
 ) -> Result<ActiveWorker, GenerateError> {
     let pins_json = serde_json::to_value(pins)
         .map_err(|err| GenerateError::NotReady(format!("encode pins: {err}")))?;
@@ -749,6 +802,7 @@ fn spawn_and_qualify(
 
     Ok(ActiveWorker {
         channel,
+        _lease: lease,
         epoch,
         model_pin: pins.model.clone(),
         worker_json: hello.body["worker"].clone(),

@@ -1,4 +1,4 @@
-//! A keepsake launch pins one file and the release's CPU build, not the process epoch.
+//! A text launch pins one file and the verified release backend, not the process epoch.
 
 use crate::exl3_frame::TEXT_JSON;
 use crate::weights_pin::is_sha256_hex;
@@ -29,7 +29,7 @@ fn identity_agrees(identity: &JsonValue, pins: &JsonValue, epoch: &str) -> bool 
         && pins["model"].as_str().is_some_and(file_pin)
         && pins["tokenizer"] == pins["model"]
         && pins["template"] == "none"
-        && pins["backend"] == "cpu"
+        && matches!(pins["backend"].as_str(), Some("cpu" | "cuda"))
         && known(&pins["runtime"])
         && known(&pins["library_version"])
         && known(&pins["kernel_sha256"])

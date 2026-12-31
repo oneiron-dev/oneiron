@@ -3,6 +3,8 @@
 //! Both `model.slot.continue` (via `LocalPort`) and `local.slot.serve` / `local.slot.describe`
 //! (via `CompiledBody`) execute on the exact same [`LocalModelRuntime`] and [`LocalModelPool`].
 
+mod weights_cache;
+
 use super::device::{DeviceHandle, LoadHandles};
 use super::pool::{
     GenerateError, LocalModelPool, PoolSettings, PoolStats, WorkerKey, WorkerLauncher,
@@ -39,11 +41,12 @@ use pack_local_inference::this_machine::{OrganProcess, described, model_here};
 use pack_local_inference::vault_bytes::{
     self, Branch, BranchFinish, ContinuationReply, Refusal as VaultRefusal,
 };
-use pack_local_inference::weights_pin::{PinRefusal, card_path};
-use pack_local_inference::weights_state::file_held;
+use pack_local_inference::weights_pin::{PinRefusal, card_path, check_pin};
+use pack_local_inference::weights_state::{file_held, next_file};
 use pack_local_inference::{declaration, jobs, kinds, ports, verbs, words};
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -295,19 +298,35 @@ fn map_generate_error(err: GenerateError) -> ServeError {
 pub struct LocalInferenceBody {
     declaration: Declaration,
     runtime: Option<Arc<LocalModelRuntime>>,
+    weights_cache: Option<PathBuf>,
 }
 
 impl LocalInferenceBody {
-    /// Entry wired with no verified local runtime (every serve returns structured `local.not_ready`).
+    /// Entry wired with no verified local runtime and no weights cache (every serve returns
+    /// structured `local.not_ready`, and a fetch refuses rather than marking weights present
+    /// with no bytes on disk).
     pub fn unavailable() -> Self {
         Self::new(None)
     }
 
-    /// Entry wired to an optional verified [`LocalModelRuntime`].
+    /// Entry wired to an optional verified [`LocalModelRuntime`], with fetches persisting
+    /// nowhere (`with_weights_cache` is the persisting entry).
     pub fn new(runtime: Option<Arc<LocalModelRuntime>>) -> Self {
+        Self::with_weights_cache(runtime, None)
+    }
+
+    /// Entry wired to an optional verified [`LocalModelRuntime`] whose fetches persist
+    /// verified weight files under `weights_cache`, one `<root>/<pin_digest>/<path>` file
+    /// per pinned file. With `None`, a fetch refuses: a pin is never marked present
+    /// without its bytes on disk.
+    pub fn with_weights_cache(
+        runtime: Option<Arc<LocalModelRuntime>>,
+        weights_cache: Option<PathBuf>,
+    ) -> Self {
         Self {
             declaration: declaration(),
             runtime,
+            weights_cache,
         }
     }
 
@@ -349,6 +368,7 @@ impl LocalInferenceBody {
             return Ok(slot_answer(not_ready_answer()));
         };
         if let Some(encoding) = rt.encoding_of(&asked.model) {
+            rt.apply_idle_timeout(idle_setting);
             let left = |until: Moment| Duration::from_millis(until.0.saturating_sub(cx.at.0));
             return talk(rt, &asked, encoding, asked.deadline.map(left));
         }
@@ -449,8 +469,32 @@ impl LocalInferenceBody {
             .ok()
             .filter(|row| row.pin_digest.as_bytes() == key.key.as_slice())
             .ok_or_else(missing)?;
+        // Never use a stored key as a cache path without rechecking its pin.
+        check_pin(&row.pin)
+            .map_err(|why| Refusal::new(words::PIN_REFUSED, pin_refusal_text(&why)))?;
+        if core_base::hex::encode(&ContentHash::of(&pin_stored_bytes(&row.pin)).0) != row.pin_digest
+        {
+            return Err(Refusal::new(
+                words::PIN_REFUSED,
+                "weights pin digest mismatch",
+            ));
+        }
+        let root = self.weights_cache.as_deref().ok_or_else(|| {
+            Refusal::new(words::NOT_READY, "local weights cache is not configured")
+        })?;
+        let unavailable = |_: std::io::Error| {
+            Refusal::new(words::NOT_READY, "cannot read or persist local weights")
+        };
         let (mut run, mut step) = fetch_starts(&row);
         while let FetchStep::Get { path, request_path } = step {
+            let pinned = next_file(&run).ok_or_else(missing)?;
+            let entry =
+                weights_cache::Entry::open(root, &row.pin_digest, pinned).map_err(unavailable)?;
+            if let Some(hash) = entry.verified().map_err(unavailable)? {
+                run = file_held(&run, &path, pinned.bytes, &hash);
+                step = fetch_next(&run);
+                continue;
+            }
             let (_, answer) = source_file(core, request_path);
             let body = match answer {
                 PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -460,11 +504,15 @@ impl LocalInferenceBody {
                     return Err(Refusal::new(words::NOT_READY, "no weight file answer"));
                 }
             };
-            let sha256 = digest(&SHA256, &body)
+            let sha256: [u8; 32] = digest(&SHA256, &body)
                 .as_ref()
                 .try_into()
                 .expect("SHA-256 is 32 bytes");
-            run = file_held(&run, &path, body.len() as u64, &sha256);
+            let checked = file_held(&run, &path, body.len() as u64, &sha256);
+            if !matches!(checked.state, WeightsState::Failed { .. }) {
+                entry.publish(&body).map_err(unavailable)?;
+            }
+            run = checked;
             step = fetch_next(&run);
         }
         // A slow fetch must not put a pin back after a drop or overwrite a new want.

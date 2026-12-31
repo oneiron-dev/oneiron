@@ -5,7 +5,7 @@
 //! and the caller. A refusal, a cancel or an answer that failed leaves the worker as it stands. A stream that broke,
 //! or a cancel that is not followed by the release, ends it: the next call starts another one.
 
-use super::pool::{GenerateError, WorkerChannel, WorkerLauncher, map_start_refusal};
+use super::pool::{GenerateError, GpuLease, WorkerChannel, WorkerLauncher, map_start_refusal};
 use crate::child::native::NativeLaunchSpec;
 use crate::child::{CHILD_ENDED, CHILD_REVOKED};
 use core_base::register::Refusal;
@@ -65,6 +65,9 @@ impl Asked {
 /// A started device worker and its socket.
 pub struct DeviceWorker {
     channel: Box<dyn WorkerChannel>,
+    // Drop only after the channel has stopped the process, even on a failed load.
+    _lease: Option<GpuLease>,
+    last_used: Instant,
     epoch: Option<String>,
     last_id: u64,
     step: Duration,
@@ -92,9 +95,12 @@ impl DeviceWorker {
     fn start(
         launcher: &dyn WorkerLauncher,
         spec: &NativeLaunchSpec,
+        lease: Option<GpuLease>,
     ) -> Result<DeviceWorker, Refusal> {
         let mut worker = DeviceWorker {
             channel: launcher.serve_device(spec)?,
+            _lease: lease,
+            last_used: Instant::now(),
             epoch: None,
             last_id: 0,
             step: spec.budget.step,
@@ -220,12 +226,24 @@ impl Device {
         self.worker.take().is_some()
     }
 
+    pub(super) fn loaded(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    pub(super) fn expired(&self, timeout: Option<Duration>, watch: bool) -> bool {
+        self.worker.as_ref().is_some_and(|worker| {
+            timeout.is_some_and(|limit| worker.last_used.elapsed() >= limit)
+                || (watch && !worker.channel.is_alive())
+        })
+    }
+
     /// Serves one call by the standing worker, or by a new one with its handles loaded.
     pub(super) fn talk(
         &mut self,
         launcher: &dyn WorkerLauncher,
         spec: &NativeLaunchSpec,
         asked: &Asked,
+        reserve: impl FnOnce() -> Result<Option<GpuLease>, Refusal>,
     ) -> Result<Ended, GenerateError> {
         // A call that is over before its turn is not sent.
         if let Some(ended) = asked.stopped(Instant::now() + spec.budget.step) {
@@ -234,10 +252,15 @@ impl Device {
         let standing = self.worker.take();
         let mut worker = match standing.filter(|worker| worker.channel.is_alive()) {
             Some(worker) => worker,
-            None => self.start(launcher, spec).map_err(map_start_refusal)?,
+            None => {
+                let lease = reserve().map_err(map_start_refusal)?;
+                self.start(launcher, spec, lease)
+                    .map_err(map_start_refusal)?
+            }
         };
         match worker.talk(asked) {
             Ok(ended) => {
+                worker.last_used = Instant::now();
                 self.worker = Some(worker);
                 if let Ended::Answered(answered) = &ended {
                     self.stats.last_receipt = Some(answered.receipt.clone());
@@ -256,8 +279,9 @@ impl Device {
         &mut self,
         launcher: &dyn WorkerLauncher,
         spec: &NativeLaunchSpec,
+        lease: Option<GpuLease>,
     ) -> Result<DeviceWorker, Refusal> {
-        let mut worker = DeviceWorker::start(launcher, spec)?;
+        let mut worker = DeviceWorker::start(launcher, spec, lease)?;
         self.stats.starts += 1;
         (self.load)(&mut worker)?;
         self.pool_epoch.fetch_add(1, Ordering::Relaxed);

@@ -18,7 +18,7 @@ use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// GGUF v3 file prefix (complete little-endian revision, matching `vault_bytes::decode_request`).
@@ -146,6 +146,11 @@ impl VerifiedRuntime {
         Self { build, pins }
     }
 
+    /// Lease policy follows the release pin, never a request or a worker's self-report.
+    pub(super) fn needs_cuda_lease(&self) -> bool {
+        self.pins.backend == "cuda"
+    }
+
     /// Builds the complete 8-key launch pins for a single verified model file digest.
     pub fn pins_for_model(&self, model_hash: BlobHash) -> NativePins {
         let model_pin = format!("blake3:{}", model_hash.to_hex());
@@ -227,7 +232,11 @@ pub struct LocalModelsConfig {
     pub runtime_executable: Option<PathBuf>,
     pub release_record: Option<PathBuf>,
     pub models: Vec<LocalModelEntry>,
+    /// Vault-private directory for fetched pins. No destination means no fetch.
+    pub weights_cache: Option<PathBuf>,
     pub run_root: Option<PathBuf>,
+    /// Host scheduler for CUDA launches, installed with the measured local scope.
+    pub gpu_leases: Option<Arc<dyn super::pool::GpuLeases>>,
     /// Idle unload timeout from Setting; `None` = models stay loaded indefinitely.
     pub idle_unload_timeout: Option<Duration>,
     pub pages: u32,
@@ -241,7 +250,9 @@ impl Default for LocalModelsConfig {
             runtime_executable: None,
             release_record: None,
             models: Vec::new(),
+            weights_cache: None,
             run_root: None,
+            gpu_leases: None,
             idle_unload_timeout: None,
             pages: 2,
             step_timeout: Duration::from_secs(60),

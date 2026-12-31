@@ -45,6 +45,21 @@ fn hello(pins: &Value) -> Value {
     })
 }
 
+#[test]
+fn cuda_hello_still_requires_verified_matching_launch_pins() {
+    let cpu = pins();
+    let mut cuda = cpu.clone();
+    cuda["backend"] = json!("cuda");
+    let worker = hello(&cuda);
+    assert!(neon::hello_agrees(&worker, Some(EPOCH), &cuda, true));
+    assert!(!neon::hello_agrees(&worker, Some(EPOCH), &cuda, false));
+    assert!(!neon::hello_agrees(&worker, Some(EPOCH), &cpu, true));
+    assert!(!neon::hello_agrees(&hello(&cpu), Some(EPOCH), &cuda, true));
+    let mut wrong = worker;
+    wrong["worker"]["identity"]["backend"] = json!("cpu");
+    assert!(!neon::hello_agrees(&wrong, Some(EPOCH), &cuda, true));
+}
+
 fn framed(payload: &[u8]) -> Vec<u8> {
     let mut bytes = (payload.len() as u64).to_be_bytes().to_vec();
     bytes.extend_from_slice(payload);

@@ -281,6 +281,17 @@ pub fn committed(dir: &Path, key: Id) -> Result<Option<Record>, Error> {
     Ok(Snapshot::read(dir)?.record(key))
 }
 
+const CUDA_LOCK: &str = "local-cuda.lock";
+
+/// A shared probe does not contend with other readers. Only a missing file
+/// (no inference launches yet) or a successful probe proves the cards free.
+pub(super) fn cuda_held(dir: &Path) -> bool {
+    match File::open(dir.join(CUDA_LOCK)) {
+        Ok(file) => file.try_lock_shared().is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 struct Locked<'a> {
     dir: &'a Path,
     directory: File,
@@ -327,6 +338,35 @@ impl Journal {
         };
         journal.lock()?;
         Ok(journal)
+    }
+
+    /// Neon currently has no card selector. Hold the whole CUDA set, not a
+    /// guessed ordinal. Check the durable jobs and take the transient lock under
+    /// the same writer lock as `check_device`, including across journal handles.
+    /// This file is never unlinked: the open description, not its existence,
+    /// owns the reservation and a host exit cannot strand one.
+    pub(super) fn lease_cuda(&self) -> Result<File, Error> {
+        let locked = self.lock()?;
+        if locked
+            .snapshot
+            .jobs
+            .values()
+            .any(|job| job.live() && job.request.resource.device().is_some())
+        {
+            return Err(Error::Capacity);
+        }
+        let lease = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(CUDA_LOCK))
+            .map_err(io)?;
+        lease.try_lock().map_err(|why| match why {
+            fs::TryLockError::WouldBlock => Error::Capacity,
+            fs::TryLockError::Error(_) => Error::Io,
+        })?;
+        Ok(lease)
     }
 
     fn lock_directory(&self) -> Result<File, Error> {
@@ -588,6 +628,9 @@ impl Locked<'_> {
     /// The device is free here, and no live job on it stands against this one: one that has the device alone stands
     /// against every other, and those that share it state no more memory together than it has.
     fn check_device(&self, name: &str, resource: &Resource, facts: &Facts) -> Result<(), Error> {
+        if cuda_held(self.dir) {
+            return Err(Error::Capacity);
+        }
         let live = self.snapshot.jobs.values().filter(|job| job.live());
         let mut there = live
             .map(|job| &job.request.resource)
