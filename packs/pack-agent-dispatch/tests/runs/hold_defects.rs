@@ -7,8 +7,8 @@
 //!    under the transport exception even with an empty agent verb set.
 
 use crate::seat::{
-    ScriptedSeat, create_note, definition_fields, home, note_step, open_vault_with, receipts_for,
-    save_and_admit, start_child, stored_note_titles,
+    ScriptedSeat, create_note, definition_fields, elsewhere, home, note_create_args, note_step,
+    open_vault_with, receipts_for, save_and_admit, start_child, stored_note_titles,
 };
 use core_gate::types::ReceiptEnd;
 use core_grant::Reach;
@@ -17,8 +17,9 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View, Want};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View, Want};
 use core_pack_api::{
     ActContext, ActInput, Answer, AnswerNotAtHand, ArmMove, BodyForm, Callers, CompiledBody,
     CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, NextMove, Pin,
@@ -1524,5 +1525,1245 @@ fn bound_seat_skipping_forward_cannot_commit_pack_state_under_empty_verb_set() {
     assert_eq!(
         applied_count, 2,
         "clean control child must record 2 applied transport steps: {seat_receipts:?}"
+    );
+}
+
+/// Under an empty agent verb cut, a non-forwarded bound seat fill may commit source-bound
+/// `ReaderRule::ReadersOfSources` rows inside `cut.places`, while Gate STILL blocks:
+/// - non-`ReadersOfSources` private puts, work enqueues, and job arms/disarms;
+/// - even `ReadersOfSources` puts after `core.forward(...)` (`blind_submitted`);
+/// - escalated non-model write verbs (such as `notes.create` and a `model.slot` owner's
+///   non-`EFFECT_A_MODEL_ANSWERS` admin write verb) called directly via `core.call_verb`;
+/// - `ReadersOfSources` puts outside `active.record.cut.places`.
+#[test]
+fn native_loop_child_still_blocks_private_writes_escalated_verbs_and_post_forward_puts() {
+    const GRD_PACK: Name = Name::new("grdseat");
+    const GRD_DESC: Name = Name::new("grdseat.desc");
+    const GRD_RUN: Name = Name::new("grdseat.run");
+    const GRD_NOTE: Name = Name::new("grdseat.note");
+    const GRD_PRIVATE: Name = Name::new("grdseat.private");
+    const GRD_SOURCED: Name = Name::new("grdseat.sourced");
+    const GRD_FX: Name = Name::new("grdseat.fx");
+    const GRD_ERR: Name = Name::new("grdseat.err");
+
+    const MS_PACK: Name = Name::new("model");
+    const MS_PORT: Name = Name::new("model.slot");
+    const MS_SERVE: Name = Name::new("model.slot.serve");
+    const MS_ADMIN_PUT: Name = Name::new("model.provider.put");
+    const MS_FX: Name = Name::new("model.fx");
+
+    #[derive(Clone, Copy)]
+    enum GuardCase {
+        AllowedSourcedRow,
+        PrivateRowRefused,
+        PostForwardSourcedRefused,
+        CallNotesCreateRefused,
+        CallSlotAdminWriteRefused,
+        OutOfPlaceSourcedRefused,
+    }
+
+    fn slot_owner_decl() -> Declaration {
+        let mut d = Declaration::new(MS_PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: MS_FX,
+            guarded: false,
+        }];
+        d.ports_offered = vec![
+            core_pack_api::PortDecl::new(
+                MS_PORT,
+                Name::new("model.form.req"),
+                Name::new("model.form.ans"),
+            )
+            .with(core_pack_api::PortOperation::new(
+                MS_SERVE,
+                core_pack_api::Reach::Inside,
+                Name::new("model.form.req"),
+                Name::new("model.form.ans"),
+            )),
+        ];
+        let extra = [
+            Name::new("model.generate.unkept"),
+            Name::new("model.bind"),
+            Name::new("model.attempt.free.unkept"),
+            Name::new("model.heal.report"),
+        ];
+        d.verbs = std::iter::once(MS_ADMIN_PUT)
+            .chain(extra.iter().cloned())
+            .map(|v| {
+                VerbDecl::write(
+                    v,
+                    Name::new("model.form.req"),
+                    Name::new("model.form.ans"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &[MS_FX],
+                )
+            })
+            .collect();
+        d.grant_asked.powers = std::iter::once(MS_ADMIN_PUT)
+            .chain(extra)
+            .chain(std::iter::once(powers::READ))
+            .collect();
+        d
+    }
+
+    struct SlotOwnerBody {
+        decl: Declaration,
+        admin_ran: Arc<Mutex<u32>>,
+    }
+
+    impl CompiledBody for SlotOwnerBody {
+        fn pin(&self) -> Pin {
+            self.decl.pin()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if name == &MS_ADMIN_PUT {
+                *self.admin_ran.lock().unwrap() += 1;
+            }
+            Ok(Answer::default())
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(vec![HookOutcome::Continue])
+        }
+    }
+
+    fn grd_decl() -> Declaration {
+        use pack_agent_dispatch::forms::names as df;
+        let mut d = Declaration::new(GRD_PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![
+            KindDecl::new(GRD_PRIVATE, GRD_PRIVATE, Shape::Table),
+            KindDecl::new(GRD_SOURCED, GRD_SOURCED, Shape::Table)
+                .read_by(ReaderRule::ReadersOfSources),
+        ];
+        d.effects = vec![EffectDecl {
+            name: GRD_FX,
+            guarded: false,
+        }];
+        d.ports_filled = vec![ports::SEAT];
+        d.verbs = vec![
+            VerbDecl::read(GRD_DESC, df::SEAT_NOTHING, df::SEAT_DESCRIBED)
+                .filling(ports::SEAT, ports::SEAT_DESCRIBE),
+            VerbDecl::write(
+                GRD_RUN,
+                df::SEAT_RUN,
+                df::SEAT_ENDED,
+                REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[GRD_FX],
+            )
+            .filling(ports::SEAT, ports::SEAT_RUN),
+            VerbDecl::read(GRD_NOTE, df::SEAT_NOTE, df::SEAT_NOTED)
+                .filling(ports::SEAT, ports::SEAT_NOTE),
+        ];
+        d.grant_asked.powers = [
+            GRD_DESC,
+            GRD_RUN,
+            GRD_NOTE,
+            note_verbs::CREATE,
+            MS_ADMIN_PUT,
+            powers::READ,
+        ]
+        .into_iter()
+        .collect();
+        d.words.error_words = vec![GRD_ERR];
+        d
+    }
+
+    struct GuardSeat {
+        decl: Declaration,
+        sourced_kind: KindDecl,
+        cases: Arc<Mutex<BTreeMap<Id, GuardCase>>>,
+        call_verb_words: Arc<Mutex<BTreeMap<Id, Name>>>,
+    }
+
+    impl CompiledBody for GuardSeat {
+        fn pin(&self) -> Pin {
+            self.decl.pin()
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if name == &GRD_DESC {
+                return Ok(Answer {
+                    output: postcard::to_allocvec(&pack_agent_dispatch::forms::SeatDescribed {
+                        outside: false,
+                    })
+                    .unwrap(),
+                    ..Answer::default()
+                });
+            }
+            if name == &GRD_NOTE {
+                return Ok(Answer {
+                    output: postcard::to_allocvec(&pack_agent_dispatch::forms::SeatNoted {
+                        taken: false,
+                    })
+                    .unwrap(),
+                    ..Answer::default()
+                });
+            }
+            let frame: ActInput =
+                postcard::from_bytes(input).map_err(|_| Refusal::new(GRD_ERR, "frame"))?;
+            let run: SeatRun =
+                postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(GRD_ERR, "run"))?;
+            let prompt = run.child.as_ref().expect("child start").prompt.clone();
+            let case = *self
+                .cases
+                .lock()
+                .unwrap()
+                .get(&run.id)
+                .expect("case registered");
+            let ended = postcard::to_allocvec(&SeatEnded {
+                end: DispatchSeatEnd::Ended,
+                undone: Vec::new(),
+                streams: Vec::new(),
+            })
+            .unwrap();
+            let put_sourced = |place: Place| -> Result<Batch, Refusal> {
+                let writer = WriteContext {
+                    writer: core.memory().writer().unwrap_or(Writer {
+                        id: cx.actor.id,
+                        class: WriterClass::Outside,
+                    }),
+                    at: cx.at,
+                };
+                let key = RowKey::by_id(GRD_SOURCED, run.id);
+                let draft = Draft::of(key, GRD_SOURCED, place, &run.id);
+                core.memory().put_table_row(
+                    view,
+                    &self.sourced_kind,
+                    &writer,
+                    draft,
+                    &[prompt.clone()],
+                )
+            };
+            match case {
+                GuardCase::AllowedSourcedRow => Ok(Answer {
+                    output: ended,
+                    batch: put_sourced(cx.place)?,
+                    ..Answer::default()
+                }),
+                GuardCase::PrivateRowRefused => {
+                    let key = RowKey::by_id(GRD_PRIVATE, run.id);
+                    Ok(Answer {
+                        output: ended,
+                        batch: Batch::new().put(Draft::of(key, GRD_PRIVATE, cx.place, &99u32)),
+                        ..Answer::default()
+                    })
+                }
+                GuardCase::PostForwardSourcedRefused => {
+                    // Submit a blind forward first, then try to commit even a ReadersOfSources row.
+                    let batch = put_sourced(cx.place)?;
+                    let fwd_input = ActInput {
+                        args: postcard::to_allocvec(&note_create_args(
+                            "BlockedFwd",
+                            "empty verb cut",
+                        ))
+                        .unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let _ = core.forward(
+                        &note_verbs::CREATE,
+                        &fwd_input,
+                        &core_pack_api::Narrowing::default(),
+                    );
+                    Ok(Answer {
+                        output: ended,
+                        batch,
+                        ..Answer::default()
+                    })
+                }
+                GuardCase::CallNotesCreateRefused => {
+                    let args = ActInput {
+                        args: postcard::to_allocvec(&note_create_args(
+                            "EscalatedNote",
+                            "must be refused",
+                        ))
+                        .unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    match core.call_verb(&note_verbs::CREATE, &args) {
+                        InnerCall::Refused(r) => {
+                            self.call_verb_words.lock().unwrap().insert(run.id, r.word);
+                        }
+                        other => {
+                            panic!("notes.create via core.call_verb must be refused: {other:?}")
+                        }
+                    }
+                    Ok(Answer {
+                        output: ended,
+                        ..Answer::default()
+                    })
+                }
+                GuardCase::CallSlotAdminWriteRefused => {
+                    let args = ActInput::default().encode();
+                    match core.call_verb(&MS_ADMIN_PUT, &args) {
+                        InnerCall::Refused(r) => {
+                            self.call_verb_words.lock().unwrap().insert(run.id, r.word);
+                        }
+                        other => panic!(
+                            "slot owner admin write via core.call_verb must be refused: {other:?}"
+                        ),
+                    }
+                    Ok(Answer {
+                        output: ended,
+                        ..Answer::default()
+                    })
+                }
+                GuardCase::OutOfPlaceSourcedRefused => {
+                    // Build a valid ReadersOfSources batch at `elsewhere()` (outside `cut.places = [home()]`).
+                    let batch = put_sourced(elsewhere())?;
+                    Ok(Answer {
+                        output: ended,
+                        batch,
+                        ..Answer::default()
+                    })
+                }
+            }
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(vec![HookOutcome::Continue])
+        }
+    }
+
+    let gdecl = grd_decl();
+    let sourced_kind = gdecl
+        .kinds
+        .iter()
+        .find(|k| k.name == GRD_SOURCED)
+        .cloned()
+        .unwrap();
+    let mdecl = slot_owner_decl();
+    let cases = Arc::new(Mutex::new(BTreeMap::new()));
+    let call_verb_words = Arc::new(Mutex::new(BTreeMap::new()));
+    let admin_ran = Arc::new(Mutex::new(0u32));
+    let mut vault = open_vault_with(
+        ScriptedSeat::new(),
+        vec![
+            (
+                mdecl.clone(),
+                Box::new(SlotOwnerBody {
+                    decl: mdecl,
+                    admin_ran: admin_ran.clone(),
+                }),
+            ),
+            (
+                gdecl.clone(),
+                Box::new(GuardSeat {
+                    decl: gdecl,
+                    sourced_kind,
+                    cases: cases.clone(),
+                    call_verb_words: call_verb_words.clone(),
+                }),
+            ),
+        ],
+    );
+
+    let place = home();
+    let prompt = create_note(&mut vault, "Guard prompt", "strict cut guards", place);
+    let (saved, _) = save_and_admit(
+        &mut vault,
+        definition_fields("guard-seat-agent", vec![powers::READ], Some(GRD_PACK)),
+        place,
+    );
+    let owner = vault.owner_person().0;
+    let spawn_case = |vault: &mut Vault, tag: &[u8], case: GuardCase| -> Id {
+        let key = Id::of(Purpose::new("dispatch.hold_defects.guard"), &[tag]);
+        let cid = child_id(&owner, &key);
+        cases.lock().unwrap().insert(cid, case);
+        let sp = start_child(
+            vault,
+            None,
+            &SpawnArgs {
+                definition: saved.made.definition,
+                version: Some(saved.made.version),
+                need: Name::new("guard.check"),
+                prompt: prompt.clone(),
+                narrowing: Some(Narrowing {
+                    verbs: Vec::new(),
+                    places: vec![place],
+                }),
+                id: Some(key),
+            },
+            place,
+        );
+        assert_eq!(sp.child, cid);
+        cid
+    };
+
+    let c_ok = spawn_case(&mut vault, b"ok-sourced", GuardCase::AllowedSourcedRow);
+    let c_priv = spawn_case(&mut vault, b"priv", GuardCase::PrivateRowRefused);
+    let c_post_fwd = spawn_case(
+        &mut vault,
+        b"post-fwd",
+        GuardCase::PostForwardSourcedRefused,
+    );
+    let c_notes = spawn_case(&mut vault, b"notes", GuardCase::CallNotesCreateRefused);
+    let c_admin = spawn_case(
+        &mut vault,
+        b"slot-admin",
+        GuardCase::CallSlotAdminWriteRefused,
+    );
+    let c_oob = spawn_case(
+        &mut vault,
+        b"oob-place",
+        GuardCase::OutOfPlaceSourcedRefused,
+    );
+
+    vault.tick_reports(18);
+
+    // 1. Only the valid in-place non-forwarded ReadersOfSources row committed.
+    let sourced_ids: Vec<Id> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, _)| k.table == GRD_SOURCED)
+        .filter_map(|(k, _)| Id::from_stored(&k.key))
+        .collect();
+    assert_eq!(
+        sourced_ids,
+        vec![c_ok],
+        "only non-forwarded in-place ReadersOfSources row may commit (never post-forward or out-of-place)"
+    );
+    assert!(
+        !vault
+            .stored_rows()
+            .iter()
+            .any(|(k, _)| k.table == GRD_PRIVATE),
+        "non-ReadersOfSources private table write must never commit"
+    );
+
+    // 2. Escalated non-model write verbs via core.call_verb were both refused gate.run_narrowed.
+    let words = call_verb_words.lock().unwrap();
+    assert_eq!(
+        words.get(&c_notes).map(|w| w.as_str()),
+        Some("gate.run_narrowed"),
+        "notes.create via core.call_verb must be refused gate.run_narrowed: {words:?}"
+    );
+    assert_eq!(
+        words.get(&c_admin).map(|w| w.as_str()),
+        Some("gate.run_narrowed"),
+        "model.slot owner admin write via core.call_verb must be refused gate.run_narrowed: {words:?}"
+    );
+    assert_eq!(*admin_ran.lock().unwrap(), 0);
+    assert_eq!(
+        stored_note_titles(&mut vault),
+        vec!["Guard prompt".to_string()],
+        "no escalated note may have been created"
+    );
+
+    // 3. Private row and post-forward ReadersOfSources row refused with gate.carry_answer_not_kept;
+    //    out-of-place ReadersOfSources row refused with gate.run_narrowed.
+    let seat_receipts = receipts_for(&mut vault, &GRD_RUN);
+    let not_kept_count = seat_receipts
+        .iter()
+        .filter(|r| {
+            r.end == ReceiptEnd::Refused
+                && r.word.as_ref().map(|w| w.as_str()) == Some("gate.carry_answer_not_kept")
+        })
+        .count();
+    assert_eq!(
+        not_kept_count, 2,
+        "private put ({c_priv:?}) and post-forward ReadersOfSources put ({c_post_fwd:?}) must both be refused gate.carry_answer_not_kept: {seat_receipts:?}"
+    );
+    let oob_refused_count = seat_receipts
+        .iter()
+        .filter(|r| {
+            r.end == ReceiptEnd::Refused
+                && r.word.as_ref().map(|w| w.as_str()) == Some("gate.run_narrowed")
+        })
+        .count();
+    assert_eq!(
+        oob_refused_count, 1,
+        "out-of-place ReadersOfSources put ({c_oob:?}) must be refused gate.run_narrowed: {seat_receipts:?}"
+    );
+}
+
+/// End-to-end native `pack-agent-loop` child run under real Gate with an in-test `model.slot`
+/// offering pack (`model`) and an in-test `model.slot` wire filler (`wirefill`):
+/// - Starter and child person Grants hold NO `model.*` powers and `bound.verbs` is restricted to
+///   `["notes.list"]`;
+/// - Try 0 persists `loop.step` (`Half::Opened`) with `ReaderRule::ReadersOfSources` lineage;
+/// - Try 1 invokes read-only window helpers (`model.offers`, `agentdef.get`) and
+///   `model.generate.unkept` -> `model.bind` (writing a pack-owned `model.fill` row in child's
+///   place) + `model.attempt.free.unkept` -> `core.call_port` on `model.slot` filler returning a
+///   plain-text `CallAnswered`, persists `loop.step` (`Half::Closed`, `StepEnd::Rested`), and ends
+///   the child run (`SeatEnd::Ended` / `loop.rested`);
+/// - `loop.steps` shows the complete step + plain-text reply to an authorized viewer at child's
+///   place and hides it from a viewer authorized only at another place;
+/// - Erasing the child prompt erases the `loop.step` rows via `ReadersOfSources` lineage.
+#[test]
+fn native_loop_child_persists_steps_calls_model_slot_and_completes_plain_text_reply() {
+    use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
+    use pack_agent_loop::forms::{
+        BoundHead, CallAnswered, CallAsked, CallKind, Finish, OffersAsked, OffersWithContexts,
+        Part, Projection, StepEnd, StepShown, StepsAsked, StepsShown,
+    };
+    use pack_agent_loop::steps::{Half, step_key};
+    use pack_agent_loop::{
+        PACK as LOOP_PACK, kinds as loop_kinds, verbs as loop_verbs, words as loop_words,
+    };
+
+    const MODEL_PACK: Name = Name::new("model");
+    const MODEL_SLOT: Name = Name::new("model.slot");
+    const MODEL_SLOT_SERVE: Name = Name::new("model.slot.serve");
+    const MODEL_FILL: Name = Name::new("model.fill");
+    const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    const MODEL_BIND: Name = Name::new("model.bind");
+    const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    const MODEL_OFFERS: Name = Name::new("model.offers");
+    const MODEL_PROVIDER_PUT: Name = Name::new("model.provider.put");
+    const MODEL_HEAL_REPORT: Name = Name::new("model.heal.report");
+    const MODEL_FX_ROWS: Name = Name::new("model.rows");
+    const MODEL_FX_WALK: Name = Name::new("model.walk_bound");
+    const MODEL_FX_SENT: Name = Name::new("model.request_sent");
+    const MODEL_ERR: Name = Name::new("model.test_err");
+
+    const WIREFILL_PACK: Name = Name::new("wirefill");
+    const WIREFILL_SERVE: Name = Name::new("wirefill.serve");
+    const WIREFILL_FX: Name = Name::new("wirefill.request_rows");
+    const WIREFILL_ERR: Name = Name::new("wirefill.test_err");
+
+    const FORM_SLOT_REQ: Name = Name::new("model.form.slot_request");
+    const FORM_SLOT_ANS: Name = Name::new("model.form.slot_answer");
+    const FORM_CALL_ASKED: Name = Name::new("model.form.call_asked");
+    const FORM_CALL_ANSWERED: Name = Name::new("model.form.call_answered");
+    const FORM_OFFERS_ASKED: Name = Name::new("model.form.offers_asked");
+    const FORM_OFFERS_SHOWN: Name = Name::new("model.form.offers_shown");
+    const FORM_BOUND: Name = Name::new("model.form.bound");
+    const FORM_PROVIDER: Name = Name::new("model.form.provider");
+    const FORM_ROWS_CHANGED: Name = Name::new("model.form.rows_changed");
+
+    const REPLY_TEXT: &str = "Plain text child reply from model slot.";
+    const MODEL_NAME: &str = "test-slot-model";
+    const PROMPT_TEXT: &str = "Answer directly in plain text.";
+
+    #[derive(Clone, Copy, Serialize)]
+    enum LocalityWire {
+        OnDevice,
+    }
+
+    #[derive(Clone, Copy, Serialize)]
+    #[allow(dead_code)]
+    enum PaidByWire {
+        Use,
+        Plan,
+        Free,
+    }
+
+    #[derive(Serialize)]
+    struct OfferAbleWire {
+        offer: String,
+        model: String,
+        provider: String,
+        locality: LocalityWire,
+        paid: PaidByWire,
+    }
+
+    #[derive(Serialize)]
+    struct OfferRouteWire {
+        offer: String,
+        route_name: String,
+        host: Option<String>,
+    }
+
+    #[derive(Serialize)]
+    struct OffersShownWire {
+        role: String,
+        able: Vec<OfferAbleWire>,
+        unable: Vec<()>,
+    }
+
+    #[derive(Serialize)]
+    struct OffersShownOnRoutesWire {
+        offers: OffersShownWire,
+        routes: Vec<OfferRouteWire>,
+    }
+
+    #[derive(Serialize)]
+    struct OffersWithContextsWire {
+        offers: OffersShownOnRoutesWire,
+        contexts: Vec<u64>,
+    }
+
+    #[derive(Serialize)]
+    struct ServedByWire {
+        offer: String,
+        model: String,
+        locality: LocalityWire,
+        passed_over: Vec<()>,
+        cost: Option<u64>,
+        attempt: Id,
+        model_answered: Option<String>,
+    }
+
+    #[derive(Serialize)]
+    struct CallAnsweredWire {
+        parts: Vec<Part>,
+        finish: Finish,
+        usage: Option<()>,
+        served: ServedByWire,
+        partial: Option<()>,
+    }
+
+    #[derive(Default)]
+    struct ModelCounters {
+        offers: u32,
+        generate: u32,
+        bind: u32,
+        attempt: u32,
+        filler: u32,
+        provider_put: u32,
+        filler_texts: Vec<String>,
+    }
+
+    fn test_model_router_decl() -> Declaration {
+        let mut d = Declaration::new(MODEL_PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(MODEL_FILL, MODEL_FILL, Shape::Table)];
+        d.effects = vec![
+            EffectDecl {
+                name: MODEL_FX_ROWS,
+                guarded: false,
+            },
+            EffectDecl {
+                name: MODEL_FX_WALK,
+                guarded: false,
+            },
+            EffectDecl {
+                name: MODEL_FX_SENT,
+                guarded: false,
+            },
+        ];
+        d.ports_offered = vec![
+            core_pack_api::PortDecl::new(MODEL_SLOT, FORM_SLOT_REQ, FORM_SLOT_ANS).with(
+                core_pack_api::PortOperation::new(
+                    MODEL_SLOT_SERVE,
+                    core_pack_api::Reach::Inside,
+                    FORM_SLOT_REQ,
+                    FORM_SLOT_ANS,
+                ),
+            ),
+        ];
+        let mut generate = VerbDecl::write(
+            MODEL_GENERATE_UNKEPT,
+            FORM_CALL_ASKED,
+            FORM_CALL_ANSWERED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[MODEL_FX_WALK, EFFECT_A_MODEL_ANSWERS],
+        );
+        generate.answer_not_kept = true;
+        let bind = VerbDecl::write(
+            MODEL_BIND,
+            FORM_OFFERS_ASKED,
+            FORM_BOUND,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[MODEL_FX_WALK, MODEL_FX_ROWS],
+        );
+        let mut attempt = VerbDecl::write(
+            MODEL_ATTEMPT_FREE_UNKEPT,
+            FORM_CALL_ASKED,
+            FORM_CALL_ANSWERED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[MODEL_FX_SENT, MODEL_FX_ROWS, EFFECT_A_MODEL_ANSWERS],
+        )
+        .calling(MODEL_SLOT, MODEL_SLOT_SERVE);
+        attempt.answer_not_kept = true;
+        let mut offers = VerbDecl::read(MODEL_OFFERS, FORM_OFFERS_ASKED, FORM_OFFERS_SHOWN);
+        offers.power = MODEL_BIND;
+        let provider_put = VerbDecl::write(
+            MODEL_PROVIDER_PUT,
+            FORM_PROVIDER,
+            FORM_ROWS_CHANGED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[MODEL_FX_ROWS],
+        );
+        let heal_report = VerbDecl::write(
+            MODEL_HEAL_REPORT,
+            FORM_PROVIDER,
+            FORM_ROWS_CHANGED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[MODEL_FX_ROWS],
+        );
+        d.verbs = vec![generate, bind, attempt, offers, provider_put, heal_report];
+        d.grant_asked.powers = [
+            MODEL_GENERATE_UNKEPT,
+            MODEL_BIND,
+            MODEL_ATTEMPT_FREE_UNKEPT,
+            MODEL_OFFERS,
+            MODEL_PROVIDER_PUT,
+            MODEL_HEAL_REPORT,
+            powers::READ,
+        ]
+        .into_iter()
+        .collect();
+        d.words.error_words = vec![MODEL_ERR];
+        d
+    }
+
+    struct TestModelRouterBody {
+        decl: Declaration,
+        counters: Arc<Mutex<ModelCounters>>,
+    }
+
+    impl CompiledBody for TestModelRouterBody {
+        fn pin(&self) -> Pin {
+            self.decl.pin()
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let frame: ActInput = postcard::from_bytes(input)
+                .map_err(|_| Refusal::new(MODEL_ERR, "invalid model ActInput"))?;
+            if name == &MODEL_OFFERS {
+                let _asked: OffersAsked = postcard::from_bytes(&frame.args)
+                    .map_err(|_| Refusal::new(MODEL_ERR, "invalid OffersAsked"))?;
+                self.counters.lock().unwrap().offers += 1;
+                let wire = OffersWithContextsWire {
+                    offers: OffersShownOnRoutesWire {
+                        offers: OffersShownWire {
+                            role: "chat".to_string(),
+                            able: vec![OfferAbleWire {
+                                offer: "wirefill-chat".to_string(),
+                                model: MODEL_NAME.to_string(),
+                                provider: "wirefill".to_string(),
+                                locality: LocalityWire::OnDevice,
+                                paid: PaidByWire::Free,
+                            }],
+                            unable: Vec::new(),
+                        },
+                        routes: vec![OfferRouteWire {
+                            offer: "wirefill-chat".to_string(),
+                            route_name: "model.route.wirefill-chat".to_string(),
+                            host: None,
+                        }],
+                    },
+                    contexts: vec![32_768],
+                };
+                let bytes = postcard::to_allocvec(&wire).expect("OffersWithContexts encodes");
+                let decoded: OffersWithContexts =
+                    postcard::from_bytes(&bytes).expect("wire matches OffersWithContexts");
+                assert_eq!(decoded.contexts, vec![32_768]);
+                return Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                });
+            }
+            if name == &MODEL_BIND {
+                let _asked: OffersAsked = postcard::from_bytes(&frame.args)
+                    .map_err(|_| Refusal::new(MODEL_ERR, "invalid bind OffersAsked"))?;
+                self.counters.lock().unwrap().bind += 1;
+                let key = RowKey::by_id(MODEL_FILL, cx.act);
+                let batch = Batch::new().put(Draft::of(key, MODEL_FILL, cx.place, &cx.at));
+                let output =
+                    postcard::to_allocvec(&BoundHead { at: cx.at }).expect("BoundHead encodes");
+                return Ok(Answer {
+                    output,
+                    batch,
+                    ..Answer::default()
+                });
+            }
+            if name == &MODEL_ATTEMPT_FREE_UNKEPT {
+                self.counters.lock().unwrap().attempt += 1;
+                let port_call =
+                    PortCall::new(MODEL_SLOT, MODEL_SLOT_SERVE).filled_by(WIREFILL_PACK);
+                let bytes = match core.call_port(&port_call, &frame.args, None) {
+                    PortAnswer::Answered(bytes) => bytes,
+                    PortAnswer::Refused(r) => return Err(r),
+                    other => {
+                        return Err(Refusal::new(
+                            MODEL_ERR,
+                            format!("unexpected model.slot answer: {other:?}"),
+                        ));
+                    }
+                };
+                return Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                });
+            }
+            if name == &MODEL_GENERATE_UNKEPT {
+                let call: CallAsked = postcard::from_bytes(&frame.args)
+                    .map_err(|_| Refusal::new(MODEL_ERR, "invalid CallAsked"))?;
+                self.counters.lock().unwrap().generate += 1;
+                let bind_in = ActInput {
+                    args: postcard::to_allocvec(&OffersAsked {
+                        bind: call.bind.clone(),
+                        kind: CallKind::Generate,
+                    })
+                    .expect("OffersAsked encodes"),
+                    ..ActInput::default()
+                }
+                .encode();
+                match core.call_verb(&MODEL_BIND, &bind_in) {
+                    InnerCall::Done(bytes) => {
+                        let _: BoundHead = postcard::from_bytes(&bytes)
+                            .map_err(|_| Refusal::new(MODEL_ERR, "invalid BoundHead"))?;
+                    }
+                    InnerCall::Refused(r) => return Err(r),
+                    other => {
+                        return Err(Refusal::new(
+                            MODEL_ERR,
+                            format!("unexpected model.bind answer: {other:?}"),
+                        ));
+                    }
+                }
+                let attempt_in = ActInput {
+                    args: frame.args,
+                    ..ActInput::default()
+                }
+                .encode();
+                let bytes = match core.call_verb(&MODEL_ATTEMPT_FREE_UNKEPT, &attempt_in) {
+                    InnerCall::Done(bytes) => bytes,
+                    InnerCall::Refused(r) => return Err(r),
+                    other => {
+                        return Err(Refusal::new(
+                            MODEL_ERR,
+                            format!("unexpected model.attempt.free.unkept answer: {other:?}"),
+                        ));
+                    }
+                };
+                let _: CallAnswered = postcard::from_bytes(&bytes)
+                    .map_err(|_| Refusal::new(MODEL_ERR, "invalid CallAnswered"))?;
+                return Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                });
+            }
+            if name == &MODEL_PROVIDER_PUT {
+                self.counters.lock().unwrap().provider_put += 1;
+                return Ok(Answer::default());
+            }
+            if name == &MODEL_HEAL_REPORT {
+                return Ok(Answer::default());
+            }
+            Err(Refusal::new(MODEL_ERR, format!("unknown verb {name}")))
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(vec![HookOutcome::Continue])
+        }
+    }
+
+    fn test_wirefill_decl() -> Declaration {
+        let mut d = Declaration::new(WIREFILL_PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: WIREFILL_FX,
+            guarded: false,
+        }];
+        d.ports_filled = vec![MODEL_SLOT];
+        let mut serve = VerbDecl::write(
+            WIREFILL_SERVE,
+            FORM_SLOT_REQ,
+            FORM_SLOT_ANS,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[WIREFILL_FX],
+        )
+        .filling(MODEL_SLOT, MODEL_SLOT_SERVE);
+        serve.answer_not_kept = true;
+        d.verbs = vec![serve];
+        d.grant_asked.powers = [WIREFILL_SERVE, powers::READ].into_iter().collect();
+        d.words.error_words = vec![WIREFILL_ERR];
+        d
+    }
+
+    struct TestWireFillBody {
+        decl: Declaration,
+        counters: Arc<Mutex<ModelCounters>>,
+    }
+
+    impl CompiledBody for TestWireFillBody {
+        fn pin(&self) -> Pin {
+            self.decl.pin()
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _view: &dyn View,
+            input: &[u8],
+            _core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if name != &WIREFILL_SERVE {
+                return Err(Refusal::new(WIREFILL_ERR, format!("unknown verb {name}")));
+            }
+            let frame: ActInput = postcard::from_bytes(input)
+                .map_err(|_| Refusal::new(WIREFILL_ERR, "invalid filler ActInput"))?;
+            let call: CallAsked = postcard::from_bytes(&frame.args)
+                .map_err(|_| Refusal::new(WIREFILL_ERR, "invalid filler CallAsked"))?;
+            {
+                let mut guard = self.counters.lock().unwrap();
+                guard.filler += 1;
+                for msg in &call.messages {
+                    for part in &msg.parts {
+                        if let Part::Text { text, .. } = part {
+                            guard.filler_texts.push(text.clone());
+                        }
+                    }
+                }
+            }
+            let wire = CallAnsweredWire {
+                parts: vec![Part::Text {
+                    text: format!("rest()\n{REPLY_TEXT}"),
+                    signature: None,
+                }],
+                finish: Finish::Stop,
+                usage: None,
+                served: ServedByWire {
+                    offer: "wirefill-chat".to_string(),
+                    model: MODEL_NAME.to_string(),
+                    locality: LocalityWire::OnDevice,
+                    passed_over: Vec::new(),
+                    cost: None,
+                    attempt: cx.act,
+                    model_answered: None,
+                },
+                partial: None,
+            };
+            let bytes = postcard::to_allocvec(&wire).expect("CallAnswered encodes");
+            let decoded: CallAnswered =
+                postcard::from_bytes(&bytes).expect("wire matches CallAnswered");
+            assert_eq!(decoded.finish, Finish::Stop);
+            assert_eq!(decoded.served.model, MODEL_NAME);
+            Ok(Answer {
+                output: bytes,
+                ..Answer::default()
+            })
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(vec![HookOutcome::Continue])
+        }
+    }
+
+    let counters = Arc::new(Mutex::new(ModelCounters::default()));
+    let model_decl = test_model_router_decl();
+    let filler_decl = test_wirefill_decl();
+    let agentdef_decl = pack_agent_definitions::declaration();
+    let notes_decl = pack_notes::declaration();
+    let dispatch_decl = pack_agent_dispatch::declaration();
+    let loop_decl = pack_agent_loop::declaration();
+
+    let build = Build::default()
+        .with_pack(agentdef_decl.clone(), pack_agent_definitions::body())
+        .with_pack(notes_decl.clone(), pack_notes::body())
+        .with_pack(
+            model_decl.clone(),
+            TestModelRouterBody {
+                decl: model_decl.clone(),
+                counters: counters.clone(),
+            },
+        )
+        .with_pack(
+            filler_decl.clone(),
+            TestWireFillBody {
+                decl: filler_decl.clone(),
+                counters: counters.clone(),
+            },
+        )
+        .with_pack(dispatch_decl.clone(), pack_agent_dispatch::body())
+        .with_pack(loop_decl.clone(), pack_agent_loop::body());
+
+    let mut vault = Vault::open(build);
+    for decl in [
+        &agentdef_decl,
+        &notes_decl,
+        &model_decl,
+        &filler_decl,
+        &dispatch_decl,
+        &loop_decl,
+    ] {
+        vault.install(decl);
+    }
+    vault.never_ask_for_reversible_work();
+
+    let place = home();
+    let other_place = elsewhere();
+    let prompt = create_note(&mut vault, "Native child prompt", PROMPT_TEXT, place);
+
+    // Definition bound to the real native `loop` seat with ONLY `notes.list` (zero model powers).
+    let (saved, _) = save_and_admit(
+        &mut vault,
+        definition_fields("native-loop-child", vec![note_verbs::LIST], Some(LOOP_PACK)),
+        place,
+    );
+
+    // Non-Owner starter person holding ZERO `model.*` or `loop.seat.run` powers.
+    let starter = vault.let_in("NativeChildStarter", Some(place));
+    vault.give(
+        Holder::person(starter.person),
+        None,
+        &[
+            dispatch_verbs::SPAWN,
+            agentdef_verbs::GET,
+            agentdef_verbs::SEAT_OF,
+            powers::READ,
+            note_verbs::LIST,
+        ],
+        Reach::At(place),
+    );
+
+    // Authorized viewer at child's place vs viewer authorized to read ONLY at `elsewhere()`.
+    let viewer_home = vault.let_in("NativeHomeViewer", Some(place));
+    vault.give(
+        Holder::person(viewer_home.person),
+        None,
+        &[loop_verbs::STEPS, powers::READ],
+        Reach::At(place),
+    );
+    let viewer_other = vault.let_in("NativeElsewhereViewer", Some(other_place));
+    vault.give(
+        Holder::person(viewer_other.person),
+        None,
+        &[loop_verbs::STEPS],
+        Reach::Vault,
+    );
+    vault.give(
+        Holder::person(viewer_other.person),
+        None,
+        &[powers::READ],
+        Reach::At(other_place),
+    );
+
+    let spawned = start_child(
+        &mut vault,
+        Some(starter),
+        &SpawnArgs {
+            definition: saved.made.definition,
+            version: Some(saved.made.version),
+            need: Name::new("native.child.reply"),
+            prompt: prompt.clone(),
+            narrowing: Some(Narrowing {
+                verbs: vec![note_verbs::LIST],
+                places: vec![place],
+            }),
+            id: None,
+        },
+        place,
+    );
+    let child = spawned.child;
+    let opened_key = step_key(&child, 0, Half::Opened);
+    let closed_key = step_key(&child, 0, Half::Closed);
+
+    // Try 0: opens step 0 (`Half::Opened`) with ReadersOfSources lineage and sends nothing yet.
+    vault.tick_after(100);
+    let rows_after_try0 = vault.stored_rows();
+    assert!(
+        rows_after_try0.iter().any(|(k, _)| *k == opened_key),
+        "Try 0 must persist loop.step Half::Opened row for child"
+    );
+    assert!(
+        !rows_after_try0.iter().any(|(k, _)| *k == closed_key),
+        "Try 0 must not close step 0 before Try 1 sends"
+    );
+    assert!(
+        rows_after_try0
+            .iter()
+            .any(|(k, _)| k.table == Name::new("memory.lineage")),
+        "Try 0 ReadersOfSources put must persist memory.lineage side row"
+    );
+    {
+        let c = counters.lock().unwrap();
+        assert_eq!(c.generate, 0, "Try 0 must not call model.generate.unkept");
+        assert_eq!(c.bind, 0);
+        assert_eq!(c.attempt, 0);
+        assert_eq!(c.filler, 0);
+    }
+
+    // Reopen after inspecting stored rows (`stored_rows` closes the vault) and run Try 1:
+    // invokes window read helpers + model.generate.unkept -> model.bind +
+    // model.attempt.free.unkept -> wirefill.serve, closes step 0 Rested, and ends SeatEnd::Ended.
+    vault.reopen();
+    vault.tick_reports(6);
+
+    {
+        let c = counters.lock().unwrap();
+        assert!(
+            c.offers >= 1,
+            "Try 1 window build must call read-only model.offers helper (got {})",
+            c.offers
+        );
+        assert_eq!(
+            c.generate, 1,
+            "expected exactly 1 model.generate.unkept call"
+        );
+        assert_eq!(c.bind, 1, "expected exactly 1 inner model.bind call");
+        assert_eq!(
+            c.attempt, 1,
+            "expected exactly 1 inner model.attempt.free.unkept call"
+        );
+        assert_eq!(
+            c.filler, 1,
+            "expected exactly 1 model.slot wirefill.serve call"
+        );
+        assert_eq!(c.provider_put, 0, "admin model.provider.put must never run");
+        assert!(
+            c.filler_texts.iter().any(|t| t.contains(PROMPT_TEXT)),
+            "model.slot filler must receive child prompt text: {:?}",
+            c.filler_texts
+        );
+    }
+
+    let rows_after_try1 = vault.stored_rows();
+    assert!(
+        rows_after_try1.iter().any(|(k, _)| *k == opened_key),
+        "loop.step Half::Opened must stand after Try 1"
+    );
+    assert!(
+        rows_after_try1.iter().any(|(k, _)| *k == closed_key),
+        "loop.step Half::Closed must stand after Try 1"
+    );
+    assert!(
+        rows_after_try1
+            .iter()
+            .any(|(k, r)| k.table == MODEL_FILL && r.place == place),
+        "model.bind must persist its pack-owned fill row in the child's place"
+    );
+
+    let seat_receipts = receipts_for(&mut vault, &loop_verbs::SEAT_RUN);
+    assert!(
+        seat_receipts
+            .iter()
+            .any(|r| r.end == ReceiptEnd::Applied
+                && r.word.as_ref() == Some(&loop_words::STEP_OPENED)),
+        "Try 0 loop.seat.run must end Applied with loop.step_opened: {seat_receipts:?}"
+    );
+    assert!(
+        seat_receipts
+            .iter()
+            .any(|r| r.end == ReceiptEnd::Applied && r.word.as_ref() == Some(&loop_words::RESTED)),
+        "Try 1 loop.seat.run must end Applied with loop.rested (SeatEnd::Ended): {seat_receipts:?}"
+    );
+    assert!(
+        seat_receipts.iter().all(|r| r.end == ReceiptEnd::Applied),
+        "no loop.seat.run try may be refused: {seat_receipts:?}"
+    );
+    let step_receipts = receipts_for(&mut vault, &dispatch_verbs::STEP);
+    assert!(
+        step_receipts.len() >= 2 && step_receipts.iter().all(|r| r.end == ReceiptEnd::Applied),
+        "dispatch.step tries must complete cleanly: {step_receipts:?}"
+    );
+
+    vault.reopen();
+
+    // `loop.steps` shows the complete step + plain-text reply to an authorized viewer at `place`.
+    let asked = StepsAsked {
+        run: child,
+        from: 0,
+        size: None,
+        projection: Projection::Whole,
+    };
+    let ans = vault.call_as(&viewer_home.key, loop_verbs::STEPS, &asked, place);
+    let (bytes, _) = proofs_host::done(ans, &loop_verbs::STEPS);
+    let shown: StepsShown = postcard::from_bytes(&bytes).expect("StepsShown decodes");
+    assert_eq!(
+        shown.count, 1,
+        "authorized home viewer must see 1 step: {shown:?}"
+    );
+    let closed = match &shown.steps[..] {
+        [
+            StepShown::Whole {
+                step: 0,
+                opened: Some(_),
+                closed: Some(closed),
+            },
+        ]
+        | [
+            StepShown::InContext {
+                step: 0,
+                opened: Some(_),
+                closed: Some(closed),
+                ..
+            },
+        ] => closed,
+        other => panic!("expected one complete opened+closed step 0: {other:?}"),
+    };
+    assert_eq!(closed.end, StepEnd::Rested);
+    let replied = closed.replied.as_ref().expect("replied present");
+    assert_eq!(replied.program, None);
+    assert_eq!(replied.reply, REPLY_TEXT);
+    assert_eq!(replied.model, MODEL_NAME);
+
+    // Viewer authorized only at `elsewhere()` sees 0 steps at both `elsewhere()` and `place`.
+    for query_place in [other_place, place] {
+        let ans = vault.call_as(&viewer_other.key, loop_verbs::STEPS, &asked, query_place);
+        let (bytes, _) = proofs_host::done(ans, &loop_verbs::STEPS);
+        let hidden: StepsShown = postcard::from_bytes(&bytes).expect("StepsShown decodes");
+        assert_eq!(
+            hidden.count, 0,
+            "viewer without read access at child place must not see child steps at {query_place:?}: {hidden:?}"
+        );
+        assert!(hidden.steps.is_empty());
+    }
+
+    // Erasing the child prompt erases the `loop.step` rows via `ReadersOfSources` lineage.
+    vault.erase(&prompt, place);
+    let ans = vault.call_as(&viewer_home.key, loop_verbs::STEPS, &asked, place);
+    let (bytes, _) = proofs_host::done(ans, &loop_verbs::STEPS);
+    let after_erase: StepsShown = postcard::from_bytes(&bytes).expect("StepsShown decodes");
+    assert_eq!(after_erase.count, 0);
+    assert!(after_erase.steps.is_empty());
+    let remaining_steps: Vec<_> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, _)| k.table == loop_kinds::STEP && (*k == opened_key || *k == closed_key))
+        .collect();
+    assert!(
+        remaining_steps.is_empty(),
+        "erasing child prompt must erase ReadersOfSources loop.step rows: {remaining_steps:?}"
     );
 }

@@ -875,7 +875,7 @@ impl<'g> GateCalls<'g> {
             }
             return Err(refusal);
         }
-        if self.blind_submitted.get() || (is_seat_fill && self.run_cut.is_some()) {
+        if self.blind_submitted.get() {
             super::run_cut::spawn::mark_blind_submitted(self.outer);
         } else if is_seat_fill {
             super::run_cut::spawn::clear_flight(self.outer);

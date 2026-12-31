@@ -252,7 +252,8 @@ struct Try<'a> {
 impl Try<'_> {
     /// Invokes one of the four moment hook-point verbs (`loop.moment.{wake,generate,reply,rest}`).
     /// A Gate hold yields `Ok(Some(held))` so the try waits on approval instead of bypassing it.
-    /// Missing power (e.g. an outer pack lacking `loop.moment.*`) or a missing verb is a clean
+    /// Missing power (e.g. an outer pack lacking `loop.moment.*`), a narrowed child run cut
+    /// omitting the optional moment verb (`gate.run_narrowed`), or a missing verb is a clean
     /// best-effort no-op; any other refusal (such as a `Before`-hook refusal or Check-In denial)
     /// propagates.
     fn fire_moment(&self, moment: &Name, step: u64) -> Result<Option<HeldAct>, Refusal> {
@@ -269,7 +270,8 @@ impl Try<'_> {
             InnerCall::Held(held) => Ok(Some(held)),
             InnerCall::Refused(refusal)
                 if refusal.word == outside::MISSING_POWER
-                    || refusal.word == outside::NO_SUCH_VERB =>
+                    || refusal.word == outside::NO_SUCH_VERB
+                    || refusal.word == outside::RUN_NARROWED =>
             {
                 Ok(None)
             }

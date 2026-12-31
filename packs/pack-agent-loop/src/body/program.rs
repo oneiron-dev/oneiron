@@ -91,10 +91,10 @@ pub(super) fn prepare(
         closed.end = StepEnd::Unreadable;
         return Vec::new();
     }
-    if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
-        closed.end = StepEnd::NotCarried;
-    } else if reply.program.is_none() {
+    if reply.program.is_none() {
         closed.end = after_success(closed, room);
+    } else if cx.actor.person_id() != Some(run.agent) || cx.actor != cx.for_whom {
+        closed.end = StepEnd::NotCarried;
     } else {
         match imports(core) {
             Ok(names) => {

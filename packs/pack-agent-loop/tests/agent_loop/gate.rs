@@ -2,7 +2,9 @@
 
 use crate::laboratory::*;
 use core_pack_api::base::register::Name;
-use pack_agent_loop::forms::{Projection, SeatEnd, StepPart, StepShown, StepsAsked, StepsShown};
+use pack_agent_loop::forms::{
+    Projection, SeatEnd, StepEnd, StepPart, StepShown, StepsAsked, StepsShown,
+};
 use pack_agent_loop::{verbs, words};
 use pack_model_routing::forms::{HealCount, Named, PaidBy};
 use pack_model_routing::verbs::HEAL_COUNT;
@@ -130,4 +132,63 @@ fn a_request_that_may_have_left_is_never_sent_again() {
         "the request was not sent again: {} sent",
         l.sent().len()
     );
+}
+
+/// Plain-text replies (`reply.program.is_none()`) rest cleanly under a non-agent carrier actor,
+/// while Code Mode program replies still end `StepEnd::NotCarried` -> `loop.program_not_carried`.
+#[test]
+fn native_loop_child_plain_text_reply_rests_under_carrier_actor_while_program_stays_not_carried() {
+    let mut plain = Loop::open(|_| replies("rest()\nPlain text answer from child."));
+    let cause = plain.message("plain-wake", "answer in plain text");
+    let mut run = woken_by(&cause);
+    assert_eq!(plain.drive(&mut run), SeatEnd::Ended);
+    let asked = StepsAsked {
+        run: run.id,
+        from: 0,
+        size: None,
+        projection: Projection::Whole,
+    };
+    let shown: StepsShown = plain.v.owner(verbs::STEPS, &asked, home());
+    let [
+        StepShown::Whole {
+            opened: Some(_),
+            closed: Some(closed),
+            ..
+        },
+    ] = &shown.steps[..]
+    else {
+        panic!("expected one opened+closed plain-text step: {shown:?}");
+    };
+    assert_eq!(closed.end, StepEnd::Rested);
+    let replied = closed.replied.as_ref().expect("replied present");
+    assert_eq!(replied.program, None);
+    assert_eq!(replied.reply, "Plain text answer from child.");
+
+    let mut prog = Loop::open(|_| replies("const answer = 4271;"));
+    let cause = prog.message("prog-wake", "run code");
+    let mut run = woken_by(&cause);
+    assert_eq!(
+        prog.drive(&mut run),
+        SeatEnd::Failed {
+            word: words::PROGRAM_NOT_CARRIED
+        }
+    );
+    let asked = StepsAsked {
+        run: run.id,
+        from: 0,
+        size: None,
+        projection: Projection::Whole,
+    };
+    let shown: StepsShown = prog.v.owner(verbs::STEPS, &asked, home());
+    let [
+        StepShown::Whole {
+            opened: Some(_),
+            closed: Some(closed),
+            ..
+        },
+    ] = &shown.steps[..]
+    else {
+        panic!("expected one opened+closed program step: {shown:?}");
+    };
+    assert_eq!(closed.end, StepEnd::NotCarried);
 }

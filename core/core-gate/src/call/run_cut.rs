@@ -497,6 +497,8 @@ pub(crate) struct ActiveCut {
     pub(crate) record: Arc<RunCutRecord>,
     /// Authoritative replica completeness evaluated fresh on the `ReadState` that resolved this cut.
     pub(crate) replica_complete: bool,
+    /// Pack offering `tables::ports::MODEL_SLOT` on the `ReadState` that resolved this cut.
+    pub(crate) model_slot_owner: Option<Name>,
 }
 
 impl ActiveCut {
@@ -551,11 +553,26 @@ impl ActiveCut {
             || fill.by_verb != self.record.work_kind
             || f.row.owner != seat_pin.name
             || f.row.entry.decl.fills.as_ref() != Some(&expected_line)
-            || f.from_outer.work_of_try != Some(WorkId(self.record.work))
+            || !self.in_this_work(f)
         {
             return false;
         }
         self.is_seats_own(f, seat_pin)
+    }
+
+    /// True when `f` runs inside this cut's work try, either live (`work_of_try`) or resumed from
+    /// a Gate-frozen waiting/held act of this exact non-carried work cut (e.g. an awaited outside
+    /// model send inside a `MODEL_SLOT` filler).
+    fn in_this_work(&self, f: &Flight) -> bool {
+        f.from_outer.work_of_try == Some(WorkId(self.record.work))
+            || matches!(
+                f.from_outer.scope,
+                Some(super::session::RunScope::Work { work, .. }) if work == self.record.work
+            )
+            || f.from_outer
+                .frozen_run_bound
+                .as_ref()
+                .is_some_and(|b| b.run_cut == self.reference() && b.carried.is_none())
     }
 
     /// True when the act stands on the way of the seat this child was bound to, and of nobody else.
@@ -585,10 +602,79 @@ impl ActiveCut {
                 carried: None,
                 ..
             }
-        ) && f.from_outer.work_of_try == Some(WorkId(self.record.work))
+        ) && self.in_this_work(f)
             && f.row.owner == spawn::AGENTDEF_PACK
             && self.is_seats_own(f, seat_pin)
             && spawn::forks::reads_own_start(bound, &f.row.entry.decl.name, &f.input)
+    }
+
+    /// True when this act is an internal pack-chain read or model-slot call originating inside
+    /// this dispatch child's verified bound seat work try (zero person holders in the actor chain,
+    /// not a carried forward, and not after a blind forward submission).
+    pub(crate) fn is_seat_inner_read_or_model_call(
+        &self,
+        f: &Flight,
+        owner: &Name,
+        verb: &core_pack_api::VerbDecl,
+    ) -> bool {
+        let Origin::Nested {
+            outer,
+            carried: None,
+            ..
+        } = &f.origin
+        else {
+            return false;
+        };
+        if !self.in_this_work(f) {
+            return false;
+        }
+        if spawn::is_blind_submitted(f.call) || spawn::is_blind_submitted(*outer) {
+            return false;
+        }
+        let Some(seat_pin) = &self.record.seat else {
+            return false;
+        };
+        let pack_h = judge::pack_holder(&self.record.pack);
+        let seat_h = judge::pack_holder(&seat_pin.name);
+        let ProvedActor::Carried { first, chain, .. } = &f.actor else {
+            return false;
+        };
+        if *first != pack_h
+            || chain.len() < 2
+            || chain[0] != pack_h
+            || chain[1] != seat_h
+            || !chain.iter().all(|h| h.kind == HolderKind::Pack)
+        {
+            return false;
+        }
+        if !verb.is_write() {
+            return true;
+        }
+        let Some(slot_owner) = &self.model_slot_owner else {
+            return false;
+        };
+        let slot = crate::tables::ports::MODEL_SLOT;
+        let is_slot_fill = matches!(
+            &f.origin,
+            Origin::Nested {
+                fills: Some(fill),
+                ..
+            } if fill.line.port == slot && fill.by_pack == *slot_owner
+        );
+        let at_slot = *owner == *slot_owner || is_slot_fill;
+        if !at_slot {
+            return false;
+        }
+        if verb
+            .effects
+            .contains(&core_pack_api::body::EFFECT_A_MODEL_ANSWERS)
+            || is_slot_fill
+        {
+            return true;
+        }
+        *owner == *slot_owner
+            && f.from_outer.by_pack.as_ref() == Some(slot_owner)
+            && chain.contains(&judge::pack_holder(slot_owner))
     }
 
     /// Builds the negative [`RunSight`] filter for `NarrowedView`.
@@ -1156,9 +1242,15 @@ pub(crate) fn active_cut(read: &ReadState, rec: RunCutRecord) -> ActiveCut {
     } else {
         true
     };
+    let model_slot_owner = read
+        .tables
+        .ports
+        .owner_of(&crate::tables::ports::MODEL_SLOT)
+        .cloned();
     ActiveCut {
         record: Arc::new(rec),
         replica_complete,
+        model_slot_owner,
     }
 }
 
@@ -1224,11 +1316,12 @@ pub(crate) fn admit_cut(
         return Ok(());
     }
     let verb = &f.row.entry.decl.name;
-    let own_start = active.is_read_of_own_start(f);
-    if !own_start && !active.record.cut.allows_verb(verb) {
+    let skip_verb_cut = active.is_read_of_own_start(f)
+        || active.is_seat_inner_read_or_model_call(f, &f.row.owner, &f.row.entry.decl);
+    if !skip_verb_cut && !active.record.cut.allows_verb(verb) {
         return Err(run_narrowed());
     }
-    if let Some(allowed_powers) = active.record.powers.as_ref().filter(|_| !own_start) {
+    if let Some(allowed_powers) = active.record.powers.as_ref().filter(|_| !skip_verb_cut) {
         let required = match (&f.origin, firing) {
             (
                 Origin::Nested {
@@ -1288,6 +1381,9 @@ pub(crate) fn admit_cut_after_power(
     if active.is_dispatch_seat_fill(f) {
         return check_seat_fill_pins(read, active);
     }
+    if active.is_seat_inner_read_or_model_call(f, &judged.owner, &judged.verb) {
+        return check_seat_inner_pins(read, active, f, &judged.owner);
+    }
     if (judged.verb.name == case_sources::VERB_FORK || judged.verb.name == case_sources::VERB_WEAVE)
         && active.record.case_sources.is_none()
     {
@@ -1313,6 +1409,10 @@ pub(crate) fn allows_power_at(
 ) -> bool {
     if active.is_carrier_work_try(f) || active.is_dispatch_seat_fill(f) {
         return true;
+    }
+    if active.is_seat_inner_read_or_model_call(f, &row.owner, &row.entry.decl) {
+        return admit_cut_reach(&active.record.cut, &Reach::At(place)).is_ok()
+            && check_seat_inner_pins(read, active, f, &row.owner).is_ok();
     }
     if !active.record.cut.allows_verb(&row.entry.decl.name) {
         return false;
@@ -1419,7 +1519,10 @@ pub(crate) fn check_body_writes(
     }
     let active = cut_for(read, f)?;
     if let Some(a) = &active {
-        if a.is_dispatch_seat_fill(f) && !batch.is_empty() {
+        if a.is_dispatch_seat_fill(f)
+            && !batch.is_empty()
+            && !seat_fill_writes_allowed(read, f, batch)
+        {
             spawn::clear_flight(f.call);
             return Err(Refusal::new(
                 carry::words::CARRY_ANSWER_NOT_KEPT,
@@ -1467,6 +1570,51 @@ pub(crate) fn delete_pending_if_resumed(view: &dyn View, f: &Flight) -> Batch {
     }
 }
 
+/// Declaration-driven write admission for a non-forwarded `dispatch.seat.run` fill: permits only
+/// plain `Shape::Table` puts owned by `f.row.owner` with `ReaderRule::ReadersOfSources` (plus
+/// core Memory lineage/holders side rows strictly belonging to those primary puts in the same
+/// batch), with zero deletes, zero owed work, and zero large-bytes bindings.
+fn seat_fill_writes_allowed(read: &ReadState, f: &Flight, batch: &Batch) -> bool {
+    if spawn::is_blind_submitted(f.call) || !batch.uses.is_empty() {
+        return false;
+    }
+    let mut primary_keys: BTreeSet<RowKey> = BTreeSet::new();
+    let mut side_targets: Vec<RowKey> = Vec::new();
+    for want in &batch.wants {
+        let Want::Put(draft) = want else {
+            return false;
+        };
+        let is_provenance_side = (draft.key.table == core_memory::shapes::TABLE_LINEAGE
+            && draft.kind == core_rows::memory::KIND_LINEAGE)
+            || (draft.key.table == core_rows::memory::TABLE_HOLDERS
+                && draft.kind == core_rows::memory::KIND_HOLDERS);
+        if is_provenance_side {
+            let Some(about) = core_memory::keys::row_of_side_key(&draft.key) else {
+                return false;
+            };
+            side_targets.push(about);
+            continue;
+        }
+        if read.tables.kinds.owner_of(&draft.kind) != Some(&f.row.owner) {
+            return false;
+        }
+        let Some(kind_decl) = read.tables.kinds.get(&draft.kind) else {
+            return false;
+        };
+        if kind_decl.shape != core_rows::store::Shape::Table
+            || draft.key.table != kind_decl.table
+            || kind_decl.readers != core_rows::store::ReaderRule::ReadersOfSources
+        {
+            return false;
+        }
+        primary_keys.insert(draft.key.clone());
+    }
+    !primary_keys.is_empty()
+        && side_targets
+            .iter()
+            .all(|about| primary_keys.contains(about))
+}
+
 /// Fresh pre-commit recheck (`call::write`, on fresh pre-commit `read`): re-verifies explicit cut,
 /// all frozen ceiling layers against the freshly re-judged `allowed`, `owner_access_used`, and
 /// actual touched write places on the fresh snapshot.
@@ -1478,6 +1626,17 @@ pub(crate) fn admit_cut_pre_commit(
     allowed: &core_grant::Allowed,
     batch: &Batch,
 ) -> Result<(), Refusal> {
+    if active.is_dispatch_seat_fill(f) {
+        if !batch.is_empty() && !seat_fill_writes_allowed(read, f, batch) {
+            spawn::clear_flight(f.call);
+            return Err(Refusal::new(
+                carry::words::CARRY_ANSWER_NOT_KEPT,
+                "a bound seat fill writes no rows",
+            ));
+        }
+        check_write_places(&read.snapshot, active, batch)?;
+        return check_seat_fill_pins(read, active);
+    }
     check_write_places(&read.snapshot, active, batch)?;
     let firing = judge::firing_power(read, &f.origin, &judged.verb, &judged.input.place);
     admit_cut(active, f, &judged.input, firing.as_ref())?;
@@ -1485,15 +1644,8 @@ pub(crate) fn admit_cut_pre_commit(
     if active.is_carrier_work_try(f) {
         return Ok(());
     }
-    if active.is_dispatch_seat_fill(f) {
-        if !batch.is_empty() {
-            spawn::clear_flight(f.call);
-            return Err(Refusal::new(
-                carry::words::CARRY_ANSWER_NOT_KEPT,
-                "a bound seat fill writes no rows",
-            ));
-        }
-        return check_seat_fill_pins(read, active);
+    if active.is_seat_inner_read_or_model_call(f, &judged.owner, &judged.verb) {
+        return check_seat_inner_pins(read, active, f, &judged.owner);
     }
     if (judged.verb.name == case_sources::VERB_FORK || judged.verb.name == case_sources::VERB_WEAVE)
         && active.record.case_sources.is_none()
@@ -1502,6 +1654,42 @@ pub(crate) fn admit_cut_pre_commit(
     }
     for c in &active.record.ceilings {
         admit_ceiling_layer(read, c, f, judged, allowed)?;
+    }
+    Ok(())
+}
+
+fn check_seat_inner_pins(
+    read: &ReadState,
+    active: &ActiveCut,
+    f: &Flight,
+    owner: &Name,
+) -> Result<(), Refusal> {
+    check_seat_fill_pins(read, active)?;
+    let ProvedActor::Carried { chain, .. } = &f.actor else {
+        return Err(run_narrowed());
+    };
+    let core_h = judge::pack_holder(&core_pack::CORE);
+    for c in &active.record.ceilings {
+        check_pinned_pack(read, c, owner)?;
+        if let Origin::Nested {
+            fills: Some(fill), ..
+        } = &f.origin
+        {
+            check_pinned_pack(read, c, &fill.by_pack)?;
+        }
+        for holder in chain {
+            if *holder == core_h {
+                continue;
+            }
+            let Some(pack_name) = c
+                .pins
+                .keys()
+                .find(|name| judge::pack_holder(name) == *holder)
+            else {
+                return Err(run_narrowed());
+            };
+            check_pinned_pack(read, c, pack_name)?;
+        }
     }
     Ok(())
 }
@@ -3392,6 +3580,7 @@ mod tests {
         let active_root = ActiveCut {
             record: Arc::new(root_rec.clone()),
             replica_complete: true,
+            model_slot_owner: None,
         };
         let read_for_child = fixture.read_state();
         let child_work = WorkId(tid("p10-child-work"));

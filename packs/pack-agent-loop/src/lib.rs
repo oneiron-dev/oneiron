@@ -236,6 +236,8 @@ pub mod outside {
     pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
     /// Grant's word when a caller on the way lacks the power for a nested call.
     pub const MISSING_POWER: Name = Name::new("grant.missing_power");
+    /// The Gate's word when an active child run cut omits a verb.
+    pub const RUN_NARROWED: Name = Name::new("gate.run_narrowed");
     /// The tools pack's read of its servers and their tools. This pack's own Grant does not ask for its power: the
     /// catalogue is read where the Owner gave it to every holder on the way, and is no candidate anywhere else.
     pub const TOOLS_CATALOG: Name = Name::new("tools.catalog");
