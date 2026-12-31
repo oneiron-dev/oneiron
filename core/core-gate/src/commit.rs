@@ -1952,10 +1952,15 @@ fn lineage_marks_of_view(view: &dyn View, row: &RowKey) -> Option<Vec<core_memor
 /// stamp are known. Certify the actual rows, including arrivals and side-row changes,
 /// on the commit overlay. An unindexed change must not leave an older head live.
 fn finalize_document_heads(before: &dyn View, ops: &mut Vec<Op>) {
-    use core_memory::index::{DocumentHeadSummary, doc_head_key, document_head_owner};
+    use core_memory::index::{
+        DocumentHeadSummary, TABLE_DOC_HEAD, decode_row_key, doc_head_key, document_head_owner,
+    };
     let touched: std::collections::BTreeSet<_> = ops
         .iter()
         .filter_map(|op| match op {
+            Op::Put { key, .. } if key.table == TABLE_DOC_HEAD => decode_row_key(&key.key)
+                .and_then(|row_key| document_head_owner(&row_key))
+                .filter(|&entity| doc_head_key(entity) == *key),
             Op::Put { key, .. } | Op::Delete { key } => document_head_owner(key),
             _ => None,
         })
@@ -1982,6 +1987,7 @@ fn finalize_document_heads(before: &dyn View, ops: &mut Vec<Op>) {
                         && *k == key
                     {
                         if let Some(head) = &head {
+                            row.place = head.of.place;
                             row.body = core_memory::stored::bytes(head);
                         } else {
                             *op = Op::Delete { key: key.clone() };
@@ -2011,15 +2017,17 @@ impl View for CommitOverlay<'_> {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
         let mut out: std::collections::BTreeMap<Vec<u8>, core_rows::store::Row> =
             self.before.scan(table, prefix).into_iter().collect();
-        for (key, row) in &self.staged {
-            if key.table == *table && key.key.starts_with(prefix) {
-                match row {
-                    Some(r) => {
-                        out.insert(key.key.clone(), r.clone());
-                    }
-                    None => {
-                        out.remove(&key.key);
-                    }
+        let start = RowKey::new(table.clone(), prefix.to_vec());
+        for (key, row) in self.staged.range(start..) {
+            if key.table != *table || !key.key.starts_with(prefix) {
+                break;
+            }
+            match row {
+                Some(r) => {
+                    out.insert(key.key.clone(), r.clone());
+                }
+                None => {
+                    out.remove(&key.key);
                 }
             }
         }
@@ -3738,7 +3746,8 @@ impl Gate {
                     store_expects.push(exp.clone());
                 }
             }
-            let stamped = Change::from_batch(combined_batch, &stamp);
+            let mut stamped = Change::from_batch(combined_batch, &stamp);
+            finalize_document_heads(&overlay, &mut stamped.ops);
             // Compute receipt::changed against the staged overlay BEFORE applying this slot's ops
             // so intra-batch create+delete and update+delete record accurate changed keys,
             // travelling lines, and signed place commitments.
@@ -6646,5 +6655,628 @@ pub(crate) mod p19_tests {
                 ProofStatus::ExplicitlyUnavailable { .. }
             ));
         }
+    }
+
+    fn register_doc_page_kind(gate: &mut Gate) -> core_rows::store::KindDecl {
+        let page_kind = core_rows::store::KindDecl::new(
+            Name::new("notes.page"),
+            core_memory::TABLE_ENTITY,
+            core_rows::store::Shape::Entity {
+                document: Some(core_rows::store::DocumentForm::Text),
+            },
+        );
+        let mut builder = core_base::register::RegisterBuilder::new(gate.tables.kinds.list());
+        for d in gate.tables.kinds.iter() {
+            builder
+                .declare(&d.owner, d.name.clone(), d.what.clone())
+                .expect("copy existing kind");
+        }
+        builder
+            .declare(
+                &Name::new("notes"),
+                page_kind.name.clone(),
+                page_kind.clone(),
+            )
+            .expect("declare notes.page kind");
+        std::sync::Arc::make_mut(&mut gate.tables).kinds = builder.close();
+        gate.writer
+            .handle
+            .set_kinds(&gate.tables.kinds)
+            .expect("update store kinds");
+        gate.refresh_read_handle();
+        page_kind
+    }
+
+    fn doc_group_req(
+        gate: &Gate,
+        tag: &str,
+        batch: Batch,
+        ms: u64,
+        place: Place,
+    ) -> GroupWriteRequest {
+        let actor = Holder::machine(gate.machine);
+        let call = CallId::of(&[b"doc-head-gc-call", tag.as_bytes()]);
+        let plan = CommitPlan {
+            header: ActHeader {
+                call,
+                verb: Name::new("gate.page_data.put"),
+                actor,
+                for_whom: actor,
+                place,
+                origin: Origin::Host,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            acts: Vec::new(),
+            arrived: Vec::new(),
+            batch,
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        GroupWriteRequest {
+            logical_write_id: Id::of(P, &[b"doc-head-gc-logical", tag.as_bytes()]),
+            request_digest: Id::of(P, &[b"doc-head-gc-req", tag.as_bytes()]),
+            plan,
+            write_class: WriteClass::PageData,
+            enqueued_at: at(ms),
+            payload_commitment: None,
+        }
+    }
+
+    fn doc_reader(
+        name: &str,
+        place: Place,
+        at_ms: u64,
+        window: core_rows::scope::Window,
+    ) -> crate::view::Reader {
+        crate::view::Reader::Value(core_rows::scope::ScopeValue {
+            reader: Id::of(P, &[b"doc-reader", name.as_bytes()]),
+            at: Moment(at_ms),
+            sights: vec![core_rows::scope::Sight {
+                place,
+                window,
+                floor: core_rows::scope::level::PUBLIC,
+            }],
+        })
+    }
+
+    fn doc_narrowed_view(
+        gate: &Gate,
+        times: Times,
+        caller: crate::view::Reader,
+    ) -> crate::view::NarrowedView {
+        let read = gate.read_state(times);
+        crate::view::NarrowedView::new(
+            &read,
+            crate::view::BodyOf::Pack(Name::new("notes")),
+            caller,
+            Vec::new(),
+        )
+    }
+
+    fn scanned_head_for_reader(
+        gate: &Gate,
+        times: Times,
+        caller: crate::view::Reader,
+        entity: core_memory::EntityId,
+    ) -> (Option<core_rows::document::Version>, Option<(Moment, Id)>) {
+        use core_memory::shapes::TABLE_DOCUMENT;
+        use core_memory::text_ops::head_edited_scanned;
+        let snap = gate.store.snapshot();
+        let raw = doc_narrowed_view(gate, times, caller);
+        if raw.get(&core_memory::entity_key(entity)).is_none() {
+            return (None, None);
+        }
+        let prefix = entity.0.to_stored();
+        let rows = raw.scan(&TABLE_DOCUMENT, &prefix);
+        if rows.len() == snap.scan(&TABLE_DOCUMENT, &prefix).len() {
+            head_edited_scanned(&raw, entity, Some(rows))
+        } else {
+            (None, None)
+        }
+    }
+
+    fn commit_doc_entity(
+        gate: &mut Gate,
+        page_kind: &core_rows::store::KindDecl,
+        place: Place,
+        origin: &[u8],
+        text: &str,
+        ms: u64,
+    ) -> core_memory::EntityId {
+        use core_rows::memory::{NewEntity, Source, WriteContext, Writer, WriterClass};
+        let cx = WriteContext {
+            writer: Writer {
+                id: gate.machine,
+                class: WriterClass::Human,
+            },
+            at: Moment(ms),
+        };
+        let new = NewEntity {
+            origin: origin.to_vec(),
+            place,
+            label: "note".into(),
+            fields: std::collections::BTreeMap::new(),
+            level: core_rows::scope::level::PUBLIC,
+            document: Some(text.into()),
+            source: Source::UserStated,
+            written_from: Vec::new(),
+        };
+        let (entity, batch) = core_memory::put_entity_with_document(
+            &gate.store.snapshot(),
+            &|_| true,
+            page_kind,
+            &cx,
+            new,
+        )
+        .expect("put_entity_with_document builds");
+        let actor = Holder::machine(gate.machine);
+        let plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"doc-birth", origin]),
+                verb: Name::new("gate.page_data.put"),
+                actor,
+                for_whom: actor,
+                place,
+                origin: Origin::Host,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            acts: Vec::new(),
+            arrived: Vec::new(),
+            batch,
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit_at(gate, plan, at(ms)).expect("entity birth commits");
+        entity
+    }
+
+    #[test]
+    fn group_commit_document_head_recomputes_stamp_from_t0_to_t1_matching_full_scan() {
+        use core_memory::index::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};
+        use core_memory::shapes::TABLE_DOCUMENT;
+        use core_memory::text_ops::document_edited_scanned;
+        use core_rows::memory::{MemoryCalls, Source, WriteContext, Writer, WriterClass};
+        use core_rows::scope::Window;
+
+        let mut gate = open_rooted_mem(100);
+        let page_kind = register_doc_page_kind(&mut gate);
+        let place = vault_place();
+        let entity = commit_doc_entity(&mut gate, &page_kind, place, b"doc-t0-t1", "alpha", 500);
+        let head_key = doc_head_key(entity);
+
+        let t0 = 1_000;
+        let t1 = 1_250;
+        let cx = WriteContext {
+            writer: Writer {
+                id: gate.machine,
+                class: WriterClass::Human,
+            },
+            at: Moment(t0),
+        };
+        let edit_batch = core_memory::edit_document(
+            &gate.store.snapshot(),
+            &page_kind,
+            &cx,
+            entity,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " beta".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit_document builds");
+
+        // Confirm the queued batch carries the pre-flush T0 summary before flushing at T1.
+        let queued_head = edit_batch
+            .wants
+            .iter()
+            .find_map(|want| match want {
+                Want::Put(d) if d.key == head_key && d.kind == TABLE_DOC_HEAD => {
+                    postcard::from_bytes::<DocumentHeadSummary>(&d.body).ok()
+                }
+                _ => None,
+            })
+            .expect("edit batch carries pre-flush TABLE_DOC_HEAD");
+        assert_eq!(queued_head.max_when, Moment(t0));
+        assert_eq!(queued_head.edited, Some((Moment(t0), gate.machine)));
+
+        let req = doc_group_req(&gate, "edit-t0-t1", edit_batch, t0, place);
+        assert!(matches!(
+            gate.submit_group_write(req).expect("edit queues"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        let report = gate
+            .flush_group_commit(FlushReason::WindowElapsed, at(t1))
+            .expect("group commit flushes at T1");
+        assert_eq!(report.outcomes.len(), 1);
+        let slot_receipt = match &report.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt,
+            other => panic!("expected Committed outcome, got {other:?}"),
+        };
+        assert!(
+            !slot_receipt.changed.contains(&head_key),
+            "TABLE_DOC_HEAD is an index table and must stay unnamed in Receipt.changed"
+        );
+
+        let snap = gate.store.snapshot();
+        let stored_head = snap
+            .get(&head_key)
+            .expect("TABLE_DOC_HEAD present after flush")
+            .read::<DocumentHeadSummary>()
+            .expect("TABLE_DOC_HEAD decodes");
+        assert!(stored_head.uniform_plain);
+        assert_eq!(stored_head.doc_row_count, 2);
+        assert_eq!(stored_head.min_when, Moment(500));
+        assert_eq!(stored_head.max_when, Moment(t1));
+        assert_eq!(stored_head.edited, Some((Moment(t1), gate.machine)));
+        assert!(stored_head.version.is_some());
+
+        let reader = doc_reader("unbounded", place, t1, Window::ALWAYS);
+        let expected_head = scanned_head_for_reader(&gate, at(t1), reader.clone(), entity);
+        assert_eq!(
+            expected_head,
+            (stored_head.version.clone(), Some((Moment(t1), gate.machine)))
+        );
+
+        let fast_view = doc_narrowed_view(&gate, at(t1), reader.clone());
+        let fast_head = fast_view.memory().head_edited(&snap, entity);
+        assert_eq!(fast_head, expected_head);
+        assert!(
+            fast_view
+                .served()
+                .iter()
+                .any(|r| r.key == core_memory::entity_key(entity))
+        );
+        assert!(
+            fast_view
+                .served()
+                .iter()
+                .all(|r| r.key.table != TABLE_DOCUMENT),
+            "head_edited must use the finalized fast head without scanning TABLE_DOCUMENT"
+        );
+
+        let edited_view = doc_narrowed_view(&gate, at(t1), reader.clone());
+        let fast_edited = edited_view.memory().document_edited(&snap, entity);
+        let scan_view = doc_narrowed_view(&gate, at(t1), reader);
+        let scanned_edited = document_edited_scanned(&scan_view, entity, None);
+        assert_eq!(fast_edited, Some((Moment(t1), gate.machine)));
+        assert_eq!(fast_edited, scanned_edited);
+    }
+
+    #[test]
+    fn group_commit_document_head_window_sight_boundary_fails_closed() {
+        use core_memory::index::{DocumentHeadSummary, doc_head_key};
+        use core_memory::shapes::TABLE_DOCUMENT;
+        use core_rows::memory::{MemoryCalls, Source, WriteContext, Writer, WriterClass};
+        use core_rows::scope::Window;
+
+        let mut gate = open_rooted_mem(100);
+        let page_kind = register_doc_page_kind(&mut gate);
+        let place = vault_place();
+        let entity = commit_doc_entity(&mut gate, &page_kind, place, b"doc-window", "alpha", 500);
+
+        let t0 = 1_000;
+        let t1 = 1_250;
+        let cx = WriteContext {
+            writer: Writer {
+                id: gate.machine,
+                class: WriterClass::Human,
+            },
+            at: Moment(t0),
+        };
+        let edit_batch = core_memory::edit_document(
+            &gate.store.snapshot(),
+            &page_kind,
+            &cx,
+            entity,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " secret-after-window".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit_document builds");
+        let req = doc_group_req(&gate, "edit-window-boundary", edit_batch, t0, place);
+        assert!(matches!(
+            gate.submit_group_write(req).expect("edit queues"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        gate.flush_group_commit(FlushReason::WindowElapsed, at(t1))
+            .expect("group commit flushes at T1");
+
+        let snap = gate.store.snapshot();
+        let stored_head = snap
+            .get(&doc_head_key(entity))
+            .expect("TABLE_DOC_HEAD exists")
+            .read::<DocumentHeadSummary>()
+            .expect("decodes");
+        assert_eq!(stored_head.max_when, Moment(t1));
+
+        // Reader window [0, T0 + 1) strictly separates pre-flush T0 from stamped T1.
+        let cut_window = Window {
+            from: Some(Moment(0)),
+            until: Some(Moment(t0 + 1)),
+        };
+        let cut_reader = doc_reader("window-between-t0-t1", place, t1, cut_window);
+        let check_view = doc_narrowed_view(&gate, at(t1), cut_reader.clone());
+        assert!(
+            check_view.get(&core_memory::entity_key(entity)).is_some(),
+            "entity born at 500 is visible inside [0, T0 + 1)"
+        );
+        let raw_doc_times: Vec<Moment> = snap
+            .scan(&TABLE_DOCUMENT, &entity.0.to_stored())
+            .into_iter()
+            .map(|(_, row)| row.stamp.when)
+            .collect();
+        assert_eq!(raw_doc_times.len(), 2);
+        assert!(raw_doc_times.contains(&Moment(500)));
+        assert!(raw_doc_times.contains(&Moment(t1)));
+        assert!(
+            check_view
+                .scan(&TABLE_DOCUMENT, &entity.0.to_stored())
+                .is_empty(),
+            "NarrowedView withholds the document whole when the T1 edit lies outside [0, T0 + 1)"
+        );
+        let expected_cut = scanned_head_for_reader(&gate, at(t1), cut_reader.clone(), entity);
+        assert_eq!(expected_cut, (None, None));
+
+        let head_view = doc_narrowed_view(&gate, at(t1), cut_reader.clone());
+        assert_eq!(
+            head_view.memory().head_edited(&snap, entity),
+            (None, None),
+            "head_edited must withhold T1 edit from [0, T0 + 1) reader identically to full scan"
+        );
+        let edited_view = doc_narrowed_view(&gate, at(t1), cut_reader);
+        assert_eq!(
+            edited_view.memory().document_edited(&snap, entity),
+            None,
+            "document_edited must withhold T1 edit from [0, T0 + 1) reader identically to full scan"
+        );
+
+        // Once the window covers T1, both head_edited and full scan admit the T1 head.
+        let full_window = Window {
+            from: Some(Moment(0)),
+            until: Some(Moment(t1 + 1)),
+        };
+        let full_reader = doc_reader("window-covers-t1", place, t1, full_window);
+        let expected_full = scanned_head_for_reader(&gate, at(t1), full_reader.clone(), entity);
+        assert_eq!(
+            expected_full,
+            (stored_head.version, Some((Moment(t1), gate.machine)))
+        );
+        let full_view = doc_narrowed_view(&gate, at(t1), full_reader);
+        assert_eq!(full_view.memory().head_edited(&snap, entity), expected_full);
+    }
+
+    #[test]
+    fn group_commit_document_head_unindexed_touch_deletes_prior_and_same_batch_head() {
+        use core_memory::index::{TABLE_DOC_HEAD, doc_head_key};
+        use core_memory::lineage::{Lineage, SealCause, lineage_draft};
+        use core_memory::shapes::TABLE_DOCUMENT;
+        use core_rows::memory::{MemoryCalls, NewEntity, Source, WriteContext, Writer, WriterClass};
+        use core_rows::scope::Window;
+
+        let mut gate = open_rooted_mem(100);
+        let page_kind = register_doc_page_kind(&mut gate);
+        let place = vault_place();
+
+        // Part A: Prior TABLE_DOC_HEAD committed earlier in `before` is deleted by an unindexed
+        // grouped document touch (without an accompanying TABLE_DOC_HEAD put).
+        let e_prior = commit_doc_entity(&mut gate, &page_kind, place, b"doc-prior", "start", 500);
+        let prior_head_key = doc_head_key(e_prior);
+        assert!(
+            gate.store.snapshot().get(&prior_head_key).is_some(),
+            "prior head exists before grouped unindexed edit"
+        );
+
+        let t0 = 1_000;
+        let t1 = 1_250;
+        let cx_prior = WriteContext {
+            writer: Writer {
+                id: gate.machine,
+                class: WriterClass::Human,
+            },
+            at: Moment(t0),
+        };
+        let mut unindexed_edit = core_memory::edit_document(
+            &gate.store.snapshot(),
+            &page_kind,
+            &cx_prior,
+            e_prior,
+            core_memory::DocumentChange {
+                offset: 5,
+                remove: 0,
+                insert: " more".into(),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("edit_document builds");
+        unindexed_edit.wants.retain(|want| match want {
+            Want::Put(d) => d.key.table != TABLE_DOC_HEAD,
+            Want::Delete(k) => k.table != TABLE_DOC_HEAD,
+            Want::Owe { .. } => true,
+        });
+        let req_prior = doc_group_req(&gate, "unindexed-prior", unindexed_edit, t0, place);
+        assert!(matches!(
+            gate.submit_group_write(req_prior).expect("queues"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        let flush_prior = gate
+            .flush_group_commit(FlushReason::WindowElapsed, at(t1))
+            .expect("unindexed grouped edit flushes");
+        assert_eq!(flush_prior.outcomes.len(), 1);
+        let prior_receipt = match &flush_prior.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt,
+            other => panic!("expected Committed, got {other:?}"),
+        };
+        assert!(
+            !prior_receipt.changed.contains(&prior_head_key),
+            "synthesized TABLE_DOC_HEAD delete must stay unnamed in Receipt.changed"
+        );
+
+        let snap_a = gate.store.snapshot();
+        assert!(
+            snap_a.get(&prior_head_key).is_none(),
+            "unindexed grouped document edit must delete the prior TABLE_DOC_HEAD row"
+        );
+        let all_reader = doc_reader("all-a", place, t1, Window::ALWAYS);
+        let expected_a = scanned_head_for_reader(&gate, at(t1), all_reader.clone(), e_prior);
+        assert_eq!(expected_a.1, Some((Moment(t1), gate.machine)));
+        let view_a = doc_narrowed_view(&gate, at(t1), all_reader);
+        assert_eq!(view_a.memory().head_edited(&snap_a, e_prior), expected_a);
+        assert!(
+            view_a
+                .served()
+                .iter()
+                .any(|r| r.key.table == TABLE_DOCUMENT),
+            "with TABLE_DOC_HEAD deleted, head_edited must fall back to full scan"
+        );
+        let cut_reader = doc_reader(
+            "cut-a",
+            place,
+            t1,
+            Window {
+                from: Some(Moment(0)),
+                until: Some(Moment(t0 + 1)),
+            },
+        );
+        assert_eq!(
+            doc_narrowed_view(&gate, at(t1), cut_reader)
+                .memory()
+                .head_edited(&snap_a, e_prior),
+            (None, None)
+        );
+
+        // Part B: Slot 1 creates TABLE_DOC_HEAD in `overlay.staged` (absent in `before`) and
+        // Slot 2 in the SAME group commit batch writes a side row (sealed lineage on the document
+        // row) without a TABLE_DOC_HEAD put; Slot 2 must see Slot 1's staged head on `&overlay`
+        // and delete it so the committed Store holds no stale head.
+        let t2 = 2_000;
+        let t3 = 2_250;
+        let cx_same = WriteContext {
+            writer: Writer {
+                id: gate.machine,
+                class: WriterClass::Human,
+            },
+            at: Moment(t2),
+        };
+        let (e_same, slot1_batch) = core_memory::put_entity_with_document(
+            &gate.store.snapshot(),
+            &|_| true,
+            &page_kind,
+            &cx_same,
+            NewEntity {
+                origin: b"doc-same-batch".to_vec(),
+                place,
+                label: "same".into(),
+                fields: std::collections::BTreeMap::new(),
+                level: core_rows::scope::level::PUBLIC,
+                document: Some("fresh".into()),
+                source: Source::UserStated,
+                written_from: Vec::new(),
+            },
+        )
+        .expect("slot 1 entity+doc builds");
+        let same_head_key = doc_head_key(e_same);
+        assert!(
+            gate.store.snapshot().get(&same_head_key).is_none(),
+            "TABLE_DOC_HEAD must be absent in `before` prior to the multi-slot batch"
+        );
+        assert!(
+            slot1_batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key == same_head_key)),
+            "slot 1 batch must stage TABLE_DOC_HEAD"
+        );
+        let doc_row_key = slot1_batch
+            .wants
+            .iter()
+            .find_map(|w| match w {
+                Want::Put(d) if d.key.table == TABLE_DOCUMENT => Some(d.key.clone()),
+                _ => None,
+            })
+            .expect("slot 1 writes a TABLE_DOCUMENT row");
+
+        let seal = Lineage {
+            sealed: Some(SealCause::SourceErased),
+            ..Lineage::default()
+        };
+        let slot2_batch = Batch::new().put(lineage_draft(&doc_row_key, place, &seal));
+
+        let req_slot1 = doc_group_req(&gate, "same-batch-slot1", slot1_batch, t2, place);
+        let req_slot2 = doc_group_req(&gate, "same-batch-slot2", slot2_batch, t2 + 20, place);
+        assert!(matches!(
+            gate.submit_group_write(req_slot1).expect("slot 1 queues"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            gate.submit_group_write(req_slot2).expect("slot 2 queues"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        let flush_same = gate
+            .flush_group_commit(FlushReason::WindowElapsed, at(t3))
+            .expect("multi-slot batch flushes");
+        assert_eq!(flush_same.outcomes.len(), 2);
+        for outcome in &flush_same.outcomes {
+            match &outcome.status {
+                SlotOutcomeStatus::Committed { receipt, .. } => {
+                    assert!(!receipt.changed.contains(&same_head_key));
+                }
+                other => panic!("expected both slots Committed, got {other:?}"),
+            }
+        }
+
+        let snap_b = gate.store.snapshot();
+        assert!(
+            snap_b.get(&same_head_key).is_none(),
+            "slot 2 side-row touch must delete slot 1's same-batch TABLE_DOC_HEAD"
+        );
+        let reader_b = doc_reader("all-b", place, t3, Window::ALWAYS);
+        let expected_b = scanned_head_for_reader(&gate, at(t3), reader_b.clone(), e_same);
+        assert_eq!(
+            expected_b,
+            (None, None),
+            "sealed document row must withhold the document on full scan"
+        );
+        assert_eq!(
+            doc_narrowed_view(&gate, at(t3), reader_b.clone())
+                .memory()
+                .head_edited(&snap_b, e_same),
+            (None, None),
+            "head_edited must fail closed identically to full scan after same-batch head deletion"
+        );
+        assert_eq!(
+            doc_narrowed_view(&gate, at(t3), reader_b)
+                .memory()
+                .document_edited(&snap_b, e_same),
+            None
+        );
     }
 }
