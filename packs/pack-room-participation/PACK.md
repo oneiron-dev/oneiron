@@ -37,4 +37,6 @@ For an agent that speaks in a room:
 
 Settings (all normal): `room.posture` (`chime`, `asked_only`, `silent`), `room.bar`, `room.offer.idle_after`,
 `room.who.turns_max` (not set by default: no cut), `room.claim_before_speaking` (off by default),
-`room.threads.page_max` (the most threads one page holds; not set by default).
+`room.threads.page_max` (the most threads one page holds; not set by default),
+`room.watch_unnamed` (off by default). At the vault, project or person, turn on `room.watch_unnamed` to wake
+non-silent agents on unaddressed posts by people or agents. A post never wakes its own author.

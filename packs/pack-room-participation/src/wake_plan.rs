@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct RoomValues<A> {
     /// The agents that may be woken there now: on the room's roster as agents, and in a private thread's audience.
     pub wakeable: BTreeSet<A>,
+    /// Agents watching unaddressed posts whose posture is not silent.
+    pub watchers: BTreeSet<A>,
     pub speaker_is_human: bool,
     /// The agents among the people the turn addresses.
     pub named_agents: Vec<A>,
@@ -67,6 +69,7 @@ pub fn wakes_of_a_stretch<T: Ord + Clone, W: Ord + Clone, A: Ord + Clone>(stretc
         };
         let around = WakeableRoom {
             wakeable: &room.wakeable,
+            watchers: &room.watchers,
             unnamed_wake: room.unnamed_wake,
             host: room.host.as_ref().map(|(agent, chimes)| (agent, *chimes)),
             writers_companion: room.writers_companion.as_ref().map(|(agent, chimes)| (agent, *chimes)),

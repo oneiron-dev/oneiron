@@ -133,6 +133,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The stricter of two stands, by the order of `posture::PostureMode`; no order the core can merge by.
         KeyDecl::new(keys::POSTURE, name("chime"), name("silent"), CompareRule::NotComparable).at(&wide),
         KeyDecl::new(keys::BAR, name("medium"), name("high"), CompareRule::NotComparable).at(&wide),
+        KeyDecl::new(
+            keys::WATCH_UNNAMED,
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::NotComparable,
+        )
+        .at(&wide),
         // The brief's keys `room.unnamed_wake`, `room.host` and `room.nudge_after` are declared by the run that
         // reads them (NEED[ROSTER]): nothing is declared that no code reads.
         KeyDecl::new(keys::OFFER_IDLE_AFTER, Value::Int(OFFER_IDLE_AFTER_S), Value::Int(0), CompareRule::SmallerIsStricter),

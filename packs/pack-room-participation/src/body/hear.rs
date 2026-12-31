@@ -9,6 +9,7 @@ use super::turn::{
 use super::{RoomBody, encode, offer, over_bound, task};
 use crate::claim_line::{Line, PostOnALine, PostRead, SkipFor, guard_agent_post};
 use crate::forms::{CardRef, Cause, TurnPlacing, WakeArgs, Wakes};
+use crate::posture::PostureMode;
 use crate::speech_grounds::{self, ActorClass, AnsweredTurn, SpeechFacts};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
 use crate::wake_rule::{UnnamedWake, WakeCause};
@@ -16,19 +17,146 @@ use crate::{keys, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::conversation::TABLE_TURN;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::conversation::{TABLE_TURN, TurnId};
 use core_pack_api::rows::scope::Window;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, HeldAct, HookOutcome,
     HookPoint, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
 };
+use forms_talk::{ReadThreadsArgs, ThreadsRead};
+use forms_tasks::{ByOriginArgs, ByOriginSeen};
 use std::collections::{BTreeMap, BTreeSet};
 
 enum RosterRead {
     Values(RoomValues<Id>),
     Absent,
     Held(HeldAct),
+}
+
+/// The hearing can see the answered turn without being shown its message rows. Ask Talk's
+/// text-free index where the message stands. A thread identifies a turn only when its
+/// root is the sole visible turn; never assume a reply's author is the root's author.
+fn message_root(core: &dyn CoreCalls, row: &Row, room: Id, message: Id) -> Option<Id> {
+    let args = ReadThreadsArgs {
+        room,
+        of: vec![message],
+        after: None,
+        rows: 0,
+    };
+    let input = ActInput {
+        place: Some(row.place),
+        args: encode(&args),
+        ..ActInput::default()
+    };
+    let InnerCall::Done(bytes) = core.call_verb(&leans_on::TALK_READ_THREADS, &input.encode()) else {
+        return None;
+    };
+    let read: ThreadsRead = postcard::from_bytes(&bytes).ok()?;
+    let (_, thread) = read.of.into_iter().find(|(id, _)| *id == message)?;
+    let links = read.threads.iter().find(|t| t.thread == thread)?;
+    (links.root_at.is_some() && links.last_reply_at.is_none()).then_some(thread.root)
+}
+
+/// Follow only an explicit answer, never a bare head or thread.
+fn answered_author(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    row: &Row,
+    post: &PostedTurn,
+) -> Option<Id> {
+    let turn = &post.turn;
+    let answered_id = post.answers.or(post.once_for)?;
+    let lookup = |id| turn_for_post(view, &row.place, turn.room, turn.thread, id);
+    if let Some(answered) = lookup(answered_id) {
+        return Some(answered.author);
+    }
+    let message = post.answers?;
+    if let Some(root) = message_root(core, row, turn.room, message) {
+        return lookup(root).map(|answered| answered.author);
+    }
+    let head = row.field_in_form::<Option<TurnId>>("follows").ok().flatten();
+    let placing = TurnPlacing {
+        room: turn.room,
+        thread: turn.thread,
+        head: head.map(|id| id.0),
+        answers: Some(message),
+        addressed: Vec::new(),
+        once_for: None,
+        continues: None,
+        regenerates: None,
+        started_session: None,
+    };
+    let target = post_target(view, &row.place, &placing)?;
+    lookup(target).map(|answered| answered.author)
+}
+
+fn open_holders(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    row: &Row,
+    post: &PostedTurn,
+) -> BTreeSet<Id> {
+    let turn = &post.turn;
+    let mut origins = BTreeSet::from([turn.id]);
+    origins.extend(turn.thread);
+    origins.extend(post.answers);
+    origins.extend(post.once_for);
+    let mut holders = super::roster::task_holders(core, &origins).unwrap_or_default();
+    // The hearing job runs at the vault. tasks.by_origin only walks the call's place
+    // unless we also name the room. A later assignment must not wake an earlier turn.
+    if !row.place.is_inside(&cx.place) {
+        let args = ByOriginArgs { also: vec![row.place] };
+        let read: Result<ByOriginSeen, _> =
+            super::threads::inner_read(core, &leans_on::TASKS_BY_ORIGIN, &args);
+        if let Ok(seen) = read
+            && seen.unreadable == 0
+        {
+            holders.extend(
+                seen.tasks
+                    .into_iter()
+                    .filter(|t| t.open && origins.contains(&t.origin))
+                    .filter_map(|t| t.with)
+                    .filter(|(_, since)| *since <= post.at)
+                    .map(|(agent, _)| agent),
+            );
+        }
+    }
+    holders
+}
+
+fn watchers(
+    body: &RoomBody,
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    row: &Row,
+    wakeable: &BTreeSet<Id>,
+) -> BTreeSet<Id> {
+    let place_watch = core
+        .setting_at(&keys::WATCH_UNNAMED, &row.place)
+        .ok()
+        .and_then(|v| v.as_bool())
+        == Some(true);
+    let mode = core
+        .setting_at(&keys::POSTURE, &row.place)
+        .unwrap_or_else(|_| body.setting(cx, &keys::POSTURE));
+    let place = RoomBody::read_posture(mode, Value::Absent);
+    let mut watchers = BTreeSet::new();
+    for &agent in wakeable {
+        let person_watch = core
+            .setting_of_person(&keys::WATCH_UNNAMED, agent)
+            .ok()
+            .and_then(|v| v.as_bool());
+        if person_watch == Some(true) || (place_watch && person_watch != Some(false)) {
+            let own = core.setting_of_person(&keys::POSTURE, agent).unwrap_or(Value::Absent);
+            let posture = place.stricter(RoomBody::read_posture(own, Value::Absent));
+            if posture.mode != PostureMode::Silent {
+                watchers.insert(agent);
+            }
+        }
+    }
+    watchers
 }
 
 /// What the roster's read says of one heard turn's room or private thread, as plain values.
@@ -41,13 +169,14 @@ enum RosterRead {
 // order, and room-to-project lookup (`project.read_seats`, `project.read_parent_chain`). Until those exist,
 // `unnamed_wake` is `Nobody` and `host` is `None`.
 fn room_values(
+    body: &RoomBody,
     cx: &ActContext,
+    view: &dyn View,
     core: &dyn CoreCalls,
     row: &Row,
-    turn: &StampedTurn,
-    end: forms_talk::End,
-    participants: Vec<Id>,
+    post: &PostedTurn,
 ) -> Result<RosterRead, Refusal> {
+    let turn = &post.turn;
     let query = ScopeRosterQuery {
         of: turn.room,
         within: Window { from: Some(cx.at), until: None },
@@ -88,22 +217,32 @@ fn room_values(
         .filter(|id| wakeable.contains(id))
         .collect();
     let explicitly_addressed = !turn.addressed_to.is_empty();
-    let thread_participants = if end == forms_talk::End::Complete
+    let thread_participants = if post.end == forms_talk::End::Complete
         && turn.thread.is_some()
         && !explicitly_addressed
     {
-        participants.into_iter().filter(|id| *id != turn.author).collect()
+        post.participants.iter().copied().filter(|id| *id != turn.author).collect()
     } else {
         BTreeSet::new()
     };
+    let answers_turn_of = if speaker_is_human {
+        answered_author(view, core, row, post).filter(|id| wakeable.contains(id))
+    } else {
+        None
+    };
+    let task_holders = open_holders(cx, core, row, post)
+        .into_iter()
+        .filter(|id| wakeable.contains(id))
+        .collect();
     Ok(RosterRead::Values(RoomValues {
         explicitly_addressed,
         thread_participants,
+        watchers: watchers(body, cx, core, row, &wakeable),
         wakeable,
         speaker_is_human,
         named_agents,
-        answers_turn_of: None,
-        task_holders: BTreeSet::new(),
+        answers_turn_of,
+        task_holders,
         unnamed_wake: UnnamedWake::Nobody,
         host: None,
         writers_companion: None,
@@ -112,7 +251,13 @@ fn room_values(
 
 /// `room.heard`: one stretch of committed changes of turns. Answering acknowledges the stretch, so a row that is no
 /// turn as `talk` posts one is passed over and stops nothing.
-pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+pub(crate) fn heard(
+    body: &RoomBody,
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    input: &[u8],
+) -> Result<Answer, Refusal> {
     let heard = HeardChanges::read(input)?;
     let mut stretch = Vec::new();
     // Every turn read, and where its row stands.
@@ -125,9 +270,9 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
         }
         let Some(row) = view.get(&change.key) else { continue };
         let Some(post) = posted_turn(&change.key, &row) else { continue };
-        let PostedTurn { turn, end, participants, .. } = post;
+        let turn = &post.turn;
         stands_at.insert(turn.id, (change.key.clone(), row.place, turn.room, turn.thread));
-        let room = match room_values(cx, core, &row, &turn, end, participants)? {
+        let room = match room_values(body, cx, view, core, &row, &post)? {
             RosterRead::Values(room) => room,
             RosterRead::Absent => continue,
             RosterRead::Held(held) => return Ok(Answer::waiting_on(held)),

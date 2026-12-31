@@ -3,14 +3,15 @@
 //! (ROOM-I1). (1) Each named agent; (2) under a human's answer to an agent's own turn, that agent; (3) each holder of
 //! an open task of the thread. An unaddressed human thread reply also wakes prior participants.
 //! (4) for a human's turn that names no agent and that rows 1 to 3 leave unwoken, by
-//! `room.unnamed_wake`; (5) an agent's turn that names nobody wakes nobody; (6) a room with no agent wakes nobody.
+//! `room.unnamed_wake`; (5) any unaddressed post also wakes the agents watching under `room.watch_unnamed`.
+//! A room with no agent wakes nobody.
 //! The speaker is never woken. Only an agent the caller found wakeable is woken: it takes part as an agent (a pen is
 //! its person, no agent to wake), it stands there now, and it is in a private thread's audience. A wake is the
 //! frame, never the claim, and gives no Scope and no power (ROOM-I4).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The limit on each set of names, thread participants or task holders read for one turn.
+/// The limit on each set of names, thread participants, task holders or watchers read for one turn.
 pub const WAKE_NAMES_CEILING: usize = 1 << 12;
 
 /// The values of `room.unnamed_wake`.
@@ -51,6 +52,7 @@ pub enum WakeCause {
     HoldsTask,
     RoomHost,
     WritersCompanion,
+    RoomWatcher,
 }
 
 /// The new turn's stamped fields, as the caller read them.
@@ -74,6 +76,8 @@ pub struct NewTurn<'a, A> {
 pub struct WakeableRoom<'a, A> {
     /// The agents that may be woken there now; empty for a room with no agent.
     pub wakeable: &'a BTreeSet<A>,
+    /// Non-silent agents opting in to unaddressed posts, including posts by other agents.
+    pub watchers: &'a BTreeSet<A>,
     pub unnamed_wake: UnnamedWake,
     /// The room's host (`host_walk::room_host`) and whether its posture there is chime.
     pub host: Option<(&'a A, bool)>,
@@ -83,7 +87,7 @@ pub struct WakeableRoom<'a, A> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeRefusal {
-    /// More names, thread participants or task holders than [`WAKE_NAMES_CEILING`].
+    /// More names, thread participants, task holders or watchers than [`WAKE_NAMES_CEILING`].
     NamesCeiling,
 }
 
@@ -100,28 +104,30 @@ pub fn whom_a_turn_wakes<A: Ord + Clone>(
     if turn.named_agents.len() > WAKE_NAMES_CEILING
         || turn.thread_participants.len() > WAKE_NAMES_CEILING
         || turn.task_holders.len() > WAKE_NAMES_CEILING
+        || room.watchers.len() > WAKE_NAMES_CEILING
     {
         return Err(WakeRefusal::NamesCeiling);
     }
     let mut woken = BTreeMap::new();
-    let mut wake = |agent: &A, cause: WakeCause| {
+    let wake = |woken: &mut BTreeMap<A, WakeCause>, agent: &A, cause| {
         if agent != turn.speaker && room.wakeable.contains(agent) {
             woken.entry(agent.clone()).or_insert(cause);
         }
     };
     for agent in turn.named_agents {
-        wake(agent, WakeCause::Named);
+        wake(&mut woken, agent, WakeCause::Named);
     }
     if let Some(agent) = turn.answers_turn_of.filter(|_| turn.speaker_is_human) {
-        wake(agent, WakeCause::AnswerToItsTurn);
+        wake(&mut woken, agent, WakeCause::AnswerToItsTurn);
     }
-    if turn.speaker_is_human && !turn.explicitly_addressed && turn.named_agents.is_empty() {
+    let unaddressed = !turn.explicitly_addressed && turn.named_agents.is_empty();
+    if turn.speaker_is_human && unaddressed {
         for agent in turn.thread_participants {
-            wake(agent, WakeCause::ThreadParticipant);
+            wake(&mut woken, agent, WakeCause::ThreadParticipant);
         }
     }
     for agent in turn.task_holders {
-        wake(agent, WakeCause::HoldsTask);
+        wake(&mut woken, agent, WakeCause::HoldsTask);
     }
     let unnamed = turn.named_agents.is_empty() && turn.answers_turn_of.is_none();
     if woken.is_empty() && unnamed && turn.speaker_is_human {
@@ -141,11 +147,13 @@ pub fn whom_a_turn_wakes<A: Ord + Clone>(
                         .map(|agent| (agent, WakeCause::WritersCompanion))
                 }),
         };
-        if let Some((agent, cause)) = pick
-            && agent != turn.speaker
-            && room.wakeable.contains(agent)
-        {
-            woken.insert(agent.clone(), cause);
+        if let Some((agent, cause)) = pick {
+            wake(&mut woken, agent, cause);
+        }
+    }
+    if unaddressed {
+        for agent in room.watchers {
+            wake(&mut woken, agent, WakeCause::RoomWatcher);
         }
     }
     Ok(woken)
@@ -186,10 +194,62 @@ mod tests {
     ) -> WakeableRoom<'a, char> {
         WakeableRoom {
             wakeable,
+            watchers: &NO_PARTICIPANTS,
             unnamed_wake,
             host,
             writers_companion: Some((&COMPANION, true)),
         }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn room_wake_a4_watchers_only_add_eligible_agents_without_replacing_a_cause(
+            standing in proptest::collection::btree_set(proptest::char::range('a', 'p'), 0..=16),
+            watchers in proptest::collection::btree_set(proptest::char::range('a', 'p'), 0..=16),
+            human in proptest::bool::ANY,
+            addressed in proptest::bool::ANY,
+            answers in proptest::bool::ANY,
+            participating in proptest::bool::ANY,
+            assigned in proptest::bool::ANY,
+        ) {
+            let tasks = BTreeSet::from([HOST]);
+            let prior = BTreeSet::from([COMPANION]);
+            let mut turn = human_turn(&[], &NO_PARTICIPANTS);
+            turn.speaker_is_human = human;
+            turn.explicitly_addressed = addressed;
+            turn.answers_turn_of = answers.then_some(&HOST);
+            if participating {
+                turn.thread_participants = &prior;
+            }
+            if assigned {
+                turn.task_holders = &tasks;
+            }
+            let mut here = room(&standing, UnnamedWake::HostThenCompanion, Some((&HOST, true)));
+            let mut expected = whom_a_turn_wakes(&turn, &here).unwrap();
+            if !addressed {
+                for &agent in watchers.intersection(&standing) {
+                    if agent != *turn.speaker {
+                        expected.entry(agent).or_insert(WakeCause::RoomWatcher);
+                    }
+                }
+            }
+            here.watchers = &watchers;
+            proptest::prop_assert_eq!(whom_a_turn_wakes(&turn, &here), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn room_wake_a4_watcher_ceiling_applies_before_roster_filtering() {
+        let turn = human_turn(&[], &NO_PARTICIPANTS);
+        let mut watchers: BTreeSet<_> = ('\0'..).take(WAKE_NAMES_CEILING).collect();
+        let read = |watchers: &BTreeSet<char>| {
+            let mut here = room(&NO_PARTICIPANTS, UnnamedWake::Nobody, None);
+            here.watchers = watchers;
+            whom_a_turn_wakes(&turn, &here)
+        };
+        assert_eq!(read(&watchers), Ok(BTreeMap::new()));
+        watchers.insert(char::MAX);
+        assert_eq!(read(&watchers), Err(WakeRefusal::NamesCeiling));
     }
 
     #[test]

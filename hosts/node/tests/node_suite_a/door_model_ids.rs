@@ -374,6 +374,7 @@ fn talk_post_resolves_typed_person_short_id_and_ignores_prose_at_mention() {
     let view = host.gate().store_snapshot();
     let around = WakeableRoom {
         wakeable: &BTreeSet::from([nyx.0]),
+        watchers: &BTreeSet::new(),
         unnamed_wake: UnnamedWake::Nobody,
         host: None,
         writers_companion: None,

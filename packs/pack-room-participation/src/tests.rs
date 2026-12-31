@@ -21,8 +21,8 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     assert!(d.kinds.iter().all(|kind| kind.readers == ReaderRule::ReadersOfSources && kind.reader_rule_fits()), "every row is read by the readers of the row it is written from");
     let card_rows = [kinds::OFFER, kinds::OFFER_ANSWER, kinds::VOTE];
     assert!(d.kinds.iter().filter(|kind| card_rows.contains(&kind.name)).all(|kind| kind.goes_with == vec![crate::declaration::PERSON]), "a card and its rows go with the erase of their agent");
-    assert_eq!(d.keys.len(), 6, "the six keys a verb or the hook reads");
-    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the six keys are normal");
+    assert_eq!(d.keys.len(), 7, "the seven keys a verb or the hook reads");
+    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the seven keys are normal");
     // Nothing is declared that no code reads: the three keys of the roster's run are not here yet.
     assert!(d.keys.iter().all(|key| !["room.unnamed_wake", "room.host", "room.nudge_after"].contains(&key.name.as_str())));
     let default = |name| d.keys.iter().find(|key| key.name == name).expect("declared").default.clone();
@@ -34,6 +34,7 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
         ),
         (Value::Int(86_400), Value::Absent, Value::Bool(false))
     );
+    assert_eq!(default(keys::WATCH_UNNAMED), Value::Bool(false));
     // No key of `talk` is declared twice: its freshness key is read by its published name.
     assert!(d.keys.iter().all(|key| key.name != leans_on::TALK_THREAD_FRESH_FOR));
     // Every undo names a declared verb, and a power is a declared verb's name.
@@ -321,6 +322,7 @@ const COMPANION: u8 = 2;
 fn room(named: &[u8], unnamed_wake: UnnamedWake, host_chimes: bool) -> RoomValues<u8> {
     RoomValues {
         wakeable: BTreeSet::from([HOST, COMPANION, 3, 4]),
+        watchers: BTreeSet::new(),
         speaker_is_human: true,
         named_agents: named.to_vec(),
         explicitly_addressed: !named.is_empty(),

@@ -75,7 +75,7 @@ pub mod verbs {
 /// Its one hook: before `talk`'s two post verbs, for agents only.
 pub const HOOK_GUARD_SPEECH: Name = Name::new("room.guard_speech");
 
-/// Its six Setting keys, all NORMAL. Three more of the brief (`room.unnamed_wake`, `room.host`, `room.nudge_after`)
+/// Its seven Setting keys, all NORMAL. Three more of the brief (`room.unnamed_wake`, `room.host`, `room.nudge_after`)
 /// are declared by the run that reads them, with the roster's read: nothing is declared that no code reads.
 pub mod keys {
     use core_pack_api::base::register::Name;
@@ -83,6 +83,8 @@ pub mod keys {
     pub const POSTURE: Name = Name::new("room.posture");
     /// `low`, `medium` (default), `high`; refuses nothing by default.
     pub const BAR: Name = Name::new("room.bar");
+    /// Wake non-silent agents on unaddressed posts from people or agents. Off by default.
+    pub const WATCH_UNNAMED: Name = Name::new("room.watch_unnamed");
     /// Seconds after which a room-wide card with no engagement ages out (default 86400).
     pub const OFFER_IDLE_AFTER: Name = Name::new("room.offer.idle_after");
     /// How many recent turns `room.who` reads for who holds the next answer (not set by default: every one asked).

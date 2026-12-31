@@ -1841,6 +1841,107 @@ fn assign_work(vault: &mut Vault, place: Place, origin: Id, speaker: &LetIn) -> 
 }
 
 #[test]
+fn room_wake_a4_unnamed_agent_post_wakes_opted_in_watchers_once() {
+    use core_gate::core_body::part_a::setting::SET;
+    use core_pack_api::decls::setting::SettingPlace;
+
+    let mut vault = room_wake_vault();
+    let poster = speaking_agent(&mut vault, "poster");
+    let a = agent(&mut vault, "watcher a");
+    let b = agent(&mut vault, "watcher b");
+    let silent = agent(&mut vault, "silent");
+    let members = [poster.person, a.person, b.person, silent.person];
+    let room = vault.make_room(home(), &members);
+    vault.give(
+        Holder::person(silent.person),
+        None,
+        &[SET, proofs_host::setting_key_power(&keys::POSTURE).unwrap()],
+        Reach::Vault,
+    );
+    let setting = vault.set_signed_at(
+        Some(silent.key),
+        keys::POSTURE,
+        SettingPlace::Person(silent.person.0),
+        Value::Name(Name::new("silent")),
+    );
+    vault.done_or_confirmed(setting, &SET);
+
+    // The invitation gives the poster a ground to speak, and is its only wake.
+    let mut invite = in_thread(room, None, None);
+    invite.addressed.push(Addressed::Person(poster.person.0));
+    let first = post_at(&mut vault, None, None, home(), invite);
+    let post = |vault: &mut Vault, placing| post_at(vault, Some(poster.key), None, home(), placing);
+    let unwatched = post(&mut vault, in_thread(room, None, Some(first)));
+    vault.ticks(8);
+    let wake = |who: LetIn, turn| dispatch_wake_key(who.person.0, turn_row_key(room, turn));
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes.contains_key(&wake(poster, first)));
+
+    vault.put_setting(keys::WATCH_UNNAMED, Value::Bool(true));
+    let drop = post(&mut vault, in_thread(room, None, Some(unwatched)));
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 3);
+    assert!(wakes.contains_key(&wake(a, drop)));
+    assert!(wakes.contains_key(&wake(b, drop)));
+    assert!(!wakes.contains_key(&wake(poster, drop)));
+    assert!(!wakes.contains_key(&wake(silent, drop)));
+
+    let mut address = in_thread(room, None, Some(drop));
+    address.addressed.push(Addressed::Person(a.person.0));
+    let named = post(&mut vault, address);
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 4);
+    assert!(wakes.contains_key(&wake(a, named)));
+    assert!(!wakes.contains_key(&wake(b, named)));
+}
+
+#[test]
+fn room_wake_a4_human_answer_to_agent_turn_wakes_agent() {
+    let mut vault = room_wake_vault();
+    let author = speaking_agent(&mut vault, "author");
+    let room = vault.make_room(home(), &[author.person]);
+    let mut invite = in_thread(room, None, None);
+    invite.addressed.push(Addressed::Person(author.person.0));
+    let first = post_at(&mut vault, None, None, home(), invite);
+    let post = said(in_thread(room, None, Some(first)));
+    let t1: Posted = placed_done(&mut vault, Some(author.key), TURN_POST, &post, home());
+
+    // Talk's answers names a message. Stay on the trunk so thread participation cannot wake us.
+    let mut answer = in_thread(room, None, Some(t1.turn));
+    answer.answers = Some(t1.messages[0]);
+    let reply = post_at(&mut vault, None, None, home(), answer);
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert!(wakes.contains_key(&dispatch_wake_key(
+        author.person.0,
+        turn_row_key(room, reply)
+    )));
+    assert_eq!(wakes.len(), 2, "only the invitation and the answer");
+}
+
+#[test]
+fn room_wake_a4_open_task_holder_woken_on_thread_turn() {
+    let mut vault = room_wake_vault();
+    let holder = agent(&mut vault, "task holder");
+    let room = vault.make_room(home(), &[holder.person]);
+    let root = post_at(&mut vault, None, None, home(), in_thread(room, None, None));
+    vault.ticks(8);
+    assign_work(&mut vault, home(), root, &holder);
+    let reply = in_thread(room, Some(root), Some(root));
+    let turn = post_at(&mut vault, None, None, home(), reply);
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes.contains_key(&dispatch_wake_key(
+        holder.person.0,
+        turn_row_key(room, turn)
+    )));
+}
+
+#[test]
 fn answering_a_named_head_does_not_scan_the_rooms_history() {
     use core_pack_api::rows::conversation::TABLE_MESSAGE;
     use pack_room_participation::HOOK_GUARD_SPEECH;
