@@ -21,12 +21,12 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr, Watcher,
 };
 use n0_future::StreamExt;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
@@ -83,6 +83,25 @@ pub enum Lane {
     Bulk,
 }
 
+/// Result of [`Mesh::send_bulk_keyed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkSendOutcome {
+    /// Accepted onto the link's bounded bulk outbound lane with an in-flight completion guard.
+    Sent,
+    /// An identical bulk key is already queued or streaming on this live link; skipped without
+    /// duplicating wire traffic or consuming outbound bulk budget.
+    AlreadyInFlight,
+}
+
+/// Remaining bounded bulk outbound capacity on a live link to one peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BulkOutboundRoom {
+    pub available_bytes: usize,
+    pub available_frames: usize,
+    pub max_bytes: usize,
+    pub max_frames: usize,
+}
+
 /// What the mesh carried, counted from its start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MeshCounts {
@@ -133,12 +152,29 @@ impl From<TicketFault> for MeshFault {
     }
 }
 
+fn unreachable(why: String) -> Refusal {
+    Refusal::new(core_replica::words::PEER_UNREACHABLE, why)
+}
+
 struct Link {
     id: u64,
     conn: Connection,
-    outbound: Arc<Outbound>,
-    bulk_slots: Arc<Semaphore>,
+    outbound: Outbound,
+    bulk_slots: Semaphore,
+    in_flight_bulk: Arc<Mutex<HashSet<[u8; 32]>>>,
     side: Side,
+}
+
+/// A writer from a displaced link can only release its own link's key.
+struct BulkKeyGuard {
+    in_flight_bulk: Arc<Mutex<HashSet<[u8; 32]>>>,
+    key: [u8; 32],
+}
+
+impl Drop for BulkKeyGuard {
+    fn drop(&mut self) {
+        lock(&self.in_flight_bulk).remove(&self.key);
+    }
 }
 
 #[derive(Default)]
@@ -310,7 +346,7 @@ struct Shared {
     receipts: Arc<Mutex<ReceiptBook>>,
     lookup: MemoryLookup,
     tickets: Mutex<BTreeMap<MachineId, PeerTicket>>,
-    links: Mutex<BTreeMap<MachineId, Link>>,
+    links: Mutex<HashMap<MachineId, Arc<Link>>>,
     dialing: Mutex<BTreeSet<MachineId>>,
     /// Per-machine redial backoff updated when a dial finishes without connecting (never while a dial is in flight).
     redial: Mutex<BTreeMap<MachineId, (tokio::time::Instant, Duration)>>,
@@ -319,6 +355,7 @@ struct Shared {
     inbound: Mutex<InboundQueue>,
     inbound_drained: Notify,
     counters: Counters,
+    peer_bulk_bytes_in: Mutex<HashMap<MachineId, Arc<AtomicU64>>>,
     wake: Mutex<Option<Wake>>,
     bulk_hold: watch::Sender<bool>,
     bind_slots: Arc<Semaphore>,
@@ -465,13 +502,18 @@ impl Queued {
             amount,
         }
     }
+
+    fn release(&mut self) {
+        let amount = std::mem::take(&mut self.amount);
+        if amount != 0 {
+            self.counter.fetch_sub(amount, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Drop for Queued {
     fn drop(&mut self) {
-        if self.amount != 0 {
-            self.counter.fetch_sub(self.amount, Ordering::Relaxed);
-        }
+        self.release();
     }
 }
 
@@ -481,6 +523,7 @@ struct InteractiveBatch {
 }
 
 struct Outbound {
+    shared: Weak<Shared>,
     interactive: mpsc::Sender<InteractiveBatch>,
     interactive_bytes: Arc<AtomicUsize>,
     bulk_queued: Arc<AtomicUsize>,
@@ -491,12 +534,44 @@ impl Outbound {
     fn new() -> (Self, mpsc::Receiver<InteractiveBatch>) {
         let (interactive, rx) = mpsc::channel(INTERACTIVE_QUEUE_BATCHES);
         let queues = Self {
+            shared: Weak::new(),
             interactive,
             interactive_bytes: Arc::default(),
             bulk_queued: Arc::default(),
             bulk_bytes: Arc::default(),
         };
         (queues, rx)
+    }
+
+    fn bulk_room(&self) -> BulkOutboundRoom {
+        let bytes = self.bulk_bytes.load(Ordering::Relaxed);
+        let frames = self.bulk_queued.load(Ordering::Relaxed);
+        BulkOutboundRoom {
+            available_bytes: MAX_BULK_OUTBOUND_BYTES.saturating_sub(bytes),
+            available_frames: MAX_BULK_QUEUED.saturating_sub(frames),
+            max_bytes: MAX_BULK_OUTBOUND_BYTES,
+            max_frames: MAX_BULK_QUEUED,
+        }
+    }
+
+    fn enqueue_keyed(
+        &self,
+        to: MachineId,
+        in_flight_bulk: &Arc<Mutex<HashSet<[u8; 32]>>>,
+        key: [u8; 32],
+        frame: &[Vec<u8>; 1],
+    ) -> Result<Option<(BulkKeyGuard, PendingBulk)>, String> {
+        if !lock(in_flight_bulk).insert(key) {
+            return Ok(None);
+        }
+        let guard = BulkKeyGuard {
+            in_flight_bulk: in_flight_bulk.clone(),
+            key,
+        };
+        let pending = self
+            .enqueue(to, Vec::new(), 0, frame)?
+            .expect("one bulk frame reserves one slot");
+        Ok(Some((guard, pending)))
     }
 
     /// Reserve both lanes first. Even a failed try_send drops both reservations.
@@ -538,6 +613,7 @@ impl Outbound {
 struct PendingBulk {
     slots: Queued,
     bytes: Queued,
+    shared: Weak<Shared>,
 }
 
 impl PendingBulk {
@@ -549,13 +625,32 @@ impl PendingBulk {
         // Raising the limit to this send's own size admits it only on an empty lane.
         let limit = MAX_BULK_OUTBOUND_BYTES.max(total);
         let bytes = Queued::reserve(&outbound.bulk_bytes, total, limit)?;
-        Some(Self { slots, bytes })
+        Some(Self {
+            slots,
+            bytes,
+            shared: outbound.shared.clone(),
+        })
     }
 
     fn take_frame(&mut self, len: usize) -> Self {
         Self {
             slots: self.slots.split(1),
             bytes: self.bytes.split(len),
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+impl Drop for PendingBulk {
+    fn drop(&mut self) {
+        // A fully split reservation owns nothing. A zero-byte frame still owns a slot.
+        if self.slots.amount == 0 {
+            return;
+        }
+        self.bytes.release();
+        self.slots.release();
+        if let Some(shared) = self.shared.upgrade() {
+            shared.wake_host();
         }
     }
 }
@@ -627,8 +722,8 @@ impl Shared {
             return;
         }
         let id = self.next_link.fetch_add(1, Ordering::Relaxed);
-        let (outbound, rx) = Outbound::new();
-        let bulk_slots = Arc::new(Semaphore::new(self.max_bulk_streams));
+        let (mut outbound, rx) = Outbound::new();
+        outbound.shared = Arc::downgrade(self);
         // Defer all `self.note(...)` calls until after `links` lock is dropped to maintain strict lock ordering.
         let displaced_note: Option<(Side, String, Outcome)>;
         {
@@ -690,13 +785,14 @@ impl Shared {
             }
             links.insert(
                 machine,
-                Link {
+                Arc::new(Link {
                     id,
                     conn: conn.clone(),
-                    outbound: Arc::new(outbound),
-                    bulk_slots,
+                    outbound,
+                    bulk_slots: Semaphore::new(self.max_bulk_streams),
+                    in_flight_bulk: Arc::default(),
                     side,
-                },
+                }),
             );
         }
         if let Some((old_side, old_endpoint, outcome)) = displaced_note {
@@ -1067,14 +1163,16 @@ async fn write_interactive(
 
 async fn write_bulk(
     shared: Arc<Shared>,
-    conn: Connection,
-    bulk_slots: Arc<Semaphore>,
+    link: Arc<Link>,
     _queued: PendingBulk,
+    // Parameters drop in reverse order: clear the key before returning room and waking the host.
+    _key: Option<BulkKeyGuard>,
     frame: Vec<u8>,
 ) {
+    let conn = &link.conn;
     let _permit = tokio::select! {
         _ = conn.closed() => return,
-        permit = bulk_slots.acquire_owned() => match permit {
+        permit = link.bulk_slots.acquire() => match permit {
             Ok(permit) => permit,
             Err(_) => return,
         },
@@ -1255,6 +1353,10 @@ async fn read_stream(
             {
                 return;
             }
+            let peer_bytes = lock(&shared.peer_bulk_bytes_in)
+                .entry(machine)
+                .or_default()
+                .clone();
             let mut frame = Vec::new();
             let mut filled = 0usize;
             let mut hold = shared.bulk_hold.subscribe();
@@ -1268,6 +1370,7 @@ async fn read_stream(
                     Ok(Some(n)) => {
                         filled += n;
                         add(&shared.counters.bulk_bytes_in, n);
+                        add(&peer_bytes, n);
                     }
                     // A frame cut short is never handed on: no partial object is taken in.
                     _ => return,
@@ -1649,7 +1752,7 @@ impl Mesh {
             receipts,
             lookup,
             tickets: Mutex::new(BTreeMap::new()),
-            links: Mutex::new(BTreeMap::new()),
+            links: Mutex::new(HashMap::new()),
             dialing: Mutex::new(BTreeSet::new()),
             redial: Mutex::new(BTreeMap::new()),
             dial_wake: Notify::new(),
@@ -1657,6 +1760,7 @@ impl Mesh {
             inbound: Mutex::new(InboundQueue::default()),
             inbound_drained: Notify::new(),
             counters: Counters::default(),
+            peer_bulk_bytes_in: Mutex::new(HashMap::new()),
             wake: Mutex::new(None),
             bulk_hold: watch::channel(false).0,
             bind_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_BINDS)),
@@ -1842,41 +1946,50 @@ impl Mesh {
         self.shared.desk.any_waiting()
     }
 
+    fn not_admitted(&self, to: MachineId, word: String) -> Refusal {
+        let why = format!("the mesh does not admit the machine {to}: {word}");
+        if word != words::NO_ROUTE {
+            let endpoint = self
+                .shared
+                .desk
+                .endpoint_of(to)
+                .map_or_else(|| "-".to_string(), |e| short(&e));
+            self.shared.note(
+                Side::Dialed,
+                endpoint,
+                Some(to),
+                alpn::REPLICA,
+                Outcome::Refused(word),
+            );
+        }
+        unreachable(why)
+    }
+
+    fn live_link(&self, to: MachineId) -> Option<Arc<Link>> {
+        lock(&self.shared.links)
+            .get(&to)
+            .filter(|l| l.conn.close_reason().is_none() && !l.outbound.interactive.is_closed())
+            .cloned()
+    }
+
+    fn link_for_send(&self, to: MachineId) -> Result<Arc<Link>, Refusal> {
+        self.live_link(to).ok_or_else(|| {
+            self.shared.start_dial_if_due(&self.handle, to);
+            unreachable(format!(
+                "the machine {to} has no live connection; it is being dialed"
+            ))
+        })
+    }
+
     /// Hands frames to a machine without blocking on compression or network I/O. Refused with Replica's
     /// `PEER_UNREACHABLE` when the machine is not admitted, has no live connection (a dial starts then), exceeds
     /// frame/batch bounds, or its outbound queue is full: nothing is sent. Interactive frames are compressed and
     /// written on the connection's interactive stream; each bulk frame on a low-priority stream of its own.
     pub fn send(&self, to: MachineId, frames: Vec<(Lane, Vec<u8>)>) -> Result<(), Refusal> {
-        let unreachable = |why: String| Refusal::new(core_replica::words::PEER_UNREACHABLE, why);
         if let Err(word) = self.shared.desk.admits_machine(to, alpn::REPLICA) {
-            if word != words::NO_ROUTE {
-                let endpoint = self
-                    .shared
-                    .desk
-                    .endpoint_of(to)
-                    .map_or_else(|| "-".to_string(), |e| short(&e));
-                self.shared.note(
-                    Side::Dialed,
-                    endpoint,
-                    Some(to),
-                    alpn::REPLICA,
-                    Outcome::Refused(word.clone()),
-                );
-            }
-            return Err(unreachable(format!(
-                "the mesh does not admit the machine {to}: {word}"
-            )));
+            return Err(self.not_admitted(to, word));
         }
-        let link = lock(&self.shared.links)
-            .get(&to)
-            .filter(|l| l.conn.close_reason().is_none() && !l.outbound.interactive.is_closed())
-            .map(|l| (l.conn.clone(), l.outbound.clone(), l.bulk_slots.clone()));
-        let Some((conn, outbound, bulk_slots)) = link else {
-            self.shared.start_dial_if_due(&self.handle, to);
-            return Err(unreachable(format!(
-                "the machine {to} has no live connection; it is being dialed"
-            )));
-        };
+        let link = self.link_for_send(to)?;
         let mut batch = Vec::new();
         let mut bulk = Vec::new();
         for (lane, frame) in frames {
@@ -1902,7 +2015,8 @@ impl Mesh {
                 "a send of {shown} bytes to the machine {to} is over the mesh's bounds of a batch or a frame"
             )));
         };
-        let pending = outbound
+        let pending = link
+            .outbound
             .enqueue(to, batch, plain, &bulk)
             .map_err(unreachable)?;
         if count != 0 {
@@ -1913,15 +2027,65 @@ impl Mesh {
                 let guard = pending.take_frame(frame.len());
                 self.handle.spawn(write_bulk(
                     self.shared.clone(),
-                    conn.clone(),
-                    bulk_slots.clone(),
+                    link.clone(),
                     guard,
+                    None,
                     frame,
                 ));
             }
         }
         Ok(())
     }
+
+    /// Sends a single bulk frame unless this link already has a writer for `key`.
+    /// The key covers both time in the queue and the write, not a peer acknowledgement.
+    pub fn send_bulk_keyed(
+        &self,
+        to: MachineId,
+        key: [u8; 32],
+        frame: Vec<u8>,
+    ) -> Result<BulkSendOutcome, Refusal> {
+        if let Err(word) = self.shared.desk.admits_machine(to, alpn::REPLICA) {
+            return Err(self.not_admitted(to, word));
+        }
+        let link = self.link_for_send(to)?;
+        if frame.len() > self.shared.config.largest_frame {
+            return Err(unreachable(format!(
+                "a bulk frame of {} bytes to the machine {to} is over the mesh's frame bound",
+                frame.len()
+            )));
+        }
+        let Some((guard, pending)) = link
+            .outbound
+            .enqueue_keyed(to, &link.in_flight_bulk, key, std::array::from_ref(&frame))
+            .map_err(unreachable)?
+        else {
+            return Ok(BulkSendOutcome::AlreadyInFlight);
+        };
+        self.handle.spawn(write_bulk(
+            self.shared.clone(),
+            link,
+            pending,
+            Some(guard),
+            frame,
+        ));
+        Ok(BulkSendOutcome::Sent)
+    }
+
+    /// Whether `key` is queued or streaming on the admitted live link to `to`.
+    pub fn is_bulk_in_flight(&self, to: MachineId, key: [u8; 32]) -> bool {
+        self.shared.desk.admits_machine(to, alpn::REPLICA).is_ok()
+            && self
+                .live_link(to)
+                .is_some_and(|link| lock(&link.in_flight_bulk).contains(&key))
+    }
+
+    /// Sample the link's bulk budget before preparing a frame. This does not reserve room or dial.
+    pub fn bulk_outbound_room(&self, to: MachineId) -> Option<BulkOutboundRoom> {
+        self.shared.desk.admits_machine(to, alpn::REPLICA).ok()?;
+        Some(self.live_link(to)?.outbound.bulk_room())
+    }
+
     /// Dials the machine in the background, once at a time (immediately, clearing any backoff).
     /// Fails closed without dialing unless the roster admits `to` for the replica protocol.
     pub fn dial(&self, to: MachineId) {
@@ -2010,7 +2174,15 @@ impl Mesh {
             bulk_bytes_in: get(&c.bulk_bytes_in),
         }
     }
-    /// The host's waker: called when frames arrive, a dial ends or a machine waits for judgement.
+
+    /// Bulk payload bytes read from `from` since startup, including partial frames across reconnects.
+    pub fn peer_bulk_bytes_in(&self, from: MachineId) -> u64 {
+        lock(&self.shared.peer_bulk_bytes_in)
+            .get(&from)
+            .map_or(0, |bytes| bytes.load(Ordering::Relaxed))
+    }
+
+    /// Wakes the host on arrival, outbound bulk release, dial completion or a pending judgement.
     pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.shared.wake) = Some(wake);
     }
@@ -2181,6 +2353,27 @@ mod tests {
         );
         drop(rx);
         assert_eq!(queues.interactive_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn bulk_key_guard_releases_on_drop_and_backpressure_rollback() {
+        let (queues, _rx) = Outbound::new();
+        let to = fresh_identity().machine();
+        let in_flight_bulk = Arc::default();
+        let key = [3; 32];
+        let enqueue = || queues.enqueue_keyed(to, &in_flight_bulk, key, &[vec![1]]);
+        let (guard, pending) = enqueue().unwrap().unwrap();
+        assert!(lock(&in_flight_bulk).contains(&key));
+        drop(guard);
+        assert!(lock(&in_flight_bulk).is_empty());
+        drop(pending);
+
+        let _full = PendingBulk::reserve(&queues, &vec![Vec::new(); MAX_BULK_QUEUED]).unwrap();
+        let before = queues.bulk_room();
+        assert_eq!(before.available_frames, 0);
+        assert!(enqueue().is_err());
+        assert!(lock(&in_flight_bulk).is_empty());
+        assert_eq!(queues.bulk_room(), before);
     }
 
     #[test]

@@ -8,8 +8,8 @@ use core_replica::path::{
 };
 use core_secret::Keystore;
 use host_iroh_transport::{
-    BindingFault, EndpointBinding, Judgement, Lane, Mesh, MeshConfig, Outcome, PathKind,
-    PeerTicket, RelayChoice, Side, TransportIdentity, alpn, words,
+    BindingFault, BulkOutboundRoom, BulkSendOutcome, EndpointBinding, Judgement, Lane, Mesh,
+    MeshConfig, Outcome, PathKind, PeerTicket, RelayChoice, Side, TransportIdentity, alpn, words,
 };
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -494,6 +494,223 @@ fn interactive_frames_pass_a_held_bulk_frame_on_the_same_connection_and_the_bulk
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].0, ma);
     assert!(got[0].1 == artifact, "the artifact arrived byte for byte");
+}
+
+#[test]
+fn send_bulk_keyed_deduplicates_while_in_flight_and_releases_after_completion() {
+    let (mut a, mut b) = (Node::start(loopback(), true), Node::start(loopback(), true));
+    let (ma, mb) = pair(&mut a, &mut b);
+    turn_until("connected", &mut [&mut a, &mut b], |n| {
+        n[0].mesh.is_connected(mb)
+    });
+
+    let key = [1; 32];
+    let piece = vec![1; 2 << 20];
+    b.mesh.hold_bulk_receive(true);
+    assert_eq!(
+        a.mesh.send_bulk_keyed(mb, key, piece.clone()),
+        Ok(BulkSendOutcome::Sent)
+    );
+    turn_until("held bulk prefix", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.counts().bulk_bytes_in > 0
+    });
+    assert!(a.mesh.is_bulk_in_flight(mb, key));
+    let room = a.mesh.bulk_outbound_room(mb);
+    assert_eq!(
+        a.mesh.send_bulk_keyed(mb, key, vec![9]),
+        Ok(BulkSendOutcome::AlreadyInFlight)
+    );
+    assert_eq!(a.mesh.bulk_outbound_room(mb), room);
+    assert_eq!(a.mesh.counts().bulk_frames_out, 0);
+    assert_eq!(
+        a.mesh.send_bulk_keyed(mb, [2; 32], vec![2]),
+        Ok(BulkSendOutcome::Sent)
+    );
+
+    b.mesh.hold_bulk_receive(false);
+    let mut got = take_until("two distinct keys", &mut b, &mut a, 2);
+    got.sort_unstable_by_key(|(_, frame)| frame.len());
+    assert!(got == vec![(ma, vec![2]), (ma, piece)]);
+    turn_until("writers finished", &mut [&mut a, &mut b], |n| {
+        !n[0].mesh.is_bulk_in_flight(mb, key) && !n[0].mesh.is_bulk_in_flight(mb, [2; 32])
+    });
+    assert_eq!(a.mesh.counts().bulk_frames_out, 2);
+    assert_eq!(
+        a.mesh.send_bulk_keyed(mb, key, vec![3]),
+        Ok(BulkSendOutcome::Sent)
+    );
+    assert_eq!(
+        take_until("same key again", &mut b, &mut a, 1),
+        vec![(ma, vec![3])]
+    );
+}
+
+#[test]
+fn send_bulk_keyed_refuses_unadmitted_oversized_and_releases_on_disconnect() {
+    let limit = 2 << 20;
+    let mut a = Node::start(
+        MeshConfig {
+            largest_frame: limit,
+            ..loopback()
+        },
+        true,
+    );
+    let id_b = identity();
+    let mut b = Node {
+        mesh: Mesh::start(&id_b, loopback(), true).unwrap(),
+        admits: BTreeSet::new(),
+    };
+    // Only B has a ticket, so A cannot redial the old address when B restarts.
+    let (mb, ma) = pair(&mut b, &mut a);
+    let key = [4; 32];
+    let refused = b.mesh.send_bulk_keyed(ma, key, vec![1]).unwrap_err();
+    assert_eq!(refused.word, core_replica::words::PEER_UNREACHABLE);
+    assert_eq!(
+        b.mesh.receipts()[0].outcome,
+        Outcome::Refused(words::AWAITING_JUDGEMENT.into())
+    );
+    assert_eq!(b.mesh.bulk_outbound_room(ma), None);
+    assert!(!a.mesh.awaits_judgement());
+    assert_eq!(a.mesh.counts().connections, 0);
+
+    turn_until("B dials A", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.is_connected(ma)
+    });
+    let room = a.mesh.bulk_outbound_room(mb);
+    let oversized = a
+        .mesh
+        .send_bulk_keyed(mb, key, vec![0; limit + 1])
+        .unwrap_err();
+    assert_eq!(oversized.word, core_replica::words::PEER_UNREACHABLE);
+    assert!(!a.mesh.is_bulk_in_flight(mb, key));
+    assert_eq!(a.mesh.bulk_outbound_room(mb), room);
+
+    b.mesh.hold_bulk_receive(true);
+    assert_eq!(
+        a.mesh.send_bulk_keyed(mb, key, vec![1; limit]),
+        Ok(BulkSendOutcome::Sent)
+    );
+    turn_until("held before revocation", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.counts().bulk_bytes_in > 0
+    });
+    assert!(a.mesh.is_bulk_in_flight(mb, key));
+    b.admits.remove(&ma);
+    assert_eq!(b.follow(), vec![ma]);
+    turn_until("A sees the cut", &mut [&mut a, &mut b], |n| {
+        !n[0].mesh.is_connected(mb)
+    });
+    assert!(!a.mesh.is_bulk_in_flight(mb, key));
+    assert_eq!(a.mesh.bulk_outbound_room(mb), None);
+
+    b.mesh.close();
+    b.mesh = Mesh::start(&id_b, loopback(), true).unwrap();
+    pair(&mut b, &mut a);
+    turn_until("B reconnects", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.is_connected(ma)
+    });
+    assert_eq!(a.mesh.bulk_outbound_room(mb), room);
+    assert_eq!(
+        a.mesh.send_bulk_keyed(mb, key, vec![2]),
+        Ok(BulkSendOutcome::Sent)
+    );
+    assert_eq!(
+        take_until("new link", &mut b, &mut a, 1),
+        vec![(ma, vec![2])]
+    );
+}
+
+#[test]
+fn peer_bulk_bytes_in_tracks_progress_per_peer_independently() {
+    let (mut a, mut b) = (Node::start(loopback(), true), Node::start(loopback(), true));
+    let mut receiver = Node::start(loopback(), true);
+    let (ma, to) = pair(&mut a, &mut receiver);
+    let (mb, _) = pair(&mut b, &mut receiver);
+    turn_until("both senders", &mut [&mut a, &mut b, &mut receiver], |n| {
+        n[0].mesh.is_connected(to) && n[1].mesh.is_connected(to)
+    });
+
+    let size_a = 128 << 10;
+    let size_b = 256 << 10;
+    receiver.mesh.hold_bulk_receive(true);
+    a.mesh
+        .send(to, vec![(Lane::Bulk, vec![1; size_a])])
+        .unwrap();
+    turn_until("A prefix", &mut [&mut receiver, &mut a], |n| {
+        n[0].mesh.peer_bulk_bytes_in(ma) > 0
+    });
+    let prefix = receiver.mesh.peer_bulk_bytes_in(ma);
+    assert!(prefix < size_a as u64);
+    assert_eq!(receiver.mesh.peer_bulk_bytes_in(mb), 0);
+    b.mesh
+        .send(to, vec![(Lane::Bulk, vec![2; size_b])])
+        .unwrap();
+    turn_until("B prefix", &mut [&mut receiver, &mut b], |n| {
+        n[0].mesh.peer_bulk_bytes_in(mb) > 0
+    });
+    assert!(receiver.mesh.peer_bulk_bytes_in(mb) < size_b as u64);
+    assert_eq!(receiver.mesh.peer_bulk_bytes_in(ma), prefix);
+    assert!(receiver.mesh.take().is_empty());
+
+    receiver.mesh.hold_bulk_receive(false);
+    let got = take_until("both frames", &mut receiver, &mut a, 2);
+    for (peer, size) in [(ma, size_a), (mb, size_b)] {
+        assert!(
+            got.iter()
+                .any(|(from, frame)| *from == peer && frame.len() == size)
+        );
+        assert_eq!(receiver.mesh.peer_bulk_bytes_in(peer), size as u64);
+    }
+    assert_eq!(receiver.mesh.peer_bulk_bytes_in(identity().machine()), 0);
+    assert_eq!(
+        receiver.mesh.counts().bulk_bytes_in,
+        (size_a + size_b) as u64
+    );
+}
+
+#[test]
+fn bulk_outbound_room_reflects_budget_and_wakes_on_release() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut a, mut b) = (Node::start(loopback(), true), Node::start(loopback(), true));
+    let (mb, ma) = pair(&mut b, &mut a);
+    turn_until("connected", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.is_connected(ma)
+    });
+    let full = a.mesh.bulk_outbound_room(mb).unwrap();
+    assert_eq!(full.available_bytes, full.max_bytes);
+    assert_eq!(full.available_frames, full.max_frames);
+    let size = 2 << 20;
+    b.mesh.hold_bulk_receive(true);
+    a.mesh.send(mb, vec![(Lane::Bulk, vec![1; size])]).unwrap();
+    turn_until("bulk writer blocked", &mut [&mut a, &mut b], |n| {
+        n[1].mesh.counts().bulk_bytes_in > 0
+    });
+    assert_eq!(
+        a.mesh.bulk_outbound_room(mb),
+        Some(BulkOutboundRoom {
+            available_bytes: full.max_bytes - size,
+            available_frames: full.max_frames - 1,
+            ..full
+        })
+    );
+
+    // Re-enter the mesh from the callback: only count wakes that already see the room returned.
+    let sender = Arc::new(a.mesh);
+    let weak = Arc::downgrade(&sender);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = wakes.clone();
+    sender.set_wake(Arc::new(move || {
+        if let Some(mesh) = weak.upgrade()
+            && mesh.bulk_outbound_room(mb) == Some(full)
+        {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
+    b.mesh.hold_bulk_receive(false);
+    turn_until("room released and sender woken", &mut [&mut b], |n| {
+        wakes.load(Ordering::Relaxed) > 0 && n[0].mesh.counts().bulk_frames_in == 1
+    });
+    assert_eq!(sender.bulk_outbound_room(mb), Some(full));
 }
 
 #[test]
