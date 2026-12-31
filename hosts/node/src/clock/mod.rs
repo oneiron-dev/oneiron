@@ -160,6 +160,8 @@ pub struct Profile {
     pub vault: String,
     pub place: Place,
     pub room: String,
+    #[serde(default)]
+    pub reply_in_thread: bool,
     pub lead: String,
     pub carrier: String,
     pub seats: PathBuf,
@@ -650,6 +652,10 @@ impl Profile {
 
     /// Whether the answer to the lead's call `name` shows it the room.
     fn reads_room(&self, name: &str, reply: &Value) -> ClockResult<bool> {
+        self.reads_as_lead(ROOM, name, reply)
+    }
+
+    fn reads_as_lead(&self, verb: &str, name: &str, reply: &Value) -> ClockResult<bool> {
         if reply["result"]["answer"] != "done" {
             check_refusal_actor(reply, &self.lead)?;
             return Ok(false);
@@ -658,7 +664,7 @@ impl Profile {
         let call = CallId::of(&[name.as_bytes()]);
         valid(
             r["actor"] == json!({"kind":"Person","id":self.lead})
-                && r["verb"] == ROOM
+                && r["verb"] == verb
                 && r["place"] == json!(self.place)
                 && r["call"] == call.id().to_hex(),
         )?;
@@ -694,6 +700,22 @@ struct Control {
     due_token: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct WakeTurn {
+    turn: String,
+    #[serde(default)]
+    thread: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// A trunk reply has neither a thread nor an answered message.
+#[derive(Debug, PartialEq, Eq)]
+struct ThreadReply {
+    thread: String,
+    answers: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Wake {
     line: String,
@@ -701,17 +723,33 @@ struct Wake {
     takes: u64,
     #[serde(rename = "rows")]
     _rows: u64,
-    clock: Option<Control>,
+    clock: Option<Box<Control>>,
     #[serde(default)]
     entry: Option<String>,
     /// Under a gate: the turns it kept from waking the lead (`lanes::consider`).
     #[serde(default)]
     pings: Vec<lanes::Ping>,
+    #[serde(default)]
+    turns: Vec<WakeTurn>,
+    #[serde(default)]
+    stop_turn: Option<String>,
 }
 
 impl Wake {
+    fn target(&self, reply_in_thread: bool) -> Option<ThreadReply> {
+        let last = self.turns.last()?;
+        let thread = last
+            .thread
+            .as_ref()
+            .or(reply_in_thread.then_some(&last.turn))?;
+        Some(ThreadReply {
+            thread: thread.clone(),
+            answers: last.message.clone(),
+        })
+    }
+
     fn live(&self) -> Option<&Control> {
-        let c = self.clock.as_ref()?;
+        let c = self.clock.as_deref()?;
         if c.gap_s == 0 || c.per_hour == 0 || c.deadline_s == 0 || c.stop_revision.trim().is_empty()
         {
             return None;
@@ -761,7 +799,11 @@ impl Wake {
 
     fn request(&self, p: &Profile, busy: bool) -> Option<Request> {
         let c = self.live()?;
-        let reason = self.due()?.to_owned();
+        let reason = match self.due() {
+            Some(reason) => reason,
+            None if !busy && self.stop_turn.is_some() => "owner stop",
+            None => return None,
+        };
         let session = fresh_name();
         let call = format!(
             "clock-take/{}/{}/{session}",
@@ -773,14 +815,23 @@ impl Wake {
             call,
             lead: p.lead.clone(),
             carrier: p.carrier.clone(),
-            due_token: c.due_token.clone()?,
-            reason,
+            due_token: c.due_token.as_ref().or(self.stop_turn.as_ref())?.clone(),
+            reason: reason.to_owned(),
             prior_takes: self.takes,
             gap_s: c.gap_s,
             per_hour: c.per_hour,
             busy,
         })
     }
+}
+
+/// A real wake that arrived between reading a bare stop and taking it.
+/// Keep it through gap, cap or a boxed retry; it must not be taken twice.
+struct PendingTake {
+    req: Request,
+    wake: Wake,
+    receipt: String,
+    sampled: Option<definition::Sampled>,
 }
 
 enum Reply {
@@ -1031,6 +1082,7 @@ impl Profile {
         }
         boxed_turn::tidy_last(self, &store);
         let mut arming = true;
+        let mut pending = None;
         while !stopping() {
             let tick = Instant::now();
             // Reject mismatches at arming. After that, loss of the provisioned
@@ -1048,12 +1100,26 @@ impl Profile {
             {
                 arming = false;
                 // A gated lane's pings go to the lead's decision model once each; what it wakes on is due next tick.
-                if read.due().is_none() {
+                if read.due().is_none() && read.stop_turn.is_none() {
                     lanes::consider(self, &read.pings);
                 }
                 if !stopping() {
                     handoff::sweep(self, &store, &read)?;
-                    self.tick_with(profile_arg, &mut store, read, host.as_deref_mut())?;
+                    let before = store.events().len();
+                    self.tick_with(
+                        profile_arg,
+                        &mut store,
+                        read,
+                        host.as_deref_mut(),
+                        &mut pending,
+                    )?;
+                    // Read again immediately after a stop, even on a short turn.
+                    if store.events()[before..]
+                        .last()
+                        .is_some_and(|end| end["outcome"] == "stopped")
+                    {
+                        continue;
+                    }
                 }
             }
             // A long turn never accumulates a debt of missed ticks.
@@ -1069,7 +1135,7 @@ impl Profile {
 
     #[cfg_attr(not(test), allow(dead_code))]
     fn tick(&self, profile_arg: &Path, store: &mut Store, read: Wake) -> ClockResult<()> {
-        self.tick_with(profile_arg, store, read, None)
+        self.tick_with(profile_arg, store, read, None, &mut None)
     }
 
     fn tick_with(
@@ -1078,12 +1144,36 @@ impl Profile {
         store: &mut Store,
         read: Wake,
         mut host: Option<&mut native::NativeHost<'_>>,
+        pending: &mut Option<PendingTake>,
     ) -> ClockResult<()> {
-        // What this lead is already owed comes before anything new, and holds it back.
-        if self.native.is_none()
-            && let Some(held) = store.held(&self.lead)?
-        {
-            return self.retry(profile_arg, store, &read, &held);
+        if self.native.is_none() {
+            if pending.is_none() && read.stop_turn.is_some() && read.due().is_none() {
+                *pending = self.take_stop(&read)?;
+            }
+            // An input held for capacity comes before any new work.
+            if let Some(held) = store.held(&self.lead)? {
+                return self.retry(profile_arg, store, &read, &held);
+            }
+            if let Some(taken) = pending.as_mut() {
+                let Some(c) = read.live() else { return Ok(()) };
+                taken.req.gap_s = c.gap_s;
+                taken.req.per_hour = c.per_hour;
+                let sample = Some((c.stop_revision.as_str(), c.deadline_s));
+                if store.admit_with(&taken.req, time()?, sample)? == Decision::Admit {
+                    let win = pending.take().ok_or(Unavailable)?;
+                    self.winner_with(
+                        profile_arg,
+                        store,
+                        &win.req,
+                        c,
+                        win.wake,
+                        win.receipt,
+                        win.sampled,
+                        None,
+                    )?;
+                }
+                return Ok(());
+            }
         }
         let Some(original) = read.live().filter(|_| read.due().is_some()) else {
             return Ok(());
@@ -1147,6 +1237,45 @@ impl Profile {
         Ok(())
     }
 
+    fn ask_take(
+        &self,
+        call: &str,
+        expected_entry: Option<&str>,
+    ) -> ClockResult<(Reply, Option<definition::Sampled>)> {
+        match &self.definition {
+            Some(own) => self.take_with_definition(own, call, expected_entry),
+            None => self
+                .wake(TAKE, call, expected_entry)
+                .map(|reply| (reply, None)),
+        }
+    }
+
+    fn take_stop(&self, read: &Wake) -> ClockResult<Option<PendingTake>> {
+        let Some(mut req) = read.request(self, false) else {
+            return Ok(None);
+        };
+        let (Reply::Done(wake, receipt), sampled) =
+            self.ask_take(&req.call, read.entry.as_deref())?
+        else {
+            return Ok(None);
+        };
+        if !wake.taken || (wake.taken_reason() == Some("owner stop") && wake.turns.is_empty()) {
+            return Ok(None);
+        }
+        // The take also spent a question. Submit that exact batch, not a new read.
+        valid(req.prior_takes.checked_add(1) == Some(wake.takes) && wake.entry == read.entry)?;
+        req.reason = wake.taken_reason().ok_or(Unavailable)?.to_owned();
+        if let Some(token) = wake.live().and_then(|c| c.due_token.as_ref()) {
+            req.due_token.clone_from(token);
+        }
+        Ok(Some(PendingTake {
+            req,
+            wake,
+            receipt,
+            sampled,
+        }))
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     fn take(
         &self,
@@ -1179,13 +1308,7 @@ impl Profile {
         if stopping() || before.elapsed() >= SECOND || self.installed().is_err() {
             return lost(store);
         }
-        let told = match &self.definition {
-            Some(own) => self.take_with_definition(own, &req.call, expected_entry),
-            None => self
-                .wake(TAKE, &req.call, expected_entry)
-                .map(|reply| (reply, None)),
-        };
-        match told {
+        match self.ask_take(&req.call, expected_entry) {
             Ok((Reply::Refused, _)) => lost(store),
             Ok((Reply::Done(w, _), _)) if !w.taken && w.takes >= req.prior_takes => lost(store),
             Ok((Reply::Done(w, receipt), sampled))
@@ -1211,12 +1334,7 @@ impl Profile {
         sampled: Option<definition::Sampled>,
         host: Option<&mut native::NativeHost<'_>>,
     ) -> ClockResult<()> {
-        let Some(reason) = w
-            .line
-            .strip_prefix("taken: ")
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned)
-        else {
+        let Some(reason) = w.taken_reason().map(str::to_owned) else {
             store.recover(None)?;
             return Ok(());
         };
@@ -1227,13 +1345,16 @@ impl Profile {
         // bound definition leaves no list to run from: lost authority, no default.
         if stopping()
             || self.definition.is_some() != sampled.is_some()
+            || (reason == "owner stop" && w.turns.is_empty())
             || w.live()
                 .is_none_or(|now| now.stop_revision != c.stop_revision)
         {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
             return Ok(());
         }
+        let reply = w.target(self.reply_in_thread);
         let mut resolved = definition::resolve(sampled.as_ref(), self.entries.as_deref(), w.entry);
+        resolved.reply = reply;
         let carried_holds = self.carried(store)?;
         if let Some(host) = host {
             return native::run(
@@ -1263,7 +1384,7 @@ impl Profile {
         Ok(holds.iter().map(line).collect())
     }
 
-    fn turn(&self, session: &str, task: &str) -> turn::Turn {
+    fn turn(&self, session: &str, task: &str, reply: Option<&ThreadReply>) -> turn::Turn {
         turn::Turn {
             program: self.program.clone(),
             harness: self.harness.clone(),
@@ -1272,12 +1393,62 @@ impl Profile {
             lead_key: self.lead_key.clone(),
             place: json!(self.place).to_string(),
             room: self.room.clone(),
+            thread: reply.map(|r| r.thread.clone()),
+            answers: reply.and_then(|r| r.answers.clone()),
             lead: self.lead.clone(),
             resume: self.resume.clone(),
             session: session.into(),
             task: task.into(),
             table: self.table.clone(),
         }
+    }
+
+    /// A killed runner cannot tell us if hook start posted. Read the lead's own
+    /// Incomplete opening, never just a local mark or the newest room turn.
+    fn session_opening(&self, t: &turn::Turn) -> ClockResult<Option<Value>> {
+        let mut after = Value::Null;
+        for _ in 0..turn::MAX_ROOM_PAGES {
+            let (verb, args) = turn::page_query(t, &after, 64);
+            let name = fresh_name();
+            let reply = self.call(&self.lead_key, verb, args, &name)?;
+            if !self.reads_as_lead(verb, &name, &reply)? {
+                return Err(Unavailable);
+            }
+            let page = &reply["result"]["output"];
+            let turns = page["turns"].as_array().ok_or(Unavailable)?;
+            if let Some(open) = turns.iter().find(|row| turn::is_open_session_turn(row, t)) {
+                return Ok(Some(open.clone()));
+            }
+            let next = &page["next_after"];
+            if next.is_null() {
+                return Ok(None);
+            }
+            if *next == after {
+                return Err(Unavailable);
+            }
+            after = next.clone();
+        }
+        Err(Unavailable)
+    }
+
+    fn close_stopped(
+        &self,
+        session: &str,
+        reason: &str,
+        resolved: &ResolvedEntry,
+    ) -> ClockResult<()> {
+        let t = self.turn(session, reason, resolved.reply.as_ref());
+        if let Some(open) = self.session_opening(&t)? {
+            let id = open["turn"].as_str().ok_or(Unavailable)?;
+            turn::end_stopped(
+                &t,
+                id,
+                self.harness_protocol,
+                resolved.start.model.as_deref(),
+            )
+            .map_err(|_| Unavailable)?;
+        }
+        Ok(())
     }
 
     fn spec(
@@ -1291,7 +1462,7 @@ impl Profile {
         let payload = RunnerInput {
             harness_protocol: self.harness_protocol,
             harness_hold: self.harness_hold,
-            turn: self.turn(session, reason),
+            turn: self.turn(session, reason, resolved.reply.as_ref()),
             launch: turn::TurnLaunch {
                 model: resolved.start.model.clone(),
                 opening_lines: resolved.opening_lines.clone(),
@@ -1379,6 +1550,8 @@ impl Profile {
             store: Mutex::new(store),
             expires: Mutex::new(None),
             cancelled: AtomicBool::new(false),
+            stop_word: AtomicBool::new(false),
+            prior_stop: resolved.prior_stop.as_deref(),
         };
         // What stopped the turn, as it was first seen: by the guard, or by the wait before its harness may run.
         let ended = OnceLock::new();
@@ -1399,7 +1572,7 @@ impl Profile {
                     return None;
                 }
                 let asked = Asked::of(self).ok()?;
-                let mut stood = asked.stands(c, RELEASE_WAIT)?;
+                let mut stood = watch.before_release(&asked)?;
                 let start = Instant::now();
                 if let Err(e) = watch.start(&req.session, &resolved.start) {
                     failure = Some(e);
@@ -1407,7 +1580,7 @@ impl Profile {
                 }
                 // A journal that is slow to keep the start loses no wake either: it is heard once more.
                 if stood.elapsed() >= release_budget {
-                    stood = asked.stands(c, RELEASE_WAIT)?;
+                    stood = watch.before_release(&asked)?;
                 }
                 if stood.elapsed() >= release_budget {
                     return None;
@@ -1435,6 +1608,11 @@ impl Profile {
             result
         });
         let boxed = self.uses_box();
+        let closed = if released.is_some() && watch.stop_word.load(Ordering::Acquire) {
+            self.close_stopped(&req.session, reason, resolved)
+        } else {
+            Ok(())
+        };
         if boxed {
             boxed_turn::tidy(&self.lead_key, &req.session);
         }
@@ -1460,11 +1638,12 @@ impl Profile {
         // sending, then publish the session end only after the exit sweep.
         store.check()?;
         if boxed {
-            return boxed_turn::finish(self, store, c, &req.session, outcome, ended);
+            boxed_turn::finish(self, store, c, &req.session, outcome, ended)?;
+            return closed;
         }
         let swept = handoff::after_turn(self, store, c);
         finish(store, &req.session, outcome, ended)?;
-        swept
+        swept.and(closed)
     }
 }
 
@@ -1477,9 +1656,13 @@ struct Watch<'a> {
     /// One lease after the last moment that the wake stood. `None` before the release.
     expires: Mutex<Option<Instant>>,
     cancelled: AtomicBool,
+    stop_word: AtomicBool,
+    prior_stop: Option<&'a str>,
 }
 
 struct ResolvedEntry {
+    reply: Option<ThreadReply>,
+    prior_stop: Option<String>,
     start: StartEntry,
     opening_lines: Vec<String>,
 }
@@ -1540,6 +1723,8 @@ fn resolve_entry(entries: Option<&[ModelEntry]>, requested: Option<String>) -> R
         opening_lines.push(default_notice(req, entry.as_deref()));
     }
     ResolvedEntry {
+        reply: None,
+        prior_stop: None,
         start: StartEntry {
             requested,
             entry,
@@ -1596,6 +1781,33 @@ impl Watch<'_> {
         Some(native::Ended::Silent { last_word })
     }
 
+    /// A retry makes no take. A stop already waiting when it was admitted
+    /// is not a request to interrupt that new attempt.
+    fn hear(&self, asked: &Asked) -> Heard {
+        let heard = asked.heard(self.c);
+        if let Heard::Stands(_, w) = &heard
+            && w.stop_turn.is_some()
+            && w.stop_turn.as_deref() != self.prior_stop
+        {
+            self.stop_word.store(true, Ordering::Release);
+            self.cancelled.store(true, Ordering::Release);
+            return Heard::Ended;
+        }
+        heard
+    }
+
+    fn before_release(&self, asked: &Asked) -> Option<Instant> {
+        let began = Instant::now();
+        while began.elapsed() < RELEASE_WAIT && !stopping() {
+            match self.hear(asked) {
+                Heard::Stands(at, _) if at.elapsed() < LEASE => return Some(at),
+                Heard::Ended => return None,
+                Heard::Stands(..) | Heard::Nothing => {}
+            }
+        }
+        None
+    }
+
     /// Whether the wake still stands now that the harness of the turn begun at `start` is ready: a pause that came
     /// before it is heard first. A slow door holds the harness up and no more. The wait ends with the permission, or
     /// at the turn's deadline.
@@ -1618,10 +1830,19 @@ impl Watch<'_> {
         let Ok(asked) = recv.recv() else {
             return Ok(());
         };
+        let mut requested = false;
         while matches!(recv.try_recv(), Err(mpsc::TryRecvError::Empty)) && !self.stop() {
-            let (stood, w) = match asked.heard(self.c) {
+            let (stood, w) = match self.hear(&asked) {
                 Heard::Stands(stood, w) => (stood, w),
-                Heard::Nothing => continue,
+                Heard::Nothing => {
+                    // Ask again after one 250 ms look, leaving the guard its
+                    // two-second grace. Never queue more reads on a slow door.
+                    if !requested {
+                        let _ = asked.sooner.send(());
+                        requested = true;
+                    }
+                    continue;
+                }
                 // The one end that the watch says by itself: the host's stop and a lease that ran out stand by their
                 // own, and the turn's end is nobody's stop.
                 Heard::Ended => {
@@ -1629,6 +1850,7 @@ impl Watch<'_> {
                     return Ok(());
                 }
             };
+            requested = false;
             if !self.renew(stood) {
                 break;
             }
@@ -2194,7 +2416,7 @@ mod hold_defect_tests {
     }
 
     fn wake(line: &str) -> Wake {
-        let clock = Some(control(line.starts_with("due now")));
+        let clock = Some(Box::new(control(line.starts_with("due now"))));
         Wake {
             line: line.into(),
             taken: false,
@@ -2203,7 +2425,65 @@ mod hold_defect_tests {
             clock,
             entry: None,
             pings: Vec::new(),
+            turns: Vec::new(),
+            stop_turn: None,
         }
+    }
+
+    #[test]
+    fn clock_thread_stop_wake_deserializes_turns_and_stop_turn_and_defaults() {
+        let mut line = json!({"line":"nothing due", "taken":false, "takes":1, "rows":2,
+            "clock":{"gap_s":1, "per_hour":10, "deadline_s":30, "stop_revision":"rev"}});
+        let old: Wake = serde_json::from_value(line.clone()).unwrap();
+        assert!(old.live().is_some() && old.turns.is_empty() && old.stop_turn.is_none());
+        line["line"] = json!("due now: an answer in the room");
+        line["clock"]["due_token"] = json!("token");
+        line["turns"] = json!([{"turn":"q", "thread":"root", "message":"msg"}]);
+        line["stop_turn"] = json!("stop");
+        let due: Wake = serde_json::from_value(line.clone()).unwrap();
+        assert!(due.live().is_some());
+        assert_eq!(due.stop_turn.as_deref(), Some("stop"));
+        assert_eq!(
+            due.turns,
+            [WakeTurn {
+                turn: "q".into(),
+                thread: Some("root".into()),
+                message: Some("msg".into()),
+            }]
+        );
+        line["line"] = json!("taken: owner stop");
+        line["taken"] = json!(true);
+        line["turns"] = json!([]);
+        line["clock"]["due_token"] = Value::Null;
+        assert!(
+            serde_json::from_value::<Wake>(line)
+                .unwrap()
+                .live()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn clock_thread_stop_target_selection_handles_thread_trunk_and_reply_in_thread() {
+        let mut w = wake("taken: an answer in the room");
+        w.turns = serde_json::from_value(json!([
+            {"turn":"first", "thread":"root", "message":"older"},
+            {"turn":"last", "thread":"root", "message":"newest"}
+        ]))
+        .unwrap();
+        let reply = |thread: &str| {
+            Some(ThreadReply {
+                thread: thread.into(),
+                answers: Some("newest".into()),
+            })
+        };
+        assert_eq!(w.target(false), reply("root"));
+        assert_eq!(w.target(true), reply("root"));
+        for turn in &mut w.turns {
+            turn.thread = None;
+        }
+        assert_eq!(w.target(false), None);
+        assert_eq!(w.target(true), reply("last"));
     }
 
     const DUE: &str = "due now: check the ledger";
@@ -2504,6 +2784,8 @@ read -r may <&3
             store: Mutex::new(&mut store),
             expires: Mutex::new(Some(expiry)),
             cancelled: AtomicBool::new(false),
+            stop_word: AtomicBool::new(false),
+            prior_stop: None,
         };
         let (send, receive) = mpsc::channel();
         send.send(Asked::of(&seat.profile).unwrap()).unwrap();
@@ -2526,6 +2808,8 @@ read -r may <&3
             store: Mutex::new(&mut store),
             expires: Mutex::new(Some(word + LEASE)),
             cancelled: AtomicBool::new(false),
+            stop_word: AtomicBool::new(false),
+            prior_stop: None,
         };
         let silent = native::Ended::Silent { last_word: word };
         assert_eq!(watch.ending(), Some(silent));
@@ -2891,6 +3175,8 @@ read -r may <&3
                 place: "{}".into(),
                 room: "room".into(),
                 lead: "lead".into(),
+                thread: None,
+                answers: None,
                 resume: "resume".into(),
                 session: "session".into(),
                 task: "task".into(),

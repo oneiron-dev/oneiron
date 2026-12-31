@@ -43,7 +43,7 @@ const SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const MAX_MCP_BYTES: u64 = 64 * 1024;
 const MAX_HOOK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ROOM_PAGES: usize = 64;
+pub(super) const MAX_ROOM_PAGES: usize = 64;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Turn {
@@ -54,6 +54,10 @@ pub(crate) struct Turn {
     pub(crate) lead_key: PathBuf,
     pub(crate) place: String,
     pub(crate) room: String,
+    #[serde(default)]
+    pub(crate) thread: Option<String>,
+    #[serde(default)]
+    pub(crate) answers: Option<String>,
     pub(crate) lead: String,
     pub(crate) resume: String,
     pub(crate) session: String,
@@ -130,9 +134,14 @@ struct Validated {
     harness_hold: HarnessHold,
 }
 
-struct RoomSnapshot {
-    before_head: Option<String>,
-    before_ids: BTreeSet<String>,
+enum RoomSnapshot {
+    /// Room pages run backwards until the head or a turn we already saw.
+    Room {
+        head: Option<String>,
+        ids: BTreeSet<String>,
+    },
+    /// Thread pages run forwards from the last reply, or from the beginning.
+    Thread { after: Option<String> },
 }
 
 struct Opening {
@@ -662,6 +671,19 @@ fn result_as_lead(
     Ok(result)
 }
 
+pub(super) fn page_query(t: &Turn, after: &Value, rows: usize) -> (&'static str, Value) {
+    match &t.thread {
+        Some(thread) => (
+            "talk.read.thread",
+            json!({"room": t.room, "thread": thread, "after": after, "rows": rows}),
+        ),
+        None => (
+            "talk.read.room",
+            json!({"room": t.room, "after": after, "rows": rows, "order": "NewestFirst"}),
+        ),
+    }
+}
+
 fn read_room_page(
     t: &Turn,
     v: &Validated,
@@ -669,18 +691,8 @@ fn read_room_page(
     rows: usize,
     err: &'static str,
 ) -> Result<Value, &'static str> {
-    call_as_lead(
-        t,
-        v,
-        "talk.read.room",
-        json!({
-            "room": t.room,
-            "after": after,
-            "rows": rows,
-            "order": "NewestFirst",
-        }),
-        err,
-    )
+    let (verb, args) = page_query(t, after, rows);
+    call_as_lead(t, v, verb, args, err)
 }
 
 fn read_turn(
@@ -706,25 +718,40 @@ fn read_turn(
 }
 
 fn snapshot_room(t: &Turn, v: &Validated) -> Result<RoomSnapshot, &'static str> {
-    let page = read_room_page(t, v, &Value::Null, 64, "room_unreadable")?;
-    let before_head = page.get("head").and_then(Value::as_str).map(str::to_string);
-    let turns = page
-        .get("turns")
-        .and_then(Value::as_array)
-        .ok_or("room_unreadable")?;
-    let mut before_ids = BTreeSet::new();
-    for turn in turns {
-        if let Some(id) = turn.get("turn").and_then(Value::as_str) {
-            before_ids.insert(id.to_string());
-        }
-        if is_open_session_turn(turn, t) {
+    let mut after = Value::Null;
+    for _ in 0..MAX_ROOM_PAGES {
+        let page = read_room_page(t, v, &after, 64, "room_unreadable")?;
+        let turns = page["turns"].as_array().ok_or("room_unreadable")?;
+        if turns.iter().any(|turn| is_open_session_turn(turn, t)) {
             return Err("session_already_open");
         }
+        if t.thread.is_none() {
+            return Ok(RoomSnapshot::Room {
+                head: page["head"].as_str().map(str::to_owned),
+                ids: turns
+                    .iter()
+                    .filter_map(|turn| turn["turn"].as_str().map(str::to_owned))
+                    .collect(),
+            });
+        }
+        // Thread pages are oldest first. Their last id, not a room head, is the
+        // exclusive cursor for both reads back, even when there is just one page.
+        let next = &page["next_after"];
+        if next.is_null() {
+            let last = turns
+                .last()
+                .map(|turn| turn["turn"].as_str().ok_or("room_unreadable"))
+                .transpose()?;
+            return Ok(RoomSnapshot::Thread {
+                after: last.map(str::to_owned),
+            });
+        }
+        if *next == after {
+            return Err("room_unreadable");
+        }
+        after = next.clone();
     }
-    Ok(RoomSnapshot {
-        before_head,
-        before_ids,
-    })
+    Err("room_unreadable")
 }
 
 fn whole_text(turn: &Value) -> String {
@@ -782,7 +809,7 @@ fn opening_matches_session_and_task(text: &str, session: &str, task: &str) -> bo
     same_session && asked == task
 }
 
-fn is_open_session_turn(turn: &Value, t: &Turn) -> bool {
+pub(super) fn is_open_session_turn(turn: &Value, t: &Turn) -> bool {
     turn["row"]["room"].as_str() == Some(t.room.as_str())
         && turn["row"]["author"].as_str() == Some(t.lead.as_str())
         && turn["end"].as_str() == Some("Incomplete")
@@ -790,8 +817,16 @@ fn is_open_session_turn(turn: &Value, t: &Turn) -> bool {
         && opening_matches_session(&whole_text(turn), &t.session)
 }
 
+fn in_target(turn: &Value, t: &Turn) -> bool {
+    turn["row"]["thread"].as_str() == t.thread.as_deref()
+        && t.answers
+            .as_ref()
+            .is_none_or(|msg| turn["row"]["answers"] == *msg)
+}
+
 fn is_exact_opening(turn: &Value, t: &Turn) -> bool {
     turn["row"]["room"].as_str() == Some(t.room.as_str())
+        && in_target(turn, t)
         && turn["row"]["author"].as_str() == Some(t.lead.as_str())
         && turn["end"].as_str() == Some("Incomplete")
         && !has_unkept_message(turn)
@@ -800,13 +835,14 @@ fn is_exact_opening(turn: &Value, t: &Turn) -> bool {
 
 fn append_page_new_turns(
     turns: &[Value],
-    snapshot: &RoomSnapshot,
+    head: Option<&str>,
+    ids: &BTreeSet<String>,
     collected: &mut Vec<Value>,
     err: &'static str,
 ) -> Result<bool, &'static str> {
     for turn in turns {
         let id = turn.get("turn").and_then(Value::as_str).ok_or(err)?;
-        if snapshot.before_head.as_deref() == Some(id) || snapshot.before_ids.contains(id) {
+        if head == Some(id) || ids.contains(id) {
             return Ok(true);
         }
         collected.push(turn.clone());
@@ -820,13 +856,21 @@ fn collect_new_turns(
     snapshot: &RoomSnapshot,
     err: &'static str,
 ) -> Result<Vec<Value>, &'static str> {
-    let mut after = Value::Null;
+    let mut after = match snapshot {
+        RoomSnapshot::Room { .. } => Value::Null,
+        RoomSnapshot::Thread { after } => json!(after),
+    };
     let mut collected = Vec::new();
     for _ in 0..MAX_ROOM_PAGES {
         let page = read_room_page(t, v, &after, 16, err)?;
         let turns = page.get("turns").and_then(Value::as_array).ok_or(err)?;
-        if append_page_new_turns(turns, snapshot, &mut collected, err)? {
-            return Ok(collected);
+        match snapshot {
+            RoomSnapshot::Thread { .. } => collected.extend_from_slice(turns),
+            RoomSnapshot::Room { head, ids } => {
+                if append_page_new_turns(turns, head.as_deref(), ids, &mut collected, err)? {
+                    return Ok(collected);
+                }
+            }
         }
         let next = page.get("next_after").cloned().unwrap_or(Value::Null);
         if next.is_null() {
@@ -840,15 +884,25 @@ fn collect_new_turns(
     Err(err)
 }
 
-fn apply_kit_env(cmd: &mut Command, t: &Turn, v: &Validated) {
+fn apply_session_env(cmd: &mut Command, t: &Turn) {
     cmd.env("ONEIRON_DOOR", &t.seats)
         .env("ONEIRON_AS", &t.lead_key)
         .env("ONEIRON_PLACE", &t.place)
         .env("ONEIRON_ROOM", &t.room)
         .env("ONEIRON_SESSION", &t.session);
+    if let Some(thread) = &t.thread {
+        cmd.env("ONEIRON_THREAD", thread);
+    }
     if let Some(table) = &t.table {
         cmd.env("ONEIRON_TABLE", table);
     }
+    if let Some(path) = std::env::var_os("ONEIRON_MACHINE_ID_PATH") {
+        cmd.env("ONEIRON_MACHINE_ID_PATH", path);
+    }
+}
+
+fn apply_kit_env(cmd: &mut Command, t: &Turn, v: &Validated) {
+    apply_session_env(cmd, t);
     if let Some(budget) = &v.kit_env.reply_budget {
         cmd.env("ONEIRON_REPLY_BUDGET", budget);
     }
@@ -861,8 +915,14 @@ fn apply_kit_env(cmd: &mut Command, t: &Turn, v: &Validated) {
     if let Some(model) = &v.kit_env.model {
         cmd.env("ONEIRON_MODEL", model);
     }
-    if let Some(path) = std::env::var_os("ONEIRON_MACHINE_ID_PATH") {
-        cmd.env("ONEIRON_MACHINE_ID_PATH", path);
+}
+
+fn place_hook(cmd: &mut Command, t: &Turn) {
+    if let Some(thread) = &t.thread {
+        cmd.args(["--thread", thread]);
+    }
+    if let Some(answers) = &t.answers {
+        cmd.args(["--answers", answers]);
     }
 }
 
@@ -927,6 +987,7 @@ fn open_turn(t: &Turn, v: &Validated, snapshot: &RoomSnapshot) -> Result<Opening
         .current_dir(&v.new_canon)
         .env_clear();
     apply_kit_env(&mut cmd, t, v);
+    place_hook(&mut cmd, t);
     // The clock is the harness of the turn it opens: its mark is closed as soon as the clock is gone.
     cmd.envs(this_process().map(|me| ("ONEIRON_HARNESS_PID", me)));
     let cap = run_command_io(&mut cmd, None, MAX_HOOK_BYTES, 64 * 1024)
@@ -1120,7 +1181,36 @@ fn run_hook_end(t: &Turn, v: &Validated, payload: &[u8]) -> Result<Captured, &'s
         .current_dir(&v.new_canon)
         .env_clear();
     apply_kit_env(&mut cmd, t, v);
+    place_hook(&mut cmd, t);
     run_command_io(&mut cmd, Some(payload), 1024 * 1024, 1024 * 1024).map_err(|_| "hook_end_failed")
+}
+
+/// Called by the supervisor after the guard reaped the runner, only for an opening it found.
+#[allow(dead_code)] // This module is also included directly by the kit tests.
+pub(super) fn end_stopped(
+    t: &Turn,
+    opening: &str,
+    protocol: HarnessProtocol,
+    model: Option<&str>,
+) -> Result<(), &'static str> {
+    let mut cmd = Command::new(&t.program);
+    cmd.args(["hook", "end", "--session", &t.session])
+        .current_dir(&t.new)
+        .env_clear();
+    apply_session_env(&mut cmd, t);
+    cmd.env("ONEIRON_HARNESS", protocol.wire_name());
+    if let Some(model) = model {
+        cmd.env("ONEIRON_MODEL", model);
+    }
+    if let Some(thread) = &t.thread {
+        cmd.args(["--thread", thread]);
+    }
+    let cap = run_command_io(&mut cmd, Some(b"Stopped."), 1024 * 1024, 1024 * 1024)?;
+    let out = String::from_utf8_lossy(&cap.stdout);
+    if !cap.status.success() || kept_turn_id(&out, &t.room).as_deref() != Some(opening) {
+        return Err("hook_end_failed");
+    }
+    Ok(())
 }
 
 fn build_end_payload(task: &str, answer: &str, session: &str) -> Vec<u8> {
@@ -1341,6 +1431,7 @@ fn verify_completed_opening(
     if turn["turn"].as_str() != Some(opening.turn_id.as_str())
         || turn["row"]["room"].as_str() != Some(t.room.as_str())
         || turn["row"]["author"].as_str() != Some(t.lead.as_str())
+        || !in_target(&turn, t)
         || turn["end"].as_str() != Some("Complete")
         || has_unkept_message(&turn)
         || total_msgs <= opening.msg_count

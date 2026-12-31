@@ -57,7 +57,7 @@ pub(super) fn installed(p: &Profile) -> ClockResult<()> {
 
 /// The same for every model of `list`: a bound definition names its own.
 pub(super) fn attached(p: &Profile, list: &[ModelEntry]) -> ClockResult<()> {
-    let turn = p.turn(&fresh_name(), "installed");
+    let turn = p.turn(&fresh_name(), "installed", None);
     for entry in list {
         let kit = kit(&turn, &entry.args[1], &[]).ok_or(InvalidProfile)?;
         kit.validate_attachment().map_err(|_| InvalidProfile)?;
@@ -79,6 +79,8 @@ fn kit(t: &turn::Turn, model: &str, opening_lines: &[String]) -> Option<BoxTurn>
         views: Vec::new(),
         place: spelled.into(),
         room: t.room.clone(),
+        thread: t.thread.clone(),
+        answers: t.answers.clone(),
         lead: t.lead.clone(),
         session: t.session.clone(),
         model: model.into(),
@@ -267,6 +269,21 @@ impl Profile {
             Ok(None) | Err(InvalidProfile) => return Ok(()),
             Err(e) => return Err(e),
         };
+        // A boxed refusal left the opening unchanged. It, not today's wake,
+        // names the conversation this input belongs to, even after a restart.
+        let reply = if self.uses_box() {
+            let previous = self.turn(&held.session, &held.reason, None);
+            let Ok(Some(open)) = self.session_opening(&previous) else {
+                return Ok(());
+            };
+            let row = &open["row"];
+            row["thread"].as_str().map(|thread| super::ThreadReply {
+                thread: thread.to_owned(),
+                answers: row["answers"].as_str().map(str::to_owned),
+            })
+        } else {
+            None
+        };
         if stopping() || after_read.elapsed() >= SECOND || self.installed().is_err() {
             return Ok(());
         }
@@ -275,6 +292,8 @@ impl Profile {
         }
         let mut resolved =
             definition::resolve_again(own.as_ref(), self.entries.as_deref(), &held.choice);
+        resolved.reply = reply;
+        resolved.prior_stop = fresh.stop_turn.clone();
         resolved.opening_lines.extend(self.carried(store)?);
         self.run(profile_arg, store, &req, c, &held.reason, &resolved)
     }

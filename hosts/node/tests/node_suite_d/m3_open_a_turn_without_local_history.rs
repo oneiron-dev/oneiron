@@ -37,6 +37,8 @@ fn turn_in(h: &House, folder: &str, session: &str, resume: &str, task: &str) -> 
         session: session.into(),
         task: task.into(),
         table: None,
+        thread: None,
+        answers: None,
     }
 }
 

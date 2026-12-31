@@ -85,6 +85,8 @@ fn turns() {
         session: session.into(),
         task: TASK.into(),
         table: None,
+        thread: None,
+        answers: None,
     };
     let mode = |mode: &str| std::fs::write(company.file("mode"), mode).unwrap();
     let seen = || -> Vec<Value> {

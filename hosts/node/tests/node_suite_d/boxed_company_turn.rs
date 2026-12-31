@@ -117,6 +117,8 @@ fn boxed_company_turn() {
         views: vec![company.file("view")],
         place: company.place.to_string(),
         room: text(&company.room).into(),
+        thread: None,
+        answers: None,
         lead: text(&company.lead.id).into(),
         session: session.into(),
         model: "test-model".into(),

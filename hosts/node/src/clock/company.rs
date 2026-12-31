@@ -28,6 +28,8 @@ pub(crate) struct BoxTurn {
     pub views: Vec<PathBuf>,
     pub place: String,
     pub room: String,
+    pub thread: Option<String>,
+    pub answers: Option<String>,
     pub lead: String,
     pub session: String,
     pub model: String,
@@ -218,11 +220,22 @@ impl BoxTurn {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(thread) = &self.thread {
+            cmd.env("ONEIRON_THREAD", thread);
+        }
         cmd
     }
 
     fn hook(&self, event: &str, data: Value) -> Result<String> {
-        let mut child = self.command().args(["hook", event]).spawn()?;
+        let mut cmd = self.command();
+        cmd.args(["hook", event]);
+        if let Some(thread) = &self.thread {
+            cmd.args(["--thread", thread]);
+        }
+        if let Some(answers) = &self.answers {
+            cmd.args(["--answers", answers]);
+        }
+        let mut child = cmd.spawn()?;
         let written = child
             .stdin
             .take()
@@ -269,8 +282,17 @@ impl BoxTurn {
         let mut after = Value::Null;
         let mut found = None;
         loop {
-            let args = json!({"room":self.room, "after":after, "rows":64, "order":"NewestFirst"});
-            let page = self.read_as_lead(key, "talk.read.room", args)?;
+            let (verb, args) = match &self.thread {
+                Some(thread) => (
+                    "talk.read.thread",
+                    json!({"room":self.room, "thread":thread, "after":after, "rows":64}),
+                ),
+                None => (
+                    "talk.read.room",
+                    json!({"room":self.room, "after":after, "rows":64, "order":"NewestFirst"}),
+                ),
+            };
+            let page = self.read_as_lead(key, verb, args)?;
             for row in page["turns"].as_array().context("missing room turns")? {
                 if let Some(turn) = self.matching(row)? {
                     ensure!(found.replace(turn).is_none(), "ambiguous session");
@@ -301,6 +323,13 @@ impl BoxTurn {
                 != Some(&self.session)
         {
             return Ok(None);
+        }
+        ensure!(
+            row["row"]["thread"].as_str() == self.thread.as_deref(),
+            "wrong thread"
+        );
+        if let Some(message) = &self.answers {
+            ensure!(row["row"]["answers"] == *message, "wrong answer link");
         }
         ensure!(row["end"] == row["row"]["end"], "inconsistent turn end");
         Ok(Some(Turn {
@@ -775,6 +804,9 @@ impl BoxTurn {
             "usr/bin",
             "/bin",
         ]);
+        if let Some(thread) = &self.thread {
+            cmd.args(["--setenv", "ONEIRON_THREAD", thread]);
+        }
         runtime(&mut cmd, &dir.join("empty"))?;
         for view in &self.views {
             ensure!(
@@ -1006,6 +1038,8 @@ mod tests {
             harness: base.join("harness"),
             new,
             seats: base.join("seats"),
+            thread: None,
+            answers: None,
             lead_key: lead_key.clone(),
             views,
             place: "place".into(),
@@ -1089,6 +1123,8 @@ mod tests {
             harness: base.join("harness"),
             new: base.join("new"),
             seats: base.join("seats"),
+            thread: None,
+            answers: None,
             lead_key: base.join("lead-key"),
             views: vec![],
             place: own.to_string(),

@@ -91,6 +91,8 @@ fn choose() -> String {
 #[serde(deny_unknown_fields)]
 pub struct RoomLane {
     pub room: String,
+    #[serde(default)]
+    pub reply_in_thread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<LaneGate>,
     /// The room's own place, where its lane acts; read from `scope.read_rooms` when it is not named.
@@ -438,6 +440,7 @@ pub(super) fn lanes(p: &Profile, standing: &[RoomLane]) -> Vec<RoomLane> {
         RoomLane {
             room: p.room.clone(),
             gate,
+            reply_in_thread: p.reply_in_thread,
             place: own_standing.and_then(|s| s.place),
         }
     });
@@ -485,6 +488,7 @@ fn standing(p: &Profile) -> Option<Vec<RoomLane>> {
         out.push(RoomLane {
             room: id.to_owned(),
             gate,
+            reply_in_thread: false,
             place: serde_json::from_value(room["place"].clone()).ok(),
         });
     }
@@ -531,6 +535,7 @@ fn lane_folder(p: &Profile) -> ClockResult<PathBuf> {
 pub(super) fn lane_profile(p: &Profile, lane: &RoomLane, workspace: Option<PathBuf>) -> Profile {
     let mut one = p.clone();
     one.room = lane.room.clone();
+    one.reply_in_thread = lane.reply_in_thread || p.reply_in_thread;
     one.place = lane.place.unwrap_or(p.place);
     one.gate = lane.gate;
     one.rooms = None;

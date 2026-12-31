@@ -270,6 +270,244 @@ fn key_of(place: &Value) -> String {
     )
 }
 
+/// A second lane with the same clock limits as the first.
+fn reply_lane(h: &House) -> (Value, Value) {
+    let second = room_at(h, "relationship", &h.carrier.id, Some("direct"));
+    let limits =
+        json!({"Map":{"gap_s":{"Int":1}, "per_hour":{"Int":20}, "deadline_s":{"Int":120}}});
+    let world = h.p.place["world"].as_str().unwrap();
+    let inner = key_of(&second.1);
+    h.vault.set(
+        "talk.wake.clock",
+        json!({"Map":{world:limits, inner:limits}}),
+    );
+    h.control("resumed");
+    second
+}
+
+fn thread_page(h: &House, (room, place): (&Value, &Value), root: &str) -> Value {
+    h.vault.owner_at(
+        place,
+        "talk.read.thread",
+        json!({"room":room, "thread":root, "after":null, "rows":64}),
+    )
+}
+
+fn ask_in(h: &House, root: &str, text: &str) -> String {
+    let page = thread_page(h, (&h.p.room, &h.p.place), root);
+    let head = page["turns"]
+        .as_array()
+        .unwrap()
+        .last()
+        .map_or(root, |t| t["turn"].as_str().unwrap());
+    let placing = json!({"room":h.p.room, "thread":root, "head":head, "answers":null, "addressed":[],
+        "once_for":null, "continues":null, "regenerates":null, "started_session":null});
+    let args = json!({"placing":placing, "parts":[{"text":text, "quote":null}], "end":"Complete"});
+    h.vault.owner("talk.turn.post", args)["turn"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+/// Whichever lane starts first owns the original journal; the other has its own directory.
+fn lane_ends(h: &House) -> Vec<Value> {
+    let world = h
+        .file("home/.oneiron/clock")
+        .join(h.vault.status["vault"].as_str().unwrap())
+        .join(h.p.place["world"].as_str().unwrap());
+    let mut events = h.events("end");
+    for dir in fs::read_dir(world).into_iter().flatten().flatten() {
+        if dir.file_name().as_encoded_bytes().starts_with(b"lane-") {
+            events.extend(
+                json_lines(&dir.path().join("events.jsonl"))
+                    .into_iter()
+                    .filter(|e| e["kind"] == "end"),
+            );
+        }
+    }
+    events
+}
+
+#[test]
+fn owner_thread_posts_get_exact_thread_replies_and_two_threads_each_answer_own() {
+    let h = House::new();
+    let (other, inside) = reply_lane(&h);
+    let first = (&h.p.room, &h.p.place);
+    let second = (&other, &inside);
+    let set = profile(
+        &h,
+        "threads",
+        json!({"rooms":{"rooms":[{"room":other,"reply_in_thread":true}]}}),
+    );
+    let a = post(&h, Some(&h.p.lead), first, "topic A", &[]);
+    let b = post(&h, Some(&h.p.lead), first, "topic B", &[]);
+    let nonce = h.plan("normal", |nonce| format!("said {nonce}"));
+    let answered = |room: (&Value, &Value), root: &str, asks: &[&str]| {
+        let page = thread_page(&h, room, root);
+        let replies: Vec<_> = page["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["row"]["author"] == h.p.lead.id)
+            .collect();
+        assert_eq!(replies.len(), asks.len(), "{page}");
+        for (reply, ask) in replies.iter().zip(asks) {
+            let read =
+                h.vault
+                    .owner_at(room.1, "talk.read.turn", json!({"room":room.0, "turn":ask}));
+            let message = &read["turn"]["messages"][0]["message"];
+            assert!(message.is_string());
+            assert_eq!(reply["row"]["thread"], root);
+            assert_eq!(reply["row"]["answers"], *message);
+            assert_eq!(reply["end"], "Complete");
+            assert!(reply["messages"].to_string().contains(&nonce));
+        }
+    };
+    let first_ask = ask_in(&h, &a, "A alone");
+    let clock = start(&h, &set);
+    wait_for("first thread reply verified", || {
+        (!lane_ends(&h).is_empty()).then_some(())
+    });
+    stop(clock);
+    answered(first, &a, &[&first_ask]);
+    assert_eq!(answers(&h, first), 3, "only the two roots and one reply");
+
+    // Both conversations are due before the clock takes either one.
+    let again = ask_in(&h, &a, "A again");
+    let in_b = ask_in(&h, &b, "B too");
+    let trunk = post(&h, None, second, "start a thread here", &[]);
+    let clock = start(&h, &set);
+    let ends = wait_for("four turns verified", || {
+        let ends = lane_ends(&h);
+        (ends.len() >= 4).then_some(ends)
+    });
+    stop(clock);
+    assert!(
+        ends.iter().all(|end| end["outcome"] == "complete"),
+        "{ends:?}"
+    );
+    answered(first, &a, &[&first_ask, &again]);
+    answered(first, &b, &[&in_b]);
+    answered(second, &trunk, &[&trunk]);
+    assert_eq!(answers(&h, first), 5);
+    assert_eq!(answers(&h, second), 1);
+    let mut seen: Vec<_> = h
+        .trace("start")
+        .into_iter()
+        .map(|s| s["env"]["ONEIRON_THREAD"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = [a.clone(), a, b, trunk];
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn owner_stop_ends_running_turn_closes_with_stopped_and_leaves_other_room_and_next_post_live() {
+    let h = House::new();
+    let (other, inside) = reply_lane(&h);
+    let first = (&h.p.room, &h.p.place);
+    let second = (&other, &inside);
+    let peer = h.vault.seat("peer");
+    h.vault.member_at(&peer, &h.p.place);
+    // Inner posts are judged for the enclosing room's roster too. Give
+    // the peer the same history in both rooms before either turn opens.
+    for (room, place) in [first, second] {
+        h.vault.owner_at(
+            place,
+            "scope.add_to_room",
+            json!({"room":room,"who":peer.id,"history":"Full","role":null}),
+        );
+    }
+    let made = h.p.lead.folder.with_added_extension("made");
+    protected(
+        &made,
+        &format!("{}harness_hold=house\n", fs::read_to_string(&made).unwrap()),
+    );
+    let set = profile(
+        &h,
+        "stop",
+        json!({"harness_hold":"house", "gate":"mentions", "rooms":{"rooms":[{"room":other}]}}),
+    );
+    h.plan("hold", |nonce| format!("finished {nonce}"));
+    let root = post(&h, Some(&h.p.lead), first, "topic", &[]);
+    ask_in(&h, &root, "hold A");
+    post(&h, None, second, "hold B", &[]);
+    let clock = start(&h, &set);
+    wait_for("both turns running", || {
+        let ends = lane_ends(&h);
+        assert!(
+            ends.is_empty(),
+            "ended before both harnesses held: {ends:?}"
+        );
+        (h.trace("mcp").len() == 2).then_some(())
+    });
+    let starts = h.trace("start");
+    let a = starts
+        .iter()
+        .find(|s| s["env"]["ONEIRON_ROOM"] == h.p.room)
+        .unwrap();
+    let pid: i32 = a["pid"].as_str().unwrap().parse().unwrap();
+    let opening = thread_page(&h, first, &root)["turns"][1].take();
+    assert_eq!(opening["end"], "Incomplete");
+    assert!(
+        opening["messages"]
+            .to_string()
+            .contains(a["session"].as_str().unwrap())
+    );
+    post(&h, Some(&peer), first, "/stop", &[]);
+    sleep(Duration::from_millis(1250));
+    assert!(
+        lane_ends(&h).is_empty() && !is_esrch(pid),
+        "a peer stopped a turn"
+    );
+    post(&h, None, first, "/stop", &[]);
+    let end = wait_within(Duration::from_secs(3), "Owner stop", || {
+        lane_ends(&h)
+            .into_iter()
+            .find(|e| e["session"] == a["session"])
+    });
+    assert_eq!(end["outcome"], "stopped", "{end}");
+    assert!(is_esrch(pid));
+    let closed = thread_page(&h, first, &root);
+    assert_eq!(closed["turns"].as_array().unwrap().len(), 2);
+    let reply = &closed["turns"][1];
+    assert_eq!(reply["turn"], opening["turn"]);
+    assert_eq!(reply["end"], "Complete");
+    assert!(reply["messages"].to_string().contains("Stopped."));
+    wait_for("stop consumed", || {
+        h.wake()["stop_turn"].is_null().then_some(())
+    });
+    assert_eq!(lane_ends(&h).len(), 1, "B is still running");
+    fs::write(h.file("finish"), "").unwrap();
+    wait_for("B completes normally", || {
+        (answers(&h, second) == 1).then_some(())
+    });
+    h.plan("normal", |nonce| format!("next {nonce}"));
+    post(&h, None, first, "next", &[&h.p.lead.id]);
+    let ends = wait_for("next post answered without a resume", || {
+        let ends = lane_ends(&h);
+        (ends.len() >= 3).then_some(ends)
+    });
+    for room in [&h.p.room, &other] {
+        assert!(
+            ends.iter()
+                .any(|e| e["room"] == *room && e["outcome"] == "complete"),
+            "{ends:?}"
+        );
+    }
+    let before = h.wake()["takes"].as_u64().unwrap();
+    post(&h, None, first, "/stop", &[]);
+    wait_for("idle stop taken", || {
+        (h.wake()["takes"] == before + 1).then_some(())
+    });
+    h.next_look();
+    stop(clock);
+    assert!(h.wake()["stop_turn"].is_null());
+    assert_eq!(h.trace("start").len(), 3, "a bare stop wakes nobody");
+    assert_eq!(answers(&h, first), 3, "root, stopped reply and next answer");
+}
+
 /// Multi-room lead shape: one profile with `rooms.member`, every room the lead stands in a lane of its own, each with the gate
 /// its kind calls for: the direct room none, a room of nobody's project `mentions`; the decision model's fallback
 /// `quiet` lets an unnamed turn lie there, and a mention wakes it.
