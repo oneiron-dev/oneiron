@@ -744,7 +744,17 @@ The operators accept the first 512 inputs in a frame of up to 256 KiB of argumen
 - Expansion uses the same bounded outgoing links. It charges each whole text (at most 1 MiB) and each neighbor label
   (first 160 characters) separately against one budget. No part of a row that would exceed the budget is served.
 
+## Corpus telemetry (`recall.stats`)
+
+The Gate requires read sight as for a search. The reply has no row keys. Memory's `word_corpus_stats` returns
+visible documents and DF but not length. `WordLengths` observes the same word documents in that one read through
+the act's narrowed view. It sums the channel lengths as `WordDocument::total` does, applies the same place union,
+and divides in integers after scaling by 1,000. There is no separate read of the index or a shared vault total.
+The table counts use `read_rows_after` with a place filter, weighing rows instead of handing them out. A row inside
+several requested places counts only at the first. The frame deadline applies to both reads.
+
 ## Five-Loss Guard List (break-to-prove)
 
+- **secret leaves**: Hidden rows contribute to neither the visible counts nor term DF, even when their place is requested. Guard: `tests/recall_ranking/main.rs::stats::hidden_rows_change_neither_counts_nor_df_nor_any_reply_byte`. Break: in `src/body/stats.rs`, `&asked.tables, &asked.places, &asked.terms` becomes `&asked.tables, &[], &asked.terms`.
 - **secret leaves**: A document expansion with a handle narrowed to one place does not serve a document outside that place, even to a reader who can read both. Guard: `tests/recall_ranking/main.rs::passages::recall_step_expand_returns_document_ladder_sections_and_text`. Break: in `src/body/step.rs`, `open_reference`, `document || !h.required_places.is_empty()` becomes `!h.required_places.is_empty()`.
 - **secret leaves**: A neighbor summary is the visible destination’s own label; no link opens an unreadable target. Guard: `tests/recall_ranking/main.rs::operators::op_expand_returns_full_text_respects_token_budget_and_skips_unreadable`. Break: in `src/body/operators.rs`, `neighbors`, `self.row(&key)?` becomes `self.row(source)?`.

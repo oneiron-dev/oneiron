@@ -12,12 +12,14 @@ use crate::experiment;
 use crate::floor_probe::{FloorSource, ProbeBindingKey, ProbeStats};
 use crate::plan::{Plan, Price};
 use core_pack_api::base::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use forms_experiment_loop::{
     CompareBytes, CompareRequest, Made, MakeRequest, Ran, RunRequest, VersionHash,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub(crate) use forms_recall_ranking::{ends_in_a_tail, read_tail};
 pub use forms_recall_ranking::{
@@ -32,6 +34,8 @@ pub mod names {
     pub const ASK_ARGS: Name = Name::new("recall.form.ask_args");
     pub const PREWARM_ARGS: Name = Name::new("recall.form.prewarm_args");
     pub const PREWARM_REPLY: Name = Name::new("recall.form.prewarm_reply");
+    pub const STATS_ARGS: Name = Name::new("recall.form.stats_args");
+    pub const STATS_REPLY: Name = Name::new("recall.form.stats_reply");
     pub const STEP_ARGS: Name = Name::new("recall.form.step_args");
     pub const REPLY: Name = Name::new("recall.form.reply");
     pub const OP_RERANK_ARGS: Name = Name::new("recall.form.op_rerank_args");
@@ -67,6 +71,41 @@ pub mod axes {
     /// How fast the plan answered: a million at once, half of it after 100 ms. A goal that names it accepts that a
     /// clock is read.
     pub const SPEED: &str = "speed";
+}
+
+/// `recall.stats`: an empty list of places uses the place of the call. Tables select
+/// only the word corpus, not the four row counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsArgs {
+    #[serde(default)]
+    pub places: Vec<Place>,
+    #[serde(default)]
+    pub tables: Vec<Name>,
+    #[serde(default)]
+    pub terms: Vec<String>,
+    #[serde(default)]
+    pub count_cap: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableCounts {
+    pub entities: u32,
+    pub claims: u32,
+    pub records: u32,
+    pub edges: u32,
+    /// At least one count reached the ceiling, even if no more rows were left.
+    pub capped: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsReply {
+    pub word_documents: u64,
+    pub mean_length_milli: u64,
+    pub term_df: BTreeMap<String, u64>,
+    pub word_stats_complete: bool,
+    pub visible_counts: TableCounts,
+    pub deadline_hit: bool,
+    pub complete: bool,
 }
 
 /// `recall.prewarm`: the draft and the options of the plain ask it anticipates.
@@ -425,6 +464,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<PrewarmArgs>(names::PREWARM_ARGS);
     w.form::<PrewarmReply>(names::PREWARM_REPLY);
+    w.form::<StatsArgs>(names::STATS_ARGS);
+    w.form::<StatsReply>(names::STATS_REPLY);
     w.form::<StepArgs>(names::STEP_ARGS);
     w.form::<Reply>(names::REPLY);
     w.form::<ArmAsked>(names::ARM_ASKED);

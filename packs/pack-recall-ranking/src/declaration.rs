@@ -66,6 +66,7 @@ pub fn declaration() -> Declaration {
     d.verb_marks = vec![
         (verbs::ASK, VerbMark::RequiresReadSight),
         (verbs::PREWARM, VerbMark::RequiresReadSight),
+        (verbs::STATS, VerbMark::RequiresReadSight),
         (verbs::STEP, VerbMark::RequiresReadSight),
         (verbs::OP_RERANK, VerbMark::RequiresReadSight),
         (verbs::OP_DIFFUSE, VerbMark::RequiresReadSight),
@@ -175,16 +176,23 @@ pub(crate) fn question_kind(kind: Name) -> KindDecl {
 
 /// The reads shared by all three presets, including a run's explanation and each arm by itself.
 fn reads() -> Vec<Name> {
-    [verbs::ASK, verbs::PREWARM, verbs::STEP, verbs::PLAN_GET, verbs::EXPLAIN]
-        .into_iter()
-        .chain([
+    [
+        verbs::ASK,
+        verbs::PREWARM,
+        verbs::STATS,
+        verbs::STEP,
+        verbs::PLAN_GET,
+        verbs::EXPLAIN,
+    ]
+    .into_iter()
+    .chain([
             verbs::OP_RERANK,
             verbs::OP_DIFFUSE,
             verbs::OP_DIVERSIFY,
             verbs::OP_EXPAND,
         ])
         .chain(arms::ALL)
-        .collect()
+    .collect()
 }
 
 /// The reads: two searches, the saved plans, and the arms. Each acts at the place its input names and shows to the caller
@@ -202,6 +210,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let searches = [(verbs::ASK, form::ASK_ARGS), (verbs::STEP, form::STEP_ARGS)];
     let searches = searches.map(|(name, input)| read(name, input, form::REPLY));
     let prewarm = read(verbs::PREWARM, form::PREWARM_ARGS, form::PREWARM_REPLY);
+    let stats = read(verbs::STATS, form::STATS_ARGS, form::STATS_REPLY);
     let arms = arms::ALL.map(|name| read(name, form::ARM_ASKED, form::ARM_ROWS));
     let record = VerbDecl::write(verbs::RUN_RECORD, form::RUN_WORK, form::RUN_ROW, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_RUN_ROWS]);
     let record = VerbDecl { callers: Callers::CoreOnly, ..record };
@@ -276,7 +285,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ];
     searches
         .into_iter()
-        .chain([prewarm])
+        .chain([prewarm, stats])
         .chain([
             read(verbs::OP_RERANK, form::OP_RERANK_ARGS, form::OP_ITEMS_REPLY),
             read(verbs::OP_DIFFUSE, form::OP_DIFFUSE_ARGS, form::OP_ITEMS_REPLY),

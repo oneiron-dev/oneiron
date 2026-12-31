@@ -19,6 +19,7 @@ mod program_synth_v4;
 mod reads;
 mod replaced;
 mod set_up;
+mod stats;
 mod step;
 mod telemetry;
 mod two_plans_one_verdict;

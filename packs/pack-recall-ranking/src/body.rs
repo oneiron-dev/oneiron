@@ -11,6 +11,7 @@ mod plan_versions;
 mod program_step;
 mod render;
 mod run_plan;
+mod stats;
 mod step;
 mod telemetry;
 mod two_plans;
@@ -55,9 +56,18 @@ impl CompiledBody for RecallBody {
         if *name == verbs::RUN_RECORD {
             return record_run(cx, input);
         }
+        if *name == verbs::STATS && input.len() > 64 * 1024 {
+            return Err(refused(
+                words::INPUT_REFUSED,
+                "recall.stats input exceeds 64 KiB",
+            ));
+        }
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
+        if *name == verbs::STATS {
+            return stats::answer(cx, view, core, decode(&frame.args)?);
+        }
         if *name == verbs::OUTCOME_PUT {
             return telemetry::outcome_put(cx, view, decode(&frame.args)?);
         }

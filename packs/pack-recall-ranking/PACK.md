@@ -6,6 +6,16 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
   hard to work: `light`, `medium`, `high`, `xhigh`, `max`, or `call` for a live call. It answers the rows, each with
   its key, version, kind, place, the rows it was written from, its score and its words.
 - `recall.prewarm` searches a draft locally and caches the result in RAM for up to 25 seconds for the same reader and scope.
+- `recall.stats` reads corpus statistics without a plan, a saved run or any writes. Send `{}` for the place of the
+  call, or `places` (up to 32) to count inside their union. Only rows you and your audience may read contribute.
+  `tables` (up to 16 names, empty for all indexed tables) selects the word corpus only. `word_documents` counts
+  indexed rows; `mean_length_milli` is their mean indexed length in thousandths of a token (zero for none).
+  `term_df` counts documents containing each distinct string in `terms` (up to 64 strings of 256 bytes each),
+  including a zero for an absent term. Keep the call within 64 KiB.
+  `visible_counts` reports `entities`, `claims`, `records` and `edges` whether indexed or not. `count_cap` limits
+  each count separately (default 10,000; maximum 50,000). At the limit `visible_counts.capped` is true. A deadline
+  can stop the read early (`deadline_hit`). `complete` means the word counts finished (`word_stats_complete`)
+  and neither a cap nor the deadline cut the table counts.
 - `inside` is a list of places. Name some, and only rows that stand in one of them, or further inside one, are served;
   no other row moves a score or a count. It narrows what you may read and never widens it: a place you may not read
   answers as an empty one. Name none, and the search goes through all you may read, wherever you ask from; where the

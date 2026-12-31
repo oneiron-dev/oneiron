@@ -66,6 +66,8 @@ pub mod verbs {
     pub const ASK: Name = Name::new("recall.ask");
     /// Speculative, local word search: `forms::PrewarmArgs` in, `forms::PrewarmReply` out.
     pub const PREWARM: Name = Name::new("recall.prewarm");
+    /// Visible corpus and table counts: `forms::StatsArgs` in, `forms::StatsReply` out.
+    pub const STATS: Name = Name::new("recall.stats");
     /// One step of an agent's own loop: `forms::StepArgs` in, `forms::Reply` out.
     pub const STEP: Name = Name::new("recall.step");
     // Read-only operations on caller-supplied rows.
