@@ -35,7 +35,7 @@ deep(5);
 throw "just text";
 //// syntax_error e17a27562989d6be06dcafbd451ccdabb1d216387734061f3dc6d8fcc64071ab
 const = 5;
-//// stack_text 94d304185a2775acaa6645f1a7d157ff883d65ebc3a6e3f4776d7b0a79a0bfba
+//// stack_text 9bb7c448277c7bdd6645736e4974713b7874432cfdda9912a7e340af17ff54e1
 const f = () => { try { null.x; } catch (e) { return e.stack; } };
 finish(f() + "\n" + new Error("here").stack);
 //// language 96eb8764e3aaea601bc84be49f69b9a0285b8c9cd7525b775353787ac87d4d8d
