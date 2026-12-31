@@ -349,6 +349,88 @@ fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
 }
 
 #[test]
+fn b6b_fix_world_call_keeps_world_skill_when_one_or_two_projects_override_it() {
+    use core_pack_api::rows::scope::Axis;
+
+    let build = Build::default()
+        .with_pack(
+            pack_context_board::declaration(),
+            pack_context_board::body(),
+        )
+        .with_pack(declaration(), body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_context_board::declaration());
+    vault.install(&declaration());
+    let one = vault.start_project("one", home().world);
+    let two = vault.start_project("two", home().world);
+    let three = vault.start_project("three", home().world);
+    // Project IDs are separate on the project axis. Narrow a facet to call strictly inside one.
+    let inside_one = Place {
+        facet: Axis::One(proofs_host::models::id("survey")),
+        ..one
+    };
+    let plover = |text| save_args(skill_file("plover", text));
+    let world: Saved = vault.owner(verbs::SAVE, &plover("Track migrations."), home());
+    assert_eq!(world.state, SkillState::InUse);
+    let first: Saved = vault.owner(verbs::SAVE, &plover("Count nests."), one);
+    assert_eq!(first.state, SkillState::InUse);
+    // Only the World's plover matches this word. An override must not hide it before search.
+    discover(&mut vault, home(), "world one", "migrations", Some(&world));
+    let second: Saved = vault.owner(verbs::SAVE, &plover("Count eggs."), two);
+    assert_eq!(second.state, SkillState::InUse);
+    discover(&mut vault, home(), "world two", "migrations", Some(&world));
+    discover(&mut vault, one, "local", "plover", Some(&first));
+    discover(&mut vault, inside_one, "inside", "plover", Some(&first));
+    discover(&mut vault, three, "sibling", "plover", Some(&world));
+}
+
+#[test]
+fn b6b_fix_same_run_loading_world_skill_at_world_then_project_succeeds() {
+    use core_pack_api::rows::memory::RecordBody;
+    use pack_skills::kinds;
+
+    let mut vault = installed();
+    let project = vault.start_project("one", home().world);
+    let world: Saved = vault.owner(
+        verbs::SAVE,
+        &save_args(skill_file("plover", "Count birds.")),
+        home(),
+    );
+    let mut args = load(&world);
+    for (place, whole) in [(home(), false), (project, false), (project, true)] {
+        args.whole = whole;
+        let loaded: Loaded = vault.owner(verbs::LOAD, &args, place);
+        assert_eq!(
+            loaded,
+            Loaded {
+                run: args.run,
+                skill: world.skill,
+                hash: world.hash.clone(),
+                whole,
+            }
+        );
+    }
+
+    let mut records = Vec::new();
+    let mut lookup = Vec::new();
+    for (_, row) in vault.stored_rows() {
+        if row.kind == kinds::LOAD {
+            let record = row.read::<RecordBody>().unwrap();
+            let bytes = crate::gate::unhex(&record.fields["load"]);
+            let seen: LoadSeen = serde_json::from_slice(&bytes).unwrap();
+            records.push((row.place, seen.whole));
+        } else if row.kind == kinds::LOAD_ROW {
+            let seen: LoadSeen = row.read_in_form().unwrap();
+            lookup.push((row.place, seen.whole));
+        }
+    }
+    assert_eq!(records.len(), 2);
+    assert!(records.contains(&(home(), false)));
+    assert!(records.contains(&(project, true)));
+    assert_eq!(lookup, [(home(), false)]);
+}
+
+#[test]
 fn no_project_life_move_can_touch_a_world_skill() {
     let mut vault = installed();
     let world: Saved = vault.owner(

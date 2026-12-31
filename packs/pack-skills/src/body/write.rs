@@ -945,7 +945,12 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
         return refuse(words::HASH_MOVED, "the hash named is not the hash of this version");
     }
     let key = load_key(version.id, args.run);
-    let before = act.view.get(&key).filter(|row| row.place.is_inside(&act.cx.place)).and_then(|row| row.read_in_form::<LoadSeen>().ok());
+    let before_row = act
+        .view
+        .get(&key)
+        .filter(|row| super::visible_at(&row.place, &act.cx.place));
+    let row_place = before_row.as_ref().map_or(act.cx.place, |row| row.place);
+    let before = before_row.and_then(|row| row.read_in_form::<LoadSeen>().ok());
     if version.state.state == SkillState::Stale || source_gone(act, &version) {
         return refuse(words::SOURCE_GONE, "a source this version was made from is gone: it is stale and does not load");
     }
@@ -975,16 +980,20 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
                 occurred: None,
             };
             let (RecordId(record), batch) = act.memory().put_record(act.view, act.kind(&kinds::LOAD), &writer, record)?;
-            // The row a load is looked up by is written from the version AND from every Record of this load, so an
-            // erase of one of them takes it. That run's later load of the version then meets the key the erase
-            // closed for good: it is refused with the pack's word, and nothing remembers the erased load.
+            // A narrower call can record the whole load here, but cannot move or update
+            // the lookup row at the wider place.
+            if !row_place.is_inside(&act.cx.place) {
+                return done(&loaded, batch, receipt_words::LOADED);
+            }
+            // The lookup row is written from the version and each Record that updated it,
+            // so erasing any of them closes the key for this run and version.
             let mut from = before.as_ref().and_then(|_| act.memory().sources_of(act.view, &key)).map(|seen| seen.shown).unwrap_or_default();
             for source in [skill_key(version.id), record_key(RecordId(record))] {
                 if !from.contains(&source) {
                     from.push(source);
                 }
             }
-            beside_from(act, batch, &from, key, kinds::LOAD_ROW, act.cx.place, &seen).map_err(|refusal| match refusal.word.as_str() {
+            beside_from(act, batch, &from, key, kinds::LOAD_ROW, row_place, &seen).map_err(|refusal| match refusal.word.as_str() {
                 "memory.row_erased" => Refusal::new(words::LOAD_ERASED, "this run's load of this version was erased: the erase closed its key for good; load it in a new run"),
                 _ => refusal,
             })?

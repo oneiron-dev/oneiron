@@ -145,7 +145,7 @@ fn in_use_by_words(act: &Act, words: &str) -> Vec<Version> {
         let here = &version.row.place;
         !places[&version.name]
             .iter()
-            .any(|at| at != here && at.is_inside(here))
+            .any(|at| at != here && at.is_inside(here) && act.cx.place.is_inside(at))
     });
     if words.trim().is_empty() {
         return in_use.into_values().collect();
