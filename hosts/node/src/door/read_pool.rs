@@ -19,8 +19,9 @@
 
 use super::ws_rpc::{self, Call, ParsedBatchCall, RpcBatch};
 use super::{
-    AnswerMeta, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request, Side, What, error,
-    log_name, needs_report_reconcile, refused_call_for_declared, result, unix_ms,
+    Answer, AnswerMeta, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request, Side,
+    What, call_parts_with, error, log_name, needs_report_reconcile, refused_call_for_declared,
+    result, unix_ms,
 };
 use crate::forms::Forms;
 use crate::{Host, ws};
@@ -30,10 +31,14 @@ use core_gate::call::read_view::PureReadOutcome;
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
 use core_gate::{Gate, GateReadView};
 use core_pack_api::Declaration;
+use core_people::Presented;
+use core_secret::Signature;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -138,6 +143,8 @@ pub struct ReadPoolSnapshot {
     pub store_epoch: u64,
     pub seq: u64,
     pub view: GateReadView,
+    /// Proof of identity only. The view judges standing and authority anew on every call.
+    pub owner_bound: Option<BoundKey>,
 }
 
 /// Cache-line-padded double-buffer cell so alternating slots never false-share.
@@ -170,6 +177,10 @@ pub struct SnapshotSlot {
 impl SnapshotSlot {
     /// Creates a slot initialized at epoch 1 with `view`.
     pub fn new(view: GateReadView) -> Self {
+        Self::new_with_owner(view, None)
+    }
+
+    fn new_with_owner(view: GateReadView, owner_bound: Option<BoundKey>) -> Self {
         let store_epoch = view.snapshot_epoch();
         let seq = view.seq();
         let initial = Arc::new(ReadPoolSnapshot {
@@ -177,6 +188,7 @@ impl SnapshotSlot {
             store_epoch,
             seq,
             view,
+            owner_bound,
         });
         Self {
             epoch: AtomicU64::new(1),
@@ -222,6 +234,10 @@ impl SnapshotSlot {
     /// Publishes `view` as the next immutable snapshot epoch in O(1), dropping any superseded
     /// snapshot outside every lock.
     pub fn publish(&self, view: GateReadView) -> u64 {
+        self.publish_with_owner(view, None)
+    }
+
+    fn publish_with_owner(&self, view: GateReadView, owner_bound: Option<BoundKey>) -> u64 {
         let _writer = self
             .writer_gate
             .lock()
@@ -237,6 +253,7 @@ impl SnapshotSlot {
             store_epoch,
             seq,
             view,
+            owner_bound,
         });
         let displaced_next = {
             let mut guard = self.slots[next_idx]
@@ -303,6 +320,7 @@ pub(super) struct FallbackWork {
 
 enum PoolJob {
     Line(LineReadJob),
+    DirectLine(DirectLineReadJob),
     Bound(BoundReadJob),
     Rpc(RpcReadJob),
     RpcBatch(RpcBatchReadJob),
@@ -327,17 +345,26 @@ impl<T> RpcJob<T> {
     }
 }
 
-struct LineReadJob {
+struct LineRead {
     one: Asked,
     id: Value,
     req: CallReq,
-    asked: Times,
-    times: Times,
     model: bool,
     omit_raw: bool,
-    restored_asked: Option<(CallId, Times)>,
     snapshot: Arc<ReadPoolSnapshot>,
+}
+
+struct LineReadJob {
+    line: LineRead,
+    asked: Times,
+    times: Times,
+    restored_asked: Option<(CallId, Times)>,
     pending: mpsc::Sender<()>,
+}
+
+struct DirectLineReadJob {
+    line: LineRead,
+    owner_bound: BoundKey,
 }
 
 struct BoundReadJob {
@@ -354,15 +381,18 @@ struct QueueState {
 }
 
 /// The host's clock and framing rules stay the same across snapshot publications.
-pub(super) struct ReadContext {
+pub(super) struct ReadContext<'a> {
+    // Borrowed only during pool startup, never shared with a connection or worker.
+    gate: Option<&'a Gate>,
     forms: Arc<Forms>,
     clock: Arc<dyn Clock + Send + Sync>,
     place_from_input: BTreeSet<Name>,
 }
 
-impl From<&Host> for ReadContext {
-    fn from(host: &Host) -> Self {
+impl<'a> From<&'a Host> for ReadContext<'a> {
+    fn from(host: &'a Host) -> Self {
         Self {
+            gate: Some(&host.gate),
             forms: host.forms.clone(),
             clock: host.clock.clone(),
             place_from_input: host.place_from_input.clone(),
@@ -372,9 +402,10 @@ impl From<&Host> for ReadContext {
 
 // The bound-request test supplies already-framed requests and its own clock per dispatch.
 #[cfg(test)]
-impl From<Arc<Forms>> for ReadContext {
+impl From<Arc<Forms>> for ReadContext<'_> {
     fn from(forms: Arc<Forms>) -> Self {
         Self {
+            gate: None,
             forms,
             clock: Arc::new(crate::outside::SystemClock),
             place_from_input: BTreeSet::new(),
@@ -447,6 +478,15 @@ impl PoolShared {
     }
 }
 
+fn line_call(line: &str) -> Option<(Value, Params)> {
+    let request = serde_json::from_str::<Request<'_>>(line).ok()?;
+    if request.method.as_deref() != Some("call") {
+        return None;
+    }
+    let params: Params = serde_json::from_str(request.params?.get()).ok()?;
+    (params.taken != Some(true)).then_some((request.id.unwrap_or(Value::Null), params))
+}
+
 fn needs_writer(verb: &Name) -> bool {
     needs_report_reconcile(verb)
         || *verb == pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT
@@ -459,13 +499,93 @@ fn eligible(call: &Call, view: &GateReadView) -> bool {
     call.acts.is_empty() && !needs_writer(call.verb()) && view.is_offloadable_read(call.verb())
 }
 
-/// Submission only: a connection cannot publish a view, take fallbacks or own worker threads.
+/// Submission only. An idle connection may outlive the host during an engine swap;
+/// it must not keep the snapshot (and the old store's writer lock) alive.
 #[derive(Clone)]
-pub(super) struct ReadPoolHandle(Arc<PoolShared>);
+pub(super) struct ReadPoolHandle(Weak<PoolShared>);
 
 type NotQueued<T> = (T, ws::Complete<ws::Answer>);
 
 impl ReadPoolHandle {
+    fn enabled(&self) -> Option<Arc<PoolShared>> {
+        self.0.upgrade().filter(|shared| shared.config.is_enabled())
+    }
+
+    /// Only an unprofiled, single Owner call can borrow this snapshot's bound identity.
+    /// A declined submission gives the original bytes back to the conversation.
+    pub(super) fn try_offload_owner_line(
+        &self,
+        line: String,
+        side: Side,
+        stream: &Arc<UnixStream>,
+        came: Instant,
+    ) -> Result<mpsc::Receiver<Answer>, String> {
+        let Some(shared) = self.enabled() else {
+            return Err(line);
+        };
+        if side != Side::Owners || line.trim_start().starts_with('[') {
+            return Err(line);
+        }
+        let Some((id, params)) = line_call(&line) else {
+            return Err(line);
+        };
+        let model = params.model_view();
+        let omit_raw = params.omits_raw();
+        // A proof (or an unreadable one) belongs to the writer, which alone can
+        // consume its challenge. Only accept the unproved case from call_parts_with.
+        let Ok((call, verb, input, place, None)) =
+            call_parts_with(&shared.forms, &shared.place_from_input, params, side)
+        else {
+            return Err(line);
+        };
+        if needs_writer(&verb) {
+            return Err(line);
+        }
+        let snapshot = shared.slot.load();
+        if !snapshot.view.is_offloadable_read(&verb) {
+            return Err(line);
+        }
+        let Some(owner_bound) = snapshot.owner_bound.clone() else {
+            return Err(line);
+        };
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            // As in ws_rpc::Call::bound_req, only the bound entry accepts this placeholder.
+            presented: Presented::Key {
+                key: owner_bound.key(),
+                signature: Signature::from_stored(&[0]).expect("a format byte"),
+            },
+            for_whom: None,
+            place,
+        };
+        let what = What::Line {
+            line,
+            side,
+            meta: AnswerMeta::default(),
+        };
+        let (one, answer) = Asked::line(what, stream, came, None);
+        let job = DirectLineReadJob {
+            line: LineRead {
+                one,
+                id,
+                req,
+                model,
+                omit_raw,
+                snapshot,
+            },
+            owner_bound,
+        };
+        shared.enqueue(job, PoolJob::DirectLine).map_err(|job| {
+            let What::Line { line, .. } = job.line.one.what else {
+                unreachable!("only a Unix line is submitted here")
+            };
+            line
+        })?;
+        Ok(answer)
+    }
+
     #[allow(clippy::result_large_err)]
     pub(super) fn try_offload_rpc(
         &self,
@@ -506,11 +626,11 @@ impl ReadPoolHandle {
         eligible: fn(&T, &GateReadView) -> bool,
         wrap: fn(RpcJob<T>) -> PoolJob,
     ) -> Result<(), NotQueued<T>> {
-        if !self.0.config.is_enabled() {
+        let Some(shared) = self.enabled() else {
             return Err((request, complete));
-        }
+        };
         // Check every item against the very view the worker will use.
-        let snapshot = self.0.slot.load();
+        let snapshot = shared.slot.load();
         if !eligible(&request, &snapshot.view) {
             return Err((request, complete));
         }
@@ -520,15 +640,38 @@ impl ReadPoolHandle {
             came,
             snapshot,
         };
-        self.0
+        shared
             .enqueue(job, wrap)
             .map_err(|job| (job.request, job.complete))
+    }
+}
+
+/// Writer-only admission state. A keyless Gate needs a new store epoch, not another
+/// signing attempt on each tick. A signed challenge refused at open can retry once
+/// the authority clock advances. Neither case puts a signer on a worker.
+struct OwnerBinding {
+    retry_after: AtomicU64,
+    nonce: Cell<u64>,
+}
+
+impl OwnerBinding {
+    fn bind_owner_key(&self, gate: &Gate, times: Times, nonce: u64) -> Option<BoundKey> {
+        self.nonce.set(nonce);
+        self.retry_after.store(u64::MAX, Ordering::Relaxed);
+        let call = CallId::of(&[b"door.owner_read_pool_bind", &nonce.to_le_bytes()]);
+        let presented = gate.present_signing_key(call, times)?;
+        let bound = gate.bind_key(call, &presented, times).ok();
+        if bound.is_none() {
+            self.retry_after.store(times.authority.0, Ordering::Relaxed);
+        }
+        bound
     }
 }
 
 /// Bounded multi-threaded read-worker pool owned by [`Host::serve_on`].
 pub struct ReadPool {
     shared: Arc<PoolShared>,
+    owner: OwnerBinding,
     fallback_rx: mpsc::Receiver<FallbackWork>,
     threads: Vec<JoinHandle<()>>,
     last_logged_total: u64,
@@ -537,10 +680,10 @@ pub struct ReadPool {
 impl ReadPool {
     /// Starts the bounded read-worker pool with `config` and initial committed `view`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn start(
+    pub(super) fn start<'a>(
         config: ReadPoolConfig,
         view: GateReadView,
-        context: impl Into<ReadContext>,
+        context: impl Into<ReadContext<'a>>,
         linked: Vec<Declaration>,
         wake_tx: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,
@@ -550,10 +693,18 @@ impl ReadPool {
         let config = ReadPoolConfig::bounded(config.workers, config.queue_capacity);
         let (fallback_tx, fallback_rx) = mpsc::channel();
         let ReadContext {
+            gate,
             forms,
             clock,
             place_from_input,
         } = context.into();
+        let owner = OwnerBinding {
+            retry_after: AtomicU64::new(u64::MAX),
+            nonce: Cell::new(0),
+        };
+        let owner_bound = gate
+            .filter(|_| config.is_enabled())
+            .and_then(|gate| owner.bind_owner_key(gate, clock.now(), 1));
         let shared = Arc::new(PoolShared {
             config,
             queue: Mutex::new(QueueState {
@@ -561,7 +712,7 @@ impl ReadPool {
                 closed: !config.is_enabled(),
             }),
             available: Condvar::new(),
-            slot: SnapshotSlot::new(view),
+            slot: SnapshotSlot::new_with_owner(view, owner_bound),
             forms,
             clock,
             place_from_input,
@@ -594,6 +745,7 @@ impl ReadPool {
         }
         Self {
             shared,
+            owner,
             fallback_rx,
             threads,
             last_logged_total: 0,
@@ -601,21 +753,48 @@ impl ReadPool {
     }
 
     pub(super) fn handle(&self) -> ReadPoolHandle {
-        ReadPoolHandle(Arc::clone(&self.shared))
+        ReadPoolHandle(Arc::downgrade(&self.shared))
     }
 
     pub(super) fn queue_capacity(&self) -> usize {
         self.shared.config.queue_capacity
     }
 
-    /// Publishes a fresh [`GateReadView`] into the lock-free snapshot slot whenever the Gate's
-    /// underlying store publication epoch has advanced (single atomic compare when unchanged).
+    /// A valid binding or an absent signer needs only atomic checks between publications.
     pub fn sync_view(&self, gate: &Gate) -> u64 {
-        let current_store_epoch = gate.store_snapshot_epoch();
-        if self.threads.is_empty() || self.shared.slot.store_epoch() == current_store_epoch {
-            return self.shared.slot.epoch();
+        let slot = &self.shared.slot;
+        if self.threads.is_empty() {
+            return slot.epoch();
         }
-        self.shared.slot.publish(gate.read_view())
+        let changed = slot.store_epoch() != gate.store_snapshot_epoch();
+        let retry_after = self.owner.retry_after.load(Ordering::Relaxed);
+        if !changed && retry_after == u64::MAX {
+            return slot.epoch();
+        }
+        let now = self.shared.clock.now();
+        if !changed && now.authority.0 <= retry_after {
+            return slot.epoch();
+        }
+
+        let previous = slot.load();
+        let view = if changed {
+            gate.read_view()
+        } else {
+            previous.view.clone()
+        };
+        let owner_bound = previous
+            .owner_bound
+            .as_ref()
+            .filter(|bound| view.check_bound(bound, now).is_ok())
+            .cloned()
+            .or_else(|| {
+                let nonce = self.owner.nonce.get().wrapping_add(1);
+                self.owner.bind_owner_key(gate, now, nonce)
+            });
+        if !changed && owner_bound.is_none() {
+            return previous.epoch;
+        }
+        slot.publish_with_owner(view, owner_bound)
     }
 
     /// True when no read job is queued, running on a worker, or waiting on the fallback channel.
@@ -740,30 +919,13 @@ impl ReadPool {
         if self.threads.is_empty() || one.steps.is_some() {
             return Err(one);
         }
-        let parsed = (|| -> Option<(Value, Params, Side)> {
-            let (line_text, side) = match &one.what {
-                What::Line { line, side, .. } => (line.as_str(), *side),
-                _ => return None,
-            };
-            let request = serde_json::from_str::<Request<'_>>(line_text).ok()?;
-            if request.method.as_deref() != Some("call") {
-                return None;
-            }
-            let id = request.id.unwrap_or(Value::Null);
-            let params: Params = request
-                .params
-                .map(|raw| serde_json::from_str(raw.get()))
-                .transpose()
-                .ok()?
-                .unwrap_or_default();
-            Some((id, params, side))
-        })();
-        let Some((id, params, side)) = parsed else {
+        let What::Line { line, side, .. } = &one.what else {
             return Err(one);
         };
-        if params.taken == Some(true) {
+        let side = *side;
+        let Some((id, params)) = line_call(line) else {
             return Err(one);
-        }
+        };
         let Some(verb_str) = params.verb.as_deref() else {
             return Err(one);
         };
@@ -803,7 +965,7 @@ impl ReadPool {
             }
         };
 
-        let job = LineReadJob {
+        let line = LineRead {
             one,
             id,
             req: CallReq {
@@ -814,12 +976,15 @@ impl ReadPool {
                 for_whom: None,
                 place,
             },
-            asked,
-            times,
             model,
             omit_raw,
-            restored_asked,
             snapshot,
+        };
+        let job = LineReadJob {
+            line,
+            asked,
+            times,
+            restored_asked,
             pending: pending.clone(),
         };
 
@@ -828,7 +993,7 @@ impl ReadPool {
                 host.asked.insert(call, at);
             }
             self.shared.wake_door_loop();
-            job.one
+            job.line.one
         })
     }
 
@@ -931,6 +1096,7 @@ fn run_pool_thread(shared: Arc<PoolShared>) {
         shared.metrics.observe_active();
         match job {
             PoolJob::Line(job) => execute_line_job(&shared, job),
+            PoolJob::DirectLine(job) => execute_direct_line_job(&shared, job),
             PoolJob::Bound(job) => execute_bound_job(job),
             PoolJob::Rpc(job) => execute_rpc_job(&shared, job),
             PoolJob::RpcBatch(job) => execute_rpc_batch_job(&shared, job),
@@ -940,14 +1106,41 @@ fn run_pool_thread(shared: Arc<PoolShared>) {
     }
 }
 
-fn execute_line_job(shared: &PoolShared, mut job: LineReadJob) {
+fn execute_direct_line_job(shared: &PoolShared, job: DirectLineReadJob) {
+    // A Unix caller isn't authenticated by the connection. Losing the snapshot's
+    // binding means the writer must try the original call, not close the stream.
+    run_line_read(shared, job.line, None, None, |view, req| {
+        let times = shared.clock.now();
+        match view.eval_pure_read_bound(&job.owner_bound, req, times) {
+            PureReadOutcome::Refused {
+                disconnect: true, ..
+            } => PureReadOutcome::Fallback,
+            outcome => outcome,
+        }
+    });
+}
+
+fn execute_line_job(shared: &PoolShared, job: LineReadJob) {
+    run_line_read(
+        shared,
+        job.line,
+        job.restored_asked,
+        Some(&job.pending),
+        |view, req| view.eval_pure_read(req, job.asked, job.times),
+    );
+}
+
+fn run_line_read(
+    shared: &PoolShared,
+    mut job: LineRead,
+    restored_asked: Option<(CallId, Times)>,
+    pending: Option<&mpsc::Sender<()>>,
+    eval: impl FnOnce(&GateReadView, CallReq) -> PureReadOutcome,
+) {
     let answering = Instant::now();
     let rows_before = core_store::thread_rows_read();
     let called = job.req.verb.clone();
-    let outcome = job
-        .snapshot
-        .view
-        .eval_pure_read(job.req, job.asked, job.times);
+    let outcome = eval(&job.snapshot.view, job.req);
     let rows = core_store::thread_rows_read().saturating_sub(rows_before);
     DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
 
@@ -956,7 +1149,7 @@ fn execute_line_job(shared: &PoolShared, mut job: LineReadJob) {
         PureReadOutcome::Fallback => {
             shared.return_fallback(FallbackWork {
                 one: job.one,
-                restored_asked: job.restored_asked,
+                restored_asked,
             });
             return;
         }
@@ -1000,7 +1193,7 @@ fn execute_line_job(shared: &PoolShared, mut job: LineReadJob) {
             );
             eprintln!("host.linerows: call {} {rows}", called.as_str());
         }
-        job.one.answer(reply, Ends::Nothing, &job.pending);
+        job.one.answer_with(reply, Ends::Nothing, pending);
     }
 }
 
@@ -1204,8 +1397,10 @@ pub(super) mod tests {
     use core_people::Presented;
     use core_rows::scope::Moment;
     use core_rows::store::RowKey;
+    use core_rows::time::StepObserver;
     use core_secret::Signature;
     use proofs_host::Machine;
+    use proofs_host::program::wait_for;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
     use std::path::Path;
@@ -1234,10 +1429,17 @@ pub(super) mod tests {
     pub(in crate::door) fn with_pool(
         host: &Host,
     ) -> (ReadPool, ws_rpc::Route, mpsc::Receiver<Asked>) {
+        pool_with_capacity(host, 8)
+    }
+
+    fn pool_with_capacity(
+        host: &Host,
+        capacity: usize,
+    ) -> (ReadPool, ws_rpc::Route, mpsc::Receiver<Asked>) {
         let (send, asked) = mpsc::channel();
         let waiting = Arc::default();
         let pool = ReadPool::start(
-            ReadPoolConfig::bounded(2, 8),
+            ReadPoolConfig::bounded(2, capacity),
             host.gate.read_view(),
             host,
             host.linked.clone(),
@@ -1271,6 +1473,251 @@ pub(super) mod tests {
             limit: 0,
         };
         json!({"verb": READ_BY_KIND.as_str(), "args": selection, "call": name})
+    }
+
+    const UNIX_WAIT: Duration = Duration::from_secs(10);
+
+    struct UnixPeer(BufReader<UnixStream>);
+
+    impl UnixPeer {
+        fn new(stream: UnixStream) -> Self {
+            stream.set_read_timeout(Some(UNIX_WAIT)).unwrap();
+            Self(BufReader::new(stream))
+        }
+
+        fn send(&mut self, line: &str) {
+            writeln!(self.0.get_mut(), "{line}").unwrap();
+        }
+
+        fn reply(&mut self) -> Value {
+            let mut answer = String::new();
+            self.0.read_line(&mut answer).unwrap();
+            serde_json::from_str(&answer).unwrap()
+        }
+
+        fn call(&mut self, params: Value) -> Value {
+            self.send(&call_line(params));
+            proofs_host::program::output(self.reply())
+        }
+    }
+
+    fn call_line(params: Value) -> String {
+        json!({"jsonrpc":"2.0", "id":1, "method":"call", "params":params}).to_string()
+    }
+
+    fn unix_pair(
+        pool: &ReadPool,
+        side: Side,
+        observer: Option<Arc<StepObserver>>,
+    ) -> (UnixPeer, JoinHandle<()>) {
+        let (peer, wire) = UnixStream::pair().unwrap();
+        let talk = Arc::new(crate::door::Talks::default()).take(wire);
+        let handle = pool.handle();
+        let send = pool.shared.wake_tx.clone();
+        let waiting = pool.shared.waiting.clone();
+        let served = std::thread::spawn(move || {
+            crate::door::conversation(
+                &talk,
+                side,
+                send,
+                None,
+                waiting,
+                unix_ms(),
+                &mut None,
+                observer.as_deref(),
+                Some(handle),
+            );
+        });
+        (UnixPeer::new(peer), served)
+    }
+
+    fn assert_line(one: &Asked, side: Side, sent: &str) {
+        let What::Line { line, side: at, .. } = &one.what else {
+            panic!("expected the original Unix line")
+        };
+        assert_eq!(*at, side);
+        assert_eq!(line, sent);
+    }
+
+    #[test]
+    fn unix_direct_read_pool_bypasses_writer_loop_and_waiting_flag() {
+        let machine = Machine::new();
+        let host = Host::open(opening(&machine)).unwrap();
+        let (pool, _, asked) = with_pool(&host);
+        // At the exact opening time the replay window refuses a bind. Retry without a write.
+        assert!(pool.shared.slot.load().owner_bound.is_none());
+        machine.at(1_100);
+        pool.sync_view(&host.gate);
+        let (mut peer, served) = unix_pair(&pool, Side::Owners, None);
+        peer.call(records("writer is busy"));
+        assert!(pool.metrics().dispatched >= 1);
+        assert!(matches!(asked.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(!pool.shared.waiting.load(Ordering::SeqCst));
+        drop(peer);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn unix_direct_read_pool_seats_side_never_uses_owner_bound() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, _, asked) = with_pool(&host);
+        assert!(pool.shared.slot.load().owner_bound.is_some());
+        let (mut peer, served) = unix_pair(&pool, Side::Seats, None);
+        let line = call_line(records("no proof"));
+        peer.send(&line);
+        let one = wait_for("Seats request at writer", || asked.try_recv().ok());
+        assert_line(&one, Side::Seats, &line);
+        assert_eq!(pool.metrics().dispatched, 0);
+        let (pending, _) = mpsc::channel();
+        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(
+            peer.reply()["error"]["data"]["word"],
+            crate::door::NOT_THE_OWNERS_SIDE
+        );
+        drop(peer);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn unix_direct_read_pool_fallback_on_disconnect_and_privileged_and_backpressure() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, _, asked) = pool_with_capacity(&host, 1);
+        let (pending, _) = mpsc::channel();
+        let observer = Arc::new(StepObserver::new(Arc::new(|| 0)));
+        let (mut peer, served) = unix_pair(&pool, Side::Owners, Some(observer.clone()));
+        let mut taken = records("taken");
+        taken["taken"] = true.into();
+        let call = CallId::of(&[b"proved"]);
+        let proof = host
+            .gate
+            .present_signing_key(call, host.clock.now())
+            .unwrap();
+        let Presented::Key { key, signature } = proof else {
+            panic!("expected a key proof")
+        };
+        let mut proved = records("proved");
+        proved["as"] = json!({"key": key, "signature": signature});
+        let privileged = json!({
+            "verb":vault_verbs::RECEIPTS.as_str(),
+            "args":vault_verbs::ReceiptsAsk { from: Moment(0), to: Moment(u64::MAX), after: None }
+        });
+        for (line, profile) in [
+            (call_line(records("profiled")), true),
+            (call_line(privileged), false),
+            (call_line(json!({"verb":"memory.record.put"})), false),
+            (call_line(put_record("write")), false),
+            (call_line(taken), false),
+            (call_line(proved), false),
+            (format!("  [{}]", call_line(records("batch"))), false),
+        ] {
+            observer.switch(profile, None);
+            peer.send(&line);
+            let one = asked.recv_timeout(UNIX_WAIT).unwrap();
+            assert_line(&one, Side::Owners, &line);
+            assert_eq!(one.steps.is_some(), profile);
+            assert_eq!(pool.metrics().dispatched, 0);
+            host.take_up(one, false, &pending, None, None, None, Some(&pool));
+            peer.reply();
+        }
+
+        // Repeating a completed read requires writer judgement. Leave it on the return
+        // channel: it occupies the only queue slot until the writer takes it back.
+        peer.call(records("repeat"));
+        let repeat = call_line(records("repeat"));
+        peer.send(&repeat);
+        assert!(matches!(
+            asked.recv_timeout(UNIX_WAIT).unwrap().what,
+            What::PeerWake
+        ));
+        let before = pool.metrics();
+        assert_eq!(before.dispatched, 2);
+        let (mut other, second) = unix_pair(&pool, Side::Owners, None);
+        let full = call_line(records("full"));
+        other.send(&full);
+        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
+        assert_line(&one, Side::Owners, &full);
+        assert_eq!(pool.metrics().inline_fallback, before.inline_fallback + 1);
+        assert_eq!(pool.metrics().dispatched, before.dispatched);
+        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(other.reply()["result"]["answer"], "done");
+        drop(other);
+        second.join().unwrap();
+
+        let fallback = pool.try_recv_fallback().unwrap();
+        assert!(fallback.restored_asked.is_none());
+        assert_line(&fallback.one, Side::Owners, &repeat);
+        host.take_up(fallback.one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(peer.reply()["result"]["answer"], "done");
+
+        // A key bound at another open fails live standing with disconnect=true.
+        // It is the pool's binding that failed, not the Unix client's connection.
+        let foreign = Machine::new();
+        let (_, stale) = bound_machine(&foreign);
+        pool.shared
+            .slot
+            .publish_with_owner(host.gate.read_view(), Some(stale));
+        let retry = call_line(records("stale binding"));
+        peer.send(&retry);
+        let fallback = wait_for("stale key returned to writer", || pool.try_recv_fallback());
+        assert!(fallback.restored_asked.is_none());
+        assert_line(&fallback.one, Side::Owners, &retry);
+        host.take_up(fallback.one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(peer.reply()["result"]["answer"], "done");
+        drop(peer);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn unix_direct_read_pool_preserves_same_connection_linearizability_under_load() {
+        for stop in ["stop", "stop_if_idle"] {
+            let machine = Machine::new();
+            let mut host = Host::open(opening(&machine)).unwrap();
+            machine.at(1_100);
+            let door = machine.keys().join("door");
+            let at = door.clone();
+            let serving = std::thread::spawn(move || host.serve(&at));
+            let stream = wait_for("Unix door", || UnixStream::connect(&door).ok());
+            let mut writer = UnixPeer::new(stream);
+            let start = Barrier::new(4);
+            std::thread::scope(|scope| {
+                for reader in 0..3 {
+                    let mut peer = UnixPeer::new(UnixStream::connect(&door).unwrap());
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        for i in 0..12 {
+                            peer.call(records(&format!("beside-{reader}-{i}")));
+                        }
+                    });
+                }
+                start.wait();
+                for i in 0..8 {
+                    let mut put = put_record(&format!("write-{i}"));
+                    put["args"]["text"] = format!("written-{i}").into();
+                    let key = writer.call(put);
+                    let rows = writer.call(records(&format!("after-{i}")));
+                    assert!(!key.is_null());
+                    assert!(
+                        rows.as_array().unwrap().iter().any(|row| row["key"] == key),
+                        "same-connection read missed {key}"
+                    );
+                }
+            });
+            wait_for("door to accept stop", || {
+                writer.send(&json!({"jsonrpc":"2.0", "id":2, "method":stop}).to_string());
+                let reply = writer.reply();
+                let stopping = reply["result"]["stopping"].as_bool().unwrap();
+                assert!(stopping || stop == "stop_if_idle", "{reply}");
+                stopping.then_some(())
+            });
+            wait_for("read pool to drain", || serving.is_finished().then_some(()));
+            serving.join().unwrap().unwrap();
+            // A replacement engine can open the store before the stop caller hangs up.
+            Host::open(opening(&machine)).expect("idle client retained the old store");
+            drop(writer);
+        }
     }
 
     #[test]

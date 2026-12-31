@@ -368,7 +368,7 @@ pub const NOT_THE_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
 
 /// The side of the door a line came in at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
+pub(super) enum Side {
     /// `<keys>/door`: whoever may read the keys folder, who may lend this machine's key.
     Owners,
     /// The socket the opener named for seats: a caller proves itself with its own key.
@@ -663,6 +663,23 @@ struct Answer {
 }
 
 impl Asked {
+    fn line(
+        what: What,
+        stream: &Arc<UnixStream>,
+        came: Instant,
+        steps: Option<StepHandle>,
+    ) -> (Self, mpsc::Receiver<Answer>) {
+        let (reply, answer) = mpsc::channel();
+        let one = Self {
+            what,
+            reply: Reply::Line(reply, Arc::clone(stream)),
+            came,
+            steps,
+            items: Vec::new(),
+        };
+        (one, answer)
+    }
+
     fn rpc(what: What, complete: ws::Complete<ws::Answer>, came: Instant) -> Self {
         Self {
             what,
@@ -701,6 +718,10 @@ impl Asked {
     }
 
     fn answer(self, line: String, ends: Ends, pending: &mpsc::Sender<()>) {
+        self.answer_with(line, ends, Some(pending));
+    }
+
+    fn answer_with(self, line: String, ends: Ends, pending: Option<&mpsc::Sender<()>>) {
         let reply = match self.reply {
             Reply::Line(reply, _) => reply,
             Reply::Rpc(complete) => {
@@ -722,7 +743,9 @@ impl Asked {
         let _ = reply.send(Answer {
             line,
             meta,
-            _written: (ends == Ends::Host || !profile.is_empty()).then(|| pending.clone()),
+            _written: pending
+                .filter(|_| ends == Ends::Host || !profile.is_empty())
+                .cloned(),
             profile,
         });
     }
@@ -916,6 +939,7 @@ impl Host {
             let given = (side == Side::Owners).then(|| self.given.clone()).flatten();
             let (send, talks, waiting) = (send.clone(), talks.clone(), waiting.clone());
             let steps = self.steps_at(side);
+            let read_pool = Some(read_pool.handle());
             let accepts = move || {
                 Acceptor {
                     listener,
@@ -925,6 +949,7 @@ impl Host {
                     given,
                     waiting,
                     steps,
+                    read_pool,
                 }
                 .run()
             };
@@ -3029,38 +3054,7 @@ impl Host {
         side: Side,
     ) -> Result<(CallId, Name, Vec<u8>, Place, Option<Presented>), (i64, String, Option<Value>)>
     {
-        let bad = |message: String| (-32602, message, None);
-        let presented = presented_of(&params)?;
-        if presented.is_none() && side == Side::Seats {
-            return Err(not_the_owners_side(
-                "the seats' side of the door never lends this machine's key: a call here is proved by the caller's own key (`as`)",
-            ));
-        }
-        let call = call_id(&params);
-        let model = params.model_view();
-        let verb = params
-            .verb
-            .ok_or_else(|| bad("the call names no verb".into()))?;
-        let verb =
-            Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
-        let args = match (params.args_raw, params.args) {
-            (Some(text), _) => core_base::hex::decode_vec_any_case(&text)
-                .ok_or_else(|| bad("args_raw is not hex".into()))?,
-            (None, Some(args)) => {
-                match self
-                    .forms
-                    .args_in_view(&verb, args.get(), params.stdin.as_deref(), model)
-                {
-                    Some(Ok(bytes)) => bytes,
-                    Some(Err(not)) => return Err(not_the_form(&not)),
-                    None => plain_bytes(args.get()).map_err(bad)?,
-                }
-            }
-            (None, None) => Vec::new(),
-        };
-        let place = place_of(&self.forms, params.place)?;
-        let input = self.framed(&verb, args, place);
-        Ok((call, verb, input, place, presented))
+        call_parts_with(&self.forms, &self.place_from_input, params, side)
     }
 
     /// The arguments in the frame the Gate reads, with the call's place in it for a verb that takes it from there.
@@ -3278,6 +3272,37 @@ impl Host {
     }
 }
 
+/// Frame a Unix call identically on a connection thread and on the writer.
+pub(super) fn call_parts_with(
+    forms: &Forms,
+    place_from_input: &BTreeSet<Name>,
+    params: Params,
+    side: Side,
+) -> Result<(CallId, Name, Vec<u8>, Place, Option<Presented>), (i64, String, Option<Value>)> {
+    let bad = |message: String| (-32602, message, None);
+    let (call, presented) = params.call_parts(side)?;
+    let model = params.model_view();
+    let verb = params
+        .verb
+        .ok_or_else(|| bad("the call names no verb".into()))?;
+    let verb = Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
+    let args = match (params.args_raw, params.args) {
+        (Some(text), _) => core_base::hex::decode_vec_any_case(&text)
+            .ok_or_else(|| bad("args_raw is not hex".into()))?,
+        (None, Some(args)) => {
+            match forms.args_in_view(&verb, args.get(), params.stdin.as_deref(), model) {
+                Some(Ok(bytes)) => bytes,
+                Some(Err(not)) => return Err(not_the_form(&not)),
+                None => plain_bytes(args.get()).map_err(bad)?,
+            }
+        }
+        (None, None) => Vec::new(),
+    };
+    let place = place_of(forms, params.place)?;
+    let input = frame_input(place_from_input, &verb, args, place);
+    Ok((call, verb, input, place, presented))
+}
+
 fn frame_input(
     place_from_input: &BTreeSet<Name>,
     verb: &Name,
@@ -3333,7 +3358,7 @@ struct Request<'a> {
 
 /// The params of every method; each reads the ones it needs.
 #[derive(serde::Deserialize, Default)]
-struct Params {
+pub(super) struct Params {
     verb: Option<String>,
     #[serde(default)]
     omit_raw: bool,
@@ -3382,6 +3407,21 @@ struct Params {
 }
 
 impl Params {
+    /// Read the caller and call identity before unpacking any arguments. A Seats
+    /// request must bring its own proof, even if the verb or arguments are bad.
+    fn call_parts(
+        &self,
+        side: Side,
+    ) -> Result<(CallId, Option<Presented>), (i64, String, Option<Value>)> {
+        let presented = presented_of(self)?;
+        if presented.is_none() && side == Side::Seats {
+            return Err(not_the_owners_side(
+                "the seats' side of the door never lends this machine's key: a call here is proved by the caller's own key (`as`)",
+            ));
+        }
+        Ok((call_id(self), presented))
+    }
+
     fn omits_raw(&self) -> bool {
         self.omit_raw || self.wire.as_deref() == Some("compact")
     }
@@ -4119,6 +4159,7 @@ struct Acceptor {
     given: Option<Given>,
     waiting: Arc<AtomicBool>,
     steps: Option<Arc<StepObserver>>,
+    read_pool: Option<read_pool::ReadPoolHandle>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -4174,8 +4215,11 @@ impl Acceptor {
         let talk = self.talks.take(stream);
         let (side, send, given) = (self.side, self.send.clone(), self.given.clone());
         let (waiting, steps) = (self.waiting.clone(), self.steps.clone());
+        let read_pool = self.read_pool.clone();
         let accepted = unix_ms();
-        std::thread::spawn(move || converse(talk, side, send, given, waiting, accepted, steps));
+        std::thread::spawn(move || {
+            converse(talk, side, send, given, waiting, accepted, steps, read_pool)
+        });
         Ok(())
     }
 }
@@ -4419,6 +4463,7 @@ fn beat_here(line: &str) -> Option<String> {
         .then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn converse(
     talk: Talk,
     side: Side,
@@ -4427,8 +4472,9 @@ fn converse(
     waiting: Arc<AtomicBool>,
     accepted: u128,
     steps: Option<Arc<StepObserver>>,
+    read_pool: Option<read_pool::ReadPoolHandle>,
 ) {
-    // The door's log names the connection at its first line the loop answers, and says its end when it had one.
+    // The door's log names the connection at its first answered line and says its end.
     let mut connection: Option<Connection> = None;
     conversation(
         &talk,
@@ -4439,6 +4485,7 @@ fn converse(
         accepted,
         &mut connection,
         steps.as_deref(),
+        read_pool,
     );
     if let Some(connection) = connection {
         log_line(format!(
@@ -4460,6 +4507,7 @@ fn conversation(
     accepted: u128,
     connection: &mut Option<Connection>,
     observer: Option<&StepObserver>,
+    read_pool: Option<read_pool::ReadPoolHandle>,
 ) {
     let (mut lines, mut out) = (BufReader::new(&*talk.stream), &*talk.stream);
     let mut fetch_nonce: Option<(core_machine::MachineId, [u8; 32])> = None;
@@ -4471,7 +4519,8 @@ fn conversation(
         }
         talk.stands(Stands::Busy);
         // An array belongs to the loop, never to a single-object shortcut on this thread.
-        let (immediate, verified_peer_read) = if line.trim_start().starts_with('[') {
+        let batch = line.trim_start().starts_with('[');
+        let (immediate, verified_peer_read) = if batch {
             (None, None)
         } else {
             let immediate = beat_here(&line)
@@ -4500,25 +4549,39 @@ fn conversation(
             talk.stands(Stands::Quiet(Instant::now()));
             continue;
         }
-        let (reply, answer) = mpsc::channel();
-        let what = verified_peer_read.unwrap_or_else(|| What::Line {
-            line,
-            side,
-            meta: AnswerMeta::default(),
-        });
-        let asked = Asked {
-            what,
-            reply: Reply::Line(reply, talk.stream.clone()),
-            came: Instant::now(),
-            steps,
-            items: Vec::new(),
+        // This conversation waits for each reply before reading the next line. A write's
+        // reply follows publication, so a direct read can never overtake its own write.
+        let came = Instant::now();
+        let direct = if verified_peer_read.is_none()
+            && steps.is_none()
+            && !batch
+            && side == Side::Owners
+            && let Some(pool) = &read_pool
+        {
+            pool.try_offload_owner_line(line, side, &talk.stream, came)
+        } else {
+            Err(line)
         };
-        if send.send(asked).is_err() {
+        let answer_rx = match direct {
+            Ok(answer_rx) => answer_rx,
+            Err(line) => {
+                let what = verified_peer_read.unwrap_or_else(|| What::Line {
+                    line,
+                    side,
+                    meta: AnswerMeta::default(),
+                });
+                let (asked, answer) = Asked::line(what, &talk.stream, came, steps);
+                if send.send(asked).is_err() {
+                    return;
+                }
+                // The loop's tick yields to a line that waits (`Gate::yield_to_door`).
+                waiting.store(true, Ordering::SeqCst);
+                answer
+            }
+        };
+        let Ok(mut answer) = answer_rx.recv() else {
             return;
-        }
-        // The loop's tick yields to a line that waits (`Gate::yield_to_door`).
-        waiting.store(true, Ordering::SeqCst);
-        let Ok(mut answer) = answer.recv() else { return };
+        };
         // Said before the answer is written: the line a `stop` answers is in the log the host writes out before it ends.
         log_answered_meta(connection, side, accepted, answer.meta);
         if !answer.line.is_empty() {
