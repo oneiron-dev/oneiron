@@ -82,6 +82,9 @@
 //! - `<program> [--as <folder>] install --stock`: the Owner's `pack.install` of every stock pack not in force, in
 //!   order; a pack in force in another version is left and named with its `accept-upgrade` line, and a pack the Gate
 //!   refuses is named with the Gate's word while the others go on.
+//! - `<program> [--as <folder>] install --from <folder>`: loads and validates a local pack folder (`declaration.json`
+//!   or canonical `PACK.md`), uploads its pinned sandboxed code and declared files via `artifacts.upload`, and installs
+//!   its canonical declaration via `pack.install` idempotently.
 //! - `<program> [--as <folder>] accept-upgrade <pack>`: `pack.accept_upgrade` at the door, with the declaration of the
 //!   linked pack of that name: the ONE act that takes a linked pack's changed declaration, by any holder of
 //!   `pack.power.accept_upgrade` (every Owner, or anyone an Owner gave it to; `--as` names the holder's key folder).
@@ -103,6 +106,8 @@
 
 mod image;
 mod import_folder;
+#[path = "program/install_folder.rs"]
+mod install_folder;
 pub mod statement;
 pub mod subscribe;
 pub(crate) mod unit;
@@ -362,6 +367,10 @@ pub fn main_on(
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
         ["install", "--stock"] => program.install_stock(None),
         ["--as", folder, "install", "--stock"] => program.install_stock(Some(folder)),
+        ["install", "--from", folder] => program.install_from_folder(None, folder),
+        ["--as", key_folder, "install", "--from", folder] => {
+            program.install_from_folder(Some(key_folder), folder)
+        }
         ["install", pack] => program.install(pack),
         ["accept-upgrade", pack] => program.accept_upgrade(None, pack),
         ["--as", folder, "accept-upgrade", pack] => program.accept_upgrade(Some(folder), pack),
@@ -491,7 +500,7 @@ impl Program {
         let p = self.name;
         eprintln!("usage: {p} host clock PROFILE");
         eprintln!(
-            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--stock | --joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--embedder <provider>=<program as json>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] install --stock | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
+            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--stock | --joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--embedder <provider>=<program as json>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] install --stock | [--as <folder>] install --from <folder> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
         );
         eprintln!("usage: {p} run --unit <data> <keys> [--seats <path>]");
         eprintln!(
@@ -1047,6 +1056,13 @@ impl Program {
             }
         }
         ExitCode::from(u8::from(refused_any))
+    }
+
+    /// Loads and validates a local pack folder (`declaration.json` or canonical `PACK.md`), uploads
+    /// its pinned sandboxed code and declared files via `artifacts.upload`, and installs its
+    /// canonical declaration via `pack.install` idempotently.
+    fn install_from_folder(&self, as_folder: Option<&str>, folder: &str) -> ExitCode {
+        install_folder::install_from_folder(as_folder, Path::new(folder))
     }
 
     /// `pack.accept_upgrade` of the linked pack `pack`, through the door: the ONE act that takes the declaration this
