@@ -1655,6 +1655,7 @@ pub(super) fn run_within(
     let deadline = Duration::from_secs(c.deadline_s);
     let host_stop = host.stop.clone();
     let bound = Arc::new(binding(p)?);
+    let builder = bound.order.is_some();
     let due = Due::resolved(resolved, c.deadline_s);
     if !host.proves(Stage::BeforeRelease, p, due)? {
         store.close(&req.session, "stopped-before-run", None, None, None)?;
@@ -1743,7 +1744,16 @@ pub(super) fn run_within(
     } else {
         Ok(())
     };
+    // A stopped builder has left its turn Incomplete, but is no longer working on it.
+    // Only a recorded stop retires that opening; recovery after a lost clock cannot say so.
+    let stopped = builder && matches!(outcome, Outcome::Stopped | Outcome::UnitEnded { .. });
     finish_native(store, &req.session, outcome, elapsed)?;
+    if stopped
+        && let Some((step, _)) = store.native_fold(&p.lead, &req.session)?.last()
+        && let Some(turn) = &step.turn
+    {
+        crate::hook::close_open_turn(&p.lead_key, &req.session, &p.room, turn);
+    }
     swept
 }
 

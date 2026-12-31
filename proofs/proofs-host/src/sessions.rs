@@ -11,7 +11,8 @@
 //! main.end("it has begun");
 //! ```
 
-use crate::program::{Home, Seat, fed, note, said, script, with};
+use crate::program::{Home, Seat, fed, note, output, said, script, with};
+use core_pack_api::rows::conversation::TABLE_TURN;
 use host_node::door::DOOR_VAR;
 use host_node::hook::{REPLY_VIEW_VAR, SESSION_VAR};
 use serde_json::{Value, json};
@@ -48,6 +49,36 @@ impl Home {
         }
         let place = place.clone();
         Room { place, id }
+    }
+
+    /// A standing member offers to work in the room and the Owner accepts. The call for offers
+    /// names nobody, so the seat can speak on its first task without a room wake of its own.
+    pub fn accept_room_offer(&self, room: &Room, seat: &Seat) {
+        let Room { place, id } = room;
+        let post = self.post_at(place, id, "Who will work here?", json!([]));
+        let asked = self.owner_act(place, "talk.turn.post", post);
+        let source = asked["receipt"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["table"] == TABLE_TURN.as_str())
+            .expect("the turn calling for offers");
+        let card = json!({"room": id, "thread": null, "agent": seat.id});
+        let offer = with(
+            &card,
+            json!({
+                "source": source, "offers": "I can take tasks here.",
+                "artifact": null, "share": 0, "deadline": null,
+            }),
+        );
+        let power = ["room.offer.post"];
+        let grant = self.give_at(place, seat.holder(), &power, json!("Ordinary"));
+        let posted = output(self.call_as(seat, place, "room.offer.post", offer));
+        self.take_back(&grant);
+        let yes = json!({
+            "card": card, "epoch": posted["epoch"], "yes": true, "with_history": true,
+        });
+        self.owner_at(place, "room.offer.answer", yes);
     }
 
     /// The Owner says these words to a seat in a room, in a turn that names it: the turn.

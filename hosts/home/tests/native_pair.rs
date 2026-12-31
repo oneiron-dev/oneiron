@@ -2256,6 +2256,7 @@ fn under_the_board() {
     lab.far.let_go();
     let mut cut_short = vec![run.order];
     lab.cut_short(run, &phases);
+    assert!(lab.marks().is_empty(), "paused: {:?}", lab.started());
     lab.resume(lab.orders);
 
     // The order is taken back while an ask waits.
@@ -2273,6 +2274,7 @@ fn under_the_board() {
     lab.far.let_go();
     cut_short.push(run.order);
     lab.cut_short(run, &phases);
+    assert!(lab.marks().is_empty(), "cancelled: {:?}", lab.started());
 
     // The clock's process is lost while an ask waits: the ask is let go with the clock's permission. The next clock
     // makes nothing of it again, and takes away the mark of a turn that ended whole, and no other.

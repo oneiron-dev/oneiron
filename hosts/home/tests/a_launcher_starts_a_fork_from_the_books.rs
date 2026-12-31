@@ -8,7 +8,7 @@ use core_pack_api::rows::conversation::TABLE_TURN;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use host_home::linked::linked;
-use host_node::hook::HARNESS_DIED;
+use host_node::hook::{HARNESS_DIED, still_open};
 use pack_talk::kept_forms::turn_row_key;
 use proofs_host::program::{Seat, read, task, text, with};
 use proofs_host::refuses;
@@ -36,6 +36,12 @@ impl Desk {
         home.member(&resident);
         let main = home.room_at(&home.place, &[&resident]);
         let workshop = home.room_at(&beside(&home, "workshop"), &[&resident]);
+        // Either room can start with a task wake, before any turn has named the resident.
+        // Membership alone is not a ground to speak under room.guard_speech.
+        if packs.split_whitespace().any(|pack| pack == "room") {
+            home.accept_room_offer(&workshop, &resident);
+            home.accept_room_offer(&main, &resident);
+        }
         Desk {
             home,
             resident,
@@ -162,6 +168,10 @@ impl<'a> Launcher<'a> {
         };
         let session = home.session(resident, room, name, &asked);
         let shown = (self.harness)(&session);
+        assert!(
+            still_open(&resident.folder, name),
+            "no opening for {name}: {shown}"
+        );
         Some(Started {
             wake,
             session,

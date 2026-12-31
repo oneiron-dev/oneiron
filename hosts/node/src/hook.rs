@@ -3019,6 +3019,17 @@ pub fn close_open(folder: &std::path::Path, session: &str) {
     mark_closed(folder, session);
 }
 
+/// Retire only the opening the clock stopped. Another turn now using the session keeps its mark.
+pub(crate) fn close_open_turn(folder: &std::path::Path, session: &str, room: &str, turn: &str) {
+    if let Some(mark) = resumed::OpenMark::read(folder, session)
+        && mark.session == session
+        && mark.room.as_deref() == Some(room)
+        && mark.turn.as_deref() == Some(turn)
+    {
+        mark_closed(folder, session);
+    }
+}
+
 /// The first words of a mark's last line: the machine its start ran on (row m3-killed-start-is-closed-at-the-next).
 const MACHINE: &str = "machine ";
 
@@ -10247,6 +10258,19 @@ mod tests {
     /// test's runner keeps to itself.
     fn apart(name: &str, body: impl FnOnce()) {
         proofs_host::seats::apart(&format!("hook::tests::{name}"), body);
+    }
+
+    #[test]
+    fn a_stopped_turn_never_retires_another_opening_of_the_session() {
+        let name = "a_stopped_turn_never_retires_another_opening_of_the_session";
+        apart(name, || {
+            let start = Started::after(Duration::ZERO, Value::Null, |_| ());
+            let folder = start.hook.folder.as_deref().unwrap();
+            let turn = start.opened().unwrap();
+            close_open_turn(folder, "s2", "r1", "earlier");
+            close_open_turn(folder, "s2", "another", &turn);
+            assert_eq!(start.opened(), Some(turn));
+        });
     }
 
     /// A recall that used up its time takes none from the opening, which is all that a start then asks for: the post has
