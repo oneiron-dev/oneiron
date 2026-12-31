@@ -225,8 +225,8 @@ type Move = (Name, Name, fn(&mut Vault, &Rosters, u32) -> ActInput);
 const MOVES: [Move; 8] = [
     (LINK_ROOM_PROJECT, NOT_THE_OWNER, |v, _, n| {
         let project = core_project::moves::root_id(v.owner_person()).0;
-        let (room, place) = room(v, n);
-        at(place, &LinkRoomProject { room, project })
+        let (room, _) = room(v, n);
+        at(log_place(), &LinkRoomProject { room, project })
     }),
     (ADD_TO_ROOM, NOT_A_MEMBER, |_, of, n| {
         let (room, who, history) = (of.room(), id(n, "newcomer"), History::Full);
