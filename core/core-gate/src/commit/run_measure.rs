@@ -14,7 +14,7 @@
 mod joins;
 mod sources;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use sources::{DepRole, SourceWitness};
 pub(crate) use sources::{
@@ -41,12 +41,18 @@ use serde::{Deserialize, Serialize};
 pub(crate) const PURPOSE_REQUEST_FALLBACK: Purpose = Purpose::new("gate.run_measure.request");
 pub(crate) const PURPOSE_RESULT_DIGEST: Purpose = Purpose::new("gate.run_measure.result");
 pub(crate) const PURPOSE_FAILURE_DIGEST: Purpose = Purpose::new("gate.run_measure.failure");
+pub(crate) const PURPOSE_OVERFLOW_SOURCES: Purpose =
+    Purpose::new("gate.run_measure.overflow_sources");
+
+pub const MAX_EXPLICIT_SERVED_WITNESSES: usize = 64;
+const V2_ENVELOPE_MAGIC: &[u8; 4] = b"\xffRM2";
 
 pub(crate) fn purposes() -> Vec<Purpose> {
     vec![
         PURPOSE_REQUEST_FALLBACK,
         PURPOSE_RESULT_DIGEST,
         PURPOSE_FAILURE_DIGEST,
+        PURPOSE_OVERFLOW_SOURCES,
         sources::PURPOSE_DEP_KEY,
         sources::PURPOSE_INDEX_KEY,
         joins::PURPOSE_TASK_KEY,
@@ -418,6 +424,42 @@ pub struct RunMeasure {
     pub dependencies: Vec<SourceWitness>,
 }
 
+/// Bulk reads have no individually bindable keys. Erasure uses the place set, and
+/// disclosure requires proof for the whole span at every place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverflowSources {
+    pub count: u32,
+    pub digest: Id,
+    pub places: Vec<Place>,
+    pub min_when: Moment,
+    pub max_when: Moment,
+    pub has_restricted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StoredRunMeasure {
+    pub measure: RunMeasure,
+    pub overflow: Option<OverflowSources>,
+}
+
+pub(crate) fn encode_stored_measure(stored: &StoredRunMeasure) -> Option<Vec<u8>> {
+    if stored.overflow.is_none() {
+        return postcard::to_allocvec(&stored.measure).ok();
+    }
+    postcard::to_extend(stored, V2_ENVELOPE_MAGIC.to_vec()).ok()
+}
+
+pub(crate) fn decode_stored_measure(row: &Row) -> Option<StoredRunMeasure> {
+    // A legacy body starts with the receipt id's rule tag, never 0xff.
+    if let Some(body) = row.body.strip_prefix(V2_ENVELOPE_MAGIC) {
+        return postcard::from_bytes::<StoredRunMeasure>(body).ok();
+    }
+    Some(StoredRunMeasure {
+        measure: row.read::<RunMeasure>()?,
+        overflow: None,
+    })
+}
+
 /// Call-side context passed into `commit::land_with_outcomes` for an act commit.
 #[derive(Clone, Debug)]
 pub(crate) struct CallContext {
@@ -622,7 +664,7 @@ pub fn measure_for_receipt(view: &dyn View, receipt: &ReceiptId) -> Option<RunMe
     if row.kind != KIND_RUN_MEASURE {
         return None;
     }
-    let measure: RunMeasure = row.read()?;
+    let measure = decode_stored_measure(&row)?.measure;
     if measure.receipt != *receipt {
         return None;
     }
@@ -645,6 +687,64 @@ pub fn measure_for_receipt(view: &dyn View, receipt: &ReceiptId) -> Option<RunMe
     }
     Some(measure)
 }
+}
+
+fn bound_served_witnesses(
+    mut dependencies: Vec<SourceWitness>,
+    before: &dyn View,
+    after: Option<&sources::CommitView<'_>>,
+    at: Moment,
+) -> (Vec<SourceWitness>, Option<OverflowSources>) {
+    let served = |d: &SourceWitness| d.role == DepRole::Served && !d.required_live;
+    if dependencies.len() <= MAX_EXPLICIT_SERVED_WITNESSES
+        || dependencies
+            .iter()
+            .filter(|d| served(d))
+            .nth(MAX_EXPLICIT_SERVED_WITNESSES)
+            .is_none()
+    {
+        return (dependencies, None);
+    }
+
+    // Normalization and the plain-read map already give key order. Keep that order
+    // for both the restricted slots and the digest, even for an unsorted caller.
+    dependencies.sort_unstable();
+    let mut explicit = Vec::new();
+    let mut restricted_slots = MAX_EXPLICIT_SERVED_WITNESSES;
+    let mut count = 0u32;
+    let mut bytes = Vec::new();
+    let mut places = std::collections::BTreeSet::new();
+    let mut min_when = Moment(u64::MAX);
+    let mut max_when = Moment(0);
+    let mut has_restricted = false;
+    for dep in dependencies {
+        if !served(&dep) {
+            explicit.push(dep);
+            continue;
+        }
+        let (plain, when) = sources::served_source(before, after, &dep).unwrap_or((false, at));
+        if !plain && restricted_slots > 0 {
+            restricted_slots -= 1;
+            explicit.push(dep);
+            continue;
+        }
+        has_restricted |= !plain;
+        count = count.saturating_add(1);
+        places.insert(dep.place);
+        min_when = min_when.min(when);
+        max_when = max_when.max(when);
+        bytes = postcard::to_extend(&(&dep.key, dep.version, dep.place, dep.role), bytes)
+            .expect("a witness is a row key, ids and closed enums");
+    }
+    let overflow = OverflowSources {
+        count,
+        digest: Id::of(PURPOSE_OVERFLOW_SOURCES, &[&bytes]),
+        places: places.into_iter().collect(),
+        min_when,
+        max_when,
+        has_restricted,
+    };
+    (explicit, Some(overflow))
 }
 
 /// Infallible measurement hook called inside `commit::land_with_outcomes` right after receipt and
@@ -965,6 +1065,8 @@ pub(crate) fn commit_ops(
         signed,
     };
 
+    let (dependencies, overflow) =
+        bound_served_witnesses(dependencies, before, after_opt.as_ref(), receipt.at);
     let measure = RunMeasure {
         receipt: receipt.id,
         at: receipt.at,
@@ -984,15 +1086,16 @@ pub(crate) fn commit_ops(
         dependencies,
     };
 
-    if let Ok(body) = postcard::to_allocvec(&measure) {
+    let stored = StoredRunMeasure { measure, overflow };
+    if let Some(body) = encode_stored_measure(&stored) {
         out_ops.push(Op::Put {
             key: measure_key(&receipt.id),
             row: Row::new(KIND_RUN_MEASURE, receipt.place, *stamp, body),
         });
-        if measure.dependencies.iter().any(|d| d.required_live) {
+        if stored.measure.dependencies.iter().any(|d| d.required_live) {
             out_ops.extend(sources::measure_dep_ops(
                 sources::DepTarget::Measure(receipt.id),
-                &measure.dependencies,
+                &stored.measure.dependencies,
                 receipt.place,
                 stamp,
             ));

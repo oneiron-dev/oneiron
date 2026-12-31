@@ -176,6 +176,226 @@ fn sample_measure(
     }
 }
 
+// Exercise the commit door on the same bench as the receipt tests. Two batches
+// give the scan distinct places and stamp times, independent of the receipt time.
+pub(crate) fn measured_scan(plain: u64, held: u64, join: bool) -> (Gate, Row) {
+    use crate::commit::tests::{gate, note, plan, times};
+    use crate::commit::{commit_at, commit_measured_at, set_kinds};
+    use core_rows::memory::{EntityBody, EntityId, Holders, KIND_HOLDERS, entity_draft};
+
+    let mut gate = gate();
+    let tables = gate.tables.clone();
+    set_kinds(&mut gate, &tables.kinds).unwrap();
+    let mut ctx = CallContext::for_request(proofs_host::seats::id("bulk scan"));
+    let mut scan = plan("scan", ReceiptEnd::Applied, Batch::new());
+    let body = EntityBody::new(core_memory::KIND_CONTACT, "public");
+    let first = proofs_host::log_place();
+    for (when, pl, range) in [
+        (10, first, 0..plain / 2),
+        (20, place(2), plain / 2..plain + held),
+    ] {
+        let mut batch = Batch::new();
+        for n in range.clone() {
+            let draft = entity_draft(EntityId(id(n)), pl, &body);
+            if n >= plain {
+                batch = batch.put(Draft::of(
+                    core_memory::holders_key(&draft.key),
+                    KIND_HOLDERS,
+                    pl,
+                    &Holders::of_writer(scan.header.actor.id),
+                ));
+            }
+            batch = batch.put(draft);
+        }
+        let seed = plan("contacts", ReceiptEnd::Applied, batch);
+        commit_at(&mut gate, seed, times(when)).unwrap();
+        let view = gate.store.snapshot();
+        for n in range {
+            let key = core_memory::entity_key(EntityId(id(n)));
+            let row = view.get(&key).unwrap();
+            ctx.served.push((key, row.version(), row.place));
+        }
+    }
+    if join {
+        let live = note("live", "backing source");
+        let seed = plan(
+            "source",
+            ReceiptEnd::Applied,
+            Batch::new().put(live.clone()),
+        );
+        let head = commit_at(&mut gate, seed, times(21)).unwrap().receipt;
+        let dep = SourceWitness {
+            version: gate.store.snapshot().get(&live.key).unwrap().version(),
+            key: live.key,
+            place: live.place,
+            role: DepRole::Served,
+            required_live: true,
+        };
+        // A prior call stage feeds a required source through the real keyed join.
+        let call = scan.header.call;
+        let prior = joins::CallBindingEntry {
+            call,
+            open_receipt: head.id,
+            latest_receipt: head.id,
+            request_digest: ctx.request_digest,
+            try_binding: None,
+            work: None,
+            held_id: None,
+            ask_id: None,
+            served_deps: vec![dep.clone()],
+            sources: vec![dep],
+        };
+        let key = [b"c".as_slice(), &call.0.to_stored()].concat();
+        let binding = Draft::of(
+            RowKey::new(crate::kinds::TABLE_RUN_MEASURE_INDEX, key),
+            KIND_RUN_MEASURE_INDEX,
+            head.place,
+            &prior,
+        );
+        let seed = plan("prior", ReceiptEnd::Applied, Batch::new().put(binding));
+        commit_at(&mut gate, seed, times(22)).unwrap();
+        scan.batch = scan.batch.put(note("changed", "updated"));
+    }
+    let done =
+        commit_measured_at(&mut gate, scan, times(30), None, Default::default(), ctx).unwrap();
+    let row = gate
+        .store
+        .snapshot()
+        .get(&measure_key(&done.receipt.id))
+        .unwrap();
+    (gate, row)
+}
+
+#[test]
+fn run_measure_bounded_small_commit_keeps_exact_raw_postcard() {
+    let (_, row) = measured_scan(64, 0, false);
+    assert!(!row.body.starts_with(V2_ENVELOPE_MAGIC));
+    let measure = row.read::<RunMeasure>().unwrap();
+    assert_eq!(measure.dependencies.len(), 64);
+    assert!(
+        measure
+            .dependencies
+            .iter()
+            .all(|d| d.role == DepRole::Served)
+    );
+    assert_eq!(row.body, postcard::to_allocvec(&measure).unwrap());
+    assert_eq!(
+        decode_stored_measure(&row),
+        Some(StoredRunMeasure {
+            measure,
+            overflow: None
+        })
+    );
+}
+
+#[test]
+fn run_measure_bounded_bulk_scan_under_2kib_and_preserves_non_served() {
+    use crate::commit::tests::note;
+
+    let (gate, row) = measured_scan(500, 0, true);
+    let view = gate.store.snapshot();
+    assert!(row.body.starts_with(V2_ENVELOPE_MAGIC));
+    assert!(row.to_stored().len() < 2048);
+    let stored = decode_stored_measure(&row).unwrap();
+    let ov = stored.overflow.unwrap();
+    assert_eq!(ov.count, 500);
+    assert!(!ov.has_restricted);
+    let mut places = vec![proofs_host::log_place(), place(2)];
+    places.sort();
+    assert_eq!(ov.places, places);
+    assert_eq!((ov.min_when, ov.max_when), (Moment(10), Moment(20)));
+    let measure = stored.measure;
+    let expected = |name, role, required_live| {
+        let key = note(name, "").key;
+        let row = view.get(&key).unwrap();
+        SourceWitness {
+            key,
+            role,
+            required_live,
+            version: row.version(),
+            place: row.place,
+        }
+    };
+    assert_eq!(
+        measure.dependencies,
+        vec![
+            expected("changed", DepRole::Changed, false),
+            expected("live", DepRole::JoinedSource, true),
+        ]
+    );
+    assert_eq!(measure_for_receipt(&view, &measure.receipt), Some(measure));
+}
+
+#[test]
+fn run_measure_bounded_erase_and_redaction_sweep_by_place_and_unknown_place() {
+    use core_memory::shapes::{KIND_ERASE_MARK, KIND_REDACTION_MARK};
+    use core_rows::store::Want;
+
+    let (gate, row) = measured_scan(65, 0, true);
+    let base = gate.store.snapshot();
+    let stored = decode_stored_measure(&row).unwrap();
+    let receipt = stored.measure.receipt;
+    let live = stored
+        .measure
+        .dependencies
+        .iter()
+        .find(|d| d.required_live)
+        .unwrap();
+    let targets = [
+        measure_key(&receipt),
+        dep_key_for_measure(&live.key, receipt),
+    ];
+    assert!(targets.iter().all(|k| base.get(k).is_some()));
+
+    // Even a key outside the original scan can invalidate a place summary.
+    let key = core_memory::entity_key(core_rows::memory::EntityId(id(900)));
+    let here = proofs_host::log_place();
+    for (place, missing, sweep) in [
+        (here, false, true),
+        (place(3), false, false),
+        (here, true, true),
+    ] {
+        let mut ops = Vec::new();
+        if !missing {
+            let scanned = core_memory::entity_key(core_rows::memory::EntityId(id(0)));
+            let mut source = base.get(&scanned).unwrap();
+            source.place = place;
+            ops.push(Op::Put {
+                key: key.clone(),
+                row: source,
+            });
+        }
+        let before = CommitView::new(&base, &ops);
+        assert_eq!(has_dependent_measures(&before, &key), sweep);
+        let erased = core_memory::Mark::Erased {
+            at: Moment(40),
+            case: key.clone(),
+            stage: core_memory::PresenceState::ErasedSweepOwed,
+            detail: None,
+            kind: None,
+        };
+        let redacted = core_memory::Mark::Redacted { at: Moment(40) };
+        for (kind, mark) in [(KIND_ERASE_MARK, erased), (KIND_REDACTION_MARK, redacted)] {
+            // When the source is gone the later tick must use the mark's place.
+            let mark = Draft::of(core_memory::mark_key_of(&key), kind, place, &mark);
+            let marked = Change::from_batch(Batch::new().put(mark), &row.stamp);
+            let after = CommitView::new(&before, &marked.ops);
+            let lost = sources::collect_lost_sources(&before, &after, &marked.ops, &[]);
+            let (invalidated, _) = invalidation_ops(&before, &after, &lost);
+            let tick = sweep_erased_or_redacted(&after, std::slice::from_ref(&key));
+            for target in &targets {
+                assert_eq!(
+                    invalidated.contains(&Op::Delete {
+                        key: target.clone()
+                    }),
+                    sweep
+                );
+                assert_eq!(tick.wants.contains(&Want::Delete(target.clone())), sweep);
+            }
+        }
+    }
+}
+
 #[test]
 fn local_kinds_stay_on_one_machine_and_not_imaged() {
     let all = crate::kinds::kinds();

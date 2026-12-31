@@ -11,7 +11,7 @@ use crate::kinds::{KIND_RUN_MEASURE_INDEX, TABLE_RUN_MEASURE, TABLE_RUN_MEASURE_
 use crate::types::ReceiptId;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::scope::Place;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Expected, Op, Row, RowKey, Stamp, View};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
@@ -162,6 +162,76 @@ fn is_memory_side_table(table: &Name) -> bool {
             | "memory.goes_with_row"
             | "memory.holders"
     )
+}
+
+/// A side row disqualifies the source even when it is unreadable or changed in
+/// this commit. In particular, a bad lineage or mark must not look like absence.
+fn unrestricted(
+    before: &dyn View,
+    after: Option<&CommitView<'_>>,
+    key: &RowKey,
+    row: &Row,
+) -> bool {
+    let absent = |side: RowKey| {
+        before.get(&side).is_none() && after.is_none_or(|v| !v.staged.contains_key(&side))
+    };
+    // Same two tests as Memory's is_held, using the row already fetched.
+    row.readers.is_none()
+        && before.kind_of(&row.kind) != Some(core_rows::store::ReaderRule::Holders)
+        && absent(core_memory::holders_key(key))
+        && absent(core_memory::lineage_key(key))
+        && absent(core_memory::mark_key_of(key))
+        && absent(core_memory::archive_key_of(key))
+}
+
+fn plain_body(before: &dyn View, after: Option<&CommitView<'_>>, key: &RowKey, row: &Row) -> bool {
+    use core_rows::memory::{ClaimBody, EdgeBody, EntityBody, RecordBody};
+
+    match key.table.as_str() {
+        "memory.record" => row.read::<RecordBody>().is_some_and(|b| b.level == 0),
+        "memory.entity" => row.read::<EntityBody>().is_some_and(|b| b.level == 0),
+        "memory.edge" => row.read::<EdgeBody>().is_some_and(|b| b.level == 0),
+        "memory.claim" => row.read::<ClaimBody>().is_some_and(|b| {
+            // A claim also inherits its subject's holders.
+            let subject = core_memory::entity_key(b.subject);
+            b.level == 0
+                && core_rows::memory::claim_of_key(key).is_some_and(|(id, _)| id == b.subject)
+                && !core_memory::is_held(before, &subject)
+                && after.is_none_or(|v| !core_memory::is_held(v, &subject))
+        }),
+        "memory.document" => {
+            // Edits have no level of their own. Check the document owner too.
+            let Some(edit) = row.read::<core_memory::shapes::DocumentEdit>() else {
+                return false;
+            };
+            let owner = core_memory::entity_key(edit.entity);
+            core_memory::document_key_parts(key).is_some_and(|(id, _, _)| id == edit.entity)
+                && before.get(&owner).is_some_and(|entity| {
+                    entity.place == row.place
+                        && entity.read::<EntityBody>().is_some_and(|b| b.level == 0)
+                        && unrestricted(before, after, &owner, &entity)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether this exact served version can be represented by place and time alone,
+/// and its actual timestamp even when it must remain restricted.
+pub(super) fn served_source(
+    before: &dyn View,
+    after: Option<&CommitView<'_>>,
+    dep: &SourceWitness,
+) -> Option<(bool, Moment)> {
+    let key = &dep.key;
+    let row = before.get(key).or_else(|| after?.get(key))?;
+    let plain = core_memory::shapes::is_content_table(&key.table)
+        && !is_memory_side_table(&key.table)
+        && row.place == dep.place
+        && row.version() == dep.version
+        && unrestricted(before, after, key, &row)
+        && plain_body(before, after, key, &row);
+    Some((plain, row.stamp.when))
 }
 
 /// Calls `pred` for each underlying row key named by a Memory side-row key, returning `true` on
@@ -620,8 +690,8 @@ pub(super) fn invalidation_ops(
                     let mkey = measure_key(&receipt);
                     if let Some(mrow) = before.get(&mkey) {
                         existing_deletes.insert(mkey);
-                        if let Some(measured) = mrow.read::<RunMeasure>() {
-                            for dep in &measured.dependencies {
+                        if let Some(stored) = super::decode_stored_measure(&mrow) {
+                            for dep in &stored.measure.dependencies {
                                 if dep.required_live {
                                     deletes.insert(dep_key_for_measure(&dep.key, receipt));
                                 }
@@ -681,6 +751,31 @@ fn measure_matches_witness(
             .any(|pf| pf.sources().iter().any(&mut pred))
 }
 
+/// A missing place cannot rule out *any* bulk read. Exact witnesses still
+/// match by key and version, including those on a legacy measure.
+#[derive(Default)]
+struct AffectedPlaces {
+    places: BTreeSet<Place>,
+    any_place: bool,
+}
+
+impl AffectedPlaces {
+    fn include(&mut self, row: Option<Row>) {
+        if let Some(row) = row {
+            self.places.insert(row.place);
+        } else {
+            self.any_place = true;
+        }
+    }
+
+    fn matches(&self, stored: &super::StoredRunMeasure) -> bool {
+        stored
+            .overflow
+            .as_ref()
+            .is_some_and(|ov| self.any_place || ov.places.iter().any(|p| self.places.contains(p)))
+    }
+}
+
 fn collect_affected_sweeps(
     before: &dyn View,
     affected: &BTreeSet<&RowKey>,
@@ -688,11 +783,25 @@ fn collect_affected_sweeps(
     deletes: &mut BTreeSet<RowKey>,
     swept_indexes: &mut BTreeSet<Vec<u8>>,
 ) {
+    let mut affected_places = AffectedPlaces::default();
+    for key in affected {
+        affected_places.include(before.get(key));
+        any_side_target(key, |target| {
+            affected_places.include(before.get(target));
+            affected_places.any_place
+        });
+        if affected_places.any_place {
+            break;
+        }
+    }
     for (raw_mkey, mrow) in before.scan(&TABLE_RUN_MEASURE, &[]) {
-        let Some(measured) = mrow.read::<RunMeasure>() else {
+        let Some(stored) = super::decode_stored_measure(&mrow) else {
             continue;
         };
-        if measure_matches_witness(&measured, |d| key_matches_affected(&d.key, affected)) {
+        let measured = &stored.measure;
+        if measure_matches_witness(measured, |d| key_matches_affected(&d.key, affected))
+            || affected_places.matches(&stored)
+        {
             existing_deletes.insert(RowKey::new(TABLE_RUN_MEASURE, raw_mkey));
             for dep in &measured.dependencies {
                 if dep.required_live {
@@ -741,9 +850,16 @@ fn collect_affected_sweeps(
 /// Used by `call::held::owed_by_a_redaction` so redaction sweeps (and WAL compaction) always fire.
 pub(crate) fn has_dependent_measures(view: &dyn View, key: &RowKey) -> bool {
     let matches_key = |k: &RowKey| k == key || any_side_target(k, |about| about == key);
+    let key_place = view.get(key).map(|row| row.place);
     for (_, mrow) in view.scan(&TABLE_RUN_MEASURE, &[]) {
-        if let Some(measured) = mrow.read::<RunMeasure>()
-            && measure_matches_witness(&measured, |d| matches_key(&d.key))
+        let Some(stored) = super::decode_stored_measure(&mrow) else {
+            continue;
+        };
+        if measure_matches_witness(&stored.measure, |d| matches_key(&d.key))
+            || stored
+                .overflow
+                .as_ref()
+                .is_some_and(|ov| key_place.is_none_or(|place| ov.places.contains(&place)))
         {
             return true;
         }
@@ -772,13 +888,19 @@ pub(crate) fn sweep_erased_or_redacted(view: &dyn View, keys: &[RowKey]) -> Batc
     if keys.is_empty() {
         return Batch::new();
     }
+    let mut affected_places = AffectedPlaces::default();
     let mut status: BTreeMap<&RowKey, (bool, bool, Option<Id>)> = BTreeMap::new();
     for source in keys {
         status.entry(source).or_insert_with(|| {
             let mark = core_memory::mark_of(view, source);
             let is_erased = matches!(mark, Some(core_memory::Mark::Erased { .. }));
             let is_redacted = matches!(mark, Some(core_memory::Mark::Redacted { .. }));
-            let current_ver = view.get(source).map(|r| r.version());
+            let current = view.get(source);
+            let current_ver = current.as_ref().map(Row::version);
+            if is_erased || is_redacted {
+                affected_places
+                    .include(current.or_else(|| view.get(&core_memory::mark_key_of(source))));
+            }
             (is_erased, is_redacted, current_ver)
         });
     }
@@ -801,10 +923,13 @@ pub(crate) fn sweep_erased_or_redacted(view: &dyn View, keys: &[RowKey]) -> Batc
     let mut deletes: BTreeSet<RowKey> = BTreeSet::new();
 
     for (raw_mkey, mrow) in view.scan(&TABLE_RUN_MEASURE, &[]) {
-        let Some(measured) = mrow.read::<RunMeasure>() else {
+        let Some(stored) = super::decode_stored_measure(&mrow) else {
             continue;
         };
-        if measure_matches_witness(&measured, |d| is_stale(&d.key, d.version, d.required_live)) {
+        let measured = &stored.measure;
+        if measure_matches_witness(measured, |d| is_stale(&d.key, d.version, d.required_live))
+            || affected_places.matches(&stored)
+        {
             deletes.insert(RowKey::new(TABLE_RUN_MEASURE, raw_mkey));
             for dep in &measured.dependencies {
                 if dep.required_live {

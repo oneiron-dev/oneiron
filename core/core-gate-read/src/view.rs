@@ -1215,6 +1215,33 @@ impl NarrowedView {
         Some(evaluated)
     }
 
+    /// True when every standing reader and audience scope of this view admits plain level-0
+    /// unheld content at `place` across the full inclusive moment span `[from, to]`.
+    pub fn admits_plain_span(&self, place: &Place, from: Moment, to: Moment) -> bool {
+        if from > to || !self.inputs.is_empty() || self.viewer_disclosure.is_some() {
+            return false;
+        }
+        // Every sight's floor admits level zero. Require a single window per reader:
+        // two separate windows covering the endpoints could hide a gap in between.
+        let covers = |reader: &Reader| match reader {
+            Reader::Everything { .. } | Reader::EveryWorld { .. } => true,
+            Reader::Value(value) => value.sights.iter().any(|s| {
+                place.is_inside(&s.place) && s.window.contains(from) && s.window.contains(to)
+            }),
+            // The summary has no keys to check grant exclusions on related rows.
+            Reader::Narrowed(_) => false,
+        };
+        // `new` appends the audience to `readers` after the caller.
+        !self.readers.is_empty()
+            && self.readers.iter().all(covers)
+            && self.run_sight.as_deref().is_none_or(|state| {
+                let sight = &state.sight;
+                sight.case_sources.is_none()
+                    && sight.admits_place(place)
+                    && sight.frozen_readers.iter().all(|r| covers(&r.as_reader()))
+            })
+    }
+
     /// True when no run-sight filter is active or the active filter admits `place`.
     pub fn run_sight_admits_place(&self, place: &Place) -> bool {
         self.run_sight

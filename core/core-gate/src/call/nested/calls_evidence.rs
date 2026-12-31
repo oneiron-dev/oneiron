@@ -4,7 +4,9 @@
 //! erase-only lineage bind (`ActMemory::bind_goes_with`).
 
 use super::{CallSource, GateCalls};
-use crate::commit::run_measure::{ProducerMeasure, RunMeasure, SourceWitness, TryBinding};
+use crate::commit::run_measure::{
+    ProducerMeasure, RunMeasure, StoredRunMeasure, TryBinding, decode_stored_measure,
+};
 use crate::judge::{self, ProvedActor};
 use crate::types::ReadState;
 use crate::view::NarrowedView;
@@ -126,6 +128,7 @@ struct SightCtx<'a> {
     read: &'a ReadState,
     act_view: &'a NarrowedView,
     readers_cover_place: &'a dyn Fn(&Place) -> bool,
+    may_read_evidence: &'a dyn Fn(&Place) -> bool,
     pack: &'a Name,
 }
 
@@ -245,11 +248,26 @@ fn probe_key_visible_and_bindable(
     }
 }
 
-fn probe_measure_sources(sight: &SightCtx<'_>, deps: &[SourceWitness]) -> Option<ProbedMeasure> {
+fn probe_measure_sources(sight: &SightCtx<'_>, stored: &StoredRunMeasure) -> Option<ProbedMeasure> {
+    if let Some(ov) = &stored.overflow {
+        if ov.has_restricted || ov.places.is_empty() {
+            return None;
+        }
+        for place in &ov.places {
+            if !(sight.readers_cover_place)(place)
+                || !(sight.may_read_evidence)(place)
+                || !sight
+                    .act_view
+                    .admits_plain_span(place, ov.min_when, ov.max_when)
+            {
+                return None;
+            }
+        }
+    }
     let mut bindable = Vec::new();
     let mut seen = BTreeSet::new();
     let mut records = Vec::new();
-    for dep in deps {
+    for dep in &stored.measure.dependencies {
         let (visible, source) = probe_key_visible_and_bindable(
             sight,
             &dep.key,
@@ -423,31 +441,35 @@ pub(super) fn run_evidence<G: CallSource>(
     if ask.from > ask.to {
         return Ok(RunPage::default());
     }
-    let mut candidates: Vec<RunMeasure> = read
-        .snapshot
-        .scan(&crate::kinds::TABLE_RUN_MEASURE, b"")
-        .into_iter()
-        .filter_map(|(_, row)| row.read::<RunMeasure>())
-        .filter(|m| {
-            m.at >= ask.from
-                && m.at <= ask.to
-                && ask.after.is_none_or(|after| (m.at, m.receipt.0) > after)
-                && (calls.header.readers_cover_place)(&m.place)
-                && may_read_run_evidence_at(calls, &read, verb_decl, &actor, &m.place)
-        })
-        .collect();
-    candidates.sort_by_key(|m| (m.at, m.receipt.0));
-
     let sight = SightCtx {
         read: &read,
         act_view: calls.header.memory.act_view(),
         readers_cover_place: &*calls.header.readers_cover_place,
+        may_read_evidence: &|place| {
+            may_read_run_evidence_at(calls, &read, verb_decl, &actor, place)
+        },
         pack: &calls.pack,
     };
+    let mut candidates: Vec<StoredRunMeasure> = read
+        .snapshot
+        .scan(&crate::kinds::TABLE_RUN_MEASURE, b"")
+        .into_iter()
+        .filter_map(|(_, row)| decode_stored_measure(&row))
+        .filter(|stored| {
+            let m = &stored.measure;
+            m.at >= ask.from
+                && m.at <= ask.to
+                && ask.after.is_none_or(|after| (m.at, m.receipt.0) > after)
+                && (sight.readers_cover_place)(&m.place)
+                && (sight.may_read_evidence)(&m.place)
+        })
+        .collect();
+    candidates.sort_by_key(|s| (s.measure.at, s.measure.receipt.0));
+
     let mut items = Vec::new();
     let mut next = None;
-    for measure in &candidates {
-        let Some(probed) = probe_measure_sources(&sight, &measure.dependencies) else {
+    for stored in &candidates {
+        let Some(probed) = probe_measure_sources(&sight, stored) else {
             continue;
         };
         if items.len() == RUN_EVIDENCE_PAGE {
@@ -455,7 +477,7 @@ pub(super) fn run_evidence<G: CallSource>(
             break;
         }
         record_probed_sources(&sight, &probed.records);
-        items.push(project_run_item(measure, &probed.bindable));
+        items.push(project_run_item(&stored.measure, &probed.bindable));
     }
     Ok(RunPage { items, next })
 }
@@ -497,16 +519,20 @@ pub(super) fn bind_run_source<G: CallSource>(
         read: &read,
         act_view: calls.header.memory.act_view(),
         readers_cover_place: &*calls.header.readers_cover_place,
+        may_read_evidence: &|place| {
+            may_read_run_evidence_at(calls, &read, verb_decl, &actor, place)
+        },
         pack: &calls.pack,
     };
     let mut resolved: BTreeMap<Id, RowKey> = BTreeMap::new();
     let mut accepted_records: Vec<RecordOp> = Vec::new();
     for (_, row) in read.snapshot.scan(&crate::kinds::TABLE_RUN_MEASURE, b"") {
-        let Some(measure) = row.read::<RunMeasure>() else {
+        let Some(stored) = decode_stored_measure(&row) else {
             continue;
         };
-        if !(calls.header.readers_cover_place)(&measure.place)
-            || !may_read_run_evidence_at(calls, &read, verb_decl, &actor, &measure.place)
+        let measure = &stored.measure;
+        if !(sight.readers_cover_place)(&measure.place)
+            || !(sight.may_read_evidence)(&measure.place)
         {
             continue;
         }
@@ -521,7 +547,7 @@ pub(super) fn bind_run_source<G: CallSource>(
         if !matched_any {
             continue;
         }
-        let Some(probed) = probe_measure_sources(&sight, &measure.dependencies) else {
+        let Some(probed) = probe_measure_sources(&sight, &stored) else {
             continue;
         };
         let mut contributed = false;
@@ -585,7 +611,7 @@ mod tests {
         world,
     };
     use crate::call::{Ran, admit, judge_flight, run_body};
-    use crate::commit::run_measure::{DepRole, ProofBinding, measure_key};
+    use crate::commit::run_measure::{DepRole, ProofBinding, SourceWitness, measure_key};
     use crate::judge::{FirstProof, pack_holder};
     use crate::kinds::KIND_RUN_MEASURE;
     use crate::tick::CoreCommit;
@@ -658,6 +684,102 @@ mod tests {
     fn decode_args<T: for<'de> Deserialize<'de>>(input: &[u8]) -> T {
         let frame: ActInput = postcard::from_bytes(input).expect("frame decodes");
         postcard::from_bytes(&frame.args).expect("args decode")
+    }
+
+    #[test]
+    fn run_measure_bounded_restricted_overflow_fails_closed() {
+        use crate::commit::run_measure::tests::measured_scan;
+        use crate::view::{BodyOf, Reader};
+
+        for held in [64, 65] {
+            let (gate, row) = measured_scan(200, held, false);
+            let stored = decode_stored_measure(&row).unwrap();
+            let ov = stored.overflow.as_ref().unwrap();
+            assert_eq!(ov.count, if held == 64 { 200 } else { 201 });
+            assert_eq!(ov.has_restricted, held > 64);
+            let read = gate.read_state(at(50));
+            let deps = &stored.measure.dependencies;
+            assert_eq!(deps.len(), 64);
+            assert!(
+                deps.iter()
+                    .all(|d| d.role == DepRole::Served
+                        && core_memory::is_held(&read.snapshot, &d.key))
+            );
+            let owner = Reader::Everything {
+                reader: ann().0,
+                at: Moment(50),
+            };
+            let view = NarrowedView::new(&read, BodyOf::Core, owner, vec![]);
+            let sight = SightCtx {
+                read: &read,
+                act_view: &view,
+                readers_cover_place: &|_| true,
+                may_read_evidence: &|_| true,
+                pack: &core_pack::CORE,
+            };
+            let probed = probe_measure_sources(&sight, &stored);
+            if held == 64 {
+                let probed = probed.expect("held sources are still probed individually");
+                assert_eq!(probed.records.len(), 64);
+                for (op, dep) in probed.records.iter().zip(deps) {
+                    assert!(matches!(op, RecordOp::Get(k) if k == &dep.key));
+                }
+            } else {
+                assert!(probed.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn run_measure_bounded_time_window_and_place_sight_gate() {
+        use crate::commit::run_measure::tests::measured_scan;
+        use crate::view::{BodyOf, Reader};
+        use core_rows::scope::{ScopeValue, Sight, Window};
+
+        let (gate, row) = measured_scan(65, 0, false);
+        let stored = decode_stored_measure(&row).unwrap();
+        let ov = stored.overflow.as_ref().unwrap();
+        let read = gate.read_state(at(50));
+        let reader = |from, until, places: &[Place]| {
+            Reader::Value(ScopeValue {
+                reader: ann().0,
+                at: Moment(50),
+                sights: places
+                    .iter()
+                    .map(|&place| Sight {
+                        place,
+                        floor: level::PUBLIC,
+                        window: Window {
+                            from: Some(Moment(from)),
+                            until: Some(Moment(until)),
+                        },
+                    })
+                    .collect(),
+            })
+        };
+        let probe = |caller, audience, cover: bool, power: bool| {
+            let view = NarrowedView::new(&read, BodyOf::Core, caller, audience);
+            let sight = SightCtx {
+                read: &read,
+                act_view: &view,
+                readers_cover_place: &|p| cover || *p != ov.places[1],
+                may_read_evidence: &|p| power || *p != ov.places[1],
+                pack: &core_pack::CORE,
+            };
+            probe_measure_sources(&sight, &stored)
+        };
+        let all = reader(10, 21, &ov.places);
+        assert!(probe(all.clone(), vec![], true, true).is_some());
+        for narrow in [
+            reader(11, 21, &ov.places),
+            reader(10, 20, &ov.places),
+            reader(10, 21, &ov.places[..1]),
+        ] {
+            assert!(probe(narrow.clone(), vec![], true, true).is_none());
+            assert!(probe(all.clone(), vec![narrow], true, true).is_none());
+        }
+        assert!(probe(all.clone(), vec![], false, true).is_none());
+        assert!(probe(all, vec![], true, false).is_none());
     }
 
     #[test]
