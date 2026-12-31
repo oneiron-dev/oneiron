@@ -4,7 +4,7 @@ use super::*;
 use crate::{entity_draft, narrowed};
 use core_base::fingerprint::Purpose;
 use core_rows::scope::{Sight, level};
-use core_rows::store::{Batch, Change, Stamp};
+use core_rows::store::{Batch, Change, RowIndex, Stamp};
 use core_store::{Snapshot, Store};
 use std::cell::Cell;
 
@@ -12,6 +12,9 @@ struct Counted<'a> {
     view: &'a dyn View,
     scans: Cell<usize>,
     ranges: Cell<usize>,
+    indexed: Cell<usize>,
+    checks: Cell<usize>,
+    cut: usize,
     largest: Cell<usize>,
     rows: Cell<usize>,
 }
@@ -22,6 +25,9 @@ impl<'a> Counted<'a> {
             view,
             scans: Cell::new(0),
             ranges: Cell::new(0),
+            indexed: Cell::new(0),
+            checks: Cell::new(0),
+            cut: usize::MAX,
             largest: Cell::new(0),
             rows: Cell::new(0),
         }
@@ -56,6 +62,23 @@ impl View for Counted<'_> {
         rows
     }
 
+    fn indexed_entries(
+        &self,
+        index: &RowIndex,
+        from: (&[u8], &[u8]),
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
+        self.indexed.set(self.indexed.get() + 1);
+        self.view.indexed_entries(index, from, to, limit)
+    }
+
+    fn past_deadline(&self) -> bool {
+        let check = self.checks.get();
+        self.checks.set(check + 1);
+        check >= self.cut
+    }
+
     fn seq(&self) -> u64 {
         self.view.seq()
     }
@@ -64,6 +87,11 @@ impl View for Counted<'_> {
 // Eight withheld at either end. In between, each four in key order are private, filtered
 // out by kind, archived, and visible respectively. The last page of five is exactly full.
 fn listing() -> (Snapshot, ScopeValue, Filter) {
+    let ids = (0..=255u8).map(|n| EntityId::of(&[&[n]])).collect();
+    listing_with(ids, None)
+}
+
+fn listing_with(mut ids: Vec<EntityId>, index: Option<RowIndex>) -> (Snapshot, ScopeValue, Filter) {
     let id = |s: &str| Id::of(Purpose::new("test.memory.pages"), &[s.as_bytes()]);
     let place = Place::whole_world(id("world"));
     let stamp = Stamp {
@@ -73,7 +101,6 @@ fn listing() -> (Snapshot, ScopeValue, Filter) {
         machine: id("machine"),
     };
     let note = Name::new("test.note");
-    let mut ids: Vec<_> = (0..=255u8).map(|n| EntityId::of(&[&[n]])).collect();
     ids.sort();
     let mut batch = Batch::new();
     for (i, entity) in ids.into_iter().enumerate() {
@@ -93,6 +120,9 @@ fn listing() -> (Snapshot, ScopeValue, Filter) {
         batch = batch.put(draft);
     }
     let (store, mut handle) = Store::open_in_memory();
+    if let Some(index) = index {
+        handle.keep_index(index);
+    }
     handle.apply(Change::from_batch(batch, &stamp)).unwrap();
     let scope = ScopeValue {
         reader: id("reader"),
@@ -189,4 +219,88 @@ fn counts_narrow_the_whole_listing_in_bounded_ranges() {
     assert_eq!(view.scans.get(), 0);
     assert!(view.ranges.get() > 1);
     assert!(view.largest.get() <= ROWS_A_LOOK);
+}
+
+// One in four rows is of the other kind, so even that walk must refill.
+fn deadline_listing() -> (Snapshot, Filter, Vec<Seen>) {
+    let ids = (0..4 * (ROWS_A_LOOK + 1))
+        .map(|n| EntityId::of(&[&n.to_be_bytes()]))
+        .collect();
+    let (snapshot, _, mut filter) = listing_with(ids, Some(ENTITY_BY_KIND));
+    filter.kinds.push(Name::new("test.other"));
+    let whole = snapshot
+        .scan(&TABLE_ENTITY, b"")
+        .into_iter()
+        .map(|(bytes, row)| Seen {
+            key: RowKey::new(TABLE_ENTITY, bytes),
+            row,
+        })
+        .collect();
+    (snapshot, filter, whole)
+}
+
+#[test]
+fn read_scan_deadline_scanned_table_stops_before_next_lot() {
+    let (snapshot, mut filter, whole) = deadline_listing();
+    filter.kinds.truncate(1);
+    // The second row fails the kind filter. Only the first and last survive both tests.
+    let shown = |key: &RowKey, _: &Row| key <= &whole[1].key || key == &whole.last().unwrap().key;
+    let lots = whole.len().div_ceil(ROWS_A_LOOK);
+    for cut in 0..=lots {
+        let view = Counted {
+            cut,
+            ..Counted::new(&snapshot)
+        };
+        let got: Vec<_> =
+            matching_rows_scanned(&view, &TABLE_ENTITY, &filter, b"", None, 0, shown).collect();
+        let expected: Vec<_> = whole
+            .iter()
+            .take(cut * ROWS_A_LOOK)
+            .filter(|seen| filter.selects(&seen.row) && shown(&seen.key, &seen.row))
+            .cloned()
+            .collect();
+        assert_eq!(view.ranges.get(), cut);
+        assert_eq!(view.checks.get(), (cut + 1).min(lots));
+        assert_eq!(got, expected, "cut {cut}");
+    }
+}
+
+#[test]
+fn read_scan_deadline_by_kind_stops_without_falling_back_to_table_scan() {
+    let (snapshot, filter, whole) = deadline_listing();
+    let lots: usize = filter
+        .kinds
+        .iter()
+        .map(|kind| whole.iter().filter(|seen| seen.row.kind == *kind).count() / ROWS_A_LOOK + 1)
+        .sum();
+    for cut in 0..=lots {
+        let view = Counted {
+            cut,
+            ..Counted::new(&snapshot)
+        };
+        let table = TABLE_ENTITY;
+        let mut rows = matching_rows(&view, &table, &filter, b"", None, 0, |_, _| true);
+        let got: Vec<_> = rows.by_ref().collect();
+        assert!(rows.next().is_none());
+        assert_eq!(view.ranges.get(), 0);
+        assert_eq!(view.indexed.get(), cut);
+        assert_eq!(view.checks.get(), (cut + 1).min(lots));
+        assert_eq!(got.is_empty(), cut < filter.kinds.len());
+        assert_eq!(got.len() == whole.len(), cut == lots);
+        assert_eq!(got, &whole[..got.len()], "cut {cut}");
+    }
+}
+
+#[test]
+fn read_scan_deadline_no_deadline_matches_full_scan_and_by_kind_identical() {
+    let (snapshot, filter, whole) = deadline_listing();
+    let view = Counted::new(&snapshot);
+    let scanned: Vec<_> =
+        matching_rows_scanned(&view, &TABLE_ENTITY, &filter, b"", None, 0, |_, _| true).collect();
+    let by_kind: Vec<_> =
+        matching_rows(&view, &TABLE_ENTITY, &filter, b"", None, 0, |_, _| true).collect();
+    assert!(view.ranges.get() > 3);
+    assert!(view.indexed.get() > 3);
+    assert_eq!(scanned, whole);
+    assert_eq!(by_kind, whole);
 }

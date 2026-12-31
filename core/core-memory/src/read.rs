@@ -333,22 +333,41 @@ struct KindWalk {
     ended: bool,
 }
 
+/// Only a missing index permits a table scan. A deadline ends the whole merge.
+enum Refill {
+    Ready,
+    PastDeadline,
+    NoIndex,
+}
+
 impl KindWalk {
     /// Reads the next lot of this kind's entries when the last is used up: as many as the page still wants (and one
-    /// more), at most [`ROWS_A_LOOK`], as a walk of the table asks. `None`: the view keeps no such index.
-    fn refill(&mut self, view: &dyn View, index: &core_rows::store::RowIndex, left: usize) -> Option<()> {
+    /// more), at most [`ROWS_A_LOOK`], as a walk of the table asks.
+    fn refill(
+        &mut self,
+        view: &dyn View,
+        index: &core_rows::store::RowIndex,
+        left: usize,
+    ) -> Refill {
         if !self.lot.is_empty() || self.ended {
-            return Some(());
+            return Refill::Ready;
         }
         let end = [self.filed.as_slice(), &[0]].concat();
         let asked = left.saturating_add(1).min(ROWS_A_LOOK);
-        let lot = view.indexed_entries(index, (&self.filed, &self.next), Some(&end), asked)?;
+        if view.past_deadline() {
+            self.ended = true;
+            return Refill::PastDeadline;
+        }
+        let Some(lot) = view.indexed_entries(index, (&self.filed, &self.next), Some(&end), asked)
+        else {
+            return Refill::NoIndex;
+        };
         self.ended = lot.len() < asked;
         if let Some((_, last, _)) = lot.last() {
             self.next = [last.as_slice(), &[0]].concat();
         }
         self.lot.extend(lot.into_iter().map(|(_, key, row)| (key, row)));
-        Some(())
+        Refill::Ready
     }
 }
 
@@ -364,8 +383,11 @@ fn kind_walks(view: &dyn View, table: &Name, filter: &Filter, after: Option<&[u8
             continue;
         }
         let mut walk = KindWalk { filed: kind.as_str().as_bytes().to_vec(), next: next.clone(), lot: Default::default(), ended: false };
-        walk.refill(view, &index, left)?;
-        walks.push(walk);
+        match walk.refill(view, &index, left) {
+            Refill::Ready => walks.push(walk),
+            Refill::PastDeadline => return Some((index, Vec::new())),
+            Refill::NoIndex => return None,
+        }
     }
     Some((index, walks))
 }
@@ -408,7 +430,15 @@ pub(crate) fn matching_rows(
             Matching::ByKind(std::iter::from_fn(move || {
                 while left > 0 {
                     for walk in walks.iter_mut() {
-                        walk.refill(view, &index, left)?;
+                        match walk.refill(view, &index, left) {
+                            Refill::Ready => {}
+                            Refill::PastDeadline => {
+                                // A later next() must not drain the other kinds out of order.
+                                left = 0;
+                                return None;
+                            }
+                            Refill::NoIndex => return None,
+                        }
                     }
                     let walk = walks.iter_mut().filter(|walk| !walk.lot.is_empty()).min_by(|a, b| a.lot[0].0.cmp(&b.lot[0].0))?;
                     let (bytes, row) = walk.lot.pop_front()?;
@@ -450,7 +480,11 @@ fn matching_rows_scanned(
         while left > 0 {
             if rows.as_slice().is_empty() {
                 let asked = left.min(ROWS_A_LOOK);
-                let batch = view.scan_range(table, &from.take()?, None, asked);
+                let start = from.take()?;
+                if view.past_deadline() {
+                    return None;
+                }
+                let batch = view.scan_range(table, &start, None, asked);
                 if batch.len() == asked {
                     from = batch.last().map(|(key, _)| past(key));
                 }
