@@ -1,7 +1,9 @@
 //! A lead leaves a detached builder behind with `oneiron job authorize`: the offer is chosen and frozen, the worker
 //! runs boxed after the lead's turn ended, its verified product comes back once, and is read by its lead alone.
 use core_pack_api::ContentHash;
-use core_pack_api::base::{fingerprint::Id, hex};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::hex;
+use core_pack_api::rows::scope::Place;
 use host_home::linked::linked;
 use host_node::detached::Selection;
 use pack_model_routing::forms::{CallKind, OfferRow, PaidBy};
@@ -48,6 +50,22 @@ fn company() -> (Company, Value) {
     (c, rule)
 }
 
+/// `core_setting::store_place(SettingPlace::Vault)`: where the nested read of `model.roles`
+/// was served. Reading there is narrower than giving the lead `memory.read` over the vault.
+pub(super) fn settings_place() -> Place {
+    Place::whole_world(Id::of(Purpose::new("setting.vault_place"), &[b"vault"]))
+}
+
+/// SC17: a repeat needs sight of the rows the authorization read, not just `setting.read`.
+fn allow_replay(c: &Company) {
+    c.give_at(
+        &json!(settings_place()),
+        c.team.lead.holder(),
+        &["memory.read"],
+        json!("Ordinary"),
+    );
+}
+
 /// The frozen choice a ticket's rule holds.
 fn choice(ticket: &Value) -> Selection {
     let words = text(&ticket["rule"]).strip_prefix("plan-v1:").unwrap();
@@ -72,6 +90,7 @@ fn deliver(c: &Company, order: &Value) -> Value {
 #[test]
 fn selection_record_names_offer_route_effort_account_maximum() {
     let (c, rule) = company();
+    allow_replay(&c);
     let words = c.dispatch(&c.team, "selection", "Result", json!({}));
     let made = c.chosen(&c.team, &words);
     shows!(made, {"deliverable": "RESULT", "verdict_file": "VERDICT", "budget": 8, "model": "fam/alpha-1"});
@@ -118,11 +137,32 @@ fn selection_record_names_offer_route_effort_account_maximum() {
     assert_eq!(refused, "gpu.invalid_binding");
 }
 
+/// Without sight of the settings rows even the lead gets an applied receipt but no ticket id.
+/// Granting just that read lets the same call confirm the original ticket.
+#[test]
+fn a_repeat_without_the_settings_read_is_denied() {
+    let (c, _) = company();
+    let words = c.dispatch(&c.team, "withheld", "Result", json!({}));
+    let ticket = c.chosen(&c.team, &words);
+    let call = format!("job-authorize/{}", text(&ticket["ticket"]));
+    let params =
+        json!({"verb": "gpu.order.authorize", "call": call, "place": c.place, "args": ticket});
+    let replay = c.tell_as(&c.team.lead, params);
+    shows!(replay["result"], {"answer": "done", "receipt": {"end": "Applied"}, "output_raw": ""});
+    let out = c.authorize(&c.team, &c.place, &words.to_string());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, b"\"Denied\"\n");
+
+    allow_replay(&c);
+    assert_eq!(c.chosen(&c.team, &words), ticket);
+}
+
 /// A later house order is for later tickets: an earlier one keeps its offer, and a ticket whose offer left the order
 /// is refused, never given another.
 #[test]
 fn later_house_order_change_keeps_dispatched_choice() {
     let (c, _) = company();
+    allow_replay(&c);
     let first = c.dispatch(&c.team, "first", "Result", json!({}));
     let kept = c.chosen(&c.team, &first);
     let later = c.house_order(&["use", "outside", "noacct", "beta", "alpha"]);

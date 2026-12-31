@@ -561,6 +561,18 @@ impl Lab {
             }
         };
         let [oak, elm] = [lane("oak", places[0]), lane("elm", places[1])];
+        // Only oak replays an authorization. Its nested reads serve the vault's model.roles
+        // and scan both lanes' rooms and catalogues before filtering by place. SC17 checks
+        // all those sources again. Job and note powers stay at the lead's own place.
+        let settings = super::seat_detached_builder_returns_to_its_lead::settings_place();
+        for at in [settings, elm.place] {
+            owner.grant(
+                &at,
+                Holder::person(oak.lead.person),
+                &["memory.read"],
+                json!({}),
+            );
+        }
         let offers = |names: &[&str]| {
             let names: Vec<_> = names.iter().map(|name| json!({"Text": name})).collect();
             json!({"List": names})
