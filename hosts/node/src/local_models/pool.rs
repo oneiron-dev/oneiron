@@ -8,12 +8,16 @@
 
 use super::device::{Asked, Device, DeviceStats, LoadHandles};
 use super::release::{ModelLookupError, VerifiedRuntime};
+use super::speculative_prefill::{
+    KvPrefillCache, PrefillOutcome, PrefillRequest, validate_prefill_request,
+};
 use crate::child::native::{
     INPUT_ENCODING_TEXT_JSON, NativeChildLease, NativeLaunchSpec, NativePins, NativeSupervisor,
 };
 use crate::child::{CHILD_NOT_STARTED, CHILD_REVOKED, ChildBudget};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
+use core_pack_api::ContentHash;
 use core_rows::store::BlobHash;
 use pack_local_inference::device_talk::{DeviceCall, Ended};
 use pack_local_inference::exl3_frame::{
@@ -27,9 +31,9 @@ use pack_local_inference::slot_failure::{Unserved, unserved_answer};
 use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -37,6 +41,8 @@ const LOCAL_MODEL_BUDGET_SETTING: Name = Name::new("local.on");
 const SHUTDOWN_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROBE_EVENTS: usize = 64;
 const SWEEP_INTERVAL: Duration = Duration::from_millis(250);
+// Keep a keystroke-triggered frame small even when the worker accepts much larger inputs.
+pub(super) const MAX_PREFILL_PROMPT_BYTES: usize = 8 * 1024;
 
 /// Portable framed channel to one supervised native worker process. Dropping a
 /// channel must stop its process before the pool returns its GPU reservation.
@@ -204,6 +210,20 @@ pub struct PoolStats {
     pub active_workers: usize,
     pub worker_pids: BTreeMap<BlobHash, (u32, Option<u32>)>,
     pub device: DeviceStats,
+    pub prefills: PrefillStats,
+}
+
+/// Only admitted requests reach these counters. Rejections here are worker
+/// refusals, never drafts rejected by the caller-side guardrails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrefillStats {
+    pub prefills_attempted: u64,
+    pub prefills_completed: u64,
+    pub prefills_dedup_hit: u64,
+    pub prefills_skipped_cold: u64,
+    pub prefills_rejected: u64,
+    /// Short name of `prefills_skipped_cold` in the pool snapshot.
+    pub skipped_cold: u64,
 }
 
 /// Failure modes returned by [`LocalModelPool::generate`].
@@ -227,6 +247,12 @@ pub(super) enum WorkerKey {
 }
 
 enum PoolCommand {
+    TryPrefill {
+        model_hash: BlobHash,
+        scope_digest: [u8; 32],
+        prompt: String,
+        reply: mpsc::Sender<Result<PrefillOutcome, GenerateError>>,
+    },
     Generate {
         model_hash: BlobHash,
         loader: ModelBytesLoader,
@@ -257,6 +283,7 @@ enum PoolCommand {
     IdleTimeout {
         reply: mpsc::Sender<Option<Duration>>,
     },
+    GrantRevoked,
     Shutdown,
 }
 
@@ -286,6 +313,7 @@ pub struct LocalModelPool {
     launcher: Arc<dyn WorkerLauncher>,
     grant: Id,
     tx: Option<mpsc::Sender<PoolCommand>>,
+    pending: Mutex<usize>,
     thread: Option<JoinHandle<()>>,
     // Describing models must not wait behind a generation on the supervisor thread.
     epoch: Arc<AtomicU64>,
@@ -314,6 +342,8 @@ impl LocalModelPool {
         let (tx, rx) = mpsc::channel();
         let epoch = Arc::new(AtomicU64::new(1));
         let state = PoolState {
+            prefill_cache: KvPrefillCache::default(),
+            prefills: PrefillStats::default(),
             launcher: Arc::clone(&launcher),
             release,
             grant,
@@ -334,6 +364,7 @@ impl LocalModelPool {
             thread: Some(thread),
             epoch,
             revoked: AtomicBool::new(false),
+            pending: Mutex::new(0),
             let_go: Arc::default(),
             #[cfg(test)]
             talks_queued: AtomicU64::new(0),
@@ -370,21 +401,74 @@ impl LocalModelPool {
         ask: TextGenerateAsk,
         idle_timeout: Option<Option<Duration>>,
     ) -> Result<TextGenerateOutcome, GenerateError> {
-        let Some(tx) = &self.tx else {
-            return Err(GenerateError::NotReady("worker pool is shut down".into()));
-        };
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(PoolCommand::Generate {
+        self.request(|reply| PoolCommand::Generate {
             model_hash,
             loader,
             ask,
             idle_timeout,
-            reply: reply_tx,
-        })
-        .map_err(|_| GenerateError::NotReady("worker pool thread stopped".into()))?;
-        reply_rx
-            .recv()
-            .map_err(|_| GenerateError::NotReady("worker pool dropped reply".into()))?
+            reply,
+        })?
+    }
+
+    /// Validate before touching the pool. A speculative command carries no route,
+    /// tools or loader, and cannot request a cold start.
+    pub fn try_prefill(&self, req: PrefillRequest) -> Result<PrefillOutcome, GenerateError> {
+        let model_hash = match validate_prefill_request(&req, MAX_PREFILL_PROMPT_BYTES) {
+            Ok(hash) => hash,
+            Err(error) => return Ok(PrefillOutcome::Rejected(error)),
+        };
+        self.check_grant()?;
+        let outcome = self
+            .request(|reply| PoolCommand::TryPrefill {
+                model_hash,
+                scope_digest: req.scope_digest,
+                prompt: req.prompt,
+                reply,
+            })
+            .unwrap_or(Ok(PrefillOutcome::SkippedWorkerBusy))?;
+        // A revoke can race even a cache hit, which has no channel I/O to report it.
+        self.check_grant()?;
+        Ok(outcome)
+    }
+
+    fn check_grant(&self) -> Result<(), GenerateError> {
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(GenerateError::Revoked(Refusal::new(
+                CHILD_REVOKED,
+                "grant revoked",
+            )));
+        }
+        Ok(())
+    }
+
+    // Serialize only admission, never the wait for a reply. Ordinary requests
+    // still queue immediately; a draft must not queue behind another call.
+    fn request<T>(
+        &self,
+        command: impl FnOnce(mpsc::Sender<T>) -> PoolCommand,
+    ) -> Result<T, GenerateError> {
+        let Some(tx) = &self.tx else {
+            return Err(GenerateError::NotReady("worker pool is shut down".into()));
+        };
+        let (reply, rx) = mpsc::channel();
+        let command = command(reply);
+        let mut pending = self.pending.lock().unwrap();
+        if matches!(command, PoolCommand::TryPrefill { .. }) && *pending != 0 {
+            return Err(GenerateError::NotReady("worker pool is busy".into()));
+        }
+        #[cfg(test)]
+        let talk = matches!(command, PoolCommand::Talk { .. });
+        tx.send(command)
+            .map_err(|_| GenerateError::NotReady("worker pool thread stopped".into()))?;
+        *pending += 1;
+        drop(pending);
+        #[cfg(test)]
+        if talk {
+            self.talks_queued.fetch_add(1, Ordering::SeqCst);
+        }
+        let result = rx.recv();
+        *self.pending.lock().unwrap() -= 1;
+        result.map_err(|_| GenerateError::NotReady("worker pool dropped reply".into()))
     }
 
     /// Gives the pool a device worker of its own build, started by the first [`Self::talk`]; `load` loads its handles
@@ -427,18 +511,11 @@ impl LocalModelPool {
             until: time_left.and_then(|left| Instant::now().checked_add(left)),
             let_go: Box::new(move || let_go.load(Ordering::SeqCst) != before),
         };
-        let stopped = || GenerateError::NotReady("worker pool is shut down".into());
-        let (reply, ended) = mpsc::channel();
-        let tx = self.tx.as_ref().ok_or_else(stopped)?;
-        tx.send(PoolCommand::Talk {
+        self.request(|reply| PoolCommand::Talk {
             asked,
             idle_timeout,
             reply,
-        })
-        .map_err(|_| stopped())?;
-        #[cfg(test)]
-        self.talks_queued.fetch_add(1, Ordering::SeqCst);
-        ended.recv().map_err(|_| stopped())?
+        })?
     }
 
     #[cfg(test)]
@@ -462,18 +539,7 @@ impl LocalModelPool {
 
     /// Updates the Setting-driven idle unload timeout (`None` = models stay loaded).
     pub fn set_idle_unload_timeout(&self, timeout: Option<Duration>) {
-        if let Some(tx) = &self.tx {
-            let (reply_tx, reply_rx) = mpsc::channel();
-            if tx
-                .send(PoolCommand::SetIdleTimeout {
-                    timeout,
-                    reply: reply_tx,
-                })
-                .is_ok()
-            {
-                let _ = reply_rx.recv();
-            }
-        }
+        let _ = self.request(|reply| PoolCommand::SetIdleTimeout { timeout, reply });
     }
 
     /// Evicts and cleanly shuts down the worker for `model_hash` if loaded.
@@ -482,20 +548,8 @@ impl LocalModelPool {
     }
 
     pub(super) fn evict(&self, worker: WorkerKey) -> bool {
-        let Some(tx) = &self.tx else {
-            return false;
-        };
-        let (reply_tx, reply_rx) = mpsc::channel();
-        if tx
-            .send(PoolCommand::Evict {
-                worker,
-                reply: reply_tx,
-            })
-            .is_err()
-        {
-            return false;
-        }
-        reply_rx.recv().unwrap_or(false)
+        self.request(|reply| PoolCommand::Evict { worker, reply })
+            .unwrap_or(false)
     }
 
     /// Returns current spawn count and live worker PIDs.
@@ -522,7 +576,12 @@ impl LocalModelPool {
     /// behind the supervisor thread's command queue.
     pub fn revoke(&self) -> usize {
         self.revoked.store(true, Ordering::Release);
-        self.launcher.revoke(&self.grant)
+        let stopped = self.launcher.revoke(&self.grant);
+        // Wake even an idle CPU pool to forget the workers and their warm-ups.
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PoolCommand::GrantRevoked);
+        }
+        stopped
     }
 }
 
@@ -544,6 +603,8 @@ fn fresh_grant() -> Id {
 }
 
 struct PoolState {
+    prefill_cache: KvPrefillCache,
+    prefills: PrefillStats,
     launcher: Arc<dyn WorkerLauncher>,
     release: VerifiedRuntime,
     grant: Id,
@@ -604,7 +665,7 @@ impl PoolState {
     fn evict(&mut self, key: WorkerKey) -> bool {
         let evicted = match key {
             WorkerKey::Model(hash) => {
-                let Some(worker) = self.workers.remove(&hash) else {
+                let Some(worker) = self.remove_worker(hash) else {
                     return false;
                 };
                 shutdown_worker(worker);
@@ -641,18 +702,77 @@ impl PoolState {
         Ok(worker)
     }
 
+    // Cache metadata lives no longer than the qualified process, including when
+    // ordinary generation loses a worker and transparently starts a replacement.
+    fn remove_worker(&mut self, model_hash: BlobHash) -> Option<ActiveWorker> {
+        self.prefill_cache.evict_model(model_hash);
+        self.workers.remove(&model_hash)
+    }
+
+    fn discard_dead(&mut self, model_hash: BlobHash) {
+        if let Some(existing) = self.workers.get(&model_hash)
+            && !existing.channel.is_alive()
+        {
+            self.remove_worker(model_hash);
+        }
+    }
+
+    fn handle_prefill(
+        &mut self,
+        model_hash: BlobHash,
+        scope_digest: [u8; 32],
+        prompt: String,
+    ) -> Result<PrefillOutcome, GenerateError> {
+        self.prefills.prefills_attempted += 1;
+        self.discard_dead(model_hash);
+        let Some(worker) = self.workers.get_mut(&model_hash) else {
+            self.prefills.prefills_skipped_cold += 1;
+            return Ok(PrefillOutcome::SkippedWorkerCold);
+        };
+        let key = (scope_digest, model_hash, ContentHash::of(prompt.as_bytes()));
+        if self.prefill_cache.lookup(key, Instant::now()) {
+            self.prefills.prefills_dedup_hit += 1;
+            return Ok(PrefillOutcome::DedupHit);
+        }
+
+        let prompt_bytes = prompt.len();
+        let ask = TextGenerateAsk {
+            text: prompt,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+            max_tokens: 1,
+            seed: Some(0),
+        };
+        // Never retry, return generated text or forward worker-supplied diagnostics.
+        match run_generate(worker, &ask, self.settings.step_timeout) {
+            Ok(_) => {
+                self.prefill_cache.insert(key, Instant::now());
+                self.prefills.prefills_completed += 1;
+                Ok(PrefillOutcome::Warmed { prompt_bytes })
+            }
+            Err(WorkerCallError::Revoked(refusal)) => {
+                self.remove_worker(model_hash);
+                Err(GenerateError::Revoked(refusal))
+            }
+            Err(WorkerCallError::RequestRefused(_)) => {
+                self.prefills.prefills_rejected += 1;
+                Ok(PrefillOutcome::SkippedWorkerBusy)
+            }
+            Err(WorkerCallError::Died(_)) => {
+                self.remove_worker(model_hash);
+                Ok(PrefillOutcome::SkippedWorkerBusy)
+            }
+        }
+    }
+
     fn handle_generate(
         &mut self,
         model_hash: BlobHash,
         mut loader: ModelBytesLoader,
         ask: TextGenerateAsk,
     ) -> Result<TextGenerateOutcome, GenerateError> {
-        if let Some(existing) = self.workers.get(&model_hash)
-            && !existing.channel.is_alive()
-        {
-            self.workers.remove(&model_hash);
-        }
-
+        self.discard_dead(model_hash);
         let reused = self.workers.contains_key(&model_hash);
         if !reused {
             let worker = self.spawn_worker(model_hash, &mut loader)?;
@@ -670,12 +790,12 @@ impl PoolState {
         match attempt {
             Ok(outcome) => Ok(outcome),
             Err(WorkerCallError::Revoked(refusal)) => {
-                self.workers.remove(&model_hash);
+                self.remove_worker(model_hash);
                 Err(GenerateError::Revoked(refusal))
             }
             Err(WorkerCallError::RequestRefused(code)) => Err(GenerateError::RequestRefused(code)),
             Err(WorkerCallError::Died(why)) => {
-                self.workers.remove(&model_hash);
+                self.remove_worker(model_hash);
                 if !reused {
                     return Err(GenerateError::NotReady(why));
                 }
@@ -720,6 +840,10 @@ impl PoolState {
             .map(|(hash, w)| (*hash, (w.channel.process_id(), w.channel.guest_id())))
             .collect::<BTreeMap<_, _>>();
         PoolStats {
+            prefills: PrefillStats {
+                skipped_cold: self.prefills.prefills_skipped_cold,
+                ..self.prefills
+            },
             spawns: self.spawns,
             active_workers: worker_pids.len(),
             worker_pids,
@@ -732,9 +856,8 @@ impl PoolState {
     }
 
     fn shutdown_all(&mut self) {
-        let workers = std::mem::take(&mut self.workers);
-        for (_, worker) in workers {
-            shutdown_worker(worker);
+        while let Some(&hash) = self.workers.keys().next() {
+            self.evict(WorkerKey::Model(hash));
         }
     }
 }
@@ -755,6 +878,14 @@ fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
         };
         state.sweep_idle();
         match next {
+            Ok(PoolCommand::TryPrefill {
+                model_hash,
+                scope_digest,
+                prompt,
+                reply,
+            }) => {
+                let _ = reply.send(state.handle_prefill(model_hash, scope_digest, prompt));
+            }
             Ok(PoolCommand::Generate {
                 model_hash,
                 loader,
@@ -801,6 +932,7 @@ fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
             Ok(PoolCommand::IdleTimeout { reply }) => {
                 let _ = reply.send(state.settings.idle_unload_timeout);
             }
+            Ok(PoolCommand::GrantRevoked) => state.shutdown_all(),
             Ok(PoolCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 state.shutdown_all();
                 return;

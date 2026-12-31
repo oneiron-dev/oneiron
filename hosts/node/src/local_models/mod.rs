@@ -8,17 +8,23 @@ mod device;
 mod organ;
 mod pool;
 mod release;
+pub mod speculative_prefill;
 
 pub use device::{DeviceHandle, DeviceStats, DeviceWorker, LoadHandles};
 pub use organ::{LocalInferenceBody, LocalModelRuntime, ServeError};
 pub use pack_local_inference::device_talk::InputEncoding;
 pub use pool::{
-    GenerateError, GpuLease, GpuLeases, LocalModelPool, PoolSettings, PoolStats, WorkerChannel,
-    WorkerLauncher,
+    GenerateError, GpuLease, GpuLeases, LocalModelPool, PoolSettings, PoolStats, PrefillStats,
+    WorkerChannel, WorkerLauncher,
 };
 pub use release::{
     GGUF_V3_MAGIC, LocalModelCatalog, LocalModelEntry, LocalModelsConfig, ModelLookupError,
     ResolvedModel, RuntimePins, VerifiedRuntime, parse_model_spec, read_and_verify_model_file,
+};
+pub use speculative_prefill::{
+    ConfidenceScore, DraftTelemetry, KvPrefillCache, PrefillGuardrailError, PrefillOutcome,
+    PrefillRequest, PrefillTarget, SendConfidenceGate, SpeculativeTier, TIER1_PRESEARCH_THRESHOLD,
+    TIER2_LOCAL_KV_PREFILL_THRESHOLD, validate_prefill_request,
 };
 
 use crate::Opening;
@@ -368,6 +374,8 @@ mod tests {
         alive: AtomicBool,
         revoked: Arc<AtomicBool>,
         die_on_generate_calls: AtomicUsize,
+        generates: Mutex<Vec<(ContentHash, JsonValue)>>,
+        on_generate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         pid: u32,
         epoch: String,
         pins: NativePins,
@@ -448,6 +456,15 @@ mod tests {
             let region: JsonValue = serde_json::from_slice(region_bytes).expect("text_json region");
             let text = region["text"].as_str().unwrap_or("");
             let is_probe = req_id == 2 && text.is_empty();
+            if !is_probe {
+                self.state.generates.lock().unwrap().push((
+                    ContentHash::of(text.as_bytes()),
+                    frame["body"]["params"].clone(),
+                ));
+                if let Some(on_generate) = self.state.on_generate.lock().unwrap().take() {
+                    on_generate();
+                }
+            }
             if !is_probe && self.state.die_on_generate_calls.load(Ordering::SeqCst) > 0 {
                 self.state
                     .die_on_generate_calls
@@ -618,6 +635,8 @@ mod tests {
                 alive: AtomicBool::new(true),
                 revoked: Arc::clone(&self.revoked),
                 die_on_generate_calls: AtomicUsize::new(die_on_gen),
+                generates: Mutex::default(),
+                on_generate: Mutex::default(),
                 pid,
                 epoch,
                 pins: pins.clone(),
@@ -748,6 +767,214 @@ mod tests {
             generate_ask(),
         )
         .map(|_| ())
+    }
+
+    fn prefill_request() -> PrefillRequest {
+        PrefillRequest {
+            target: PrefillTarget::LocalModel {
+                model_hash: BlobHash::of(b"model"),
+            },
+            scope_digest: *id("thread-a").as_bytes(),
+            prompt: "Ready for café?".into(),
+            confidence: ConfidenceScore {
+                p_send: 0.75,
+                tier: SpeculativeTier::Tier2LocalKvPrefill,
+            },
+            read_only: true,
+            write_tools_present: false,
+        }
+    }
+
+    #[test]
+    fn speculative_prefill_rejects_unsafe_drafts_before_admission() {
+        use PrefillGuardrailError::*;
+
+        let launcher = Arc::new(MockLauncher::new());
+        let pool = test_pool(&launcher, "cpu", None);
+        let reject = |request, error| {
+            assert_eq!(
+                pool.try_prefill(request),
+                Ok(PrefillOutcome::Rejected(error))
+            );
+        };
+        for target in [
+            PrefillTarget::CloudApi {
+                provider: "cloud".into(),
+            },
+            PrefillTarget::RemoteEndpoint {
+                host: "remote".into(),
+            },
+        ] {
+            reject(
+                PrefillRequest {
+                    target,
+                    ..prefill_request()
+                },
+                CloudSpeculationDisallowed,
+            );
+        }
+        assert_eq!(pool.stats(), PoolStats::default());
+        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 0);
+
+        draw(&pool).unwrap();
+        let worker = launcher.live.lock().unwrap()[0].clone();
+        let before = pool.stats();
+        reject(
+            PrefillRequest {
+                read_only: false,
+                ..prefill_request()
+            },
+            WriteToolsDisallowed,
+        );
+        reject(
+            PrefillRequest {
+                write_tools_present: true,
+                ..prefill_request()
+            },
+            WriteToolsDisallowed,
+        );
+        for p_send in [0.749, f32::NAN, f32::INFINITY, 1.01] {
+            let mut req = prefill_request();
+            req.confidence.p_send = p_send;
+            reject(req, BelowThreshold);
+        }
+        let mut wrong_tier = prefill_request();
+        wrong_tier.confidence.tier = SpeculativeTier::Tier1Presearch;
+        reject(wrong_tier, BelowThreshold);
+        for prompt in [
+            String::new(),
+            "é".repeat(pool::MAX_PREFILL_PROMPT_BYTES / 2 + 1),
+        ] {
+            reject(
+                PrefillRequest {
+                    prompt,
+                    ..prefill_request()
+                },
+                PromptBounds,
+            );
+        }
+        assert_eq!(worker.generates.lock().unwrap().len(), 1);
+        assert_eq!(pool.stats(), before);
+    }
+
+    #[test]
+    fn speculative_prefill_never_starts_or_leases_a_cold_worker() {
+        let launcher = Arc::new(MockLauncher::new());
+        let (gpu, _) = test_gpu();
+        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
+        assert_eq!(
+            pool.try_prefill(prefill_request()),
+            Ok(PrefillOutcome::SkippedWorkerCold)
+        );
+        let stats = pool.stats();
+        assert_eq!(stats.spawns, 0);
+        assert_eq!(stats.prefills.skipped_cold, 1);
+        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn speculative_prefill_warms_one_token_once_per_scope_and_exact_prompt() {
+        let launcher = Arc::new(MockLauncher::new());
+        let pool = test_pool(&launcher, "cpu", None);
+        draw(&pool).unwrap();
+        let worker = launcher.live.lock().unwrap()[0].clone();
+        let mut req = prefill_request();
+        let warm = PrefillOutcome::Warmed {
+            prompt_bytes: req.prompt.len(),
+        };
+        assert_eq!(pool.try_prefill(req.clone()), Ok(warm));
+        {
+            let calls = worker.generates.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[1].0, ContentHash::of(req.prompt.as_bytes()));
+            assert_eq!(
+                calls[1].1,
+                json!({ "temperature": 0.0, "max_tokens": 1, "seed": 0 })
+            );
+        }
+        assert_eq!(pool.try_prefill(req.clone()), Ok(PrefillOutcome::DedupHit));
+        assert_eq!(worker.generates.lock().unwrap().len(), 2);
+        req.scope_digest = *id("thread-b").as_bytes();
+        assert_eq!(pool.try_prefill(req.clone()), Ok(warm));
+        req.prompt = req.prompt.replace('?', "!");
+        assert_eq!(pool.try_prefill(req), Ok(warm));
+        assert_eq!(worker.generates.lock().unwrap().len(), 4);
+        let stats = pool.stats();
+        assert_eq!(stats.spawns, 1);
+        assert_eq!(stats.prefills.prefills_attempted, 4);
+        assert_eq!(stats.prefills.prefills_completed, 3);
+        assert_eq!(stats.prefills.prefills_dedup_hit, 1);
+    }
+
+    #[test]
+    fn speculative_prefill_follows_worker_eviction_idle_unload_and_crash_recovery() {
+        let launcher = Arc::new(MockLauncher::new());
+        let pool = test_pool(&launcher, "cpu", None);
+        let hash = BlobHash::of(b"model");
+        let warm_after_draw = || {
+            draw(&pool).unwrap();
+            assert!(matches!(
+                pool.try_prefill(prefill_request()),
+                Ok(PrefillOutcome::Warmed { .. })
+            ));
+        };
+        warm_after_draw();
+        assert!(pool.evict_model(hash));
+        warm_after_draw();
+        pool.set_idle_unload_timeout(Some(Duration::ZERO));
+        pool.set_idle_unload_timeout(None);
+        warm_after_draw();
+        launcher.arm_mid_call_crash(pool.stats().worker_pids[&hash].0);
+        warm_after_draw(); // normal generation restarted the worker
+        launcher.arm_mid_call_crash(pool.stats().worker_pids[&hash].0);
+        let mut edited = prefill_request();
+        edited.prompt.push('!');
+        assert_eq!(
+            pool.try_prefill(edited),
+            Ok(PrefillOutcome::SkippedWorkerBusy)
+        );
+        assert_eq!(pool.stats().spawns, 4); // speculative calls never restart a worker
+        warm_after_draw();
+        launcher.kill_all_workers();
+        assert_eq!(
+            pool.try_prefill(prefill_request()),
+            Ok(PrefillOutcome::SkippedWorkerCold)
+        );
+        assert_eq!(pool.stats().spawns, 5);
+    }
+
+    #[test]
+    fn speculative_prefill_skips_a_busy_pool_and_propagates_in_flight_revocation() {
+        let launcher = Arc::new(MockLauncher::new());
+        let pool = test_pool(&launcher, "cpu", None);
+        draw(&pool).unwrap();
+        let worker = launcher.live.lock().unwrap()[0].clone();
+        let (sent, started) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        *worker.on_generate.lock().unwrap() = Some(Box::new(move || {
+            sent.send(()).unwrap();
+            paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        std::thread::scope(|scope| {
+            let attempt = scope.spawn(|| pool.try_prefill(prefill_request()));
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                pool.try_prefill(prefill_request()),
+                Ok(PrefillOutcome::SkippedWorkerBusy)
+            );
+            assert_eq!(pool.revoke(), 1);
+            resume.send(()).unwrap();
+            assert!(
+                matches!(attempt.join().unwrap(), Err(GenerateError::Revoked(r)) if r.word == CHILD_REVOKED)
+            );
+        });
+        assert_eq!(worker.generates.lock().unwrap().len(), 2);
+        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.stats().prefills.prefills_completed, 0);
+        assert!(matches!(
+            pool.try_prefill(prefill_request()),
+            Err(GenerateError::Revoked(_))
+        ));
     }
 
     #[test]
