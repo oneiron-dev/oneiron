@@ -272,12 +272,49 @@ fn names_a_helper(source: &str) -> bool {
 const SDK: &str = r#"
 const __send = globalThis.__callVerb;
 const __sites = new WeakMap();
+// The loader stringifies a call in one message. Send large payloads through
+// store's framed imports first. Never let Uint8Array coerce a bad form value.
+const __streamAt = 64 << 10;
+const __uploadBytes = values => {
+    if (values instanceof Uint8Array) return values;
+    const size = values.length;
+    const bytes = new Uint8Array(size);
+    let i = 0;
+    while (i < size) {
+        const n = values[i];
+        if ((n & 255) !== n) throw new RangeError(`bytes[${i}] must be an integer in 0..255`);
+        bytes[i++] = n;
+    }
+    return bytes;
+};
 const __callVerb = async function(verb, args, view) {
     "use strict";
     const site = new Error();
     const resolvedView = view === "model" || view === "whole" ? view : __defaultView;
-    try { return await __send(verb, args, resolvedView); }
-    catch (e) {
+    try {
+        if (verb === "artifacts.upload" || verb === "artifacts.revise") {
+            const bytes = args?.bytes;
+            if ((bytes instanceof Uint8Array || Array.isArray(bytes)) && bytes.length >= __streamAt) {
+                args = {...args, bytes: await store(__uploadBytes(bytes))};
+            }
+        }
+        // Revisions carry text, not byte arrays. Keep the form's string type
+        // even when a whole block would overflow a message on its own.
+        if (verb === "artifacts.revise" && Array.isArray(args?.blocks)) {
+            let blocks;
+            for (const [i, block] of args.blocks.entries()) {
+                const text = block?.text;
+                const large = typeof text === "string" && text.length >= __streamAt;
+                const card = typeof text?.handle === "string" && text.handle.startsWith("bytes:");
+                if (!large && !card) continue;
+                blocks ??= args.blocks.slice();
+                const {handle} = large ? await store(text) : text;
+                blocks[i] = {...block, text: {handle, utf8: true}};
+            }
+            if (blocks) args = {...args, blocks};
+        }
+        return await __send(verb, args, resolvedView);
+    } catch (e) {
         if (e instanceof Denied) {
             e.verb = verb;
             __sites.set(e, {stack: site.stack, global: this === globalThis});
@@ -1009,8 +1046,16 @@ fn sdk(source: &str) -> String {
     format!("const __defaultView = \"{view}\";{helpers}{SDK}")
 }
 
+fn check_message(part: &str, size: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        size <= MESSAGE,
+        "oversize {part} ({size} bytes, 1 MiB limit); fetch large data at run time and pass a store() or fromBase64() handle"
+    );
+    Ok(())
+}
+
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
-    anyhow::ensure!(code.len() <= MESSAGE, "oversize guest source");
+    check_message("guest source", code.len())?;
     let source = std::str::from_utf8(code)?;
     let mut syntax = None;
     let (code, args) = if let Some((verb, args)) = core_gate::call::sandboxed_input(input) {
@@ -1057,7 +1102,8 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
         let js = if act
             || guarded.code.contains("pages")
             || guarded.code.contains("oneiron.")
-            || names_a_helper(&guarded.code)
+            || guarded.code.contains("artifacts.")
+                || names_a_helper(&guarded.code)
         {
             format!(
                 "{}{}{BEGIN}\n{}{CATCH}",
@@ -1070,8 +1116,8 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
         };
         (js, input)
     };
-    anyhow::ensure!(code.len() <= MESSAGE, "oversize prepared guest source");
-    anyhow::ensure!(args.len() <= MESSAGE, "oversize guest input");
+    check_message("prepared guest source", code.len())?;
+    check_message("guest input", args.len())?;
     Ok(Request {
         body: serde_json::to_string(&(code, std::str::from_utf8(args)?))?,
         syntax,

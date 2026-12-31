@@ -161,6 +161,109 @@ fn verb_with_top_level_var_pages_parses_and_runs_cleanly() {
     );
 }
 
+/// The same single upload as the live failure, through the default-fuel guest.
+/// Check the bytes at the import, not just that the guest reached a call.
+#[test]
+fn large_artifact_uploads_reach_the_gate_once_with_the_original_bytes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    const SIZE: usize = 318_492;
+    let cycle: Vec<u8> = (0..=255).collect();
+    let file: Vec<u8> = cycle.iter().copied().cycle().take(SIZE).collect();
+    let inline = format!("await fromBase64('{}')", STANDARD.encode(file));
+    let upload = "oneiron.artifacts.upload";
+    for (call, source, size, pattern) in [
+        (upload, "new Uint8Array(318492).fill(255)", SIZE, &[255][..]),
+        (
+            upload,
+            "Array.from({length:318492}, (_, i) => i & 255)",
+            SIZE,
+            cycle.as_slice(),
+        ),
+        (upload, inline.as_str(), SIZE, &cycle),
+        (
+            "pages.create",
+            "new Uint8Array((4 << 20) + 2).fill(128).subarray(1, -1)",
+            4 << 20,
+            &[128],
+        ),
+        (upload, "new Array(1048577).fill(247)", 1_048_577, &[247]),
+        (
+            "pages.create",
+            "await fromBase64(await store('AP+A'.repeat(1 << 20)))",
+            3 << 20,
+            &[0, 255, 128],
+        ),
+    ] {
+        let code = format!(
+            r#"const bytes = {source};
+            const file = Object.freeze({{
+                name:'file.bin', media_type:'application/octet-stream', bytes
+            }});
+            const result = await {call}(file);
+            finish(result.version === 1 && file.bytes === bytes);"#
+        );
+        let (result, calls) = ran(&code, |_, _| json!({"version": 1}));
+        assert_eq!(result, Ok(json!(true)), "{call} ({size} bytes)");
+        assert_eq!(calls.len(), 1);
+        let (verb, args) = &calls[0];
+        assert_eq!(verb, "artifacts.upload");
+        assert_eq!(args["name"], "file.bin");
+        assert_eq!(args["media_type"], "application/octet-stream");
+        let sent = args["bytes"].as_array().unwrap();
+        assert_eq!(sent.len(), size);
+        assert!(sent.iter().zip(pattern.iter().cycle()).all(|(n, b)| n == b));
+    }
+}
+
+#[test]
+fn streaming_a_byte_array_never_truncates_invalid_entries() {
+    let js = guest(
+        r#"const bytes = new Array(318492).fill(0);
+        bytes[123] = 256;
+        await pages.create({bytes});"#,
+    );
+    let text = trapped(js, None);
+    assert!(text.contains("0..255"), "{text}");
+}
+
+#[test]
+fn large_revision_text_reaches_the_form_as_text() {
+    let (result, calls) = ran(
+        r#"const text = '雪'.repeat(400000);
+        const blocks = [{id:'a', text}, {id:'b', text:'tail'}];
+        finish(await pages.revise({blocks}));"#,
+        |_, _| json!(true),
+    );
+    assert_eq!(result, Ok(json!(true)));
+    assert_eq!(calls.len(), 1);
+    let (verb, args) = &calls[0];
+    assert_eq!(verb, "artifacts.revise");
+    let blocks = &args["blocks"];
+    assert!(blocks[0]["text"] == "雪".repeat(400_000));
+    assert_eq!(blocks[1]["text"], "tail");
+}
+
+#[test]
+fn oversize_javascript_input_reports_the_limit_and_how_to_avoid_it() {
+    let fence = proofs_host::javascript::fence(core_machine::CODE_GUEST_BUDGET_DEFAULT as u64);
+    let input = vec![b'x'; (1 << 20) + 1];
+    let js = fence.load(b"finish(input)", &input, &mut 0).unwrap();
+    let text = trapped(js, None);
+    assert!(text.contains("1 MiB") && text.contains("store"), "{text}");
+}
+
+#[test]
+fn repeated_text_cards_share_the_same_per_call_expansion_limit_as_bytes() {
+    let js = guest(
+        r#"const text = await store('x'.repeat(1 << 20));
+        const blocks = new Array(33).fill({id:'a', text});
+        await pages.revise({blocks});"#,
+    );
+    let text = trapped(js, None);
+    assert!(text.contains("32 MiB") && text.contains("split"), "{text}");
+}
+
 #[test]
 fn cm3_fenced_js_eight_mib_bytes_roundtrip_via_handles_and_enforces_cap() {
     use core_gate_bodies::core_body::part_b::replica::{EXPORT, IMPORT, ImportArgs};

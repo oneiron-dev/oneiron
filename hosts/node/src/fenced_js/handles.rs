@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const BUDGET: usize = 32 << 20;
-const FULL: &str = "byte handles exceed the 32 MiB limit for this run";
+const FULL: &str = "byte handles exceed the 32 MiB limit; split the data across runs";
 pub(super) const INLINE: usize = 256 << 10;
 // Even a page of control characters, both escaped text and byte values,
 // fits the component's one-message bridge.
@@ -189,7 +189,11 @@ impl Handles {
                 // Multiple references to one handle must not amplify a small
                 // request into an unbounded host-side form.
                 *remaining = remaining.checked_sub(data.len()).ok_or(FULL)?;
-                *value = Value::Array(data.iter().copied().map(Value::from).collect());
+                *value = if fields.get("utf8") == Some(&Value::Bool(true)) {
+                    Value::String(std::str::from_utf8(data).map_err(|e| e.to_string())?.into())
+                } else {
+                    Value::Array(data.iter().copied().map(Value::from).collect())
+                };
                 return Ok(true);
             }
             // JSON.stringify(Uint8Array) writes an object with numeric keys.

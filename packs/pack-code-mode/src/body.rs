@@ -1117,7 +1117,7 @@ fn stage_guest(
             if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {
                 return Err(Refusal::new(
                     words::SCRIPT_REFUSED,
-                    "the program with its caller surface exceeds the fence's size limit",
+                    "the program with its caller surface exceeds the 1 MiB source limit; shorten the program or fetch large data at run time and pass a store() handle",
                 ));
             }
             (

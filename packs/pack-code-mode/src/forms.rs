@@ -56,6 +56,12 @@ pub enum CodeSource {
 /// as its args), and where it came from. `framed`: the imports among `imports` that the program calls with a WHOLE
 /// input frame it wrote (`core_pack_api::ActInput`), handed to the Gate unread; every other import's bytes are its
 /// args, whatever they look like.
+///
+/// JavaScript and TypeScript: prepared source (including the caller surface) and UTF-8 input each
+/// have a 1 MiB limit. For larger files, fetch or generate data in the program. `artifacts.upload`
+/// and `pages.create` stream large `Uint8Array` and byte array fields automatically. For base64,
+/// pass `bytes: await fromBase64(text)` or `bytes: await fromBase64(await store(text))` directly;
+/// do not turn the returned handle back into an array. Stored and decoded handles share 32 MiB per run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Execute {
     pub code: String,

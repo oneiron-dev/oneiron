@@ -80,9 +80,16 @@ impl fmt::Display for PrepareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedLanguage(raw) => write!(f, "unsupported program language: {raw}"),
-            Self::InputTooLarge { bytes, max } => write!(f, "input is {bytes} bytes (limit {max})"),
-            Self::OutputTooLarge { bytes, max } => {
-                write!(f, "output is {bytes} bytes (limit {max})")
+            Self::InputTooLarge { bytes, max } | Self::OutputTooLarge { bytes, max } => {
+                let stage = if matches!(self, Self::InputTooLarge { .. }) {
+                    "source"
+                } else {
+                    "prepared source"
+                };
+                write!(
+                    f,
+                    "{stage} is {bytes} bytes (1 MiB limit: {max}); fetch large data at run time instead of embedding it, then pass a store() or fromBase64() handle"
+                )
             }
             Self::PythonScreenRefused(why) => write!(f, "Python screen refused: {why}"),
             Self::SyntaxError { message, position } => {
@@ -499,6 +506,15 @@ mod tests {
         assert_eq!(js.map_generated_position(0, 1), None);
         assert_eq!(js.map_generated_position(1, 0), None);
         assert_eq!(js.map_generated_position(generated + 1, 1), None);
+    }
+
+    #[test]
+    fn oversize_source_explains_how_to_pass_large_data() {
+        let source = " ".repeat(MAX_PREPARED_BYTES + 1);
+        let why = prepare_js_source_cached(JavaScript, &source)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("1 MiB") && why.contains("store"), "{why}");
     }
 
     #[test]
