@@ -137,9 +137,8 @@ pub(crate) trait Engine: Send + Sync {
         let _ = job;
         Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
     }
-    /// The one way to move the bodies of rows: out of their pages into a file of bodies packed as a pair says,
-    /// into a file packed another way, or into their pages again. Gives the list of files the moment stands on
-    /// from here on.
+    /// Moves bodies between their pages and files packed as the pairs say. A cold unit can span
+    /// several segments; one journal switch publishes all their copies together.
     fn move_texts(&self, job: MoveTexts<'_>) -> Result<(Arc<Stand>, TextsMoved), Refusal> {
         let _ = job;
         Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))

@@ -44,6 +44,12 @@ use std::sync::{Arc, Mutex, Weak};
 const LIST_HEAD_TEXT: &[u8] = b"core-store lists head 9";
 /// What the head of a journal of format 8 begins with ([`of_format_8`]).
 const LIST_HEAD_TEXT_8: &[u8] = b"core-store list head";
+/// A correctly packed cold segment with this many bytes on disk (all copies together)
+/// is sealed: appends leave its files and body pages alone.
+pub const COLD_UNIT_SEGMENT_SEAL_BYTES: u64 = 8 * 1024 * 1024;
+/// Maximum uncompressed body bytes in a new cold segment. A single larger body gets
+/// a segment of its own; bodies are never split between files.
+pub const COLD_UNIT_SEGMENT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// A compaction takes files along only where the list names at least this many.
 const FEW: usize = 4;
 /// The fewest bytes the newest changes count as, when files are weighed against them.
@@ -333,8 +339,12 @@ pub(super) struct Wrote {
 pub(crate) struct MoveTexts<'a> {
     pub keys: &'a [RowKey],
     /// The pairs of the tier, one copy each, in the order a read takes them; none: each body goes back into the
-    /// page of its row. Where the first packs as ONE UNIT, the bodies at `keys` are one unit: one file holds all.
+    /// page of its row. Where the first packs as ONE UNIT, the bodies at `keys` form one cold unit.
     pub pairs: &'a [CopyPair],
+    /// On-disk threshold for leaving a settled segment in place.
+    pub seal_bytes: u64,
+    /// Plain body byte budget per new segment of a cold unit.
+    pub max_segment_bytes: u64,
     /// The moment of the move as the mover's clock says it: when the new file of bodies was read back good.
     pub at: u64,
     pub stand: &'a Arc<Stand>,
@@ -342,6 +352,71 @@ pub(crate) struct MoveTexts<'a> {
     pub first_record: u64,
     /// Draws the name of each file the move writes.
     pub names: &'a mut dyn FnMut() -> Result<FileName, Refusal>,
+}
+
+impl MoveTexts<'_> {
+    /// Find the file to take this version from, and whether it is a settled tail. A filter can
+    /// give a false positive, so check every possible moving source before concluding that the
+    /// body is in a sealed file. No page of such a file is needed, even for this lookup.
+    fn moving_from(
+        &self,
+        body: &Slot,
+        seq: u64,
+        told: &[CopyPacking],
+        unit: bool,
+    ) -> Result<Option<(usize, bool)>, Unread> {
+        let old = self.stand;
+        let mut sealed = false;
+        for (from, lies) in old.bodies.iter().enumerate() {
+            let listed = &lies.lying.listed;
+            if seq < listed.oldest || seq > listed.newest || lies.file.page_of(body).is_none() {
+                continue;
+            }
+            let so_already = || {
+                !told.is_empty()
+                    && listed.packings_of_bodies() == told
+                    && lies.every_copy_good(&old.cache)
+            };
+            if unit && listed.bytes >= self.seal_bytes && so_already() {
+                sealed = true;
+                continue;
+            }
+            let held = lies.entry_of(old.files.as_ref(), &old.key, &old.cache, body)?;
+            if held.is_some_and(|entry| entry.seq == seq) {
+                let settled = so_already();
+                if settled && !unit {
+                    return Ok(None);
+                }
+                return Ok(Some((from, settled)));
+            }
+        }
+        if sealed {
+            return Ok(None);
+        }
+        let why = "a row names a body that left its page, and no file of bodies holds it";
+        Err(Unread::Damaged(why.to_string()))
+    }
+}
+
+/// Pack whole bodies in slot order. Non-unit moves use an unlimited budget.
+fn body_segments(bodies: BTreeMap<Slot, (u64, Vec<u8>)>, limit: u64) -> Vec<Vec<(Slot, Entry)>> {
+    let mut segments = Vec::new();
+    let mut segment = Vec::new();
+    let mut used = 0;
+    for (slot, (seq, bytes)) in bodies {
+        let len = bytes.len() as u64;
+        if !segment.is_empty() && used + len > limit {
+            segments.push(std::mem::take(&mut segment));
+            used = 0;
+        }
+        used += len;
+        let held = Held::Bytes(bytes);
+        segment.push((slot, Entry { seq, held }));
+    }
+    if !segment.is_empty() {
+        segments.push(segment);
+    }
+    segments
 }
 
 /// What a compaction left.
@@ -1472,16 +1547,57 @@ impl JournalEngine {
         self.open_listed(listed)
     }
 
-    /// One move of texts ([`crate::engine::Engine::move_texts`]). Every file is written whole under a fresh
-    /// name: each file of rows that holds a row whose body moves, with that row's entry as it lies from here on
-    /// (without its body, naming the body's hash and length; or with it again); each file of bodies a body
-    /// leaves, every copy of it, without it; and ONE new file of bodies FOR EACH PAIR, a copy each, packed as its
-    /// pair says, which is then read back and every body in it hashed. A body kept as the pairs say already, every
-    /// copy good, is passed over; one of whose file a copy counts as missing moves like any other, so the missing
-    /// copy is written again. Where the first pair packs as ONE UNIT the bodies at the keys are one unit: they
-    /// are passed over only when one file holds them all, and else all of them move into one. Then the head of the journal is switched to name them, then the files they were
-    /// written from go. Stopped before the switch the store has all it had and the next open removes what was
-    /// written; stopped after it the next open removes the old files. No record is written and no commit moves.
+    /// Open and check every copy against this segment, not just the first good copy a reader
+    /// would take. A valid body belonging to a different segment is not a substitute.
+    fn open_segment(
+        &self,
+        segment: &[(Slot, Entry)],
+        copies: &[(FileWritten, CopyPacking, u64)],
+        named_by_rows: &BTreeMap<Slot, [u8; 32]>,
+    ) -> Result<Arc<Open>, Refusal> {
+        let bad = || {
+            let why =
+                "a file of bodies read back is not what was written; nothing of the move stands";
+            refused(Unread::Damaged(why.to_string()))
+        };
+        let listed = Listed::of_copies(copies).ok_or_else(bad)?;
+        let open = self.open_listed(listed)?;
+        if 1 + open.others.len() != copies.len() {
+            return Err(bad());
+        }
+        for copy in std::iter::once(&open.file).chain(&open.others) {
+            let mut same_bodies = 0;
+            for next in copy.ahead(self.files.as_ref(), &self.key, None) {
+                let (slot, entry) = next.map_err(|_| bad())?;
+                let Held::Bytes(bytes) = entry.held else {
+                    return Err(bad());
+                };
+                let Some((expected, original)) = segment.get(same_bodies) else {
+                    return Err(bad());
+                };
+                if &slot != expected
+                    || entry.seq != original.seq
+                    || Some(&BlobHash::of(&bytes).0) != named_by_rows.get(&slot)
+                {
+                    return Err(bad());
+                }
+                same_bodies += 1;
+            }
+            if same_bodies != segment.len() {
+                return Err(bad());
+            }
+        }
+        Ok(open)
+    }
+
+    /// One move of texts ([`crate::engine::Engine::move_texts`]). Write changed rows, files
+    /// bodies leave, and each new segment (one copy per pair) under fresh names. Only new or
+    /// unsettled bodies and small tails move within a cold unit. Missing copies are repaired by
+    /// moving the affected bodies, even when the file would otherwise be sealed.
+    ///
+    /// Every new segment is read back before one journal switch publishes them all. A stop
+    /// before the switch leaves the old list intact; after it the next open removes old files.
+    /// No record is written and no commit moves.
     pub(super) fn move_texts_now(
         &self,
         job: MoveTexts<'_>,
@@ -1499,13 +1615,9 @@ impl JournalEngine {
             }
         };
         let (old, files) = (job.stand, self.files.as_ref());
-        let lost = || {
-            let why = "a row names a body that left its page, and no file of bodies holds it";
-            refused(Unread::Damaged(why.to_string()))
-        };
         // What moves: of each key the entry of the newest file of rows that has one.
         let mut in_rows: BTreeMap<usize, BTreeMap<Slot, Entry>> = BTreeMap::new();
-        let mut new_bodies: BTreeMap<Slot, Entry> = BTreeMap::new();
+        let mut new_bodies = BTreeMap::new();
         let mut named_by_rows: BTreeMap<Slot, [u8; 32]> = BTreeMap::new();
         let mut out_of: BTreeMap<usize, BTreeSet<Slot>> = BTreeMap::new();
         let mut moved = TextsMoved::default();
@@ -1542,39 +1654,28 @@ impl JournalEngine {
                         bytes: bytes.len() as u64,
                     };
                     named_by_rows.insert(body.clone(), named.hash);
-                    let (there, here) = (Held::Bytes(bytes), Held::away(&row, named)?);
-                    new_bodies.insert(body, Entry { seq, held: there });
+                    let here = Held::away(&row, named)?;
+                    new_bodies.insert(body, (seq, bytes));
                     let changed = in_rows.entry(at).or_default();
                     changed.insert(slot, Entry { seq, held: here });
                 }
                 (_, Some((mut row, named))) => {
-                    let mut from = None;
-                    for (b, open) in old.bodies.iter().enumerate() {
-                        let held = open.entry_of(files, &self.key, &self.cache, &body);
-                        if held.map_err(refused)?.is_some_and(|entry| entry.seq == seq) {
-                            from = Some(b);
-                            break;
-                        }
-                    }
-                    let from = from.ok_or_else(lost)?;
-                    let lies = &old.bodies[from];
-                    let so_already = !told.is_empty()
-                        && lies.lying.listed.packings_of_bodies() == told
-                        && lies.every_copy_good(&self.cache);
-                    if so_already && !unit {
+                    let source = job.moving_from(&body, seq, &told, unit).map_err(refused)?;
+                    let Some((from, so_already)) = source else {
                         continue;
-                    }
+                    };
                     if so_already {
                         settled.insert(from);
                     } else {
                         unsettled = true;
                     }
-                    let bytes = old.body(&slot, seq, &named, false).map_err(refused)?;
+                    let bytes = old
+                        .body_in(&old.bodies[from..=from], &slot, seq, &named, false)
+                        .map_err(refused)?;
                     out_of.entry(from).or_default().insert(body.clone());
                     if !target.is_empty() {
                         named_by_rows.insert(body.clone(), named.hash);
-                        let held = Held::Bytes(bytes);
-                        new_bodies.insert(body, Entry { seq, held });
+                        new_bodies.insert(body, (seq, bytes));
                     } else {
                         row.body = bytes;
                         let held = Held::Row(row);
@@ -1589,7 +1690,7 @@ impl JournalEngine {
             moved.moved += 1;
         }
         if unit && !unsettled && settled.len() <= 1 {
-            // The unit lies in one file, packed as told, every copy good: nothing moves.
+            // Sealed segments and at most one settled tail: nothing moves.
             return Ok((old.clone(), TextsMoved::default()));
         }
         if moved.moved == 0 {
@@ -1609,10 +1710,15 @@ impl JournalEngine {
         let packing_of_rows = Packing::of(self.compress.load(Ordering::SeqCst));
         let mut written: Vec<FileWritten> = Vec::new();
         let mut rows_new: Vec<(usize, FileWritten)> = Vec::new();
-        let mut bodies_again: Vec<(usize, Option<Vec<FileWritten>>)> = Vec::new();
-        let mut body_new: Vec<(FileWritten, CopyPacking, u64)> = Vec::new();
+        let mut bodies_again = BTreeMap::new();
+        let limit = if unit {
+            job.max_segment_bytes
+        } else {
+            u64::MAX
+        };
+        let segments = body_segments(new_bodies, limit);
         let names = job.names;
-        let mut write = || -> Result<(), Refusal> {
+        let mut prepare = || -> Result<(Arc<Stand>, ListHead), Refusal> {
             for (at, changed) in &in_rows {
                 let name = names()?;
                 let all = old.rows[*at].file.ahead(files, &self.key, None);
@@ -1628,22 +1734,55 @@ impl JournalEngine {
             for (at, leaving) in &out_of {
                 let one = self.write_bodies_without(&old.bodies[*at], &mut *names, leaving)?;
                 written.extend(one.iter().flatten().copied());
-                bodies_again.push((*at, one));
+                bodies_again.insert(*at, one);
             }
-            if new_bodies.is_empty() {
-                return Ok(());
+            let mut segment_copies = Vec::with_capacity(segments.len());
+            for segment in &segments {
+                let mut copies = Vec::with_capacity(target.len());
+                for pair in target {
+                    let name = names()?;
+                    let packing = pair.packing.of_pages();
+                    let mut entries = segment.iter().cloned().map(Ok);
+                    let one = write_run(files, &self.key, name, packing, false, &mut entries)?;
+                    written.push(one);
+                    copies.push((one, pair.packing, job.at));
+                }
+                segment_copies.push(copies);
             }
-            // One copy for each pair: the same bodies, each file under its own name, packed its own way.
-            for pair in target {
-                let name = names()?;
-                let packing = pair.packing.of_pages();
-                let each = |(slot, entry): (&Slot, &Entry)| Ok((slot.clone(), entry.clone()));
-                let mut entries = new_bodies.iter().map(each);
-                let one = write_run(files, &self.key, name, packing, false, &mut entries)?;
-                written.push(one);
-                body_new.push((one, pair.packing, job.at));
+            self.seam.reached(CompactionStep::ImagePartWritten)?;
+            self.seam.reached(CompactionStep::ImageWritten)?;
+            for one in &written {
+                put_in_place(files, one).inspect_err(|_| self.seam.stop())?;
             }
-            Ok(())
+            let mut rows = old.rows.clone();
+            for (at, one) in &rows_new {
+                rows[*at] = self.open_written(one)?;
+            }
+            let mut bodies = Vec::with_capacity(old.bodies.len() + segments.len());
+            for (segment, copies) in segments.iter().zip(&segment_copies) {
+                bodies.push(self.open_segment(segment, copies, &named_by_rows)?);
+            }
+            for (at, open) in old.bodies.iter().enumerate() {
+                match bodies_again.get(&at) {
+                    Some(Some(copies)) => {
+                        bodies.push(self.open_bodies_again(copies, &open.lying.listed)?)
+                    }
+                    Some(None) => {}
+                    None => bodies.push(open.clone()),
+                }
+            }
+            self.seam.reached(CompactionStep::ImageInPlace)?;
+            let after = Arc::new(Stand {
+                files: self.files.clone(),
+                key: self.key.clone(),
+                cache: self.cache.clone(),
+                rows,
+                made: old.made.clone(),
+                words: old.words.clone(),
+                bodies,
+            });
+            let head = self.head_of(&job.facts, job.first_record, &after, was)?;
+            Ok((after, head))
         };
         // What was written of a move that ends before its switch goes: no list names it.
         let give_up = |written: &[FileWritten]| {
@@ -1652,77 +1791,26 @@ impl JournalEngine {
                 let _ = files.remove(&one.name.on_disk());
             }
         };
-        let wrote = write();
-        if let Err(refusal) = wrote {
-            give_up(&written);
+        let prepared = prepare();
+        let (after, head) = prepared.inspect_err(|_| give_up(&written))?;
+        let generation = head.generation;
+        if let Err(refusal) = self.switch_to(head, false) {
+            // A folder flush can fail *after* the rename. Remove files only if the old
+            // journal is still in place; otherwise recovery decides what is unlisted.
+            if self
+                .read_head_on_disk()
+                .is_ok_and(|old| old.generation() < generation)
+            {
+                give_up(&written);
+            }
             return Err(refusal);
         }
-        self.seam.reached(CompactionStep::ImagePartWritten)?;
-        self.seam.reached(CompactionStep::ImageWritten)?;
-        for one in &written {
-            put_in_place(files, one).inspect_err(|_| self.seam.stop())?;
-        }
-        let mut rows = old.rows.clone();
-        for (at, one) in &rows_new {
-            rows[*at] = self.open_written(one)?;
-        }
-        let mut bodies = Vec::with_capacity(old.bodies.len() + 1);
-        if let Some(listed) = Listed::of_copies(&body_new) {
-            let open = self.open_listed(listed)?;
-            // Read back: every body each new copy holds has the hash its row names, and none is missing.
-            let mut good = 1 + open.others.len() == body_new.len();
-            for copy in std::iter::once(&open.file).chain(&open.others) {
-                let mut same_bodies = 0;
-                for next in copy.ahead(files, &self.key, None) {
-                    let same = next.as_ref().is_ok_and(|(slot, entry)| match &entry.held {
-                        Held::Bytes(bytes) => {
-                            Some(&BlobHash::of(bytes).0) == named_by_rows.get(slot)
-                        }
-                        _ => false,
-                    });
-                    if !same {
-                        break;
-                    }
-                    same_bodies += 1;
-                }
-                good &= same_bodies == named_by_rows.len();
-            }
-            if !good {
-                drop(open);
-                give_up(&written);
-                let why = "a file of bodies read back is not what was written; \
-                           nothing of the move stands";
-                return Err(refused(Unread::Damaged(why.to_string())));
-            }
-            bodies.push(open);
-        }
-        for (at, open) in old.bodies.iter().enumerate() {
-            match bodies_again.iter().find(|(again, _)| *again == at) {
-                Some((_, Some(copies))) => {
-                    bodies.push(self.open_bodies_again(copies, &open.lying.listed)?)
-                }
-                Some((_, None)) => {}
-                None => bodies.push(open.clone()),
-            }
-        }
-        self.seam.reached(CompactionStep::ImageInPlace)?;
-        let after = Arc::new(Stand {
-            files: self.files.clone(),
-            key: self.key.clone(),
-            cache: self.cache.clone(),
-            rows,
-            made: old.made.clone(),
-            words: old.words.clone(),
-            bodies,
-        });
-        let head = self.head_of(&job.facts, job.first_record, &after, was)?;
-        self.switch_to(head, false)?;
         self.seam.reached(CompactionStep::LogInPlace)?;
         // The files the new list no longer names go when the last moment that stands on them lets go.
         for (at, _) in &rows_new {
             self.doom_file(&old.rows[*at].lying);
         }
-        for (at, _) in &bodies_again {
+        for at in bodies_again.keys() {
             self.doom_file(&old.bodies[*at].lying);
         }
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
@@ -2265,4 +2353,286 @@ pub(super) fn is_leftover(head: &Head, name: &str) -> bool {
     };
     let image = name.starts_with(IMAGE_PREFIX) && Some(name) != named.as_deref();
     name == JOURNAL_TMP || image || !head.names_pages(name)
+}
+
+#[cfg(test)]
+mod segment_tests {
+    use super::{CompactionStep, CopyPacking, FileName, JOURNAL_TMP, Refusal, RowKey, TextsMoved};
+    use crate::tests::{JOURNAL, K, commit, key, place, put, value};
+    use crate::{Batch, Draft, PackCodec, StopAfter, Store, View, WriteHandle, unpack, words};
+    use core_rows::scope::Moment;
+    use core_secret::FileKey;
+    use std::fs;
+    use std::sync::Arc;
+
+    const SEAL: u64 = 6 * 1024;
+    const MAX: u64 = 8 * 1024;
+    const ROWS: [(&str, usize); 4] = [("a", 4096), ("b", 4096), ("c", 4096), ("d", 4096)];
+
+    fn cold() -> CopyPacking {
+        CopyPacking::new(PackCodec::Plain, 0, 1024, true).unwrap()
+    }
+
+    fn add(w: &mut WriteHandle, rows: &[(&str, usize)]) -> Vec<RowKey> {
+        let mut batch = Batch::new();
+        for &(name, size) in rows {
+            let bytes = vec![name.as_bytes()[0]; size];
+            batch = batch.put(Draft::new(key(name), K, place(), bytes));
+        }
+        commit(w, batch);
+        rows.iter().map(|(name, _)| key(name)).collect()
+    }
+
+    fn pack(
+        w: &mut WriteHandle,
+        keys: &[RowKey],
+        copies: &[CopyPacking],
+    ) -> Result<TextsMoved, Refusal> {
+        w.move_texts_to_with_segment_limits(keys, copies, Moment(2), SEAL, MAX)
+    }
+
+    fn check_rows(store: &Store, rows: &[(&str, usize)]) {
+        let view = store.snapshot();
+        for &(name, size) in rows {
+            let row = view.get(&key(name)).unwrap();
+            assert_eq!(row.body, vec![name.as_bytes()[0]; size], "{name}");
+        }
+    }
+
+    fn file(store: &Store, name: &str) -> String {
+        store.text_kept(&key(name)).unwrap().file.unwrap()
+    }
+
+    #[test]
+    fn cold_unit_segments_split_in_slot_order_and_admit_a_single_oversize_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let rows = [
+            ("d", 8193),
+            ("b", 4096),
+            ("f", 4096),
+            ("a", 4096),
+            ("c", 1),
+            ("e", 4096),
+        ];
+        let keys = add(&mut w, &rows);
+        // Even bodies which compress to a few bytes count at their full plain length.
+        let zstd = CopyPacking::new(PackCodec::Zstd, 1, 1024, true).unwrap();
+        assert_eq!(pack(&mut w, &keys, &[zstd]).unwrap().moved, 6);
+        let files = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(files.len(), 4);
+        for (segment, names) in files
+            .iter()
+            .zip([&["a", "b"][..], &["c"], &["d"], &["e", "f"]])
+        {
+            let mut size = 0;
+            for name in names {
+                let kept = store.text_kept(&key(name)).unwrap();
+                assert_eq!(kept.file, segment.file);
+                size += kept.plain_bytes;
+            }
+            assert!(size <= MAX || (names.len() == 1 && size == MAX + 1));
+        }
+        check_rows(&store, &rows);
+        drop((store, w));
+        let (store, _w) = JOURNAL.open(dir.path(), &fk);
+        check_rows(&store, &rows);
+    }
+
+    #[test]
+    fn cold_unit_segments_append_leaves_sealed_files_asleep_and_moves_only_the_tail_and_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let mut keys = add(&mut w, &ROWS);
+        keys.extend(add(&mut w, &[("e", 512)]));
+        pack(&mut w, &keys, &[cold()]).unwrap();
+        let before = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(before.len(), 3);
+        assert!(before[..2].iter().all(|copy| copy.bytes >= SEAL));
+        assert!(before[2].bytes < SEAL);
+        let late = [("f", 4096), ("g", 2048)];
+        keys.extend(add(&mut w, &late));
+        w.compact().unwrap();
+        let disk = unpack(w.files().unwrap().as_ref(), &fk).unwrap();
+        let hot = disk.listed[0].bytes;
+        let moved = pack(&mut w, &keys, &[cold()]).unwrap();
+        assert_eq!(moved.moved, 3);
+        assert_eq!(moved.bytes_before, hot + before[2].bytes);
+        let after = store.text_list_on_disk().unwrap().unwrap();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[1..], before[..2]);
+        assert_ne!(after[0].file, before[2].file);
+        for name in ["e", "f", "g"] {
+            assert_eq!(Some(file(&store, name)), after[0].file);
+        }
+        assert_eq!(
+            pack(&mut w, &keys, &[cold()]).unwrap(),
+            TextsMoved::default()
+        );
+
+        // Neither move even loaded the sealed pages. Opening a wakes only b, not c or d.
+        let opened = || store.pages_held().unwrap().body_pieces_opened;
+        let start = opened();
+        check_rows(&store, &ROWS[..1]);
+        assert_eq!(opened(), start + 1);
+        assert_eq!(store.wake_units().unwrap(), 1);
+        check_rows(&store, &ROWS[1..]);
+        assert_eq!(opened(), start + 4);
+        check_rows(&store, &late);
+    }
+
+    #[test]
+    fn cold_unit_segments_small_append_and_separate_tiny_tails_consolidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let mut keys = add(&mut w, &[("a", 512)]);
+        pack(&mut w, &keys, &[cold()]).unwrap();
+        keys.extend(add(&mut w, &[("b", 512)]));
+        assert_eq!(pack(&mut w, &keys, &[cold()]).unwrap().moved, 2);
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap().len(), 1);
+        let more = add(&mut w, &[("c", 512)]);
+        pack(&mut w, &more, &[cold()]).unwrap();
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap().len(), 2);
+        keys.extend(more);
+        assert_eq!(pack(&mut w, &keys, &[cold()]).unwrap().moved, 3);
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap().len(), 1);
+        check_rows(&store, &[("a", 512), ("b", 512), ("c", 512)]);
+    }
+
+    #[test]
+    fn cold_unit_segments_edit_and_erase_rewrite_only_the_affected_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let rows = [
+            ("a", 2048),
+            ("b", 2048),
+            ("c", 4096),
+            ("d", 8192),
+            ("e", 8192),
+        ];
+        let keys = add(&mut w, &rows);
+        pack(&mut w, &keys, &[cold()]).unwrap();
+        let first = file(&store, "c");
+        let siblings = [file(&store, "d"), file(&store, "e")];
+        let erased = [b'b'; 32];
+        let before = unpack(w.files().unwrap().as_ref(), &fk).unwrap();
+        assert!(before.holds(&erased));
+        let since = store.snapshot().seq();
+        commit(&mut w, put("a", "edited").delete(key("b")));
+        w.compact_erasing(since).unwrap();
+        assert_ne!(file(&store, "c"), first);
+        assert!(!dir.path().join(first).exists());
+        assert_eq!(pack(&mut w, &keys, &[cold()]).unwrap().moved, 2);
+        let disk = unpack(w.files().unwrap().as_ref(), &fk).unwrap();
+        assert_eq!(disk.unopened, 0);
+        assert!(!disk.holds(&erased));
+        assert!(!disk.holds(&[b'a'; 32]));
+        drop((store, w));
+        let (store, _w) = JOURNAL.open(dir.path(), &fk);
+        assert_eq!(value(&store.snapshot(), "a").as_deref(), Some("edited"));
+        assert!(store.snapshot().get(&key("b")).is_none());
+        assert_eq!([file(&store, "d"), file(&store, "e")], siblings);
+        check_rows(&store, &rows[2..]);
+    }
+
+    #[test]
+    fn cold_unit_segments_every_crash_reopens_with_all_or_none_and_no_orphans() {
+        for (i, step) in CompactionStep::ALL.into_iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let fk = Arc::new(FileKey::generate());
+            let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+            let keys = add(&mut w, &ROWS);
+            w.compact().unwrap();
+            assert!(w.stop_after_compaction_step(i + 1));
+            let err = pack(&mut w, &keys, &[cold()]).unwrap_err();
+            assert_eq!(err.word, words::STOPPED, "{step:?}");
+            drop((store, w));
+
+            let (store, w) = JOURNAL.open(dir.path(), &fk);
+            let count = match step {
+                CompactionStep::LogInPlace | CompactionStep::OldImageRemoved => 2,
+                _ => 0,
+            };
+            assert_eq!(
+                store.text_list_on_disk().unwrap().unwrap().len(),
+                count,
+                "{step:?}"
+            );
+            check_rows(&store, &ROWS);
+            let files = w.files().unwrap();
+            let disk = unpack(files.as_ref(), &fk).unwrap();
+            assert_eq!(disk.unopened, 0, "{step:?}");
+            assert!(disk.unlisted.is_empty(), "{step:?}: {:?}", disk.unlisted);
+            assert!(!files.exists(JOURNAL_TMP).unwrap());
+            assert!(!files.list("").unwrap().iter().any(|f| f.ends_with(".tmp")));
+        }
+    }
+
+    #[test]
+    fn cold_unit_segments_repair_replaces_both_copies_of_only_the_incomplete_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let keys = add(&mut w, &ROWS);
+        let copies = [
+            cold(),
+            CopyPacking::new(PackCodec::Zstd, 1, 1024, true).unwrap(),
+        ];
+        pack(&mut w, &keys, &copies).unwrap();
+        let sibling = store.text_kept(&key("a")).unwrap().files;
+        let repair = store.text_kept(&key("c")).unwrap().files;
+        assert_eq!(store.text_list_on_disk().unwrap().unwrap().len(), 4);
+        drop((store, w));
+        fs::remove_file(dir.path().join(&repair[0])).unwrap();
+
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        assert!(store.text_kept(&key("c")).unwrap().copies[0].missing);
+        check_rows(&store, &ROWS);
+        assert_eq!(pack(&mut w, &keys, &copies).unwrap().moved, 2);
+        drop((store, w));
+        let (store, _w) = JOURNAL.open(dir.path(), &fk);
+        assert_eq!(store.text_kept(&key("a")).unwrap().files, sibling);
+        let repaired = store.text_kept(&key("c")).unwrap();
+        assert_eq!(repaired.files.len(), 2);
+        assert!(repaired.files.iter().all(|name| !repair.contains(name)));
+        assert!(repaired.copies.iter().all(|copy| !copy.missing));
+        check_rows(&store, &ROWS);
+    }
+
+    #[test]
+    fn cold_unit_segments_damage_in_a_later_copy_abandons_the_whole_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        let rows = [("a", 8192), ("b", 8192), ("c", 8192)];
+        let keys = add(&mut w, &rows);
+        w.compact().unwrap();
+        let files = w.files().unwrap().clone();
+        let before = unpack(files.as_ref(), &fk).unwrap();
+        // A row file, then two copies per segment. While naming the next file, damage a
+        // body page in the second copy of segment two, leaving its index intact.
+        let path = dir.path().join(FileName([5; 16]).tmp_on_disk());
+        let mut n = 0;
+        w.name_files_by(Box::new(move || {
+            n += 1;
+            if n == 6 {
+                let mut bytes = fs::read(&path).unwrap();
+                let middle = bytes.len() / 2;
+                bytes[middle] ^= 1;
+                fs::write(&path, bytes).unwrap();
+            }
+            [n; 16]
+        }));
+        let err = pack(&mut w, &keys, &[cold(), cold()]).unwrap_err();
+        assert_eq!(err.word, words::DAMAGED);
+        let after = unpack(files.as_ref(), &fk).unwrap();
+        assert_eq!(after.generation, before.generation);
+        assert!(after.unlisted.is_empty());
+        assert!(!files.list("").unwrap().iter().any(|f| f.ends_with(".tmp")));
+        check_rows(&store, &rows);
+    }
 }

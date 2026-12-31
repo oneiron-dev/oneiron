@@ -2146,7 +2146,7 @@ impl WriteHandle {
     }
 
     /// THE ONE WAY TO MOVE a long text (objective 52, piece A2): the bodies of the rows at `keys` are from here on
-    /// kept in the folder packed as `packing` says, in one file of bodies beside the files of rows; with `None`
+    /// kept in the folder packed as `packing` says, in files of bodies beside the files of rows; with `None`
     /// each lies in the page of its row again. The key, the place, the stamp and the kind of each row stay in
     /// its page, and its words where they were; a read gives the same row. The newest changes become a file
     /// first; then every file the move writes is written whole, the new file of bodies read back and hashed; then
@@ -2174,15 +2174,31 @@ impl WriteHandle {
     /// is passed over. A body one of whose copies counts as missing moves like any other, so the copy is written
     /// again, and nothing is removed before the switch.
     ///
-    /// Where the first packing says ONE UNIT, the bodies at `keys` are one unit (a project pinned cold): they are
-    /// passed over only when one file holds them all, packed as told. Else all of them move into one file, so the
-    /// caller gives the whole unit's keys in one call. The first thing opened of a unit is opened with its one
-    /// piece, and the rest of it wakes at [`Store::wake_units`].
+    /// Where the first packing says ONE UNIT, give the whole unit's keys in one call. A small
+    /// tail packs together with new bodies, but sealed segments with good copies stay in place.
+    /// The first thing opened needs only its piece; [`Store::wake_units`] wakes its segment.
     pub fn move_texts_to(
         &mut self,
         keys: &[RowKey],
         packings: &[CopyPacking],
         at: Moment,
+    ) -> Result<TextsMoved, Refusal> {
+        self.move_texts_to_with_segment_limits(
+            keys,
+            packings,
+            at,
+            crate::COLD_UNIT_SEGMENT_SEAL_BYTES,
+            crate::COLD_UNIT_SEGMENT_MAX_BYTES,
+        )
+    }
+
+    pub(crate) fn move_texts_to_with_segment_limits(
+        &mut self,
+        keys: &[RowKey],
+        packings: &[CopyPacking],
+        at: Moment,
+        seal_bytes: u64,
+        max_segment_bytes: u64,
     ) -> Result<TextsMoved, Refusal> {
         // One switch of the journal at a time: a compaction written beside ends first.
         self.finish_beside()?;
@@ -2216,6 +2232,8 @@ impl WriteHandle {
         let pairs: Vec<CopyPair> = packings.iter().map(in_folder).collect();
         let job = MoveTexts {
             keys,
+            seal_bytes,
+            max_segment_bytes,
             pairs: &pairs,
             at: at.0,
             stand: &stand,

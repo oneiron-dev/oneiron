@@ -379,9 +379,22 @@ impl Stand {
     /// A thing opened from the disk out of a file packed as one unit wakes the unit ([`Stand::wake`]) where `wakes`
     /// says a reader opened it: a pass over the whole vault and the mover open bodies and wake nothing.
     pub fn body(&self, row: &Slot, seq: u64, at: &BodyAt, wakes: bool) -> Result<Vec<u8>, Unread> {
+        self.body_in(&self.bodies, row, seq, at, wakes)
+    }
+
+    /// A mover that has already located a body can ask just its file, without probing other
+    /// versions or opening pieces in sealed segments whose filters also matched the slot.
+    pub fn body_in(
+        &self,
+        bodies: &[Arc<Open>],
+        row: &Slot,
+        seq: u64,
+        at: &BodyAt,
+        wakes: bool,
+    ) -> Result<Vec<u8>, Unread> {
         let slot = body_slot(row);
         let mut unread = None;
-        for open in &self.bodies {
+        for open in bodies {
             for copy in open.readers(&self.cache) {
                 let Some(number) = copy.page_of(&slot) else {
                     continue;
