@@ -120,7 +120,7 @@ pub struct RoomSet {
     /// Every room the lead stands in now in the chosen worlds, with the gate its kind calls for.
     #[serde(default)]
     pub member: bool,
-    /// Additional worlds to ask for rooms when `member` is set.
+    /// Additional worlds to ask for rooms when `member` is set or an explicit room omits `place`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worlds: Vec<String>,
     /// Rooms named one by one, before those `member` finds.
@@ -484,34 +484,118 @@ pub(super) fn lanes(p: &Profile, standing: &[RoomLane]) -> Vec<RoomLane> {
     out
 }
 
-/// Read the primary world first. Only its failure leaves the supervisor without a fresh list.
-fn standing(p: &Profile) -> Option<Vec<RoomLane>> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    standing_at(p, p.place, &mut seen, &mut out)?;
-    if let Some(set) = p
-        .rooms
-        .as_ref()
-        .filter(|set| set.member && !set.worlds.is_empty())
-    {
-        let mut worlds = BTreeSet::from([p.place.world]);
-        for w in &set.worlds {
-            if let Some(world) = core_base::hex::decode::<33>(w).and_then(|b| Id::from_stored(&b))
-                && worlds.insert(world)
-            {
-                let _ = standing_at(p, Place::whole_world(world), &mut seen, &mut out);
+/// One configured world's query place and its last successful `scope.read_rooms` result
+/// (`None` until at least one read succeeds).
+#[derive(Clone, Debug)]
+struct WorldStanding {
+    place: Place,
+    rooms: Option<Vec<RoomLane>>,
+}
+
+/// Per-world cached `scope.read_rooms` state for a multi-room supervisor.
+///
+/// The primary world is always present and read first; each configured world keeps its last
+/// successful room list across transient read failures on any world.
+#[derive(Clone, Debug)]
+struct StandingState {
+    primary: WorldStanding,
+    additional: Vec<WorldStanding>,
+}
+
+impl StandingState {
+    /// Tracks the primary world (`p.place`) first, followed by deduplicated valid `Id`s from
+    /// `rooms.worlds` when membership discovery or an unplaced explicit room needs them.
+    fn new(p: &Profile) -> Self {
+        let mut additional = Vec::new();
+        if let Some(set) = p
+            .rooms
+            .as_ref()
+            .filter(|set| set.member || set.rooms.iter().any(|r| r.place.is_none()))
+        {
+            let mut seen_worlds = BTreeSet::from([p.place.world]);
+            for w in &set.worlds {
+                if let Some(world) =
+                    core_base::hex::decode::<33>(w).and_then(|b| Id::from_stored(&b))
+                    && seen_worlds.insert(world)
+                {
+                    additional.push(WorldStanding {
+                        place: Place::whole_world(world),
+                        rooms: None,
+                    });
+                }
+            }
+        }
+        Self {
+            primary: WorldStanding {
+                place: p.place,
+                rooms: None,
+            },
+            additional,
+        }
+    }
+
+    /// Reads the primary world first. On primary failure, returns without overwriting any world's
+    /// cached rooms. Otherwise updates the primary world and refreshes each additional world,
+    /// keeping any transiently failing additional world's previous rooms untouched.
+    fn refresh(&mut self, p: &Profile) {
+        let Some(primary_rooms) = standing_at(p, self.primary.place) else {
+            return;
+        };
+        self.primary.rooms = Some(primary_rooms);
+        for world in &mut self.additional {
+            if let Some(rooms) = standing_at(p, world.place) {
+                world.rooms = Some(rooms);
             }
         }
     }
-    Some(out)
+
+    fn primary_known(&self) -> bool {
+        self.primary.rooms.is_some()
+    }
+
+    fn all_worlds_known(&self) -> bool {
+        self.primary.rooms.is_some() && self.additional.iter().all(|w| w.rooms.is_some())
+    }
+
+    /// Deterministic union of cached rooms across configured worlds in order, deduplicated by room id.
+    fn merged_rooms(&self) -> Vec<RoomLane> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for world in std::iter::once(&self.primary).chain(&self.additional) {
+            if let Some(rooms) = &world.rooms {
+                for room in rooms {
+                    if seen.insert(room.room.as_str()) {
+                        out.push(room.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Desired lanes from the cached per-world rooms: empty until the primary world has succeeded
+    /// once, and omitting any still-unplaced lane while any configured world remains unread (H-1).
+    fn wanted(&self, p: &Profile) -> Vec<RoomLane> {
+        if !self.primary_known() {
+            return Vec::new();
+        }
+        let mut wanted = lanes(p, &self.merged_rooms());
+        if !self.all_worlds_known() {
+            wanted.retain(|lane| lane.place.is_some());
+        }
+        wanted
+    }
 }
 
-fn standing_at(
-    p: &Profile,
-    place: Place,
-    seen: &mut BTreeSet<String>,
-    out: &mut Vec<RoomLane>,
-) -> Option<()> {
+/// Read the primary world first. Only its failure leaves a one-shot read without a fresh list.
+#[cfg_attr(not(test), allow(dead_code))]
+fn standing(p: &Profile) -> Option<Vec<RoomLane>> {
+    let mut state = StandingState::new(p);
+    state.refresh(p);
+    state.primary_known().then(|| state.merged_rooms())
+}
+
+fn standing_at(p: &Profile, place: Place) -> Option<Vec<RoomLane>> {
     let reply = p
         .call_at(
             &p.lead_key,
@@ -521,8 +605,17 @@ fn standing_at(
             &fresh_name(),
         )
         .ok()?;
+    if reply
+        .pointer("/result/answer")
+        .and_then(Value::as_str)
+        .is_some_and(|answer| answer != "done")
+    {
+        return None;
+    }
     let rooms = reply.pointer("/result/output")?.as_array()?;
     let world = place.world.to_hex();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
     for room in rooms {
         let (Some(id), true) = (room["room"].as_str(), room["in_now"] == json!(true)) else {
             continue;
@@ -535,7 +628,7 @@ fn standing_at(
         let Ok(place) = Place::deserialize(&room["place"]) else {
             continue;
         };
-        if !seen.insert(id.to_owned()) {
+        if !seen.insert(id) {
             continue;
         }
         // `scope.read_rooms` gives each room flat: its description's `kind` and `title` beside `room` and `place`.
@@ -553,7 +646,7 @@ fn standing_at(
             place: Some(place),
         });
     }
-    Some(())
+    Some(out)
 }
 
 /// Whether the lead holds the lead seat of the project of this place (`project.read_seats` as the lead).
@@ -770,28 +863,21 @@ pub(super) fn serve_rooms(p: &Profile) -> ClockResult<()> {
     let mut running: BTreeMap<String, Running> = BTreeMap::new();
     let mut waiting: BTreeMap<String, Waiting> = BTreeMap::new();
     let mut refused_rooms: BTreeSet<String> = BTreeSet::new();
-    let mut standing_rooms: Vec<RoomLane> = Vec::new();
-    let mut standing_known = false;
+    let mut standing_state = StandingState::new(p);
     let mut looked: Option<Instant> = None;
     while !stopping() {
-        let refresh = if standing_known {
+        let refresh = if standing_state.all_worlds_known() {
             STANDING_POLL
         } else {
             STANDING_RETRY
         };
         if looked.is_none_or(|at| at.elapsed() >= refresh) {
             looked = Some(Instant::now());
-            if let Some(now) = standing(p) {
-                standing_rooms = now;
-                standing_known = true;
-            }
+            standing_state.refresh(p);
         }
-        // Defer spawning until initial `standing()` succeeds so rooms never launch at a stale fallback place (H-1).
-        let wanted = if standing_known {
-            lanes(p, &standing_rooms)
-        } else {
-            Vec::new()
-        };
+        // Defer spawning until initial primary read succeeds, and defer unplaced explicit rooms
+        // until every configured world has been read at least once (H-1).
+        let wanted = standing_state.wanted(p);
         let wanted_by_room: BTreeMap<&str, (Place, Option<LaneGate>)> = wanted
             .iter()
             .map(|l| (l.room.as_str(), (l.place.unwrap_or(p.place), l.gate)))
@@ -821,7 +907,7 @@ pub(super) fn serve_rooms(p: &Profile) -> ClockResult<()> {
                 }
             }
         }
-        if standing_known {
+        if standing_state.primary_known() {
             waiting.retain(|room, _| wanted_rooms.contains(room.as_str()));
             refused_rooms.retain(|room| wanted_rooms.contains(room.as_str()));
         }
@@ -961,6 +1047,8 @@ mod tests {
     use crate::test_door::TestDoor;
     use core_rows::scope::Axis;
     use proofs_host::seats::id;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, Ordering};
 
     #[test]
     fn only_a_lane_in_another_world_marks_its_profile_all_worlds() {
@@ -1205,5 +1293,350 @@ mod tests {
             deadline <= now_ms + within + 60_000,
             "deadline {deadline} unexpectedly far ahead"
         );
+    }
+
+    #[test]
+    fn world_read_keep_transient_additional_world_failure_preserves_rooms_and_places() {
+        let seat = Seat::new("");
+        let mut p = seat.profile.clone();
+        p.seats = p.seats.with_file_name("world-read-keep-transient");
+        let home = p.place;
+        let other = Place::whole_world(id("other"));
+        let other_project = Place {
+            project: Axis::One(id("other-project")),
+            ..other
+        };
+        let r_home = id("r_home").to_hex();
+        let r_other_member = id("r_other_member").to_hex();
+        let r_other_explicit = id("r_other_explicit").to_hex();
+        p.rooms = Some(
+            serde_json::from_value(json!({
+                "member": true,
+                "worlds": [other.world],
+                "rooms": [{"room": r_other_explicit}]
+            }))
+            .unwrap(),
+        );
+        let phase = Arc::new(AtomicU8::new(1));
+        let phase_cb = phase.clone();
+        let r_home_cb = r_home.clone();
+        let r_other_member_cb = r_other_member.clone();
+        let r_other_explicit_cb = r_other_explicit.clone();
+        let lead = p.lead.clone();
+        let _door = TestDoor::open(&p.seats, move |verb, call| {
+            let step = phase_cb.load(Ordering::SeqCst);
+            match verb {
+                "scope.read_rooms" if call["place"] == json!(home) => {
+                    Some(json!({"result": {"answer": "done", "output": [
+                        {"room": r_home_cb, "place": home, "in_now": true, "kind": "direct"}
+                    ]}}))
+                }
+                "scope.read_rooms" if call["place"] == json!(other) => match step {
+                    1 => Some(json!({"result": {"answer": "done", "output": [
+                        {"room": r_other_member_cb, "place": other, "in_now": true},
+                        {"room": r_other_explicit_cb, "place": other_project, "in_now": true}
+                    ]}})),
+                    2 => Some(json!({"error": {"data": {"word": "unavailable"}}})),
+                    _ => Some(json!({"result": {"answer": "done", "output": []}})),
+                },
+                "project.read_seats" if call["place"] == json!(other_project) => {
+                    Some(json!({"result": {"answer": "done", "output": {"lead": lead}}}))
+                }
+                _ => Some(json!({"result": {"answer": "done", "output": Value::Null}})),
+            }
+        });
+
+        let mut state = StandingState::new(&p);
+        assert!(!state.primary_known());
+        assert!(!state.all_worlds_known());
+        assert!(state.wanted(&p).is_empty());
+
+        // Poll 1: both worlds succeed.
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(state.all_worlds_known());
+        let wanted_1 = state.wanted(&p);
+        let pairs_1: Vec<_> = wanted_1.iter().map(|l| (l.room.clone(), l.place)).collect();
+        assert_eq!(
+            pairs_1,
+            [
+                (r_other_explicit.clone(), Some(other_project)),
+                (r_home.clone(), Some(home)),
+                (r_other_member.clone(), Some(other)),
+            ]
+        );
+
+        // Poll 2: primary succeeds, additional world transiently fails -> both additional rooms stay with exact places.
+        phase.store(2, Ordering::SeqCst);
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(state.all_worlds_known());
+        assert_eq!(state.wanted(&p), wanted_1);
+
+        // Poll 3: additional world recovers with empty list -> member room cleanly drops from wanted.
+        phase.store(3, Ordering::SeqCst);
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(state.all_worlds_known());
+        let wanted_3 = state.wanted(&p);
+        assert!(
+            !wanted_3.iter().any(|l| l.room == r_other_member),
+            "left member room must drop once additional world succeeds with []"
+        );
+        assert!(
+            wanted_3
+                .iter()
+                .any(|l| l.room == r_home && l.place == Some(home))
+        );
+    }
+
+    #[test]
+    fn world_read_keep_initial_additional_world_failure_defers_unplaced_explicit_room() {
+        let seat = Seat::new("");
+        let mut p = seat.profile.clone();
+        p.seats = p.seats.with_file_name("world-read-keep-initial");
+        let home = p.place;
+        let other = Place::whole_world(id("other"));
+        let r_home = id("r_home").to_hex();
+        let r_other = id("r_other").to_hex();
+        let r_explicit = id("r_explicit").to_hex();
+        p.rooms = Some(
+            serde_json::from_value(json!({
+                "member": true,
+                "worlds": [other.world],
+                "rooms": [
+                    {"room": r_other},
+                    {"room": r_explicit, "place": home}
+                ]
+            }))
+            .unwrap(),
+        );
+        let phase = Arc::new(AtomicU8::new(1));
+        let phase_cb = phase.clone();
+        let r_home_cb = r_home.clone();
+        let r_other_cb = r_other.clone();
+        let _door = TestDoor::open(&p.seats, move |verb, call| {
+            let step = phase_cb.load(Ordering::SeqCst);
+            match verb {
+                "scope.read_rooms" if call["place"] == json!(home) => {
+                    Some(json!({"result": {"answer": "done", "output": [
+                        {"room": r_home_cb, "place": home, "in_now": true, "kind": "direct"}
+                    ]}}))
+                }
+                "scope.read_rooms" if call["place"] == json!(other) => {
+                    if step == 1 {
+                        Some(json!({"error": {"data": {"word": "unavailable"}}}))
+                    } else {
+                        Some(json!({"result": {"answer": "done", "output": [
+                            {"room": r_other_cb, "place": other, "in_now": true}
+                        ]}}))
+                    }
+                }
+                _ => Some(json!({"result": {"answer": "done", "output": Value::Null}})),
+            }
+        });
+
+        let mut state = StandingState::new(&p);
+
+        // Poll 1: home succeeds, other fails -> unplaced r_other is deferred, home + explicit-place rooms proceed.
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(!state.all_worlds_known());
+        let wanted_1 = state.wanted(&p);
+        assert!(
+            !wanted_1.iter().any(|l| l.room == r_other),
+            "unplaced explicit room must not launch at home while additional world is unread"
+        );
+        assert!(wanted_1.iter().all(|l| l.place.is_some()));
+        let pairs_1: Vec<_> = wanted_1.iter().map(|l| (l.room.clone(), l.place)).collect();
+        assert_eq!(
+            pairs_1,
+            [
+                (r_explicit.clone(), Some(home)),
+                (r_home.clone(), Some(home)),
+            ]
+        );
+
+        // Poll 2: other succeeds returning r_other -> all worlds known, r_other enters wanted at other.
+        phase.store(2, Ordering::SeqCst);
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(state.all_worlds_known());
+        let pairs_2: Vec<_> = state
+            .wanted(&p)
+            .into_iter()
+            .map(|l| (l.room, l.place))
+            .collect();
+        assert_eq!(
+            pairs_2,
+            [
+                (r_other, Some(other)),
+                (r_explicit, Some(home)),
+                (r_home, Some(home)),
+            ]
+        );
+    }
+
+    #[test]
+    fn world_read_keep_primary_world_failure_after_success_retains_all_known_worlds() {
+        let seat = Seat::new("");
+        let mut p = seat.profile.clone();
+        p.seats = p.seats.with_file_name("world-read-keep-primary");
+        let home = p.place;
+        let other = Place::whole_world(id("other"));
+        let r_home = id("r_home").to_hex();
+        let r_other = id("r_other").to_hex();
+        let r_other_explicit = id("r_other_explicit").to_hex();
+        p.rooms = Some(
+            serde_json::from_value(json!({
+                "member": true,
+                "worlds": [other.world],
+                "rooms": [{"room": r_other_explicit}]
+            }))
+            .unwrap(),
+        );
+        let phase = Arc::new(AtomicU8::new(1));
+        let phase_cb = phase.clone();
+        let r_home_cb = r_home.clone();
+        let r_other_cb = r_other.clone();
+        let r_other_explicit_cb = r_other_explicit.clone();
+        let door = TestDoor::open(&p.seats, move |verb, call| {
+            let step = phase_cb.load(Ordering::SeqCst);
+            match verb {
+                "scope.read_rooms" if call["place"] == json!(home) => {
+                    if step == 1 {
+                        Some(json!({"result": {"answer": "done", "output": [
+                            {"room": r_home_cb, "place": home, "in_now": true, "kind": "direct"}
+                        ]}}))
+                    } else {
+                        Some(json!({"error": {"data": {"word": "unavailable"}}}))
+                    }
+                }
+                "scope.read_rooms" if call["place"] == json!(other) => {
+                    if step == 1 {
+                        Some(json!({"result": {"answer": "done", "output": [
+                            {"room": r_other_cb, "place": other, "in_now": true},
+                            {"room": r_other_explicit_cb, "place": other, "in_now": true}
+                        ]}}))
+                    } else {
+                        Some(json!({"result": {"answer": "done", "output": []}}))
+                    }
+                }
+                _ => Some(json!({"result": {"answer": "done", "output": Value::Null}})),
+            }
+        });
+
+        let mut state = StandingState::new(&p);
+
+        // Poll 1: both worlds succeed.
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(state.all_worlds_known());
+        let wanted_1 = state.wanted(&p);
+        let pairs_1: Vec<_> = wanted_1.iter().map(|l| (l.room.clone(), l.place)).collect();
+        assert_eq!(
+            pairs_1,
+            [
+                (r_other_explicit, Some(other)),
+                (r_home, Some(home)),
+                (r_other, Some(other)),
+            ]
+        );
+        assert_eq!(door.told("scope.read_rooms").len(), 2);
+
+        // Poll 2: primary fails -> returns early and retains every known room from both worlds.
+        phase.store(2, Ordering::SeqCst);
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(state.all_worlds_known());
+        assert_eq!(state.wanted(&p), wanted_1);
+        assert_eq!(door.told("scope.read_rooms").len(), 3);
+    }
+
+    #[test]
+    fn world_read_keep_member_false_unplaced_explicit_room_queries_additional_world() {
+        let seat = Seat::new("");
+        let mut p = seat.profile.clone();
+        p.seats = p.seats.with_file_name("world-read-keep-member-false");
+        let home = p.place;
+        let other = Place::whole_world(id("other"));
+        let p_room = p.room.clone();
+        let r_other = id("r_other").to_hex();
+        let r_explicit = id("r_explicit").to_hex();
+        p.rooms = Some(
+            serde_json::from_value(json!({
+                "member": false,
+                "worlds": [other.world],
+                "rooms": [
+                    {"room": r_other},
+                    {"room": r_explicit, "place": home}
+                ]
+            }))
+            .unwrap(),
+        );
+        let phase = Arc::new(AtomicU8::new(1));
+        let phase_cb = phase.clone();
+        let p_room_cb = p_room.clone();
+        let r_other_cb = r_other.clone();
+        let _door = TestDoor::open(&p.seats, move |verb, call| {
+            let step = phase_cb.load(Ordering::SeqCst);
+            match verb {
+                "scope.read_rooms" if call["place"] == json!(home) => {
+                    Some(json!({"result": {"answer": "done", "output": [
+                        {"room": p_room_cb, "place": home, "in_now": true}
+                    ]}}))
+                }
+                "scope.read_rooms" if call["place"] == json!(other) => {
+                    if step == 2 {
+                        Some(json!({"result": {"answer": "done", "output": [
+                            {"room": r_other_cb, "place": other, "in_now": true}
+                        ]}}))
+                    } else {
+                        Some(json!({"error": {"data": {"word": "unavailable"}}}))
+                    }
+                }
+                _ => Some(json!({"result": {"answer": "done", "output": Value::Null}})),
+            }
+        });
+
+        let mut state = StandingState::new(&p);
+
+        // Poll 1: other fails initially -> r_other is deferred despite member == false.
+        state.refresh(&p);
+        assert!(state.primary_known());
+        assert!(!state.all_worlds_known());
+        let pairs_1: Vec<_> = state
+            .wanted(&p)
+            .into_iter()
+            .map(|l| (l.room, l.place))
+            .collect();
+        assert_eq!(
+            pairs_1,
+            [
+                (p_room.clone(), Some(home)),
+                (r_explicit.clone(), Some(home)),
+            ]
+        );
+
+        // Poll 2: other succeeds -> r_other resolves to other.
+        phase.store(2, Ordering::SeqCst);
+        state.refresh(&p);
+        assert!(state.all_worlds_known());
+        let wanted_2 = state.wanted(&p);
+        let pairs_2: Vec<_> = wanted_2.iter().map(|l| (l.room.clone(), l.place)).collect();
+        assert_eq!(
+            pairs_2,
+            [
+                (p_room, Some(home)),
+                (r_other, Some(other)),
+                (r_explicit, Some(home)),
+            ]
+        );
+
+        // Poll 3: other fails transiently -> r_other keeps its resolved other place.
+        phase.store(3, Ordering::SeqCst);
+        state.refresh(&p);
+        assert!(state.all_worlds_known());
+        assert_eq!(state.wanted(&p), wanted_2);
     }
 }
