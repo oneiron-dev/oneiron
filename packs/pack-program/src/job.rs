@@ -399,6 +399,9 @@ fn wake(
     Ok(())
 }
 
+/// How many bytes of a kept job's output the host keeps (matches `hosts/node/src/outside/process.rs`).
+pub(crate) const MAX_KEPT_LOG_BYTES: u64 = 64 << 20;
+
 /// A stretch of a kept job's output, if this machine has it.
 pub(crate) fn output(
     core: &dyn CoreCalls,
@@ -410,15 +413,18 @@ pub(crate) fn output(
     };
     let told: Option<(Vec<u8>, u64)> = host(core, PORT_OUTPUT, out(&(job, asked.from, asked.len)))?;
     Ok(told.map(|(mut bytes, total)| {
-        // A character cut by the stretch's end is left to the next stretch.
-        if let Err(cut) = std::str::from_utf8(&bytes)
+        let reached_end = asked.from.saturating_add(bytes.len() as u64) >= total;
+        let can_grow = seen.state == State::Running && total < MAX_KEPT_LOG_BYTES;
+        // A character cut by the stretch's end is left to the next stretch while more bytes can still arrive.
+        if (!reached_end || can_grow)
+            && let Err(cut) = std::str::from_utf8(&bytes)
             && cut.error_len().is_none()
         {
             bytes.truncate(cut.valid_up_to());
         }
         OutputSeen {
             from: asked.from,
-            next: asked.from + bytes.len() as u64,
+            next: asked.from.saturating_add(bytes.len() as u64),
             total,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         }
@@ -545,4 +551,210 @@ fn program_output_withholds_incomplete_leading_multibyte_utf8_without_advancing(
     let invalid = read(complete.next, 1);
     assert_eq!(invalid.text, "\u{fffd}");
     assert_eq!(invalid.next, 8);
+}
+
+#[test]
+fn c4_fix_hold_ended_and_stopped_runs_flush_incomplete_utf8_tail_at_eof() {
+    use core_pack_api::PortAnswer;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, id};
+
+    let make_run = |state| {
+        let cx = call_of_a_person(Place::whole_world(id("world")), 1, Default::default());
+        let run = RunRow {
+            asked: RunArgs {
+                work: "read".into(),
+                worktree: String::new(),
+                command: String::new(),
+                expect: String::new(),
+                env: Vec::new(),
+            },
+            who: cx.actor.id,
+            machine: None,
+            state,
+            exit: (state == State::Ended).then_some(0),
+            millis: 0,
+            last_lines: Vec::new(),
+            last_error_lines: Vec::new(),
+            not_started: None,
+        };
+        let mut viewed = seen(run.asked.work.clone(), run, None, None);
+        viewed.receipt = Some(id("job").to_hex());
+        (cx, viewed)
+    };
+
+    let body = crate::body();
+    for state in [State::Ended, State::Stopped, State::Cut] {
+        for (log, start_from, stretch_len, expected) in [
+            (&[b'a', 0xc3][..], 0u64, 2usize, "a\u{fffd}"),
+            (&[b'a', 0xc3][..], 1u64, 2usize, "\u{fffd}"),
+            (&[0xc3][..], 0u64, 2usize, "\u{fffd}"),
+            (&[b'a', 0xe2, 0x82][..], 0u64, 3usize, "a\u{fffd}"),
+            (&[b'a', 0xe2, 0x82][..], 1u64, 2usize, "\u{fffd}"),
+            (&[b'a', 0xc3, 0xa9, 0xc3][..], 0u64, 2usize, "aé\u{fffd}"),
+        ] {
+            let (cx, viewed) = make_run(state);
+            let core = BodyAlone::new(&body, cx, Rows::default(), []);
+            let total = log.len() as u64;
+            let mut from = start_from;
+            let mut text = String::new();
+            let mut steps = 0usize;
+            while from < total {
+                assert!(steps < 8, "reader loop did not terminate for {state:?}");
+                steps += 1;
+                let end = (from as usize + stretch_len).min(log.len());
+                let slice = log[from as usize..end].to_vec();
+                core.answers
+                    .borrow_mut()
+                    .push_back(PortAnswer::Answered(out(&Some((slice, total)))));
+                let piece = output(
+                    &core,
+                    &viewed,
+                    Stretch {
+                        from,
+                        len: stretch_len as u64,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(piece.from, from);
+                assert_eq!(piece.total, total);
+                assert!(
+                    piece.next > from,
+                    "reader stalled at offset {from}/{total} for {state:?}"
+                );
+                text.push_str(&piece.text);
+                from = piece.next;
+            }
+            assert_eq!(from, total);
+            assert_eq!(text, expected);
+        }
+    }
+
+    // An interior stretch of an Ended run that splits a valid 2-byte UTF-8 character ("é")
+    // still withholds the leading byte so the next stretch reads "é" intact.
+    let (cx, ended) = make_run(State::Ended);
+    let log = "aé".as_bytes();
+    let total = log.len() as u64;
+    let core = BodyAlone::new(
+        &body,
+        cx,
+        Rows::default(),
+        [
+            PortAnswer::Answered(out(&Some((&log[0..2], total)))),
+            PortAnswer::Answered(out(&Some((&log[1..3], total)))),
+            PortAnswer::Answered(out(&Some((vec![0xc3u8], 2u64)))),
+            PortAnswer::Answered(out(&Some(("é".as_bytes(), 2u64)))),
+        ],
+    );
+    let first = output(&core, &ended, Stretch { from: 0, len: 2 })
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.text, "a");
+    assert_eq!(first.next, 1);
+    assert_eq!(first.total, 3);
+    let second = output(
+        &core,
+        &ended,
+        Stretch {
+            from: first.next,
+            len: 2,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(second.text, "é");
+    assert_eq!(second.next, 3);
+    assert_eq!(second.total, 3);
+    assert_eq!(first.text + &second.text, "aé");
+
+    let split = output(&core, &ended, Stretch { from: 0, len: 1 })
+        .unwrap()
+        .unwrap();
+    assert!(split.text.is_empty());
+    assert_eq!(split.next, 0);
+    let whole = output(
+        &core,
+        &ended,
+        Stretch {
+            from: split.next,
+            len: 2,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(whole.text, "é");
+    assert_eq!(whole.next, 2);
+}
+
+#[test]
+fn c4_fix_hold_running_run_at_64mib_cap_flushes_incomplete_utf8_tail_while_below_cap_withholds() {
+    use core_pack_api::PortAnswer;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, id};
+
+    let cx = call_of_a_person(Place::whole_world(id("world")), 1, Default::default());
+    let run = RunRow {
+        asked: RunArgs {
+            work: "read".into(),
+            worktree: String::new(),
+            command: String::new(),
+            expect: String::new(),
+            env: Vec::new(),
+        },
+        who: cx.actor.id,
+        machine: None,
+        state: State::Running,
+        exit: None,
+        millis: 0,
+        last_lines: Vec::new(),
+        last_error_lines: Vec::new(),
+        not_started: None,
+    };
+    let mut running = seen(run.asked.work.clone(), run, None, None);
+    running.receipt = Some(id("job").to_hex());
+
+    let cap = MAX_KEPT_LOG_BYTES;
+    assert_eq!(cap, 64 << 20);
+    let below_cap = cap - 1;
+    let body = crate::body();
+    let core = BodyAlone::new(
+        &body,
+        cx,
+        Rows::default(),
+        [
+            // At the 64 MiB cap EOF: no more bytes can be kept, so [0xe2, 0x82] flushes lossily.
+            PortAnswer::Answered(out(&Some((vec![0xe2u8, 0x82], cap)))),
+            // At the 64 MiB cap interior stretch: more bytes follow before `total`, so withhold.
+            PortAnswer::Answered(out(&Some((vec![0xe2u8, 0x82], cap)))),
+            // Below the 64 MiB cap at current EOF: log can still grow, so withhold.
+            PortAnswer::Answered(out(&Some((vec![0xe2u8, 0x82], below_cap)))),
+            // Once the final byte arrives, the complete UTF-8 character reads cleanly.
+            PortAnswer::Answered(out(&Some(("€".as_bytes(), cap)))),
+        ],
+    );
+    let read = |from, len| {
+        output(&core, &running, Stretch { from, len })
+            .unwrap()
+            .unwrap()
+    };
+
+    let at_cap_eof = read(cap - 2, 2);
+    assert_eq!(at_cap_eof.from, cap - 2);
+    assert_eq!(at_cap_eof.text, "\u{fffd}");
+    assert_eq!(at_cap_eof.next, cap);
+    assert_eq!(at_cap_eof.total, cap);
+
+    let at_cap_interior = read(0, 2);
+    assert!(at_cap_interior.text.is_empty());
+    assert_eq!(at_cap_interior.next, 0);
+    assert_eq!(at_cap_interior.total, cap);
+
+    let below_cap_eof = read(below_cap - 2, 2);
+    assert!(below_cap_eof.text.is_empty());
+    assert_eq!(below_cap_eof.next, below_cap - 2);
+    assert_eq!(below_cap_eof.total, below_cap);
+
+    let completed = read(below_cap_eof.next, 3);
+    assert_eq!(completed.text, "€");
+    assert_eq!(completed.next, cap);
+    assert_eq!(completed.total, cap);
 }
