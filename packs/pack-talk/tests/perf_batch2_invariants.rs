@@ -444,7 +444,7 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
             asks.asks.iter().map(|ask| ask.turn).collect::<Vec<Id>>()
         })
     };
-    let asks_of_the_place = |lab: &mut Lab, changed: Changed| {
+    let asks_of_the_place = |lab: &mut Lab, carrier: LetIn, changed: Changed| {
         let args = PlaceAsksArgs {
             room: Some(lab.room.id),
         };
@@ -474,7 +474,7 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
     lab.enter(room);
     for changed in [Changed::new(), vec![unindexed(room.id)]] {
         let (asks, _) = asks_of_bo(&mut lab, room.place, changed.clone());
-        let (placed, _) = asks_of_the_place(&mut lab, changed);
+        let (placed, _) = asks_of_the_place(&mut lab, carrier, changed);
         assert_eq!((asks, ids(&placed)), (vec![open.turn], vec![open.turn]));
     }
     let (asks, looks) = asks_of_bo(&mut lab, aside, Changed::new());
@@ -500,7 +500,11 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
         assert_eq!(asks, [open.turn]);
     }
 
-    lab.enter(home);
+    // The Gate does not keep sums for a reader with nested-room exclusions. Check reuse
+    // in a room without those exclusions, with the same carrier powers.
+    let mut lab = Lab::open();
+    let home = lab.room;
+    let (lead, carrier) = (lab.lead("lead"), lab.carrier("carrier"));
     let handlers = json!({
         "ask": {"via": "relay", "accepts": ["ask"]},
         "job": {"via": "ticket", "accepts": ["job"]},
@@ -523,10 +527,10 @@ fn place_asks_and_open_asks_preserve_results_and_private_thread_isolation() {
     ] {
         lab.job_end(Some(carrier.key), &words);
     }
-    let (first, looks) = asks_of_the_place(&mut lab, Changed::new());
+    let (first, looks) = asks_of_the_place(&mut lab, carrier, Changed::new());
     assert_eq!(ids(&first), [ask.turn, in_words, in_digits, below]);
-    let (next, later) = asks_of_the_place(&mut lab, Changed::new());
-    let (whole, _) = asks_of_the_place(&mut lab, vec![unindexed(home.id)]);
+    let (next, later) = asks_of_the_place(&mut lab, carrier, Changed::new());
+    let (whole, _) = asks_of_the_place(&mut lab, carrier, vec![unindexed(home.id)]);
     assert_eq!((&next, &whole), (&first, &first));
     let ends = under(kinds::ROOM_INDEX, home.id, "/index/j/");
     let read = [&looks, &later].map(|looks| looks_at(looks, &ends).len());
