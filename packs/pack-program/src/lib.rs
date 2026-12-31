@@ -153,6 +153,8 @@ pub mod keys {
     /// Read at the act's place; the receipt names it. Empty by default: the fence alone. RISKY, as the scan: only the
     /// Owner's own act sets it, so a seat's own request for more is refused.
     pub const RUN_ADMIT: Name = Name::new("program.run.admit");
+    /// Per-process address space of a fenced run, in bytes. Zero leaves the host's ceiling in force.
+    pub const RUN_MEMORY_BYTES: Name = Name::new("program.run.memory_bytes");
     pub const FUNDING_MAX_NEW_SPEND: Name = Name::new("program.funding.max_new_spend");
     pub const ADMIT_MIN_DISK_HEADROOM_BYTES: Name =
         Name::new("program.admit.min_disk_headroom_bytes");
@@ -316,8 +318,16 @@ pub mod words {
     ];
 }
 
-fn admission_keys() -> [KeyDecl; 8] {
+fn admission_keys() -> [KeyDecl; 9] {
     [
+        KeyDecl::new(
+            keys::RUN_MEMORY_BYTES,
+            Value::Int(0),
+            Value::Int(0),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
         KeyDecl::new(
             keys::FUNDING_MAX_NEW_SPEND,
             Value::Int(0),
@@ -502,6 +512,7 @@ pub fn declaration() -> Declaration {
             &[EFFECT_ROWS],
         )
         .calling(PORT, PORT_DIGEST)
+        .calling(PORT, PORT_OUTPUT)
     };
     let hand_in = VerbDecl::write(
         verbs::HAND_IN,

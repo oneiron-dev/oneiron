@@ -15,10 +15,12 @@ The risky Setting `program.run.admit` lets the Owner admit extra access
 at the vault or project: space-separated `read:<folder>`, `write:<folder>`, `tmp:<folder>` and `sockets:local`.
 The default is empty. A seat cannot grant itself more in its request.
 
-The host uses eight more risky Settings for funding, admission and stalled work, at the vault or project:
+The host uses nine more risky Settings at the vault or project. Only the resolved admission settings
+reach the runner. A caller cannot set a memory limit through run arguments or environment variables.
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
+| `program.run.memory_bytes` | 0 | A positive byte count narrows the host's per-process address space ceiling for fenced runs. Zero keeps the host ceiling. |
 | `program.funding.max_new_spend` | 0 | Maximum new spend; none by default. |
 | `program.admit.min_disk_headroom_bytes` | 2 GiB | Disk space to leave free. |
 | `program.admit.min_ram_headroom_bytes` | 1 GiB | RAM to leave free. |
@@ -48,15 +50,17 @@ The host uses eight more risky Settings for funding, admission and stalled work,
   will be told in: the one at the act's place that the starter is in; with no such room its end wakes nobody, and the
   start says so (`wakes_in` null). When the program ends the job end is written there once (`talk.turn.job_end`),
   addressed to the starter, naming the job, its work id, how it reads and its last line. A fork of a resident is the same
-  person, so its job wakes the resident. While it runs `program.read` also answers a stretch of its output:
-  `{"work", "output": {"from", "len"}}` instead of the work id alone, at most 64 KiB at once, `next` where to read on;
-  its two outputs come mixed as they were printed when it runs behind the fence. After its end the last lines are on the
-  receipt.
+  person, so its job wakes the resident. Use `program.read` with `{"work", "output": {"from", "len"}}`
+  to read combined output during or after the run (`Running`, `Ended`, `Stopped` or `Cut`). Offsets and lengths are
+  in bytes, at most 64 KiB at once; continue at `next` up to `total`. The host keeps up to the first 64 MiB per job
+  in the vault's `program-logs` folder across restarts. A machine with no log returns no stretch. The receipt still
+  carries the last lines.
   THE STEP: `job.inputs` names the files and folders of the worktree the command reads, and makes the run a step of the
-  build cache. The host reads them; with the command, the environment pairs, the system and the fence they are the step's
-  key. An unchanged step is answered `served` with its kept exit code and last lines: nothing is started and no run is
-  kept. A run that ended with exit 0 is stored, unless an input changed while it ran; any other is not. What is not named
-  is not looked at (a tool of the machine, a file behind a link, git's own files), and files a run makes are not kept.
+  build cache. The key includes the inputs the host reads, command, environment pairs, OS, architecture, fence,
+  admissions, any positive memory cap and the host's `rustc`, `cargo` and `cargo-blink` versions (or `absent`,
+  probed once per host process). An unchanged step is answered `served` with the kept exit code and log lines:
+  nothing starts and no run is kept. Only exit 0 with unchanged inputs is stored. The cache takes up to the first
+  4 MiB of the log, or the last lines if the log is unavailable. Files a run makes are not kept.
   What the end could not do (wake the starter, store it) never costs the run its end: `undone` says it, with the word.
   THE OWNER IS ASKED FIRST: both are work this pack starts by itself, and such work asks, unless the Owner's mode row
   says that reversible work never does. The run's end does not wait for him: `undone` names what waited then, and his

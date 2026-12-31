@@ -140,3 +140,242 @@ fn what_an_end_asks_the_owner_for_is_done_at_his_yes() {
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(home.wakes(), [[home.resident.person.0]]);
 }
+
+mod build_bench {
+    use super::*;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View, Want};
+    use core_pack_api::{
+        ActInput, BoundEnvelope, CompiledBody, ContentHash, CoreCalls, FarAnswer, InnerCall,
+        OutcomeTold, OutsideOutcome, PortAnswer, PortCall, RequestFrame, RequestKey,
+    };
+    use forms_code_verification::Fence;
+    use pack_program::forms::Stretch;
+    use pack_program::job::{ROOMS, cache};
+    use pack_program::{PORT, PORT_DIGEST, PORT_OUTPUT, PORT_RUN, keys};
+    use proofs_host::models::{Rows, call_of_a_person, encode, id, stamp};
+    use proofs_host::{decode, frame};
+    use std::cell::{Cell, RefCell};
+
+    const MEMORY: i64 = 256 << 20;
+
+    struct Bench {
+        blink: Cell<&'static str>,
+        spawns: Cell<u32>,
+        log: String,
+        stored: RefCell<Option<(cache::ReapiDigest, cache::Kept)>>,
+    }
+
+    fn key(step: &cache::Step) -> cache::ReapiDigest {
+        let bytes = encode(step);
+        cache::ReapiDigest {
+            hash: ContentHash::of(&bytes).0,
+            size_bytes: bytes.len() as u64,
+        }
+    }
+
+    impl CoreCalls for Bench {
+        fn owners(&self) -> Result<Vec<Id>, Refusal> {
+            Ok(Vec::new())
+        }
+
+        fn call_port(
+            &self,
+            call: &PortCall,
+            bytes: &[u8],
+            _: Option<&BoundEnvelope>,
+        ) -> PortAnswer {
+            assert_eq!(call.port, PORT);
+            let op = &call.operation;
+            if op == &PORT_DIGEST {
+                let tools = vec![("cargo_blink", self.blink.get())];
+                return PortAnswer::Answered(encode(&(tools, vec![([5u8; 32], 42u64)])));
+            }
+            if op == &PORT_OUTPUT {
+                let (run, from, len): (Id, u64, u64) = decode(bytes);
+                assert_eq!(run, id("first"));
+                assert!(len <= 64 << 10);
+                let end = (from + len).min(self.log.len() as u64);
+                let piece = &self.log.as_bytes()[from as usize..end as usize];
+                return PortAnswer::Answered(encode(&Some((piece, self.log.len() as u64))));
+            }
+            assert_eq!(op, &PORT_RUN);
+            let frame = RequestFrame::read(bytes).unwrap();
+            let run: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+            assert_eq!(run["live"], true);
+            assert_eq!(run["admission"]["program.run.memory_bytes"], MEMORY);
+            assert!(run.get("program.run.memory_bytes").is_none());
+            self.spawns.set(self.spawns.get() + 1);
+            PortAnswer::Journalled(RequestKey {
+                act: if self.spawns.get() == 1 {
+                    id("first")
+                } else {
+                    id("third")
+                },
+                number: 0,
+            })
+        }
+
+        fn call_verb(&self, verb: &Name, bytes: &[u8]) -> InnerCall {
+            let frame: ActInput = decode(bytes);
+            let args = &frame.args;
+            let answer = if verb == &ROOMS {
+                encode(&Vec::<Id>::new())
+            } else if verb == &cache::KEY {
+                encode(&key(&decode(args)))
+            } else if verb == &cache::LOOKUP {
+                let (asked, _, _, log): (
+                    cache::ReapiDigest,
+                    Option<Id>,
+                    Option<()>,
+                    Option<Stretch>,
+                ) = decode(args);
+                let stored = self.stored.borrow();
+                let found = match stored.as_ref() {
+                    Some((digest, kept)) if *digest == asked => {
+                        let mut hit = kept.clone();
+                        if log.is_none() {
+                            hit.log.clear();
+                        }
+                        cache::Found::Hit(hit)
+                    }
+                    _ => cache::Found::Missed,
+                };
+                encode(&found)
+            } else {
+                assert_eq!(verb, &cache::STORE);
+                type Files = Vec<(String, Vec<u8>)>;
+                type Store = (cache::Step, Files, i32, Vec<u8>, Id, Id, Fence);
+                let (step, _, exit_code, log, run, run_tree, fence): Store = decode(args);
+                assert_eq!(step.inputs[0].0, "Makefile");
+                let platform = &step.platform;
+                assert!(platform.contains(&("cargo_blink".into(), "0.4.0".into())));
+                assert!(platform.contains(&("memory_bytes".into(), MEMORY.to_string())));
+                assert_eq!(log, self.log.as_bytes());
+                let result = id("result");
+                let kept = cache::Kept {
+                    result,
+                    outputs: vec![],
+                    exit_code,
+                    log_bytes: log.len() as u64,
+                    log,
+                    run,
+                    run_tree,
+                    fence,
+                    bytes: None,
+                };
+                let digest = key(&step);
+                self.stored.replace(Some((digest, kept)));
+                encode(&(digest, result, 0u32, true))
+            };
+            InnerCall::Done(answer)
+        }
+
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            unreachable!()
+        }
+
+        fn read_blob(
+            &self,
+            _: &dyn View,
+            _: &RowKey,
+            _: &BlobHash,
+            _: ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            unreachable!()
+        }
+
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn build_bench_c4_kept_job_caches_full_log_serves_second_run_and_invalidates_on_toolchain_change()
+     {
+        let bench = Bench {
+            blink: Cell::new("0.4.0"),
+            spawns: Cell::new(0),
+            log: format!("clean\n{}done\n", "compiling\n".repeat(7000)),
+            stored: RefCell::default(),
+        };
+        let mut rows = Rows::default();
+        let mut call = |verb: Name, label: &str, args| {
+            let mut cx = call_of_a_person(log_place(), 1, Default::default());
+            cx.act = id(label);
+            cx.settings
+                .insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
+            let answer = body()
+                .call(&verb, &cx, &rows, &frame(args), &bench)
+                .unwrap();
+            for want in answer.batch.wants {
+                let Want::Put(draft) = want else {
+                    panic!("a run only puts rows")
+                };
+                let (key, row) = draft.stamped(&stamp(label));
+                rows.0.insert(key, row);
+            }
+            answer.output
+        };
+        let run = RunAsked {
+            work: "build".into(),
+            worktree: "/wt".into(),
+            command: "make clean all".into(),
+            expect: "done".into(),
+            env: vec![],
+            job: Some(JobAsked {
+                inputs: vec!["Makefile".into()],
+            }),
+        };
+        let first: StartSeen = decode(&call(verbs::RUN, "first", encode(&run)));
+        assert_eq!(first.state, State::Running);
+        assert_eq!(bench.spawns.get(), 1);
+        let end = serde_json::json!({"exit": 0, "millis": 1, "out": ["done"], "err": []});
+        let far = FarAnswer {
+            status: 200,
+            body: serde_json::to_vec(&end).unwrap(),
+            ..FarAnswer::default()
+        };
+        let outcome = OutcomeTold {
+            act: id("first"),
+            request: 0,
+            port: PORT,
+            outcome: OutsideOutcome::Sent {
+                answer: far.encode(),
+            },
+        };
+        call(verbs::OUTCOME, "end", encode(&outcome));
+        let mut read = String::new();
+        while read.len() < bench.log.len() {
+            let asked = RunRead {
+                work: run.work.clone(),
+                output: Some(Stretch {
+                    from: read.len() as u64,
+                    len: 64 << 10,
+                }),
+            };
+            let seen: RunSeen = decode(&call(verbs::READ, "read", encode(&asked)));
+            assert_eq!(seen.state, State::Ended);
+            let piece = seen.job.unwrap().output.unwrap();
+            assert!(!piece.text.is_empty());
+            read.push_str(&piece.text);
+            assert_eq!(piece.next, read.len() as u64);
+        }
+        assert_eq!(read, bench.log);
+        let second: StartSeen = decode(&call(verbs::RUN, "second", encode(&run)));
+        let served = second.job.unwrap().served.unwrap();
+        assert_eq!(served.run, id("first"));
+        assert_eq!(served.last_lines, bench.log.lines().collect::<Vec<_>>());
+        assert_eq!(bench.spawns.get(), 1);
+        bench.blink.set("0.4.1");
+        let third: StartSeen = decode(&call(verbs::RUN, "third", encode(&run)));
+        assert_eq!(third.state, State::Running);
+        assert_eq!(bench.spawns.get(), 2);
+    }
+}

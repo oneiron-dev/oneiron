@@ -23,7 +23,7 @@
 //! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
 //!
 //! A KEPT JOB (row a-residents-long-command-runs-as-a-kept-job-its-end-wakes-it): with `"live": true` the run's output can
-//! be read by stretches while it runs (the local operation `program.process.output`); `{"stop":"<act>"}`, in the place
+//! be read by stretches during and after the run (the local operation `program.process.output`); `{"stop":"<act>"}`, in the place
 //! of a run, ends the run of that act, its whole group of processes with it, and its answer's `exit` is then null with
 //! no `refused`; the local operation `program.process.digest` reads the inputs of a step (`super::step_inputs`).
 
@@ -42,11 +42,11 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
 /// WHO EACH KEY SPEAKS FOR (row carriage-carries-own-key-only): every key bound to a person who is in, with that
@@ -166,8 +166,144 @@ impl Runs {
     }
 }
 
-/// How many bytes of a running job's output one read hands out at most.
+/// How many bytes of a job's output one read hands out at most.
 const STRETCH: u64 = 64 << 10;
+const MAX_KEPT_LOG_BYTES: u64 = 64 << 20;
+
+/// The directory itself indexes logs by act. Vault logs need no in-memory index
+/// to rebuild on restart; a port without a vault owns its private directory.
+#[derive(Debug, Default)]
+struct KeptLogs {
+    vault: Option<PathBuf>,
+    temporary: OnceLock<std::io::Result<PathBuf>>,
+}
+
+impl KeptLogs {
+    fn path(&self, act: Id) -> Option<PathBuf> {
+        let dir = self
+            .vault
+            .as_ref()
+            .or_else(|| self.temporary.get()?.as_ref().ok())?;
+        Some(dir.join(format!("{}.log", act.to_hex())))
+    }
+
+    fn keep(&self, act: Id, stamp: &str, log: &Path, errors: Option<&Path>) -> std::io::Result<()> {
+        let dir = if let Some(dir) = &self.vault {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(dir)?;
+            dir
+        } else {
+            self.temporary
+                .get_or_init(|| {
+                    let dir = std::env::temp_dir().join(format!("host-node-program-logs-{stamp}"));
+                    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+                    Ok(dir)
+                })
+                .as_ref()
+                .map_err(|e| std::io::Error::from(e.kind()))?
+        };
+        // The vault can be on another filesystem. Publish only a completed copy.
+        let pending = dir.join(format!("{stamp}.tmp"));
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&pending)?;
+        let mut publish = || {
+            let mut source = File::open(log)?.take(MAX_KEPT_LOG_BYTES);
+            let n = std::io::copy(&mut source, &mut file)?;
+            if let Some(path) = errors {
+                let mut rest = File::open(path)?.take(MAX_KEPT_LOG_BYTES - n);
+                std::io::copy(&mut rest, &mut file)?;
+            }
+            std::fs::rename(&pending, self.path(act).expect("log directory"))
+        };
+        let result = publish();
+        if result.is_err() {
+            let _ = std::fs::remove_file(pending);
+        }
+        result
+    }
+}
+
+impl Drop for KeptLogs {
+    fn drop(&mut self) {
+        if let Some(Ok(dir)) = self.temporary.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn platform_with_tools(
+    rustc: Option<&str>,
+    cargo: Option<&str>,
+    cargo_blink: Option<&str>,
+) -> Vec<(String, String)> {
+    [
+        ("os", std::env::consts::OS),
+        ("arch", std::env::consts::ARCH),
+        ("rustc", rustc.unwrap_or("absent")),
+        ("cargo", cargo.unwrap_or("absent")),
+        ("cargo_blink", cargo_blink.unwrap_or("absent")),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .into()
+}
+
+/// A missing or unresponsive tool must not block digest reads. Don't wait for EOF:
+/// another process started by a wrapper could still have its stdout open.
+fn tool_version(tool: &Path) -> Option<String> {
+    let mut child = Command::new(tool)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if started.elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut stdout = child.stdout?;
+    rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK).ok()?;
+    let mut buffer = [0; 4096];
+    let n = stdout.read(&mut buffer).ok()?;
+    let version = std::str::from_utf8(&buffer[..n])
+        .ok()?
+        .lines()
+        .next()?
+        .trim();
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+fn host_platform() -> Vec<(String, String)> {
+    let blink = tool_version(Path::new("cargo-blink")).or_else(|| {
+        [("CARGO_HOME", "bin"), ("HOME", ".local/bin")]
+            .into_iter()
+            .find_map(|(base, bin)| {
+                let dir = PathBuf::from(std::env::var_os(base)?);
+                tool_version(&dir.join(bin).join("cargo-blink"))
+            })
+    });
+    platform_with_tools(
+        tool_version(Path::new("rustc")).as_deref(),
+        tool_version(Path::new("cargo")).as_deref(),
+        blink.as_deref(),
+    )
+}
 
 fn not_here<W: Into<String>>(why: W) -> Refusal {
     Refusal::new(core_gate::words::NOT_AVAILABLE_HERE, why.into())
@@ -759,6 +895,7 @@ pub struct ProcessPort {
     /// Explicit opt-in override for `sandbox.unproven_fence.disclaim_responsibility` (default `false`).
     disclaim_override: bool,
     runs: Runs,
+    kept_logs: Arc<KeptLogs>,
 }
 
 impl ProcessPort {
@@ -807,6 +944,10 @@ impl ProcessPort {
         folders.extend(hidden.iter().cloned());
         ProcessPort {
             confine: Confine::new(&folders, kept),
+            kept_logs: Arc::new(KeptLogs {
+                vault: Some(Path::new(data).join("program-logs")),
+                temporary: OnceLock::new(),
+            }),
             doors: kept.iter().map(std::path::PathBuf::from).collect(),
             ..Self::default()
         }
@@ -837,16 +978,25 @@ impl ProcessPort {
     }
 
     /// A stretch of the output of the run of an act as it stands, and how long the output is by now; none: that run is no
-    /// kept job, or it does not run here now.
+    /// kept job, or this machine has no log for it.
     fn output_of(&self, request: &[u8]) -> Result<Vec<u8>, Refusal> {
         let asked = postcard::from_bytes::<(Id, u64, u64)>(request);
         let (act, from, most) = asked.map_err(|_| not_here("the request names no run's output"))?;
-        let path = self.runs.kept().get(&act).and_then(|run| run.output.clone());
-        let read = path.and_then(|path| {
-            let (mut file, mut bytes) = (File::open(path).ok()?, Vec::new());
-            file.seek(SeekFrom::Start(from)).ok()?;
-            (&file).take(most.min(STRETCH)).read_to_end(&mut bytes).ok()?;
-            Some((bytes, file.metadata().ok()?.len()))
+        let active = self
+            .runs
+            .kept()
+            .get(&act)
+            .and_then(|run| File::open(run.output.as_ref()?).ok());
+        let file = active.or_else(|| File::open(self.kept_logs.path(act)?).ok());
+        let read = file.and_then(|mut file| {
+            let total = file.metadata().ok()?.len().min(MAX_KEPT_LOG_BYTES);
+            let len = most.min(STRETCH).min(total.saturating_sub(from));
+            let mut bytes = Vec::new();
+            if len != 0 {
+                file.seek(SeekFrom::Start(from)).ok()?;
+                file.take(len).read_to_end(&mut bytes).ok()?;
+            }
+            Some((bytes, total))
         });
         Ok(postcard::to_allocvec(&read).expect("plain data"))
     }
@@ -858,7 +1008,8 @@ impl ProcessPort {
         let hidden = self.confine.hidden_now();
         let read = super::step_inputs::digests(Path::new(&worktree), &inputs, &hidden);
         let read = read.map_err(not_here)?;
-        let platform = vec![("os", std::env::consts::OS), ("arch", std::env::consts::ARCH)];
+        static PLATFORM: OnceLock<Vec<(String, String)>> = OnceLock::new();
+        let platform = PLATFORM.get_or_init(host_platform);
         Ok(postcard::to_allocvec(&(platform, read)).expect("plain data"))
     }
 
@@ -971,12 +1122,21 @@ pub(super) struct Asked {
     pub(super) actor: String,
 }
 
+/// Only the server-resolved admission object supplies a fenced shell's limit.
+#[derive(Default, Deserialize)]
+struct RunAdmission {
+    #[serde(flatten)]
+    policy: Policy,
+    #[serde(default, rename = "program.run.memory_bytes")]
+    memory_bytes: u64,
+}
+
 /// What a request says of kept jobs: that the run it asks for is one, whose output is read while it runs; or, in the
 /// place of a run, the act of the run to stop.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct JobAsked {
-    admission: Policy,
+struct JobAsked<A = Policy> {
+    admission: A,
     live: bool,
     stop: Option<Id>,
 }
@@ -1116,7 +1276,7 @@ impl OutsidePort for ProcessPort {
         if wire.destination.is_empty() {
             return SendOutcome::Failed { why: "the request names no destination".to_string() };
         }
-        let Ok(job) = serde_json::from_slice::<JobAsked>(&wire.payload) else {
+        let Ok(job) = serde_json::from_slice::<JobAsked<RunAdmission>>(&wire.payload) else {
             return SendOutcome::Failed {
                 why: format!("{QUEUED}: invalid program admission settings"),
             };
@@ -1179,7 +1339,9 @@ impl OutsidePort for ProcessPort {
         let stamp = compile.order.to_hex();
         let out_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.out"));
         let err_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.err"));
-        let (out_file, err_file) = match (File::create(&out_path), File::create(&err_path)) {
+        let mut output = File::options();
+        output.write(true).create_new(true).mode(0o600);
+        let (out_file, err_file) = match (output.open(&out_path), output.open(&err_path)) {
             (Ok(out), Ok(err)) => (out, err),
             (out, err) => {
                 let _ = std::fs::remove_file(&out_path);
@@ -1256,6 +1418,9 @@ impl OutsidePort for ProcessPort {
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }
+                if job.admission.memory_bytes > 0 {
+                    command.args(["--memory-bytes", &job.admission.memory_bytes.to_string()]);
+                }
                 if job.live {
                     command.arg("--live");
                 }
@@ -1302,7 +1467,7 @@ impl OutsidePort for ProcessPort {
             Ok((child, group))
         };
         let (mut child, mut slot) =
-            match LocalSlot::start(Path::new(&asked.worktree), compile, job.admission, start) {
+            match LocalSlot::start(Path::new(&asked.worktree), compile, job.admission.policy, start) {
                 Ok(unit) => unit,
                 Err(reason) => {
                     let _ = std::fs::remove_file(&out_path);
@@ -1344,8 +1509,14 @@ impl OutsidePort for ProcessPort {
             )
             .1
         };
-        let ended = self.runs.ended(act);
-        if ended.stopped {
+        // Detach the watcher before reaping the group, but keep the live file readable
+        // until its bounded copy has been published.
+        let (stopped, _watched) = {
+            let mut runs = self.runs.kept();
+            let run = runs.entry(act).or_default();
+            (run.stopped, run.watched.take())
+        };
+        if stopped {
             // The program has ended and may have left others of its group behind: a stopped run ends whole.
             super::native_stop::signal_group(child.id(), libc::SIGKILL);
         }
@@ -1358,6 +1529,14 @@ impl OutsidePort for ProcessPort {
             super::native_stop::signal_group(watcher.id(), libc::SIGKILL);
             let _ = watcher.wait();
         }
+        if job.live {
+            // The fenced guest already interleaves both streams on the runner's stderr.
+            // Outside the fence preserve stdout offsets and append the separate stderr.
+            let log = if fenced { &err_path } else { &out_path };
+            let errors = (!fenced).then_some(err_path.as_path());
+            let _ = self.kept_logs.keep(act, &stamp, log, errors);
+        }
+        self.runs.ended(act);
         let status = match status {
             Ok(status) => status,
             Err(_) => {
@@ -1369,7 +1548,7 @@ impl OutsidePort for ProcessPort {
         if group_empty(group) {
             let _ = slot.reaped();
         }
-        let mut body = if ended.stopped || recovery.as_ref().is_some_and(|r| r.terminated) {
+        let mut body = if stopped || recovery.as_ref().is_some_and(|r| r.terminated) {
             // However the program took the signal, it did not end by itself: it has no exit code.
             let out = if !fenced {
                 last_lines(&out_path, asked.keep)
@@ -1446,6 +1625,85 @@ pub(super) mod tests {
             within_ms: None,
         };
         postcard::to_allocvec(&wire).expect("a wire request encodes: plain data")
+    }
+
+    #[test]
+    fn build_bench_c4_kept_log_readable_in_stretches_after_run_ends() {
+        let disk = Machine::new();
+        let vault = || {
+            ProcessPort::of_vault(
+                disk.data().to_str().unwrap(),
+                disk.keys().to_str().unwrap(),
+                &[],
+                &[],
+            )
+        };
+        let work = disk.folder();
+        let run = |port: &ProcessPort, live: bool, command: &str| {
+            let request = wire(json!({
+                "worktree": work, "command": command, "owners": true,
+                "env": [], "keep": 20, "live": live,
+            }));
+            let SendOutcome::Sent { answer } = port.send(act(), &request) else {
+                panic!("run not sent");
+            };
+            let far = FarAnswer::read(&answer).unwrap();
+            let body: Value = serde_json::from_slice(&far.body).unwrap();
+            assert_eq!(body["exit"], 0);
+            let stamp = body["compile"]["job"]["order"].as_str().unwrap();
+            for suffix in ["out", "err"] {
+                let name = format!("host-node-program-{stamp}.{suffix}");
+                assert!(!std::env::temp_dir().join(name).exists());
+            }
+            body
+        };
+        let read = |port: &ProcessPort, from: u64| {
+            let request = postcard::to_allocvec(&(act(), from, STRETCH * 2)).unwrap();
+            let answer = port.output_of(&request).unwrap();
+            postcard::from_bytes::<Option<(Vec<u8>, u64)>>(&answer).unwrap()
+        };
+        let port = vault();
+        run(&port, false, "echo not-kept");
+        assert!(read(&port, 0).is_none());
+        let command = "seq 1 16000; echo diagnostic >&2";
+        let body = run(&port, true, command);
+        assert_eq!(body["out"].as_array().unwrap().len(), 20);
+        let expected = (1..=16000)
+            .map(|n| format!("{n}\n"))
+            .chain(["diagnostic\n".to_string()])
+            .collect::<String>();
+        let (mut all, total) = read(&port, 0).unwrap();
+        assert_eq!(total as usize, expected.len());
+        assert_eq!(all.len() as u64, STRETCH);
+        drop(port);
+        let (rest, after_restart) = read(&vault(), STRETCH).unwrap();
+        assert_eq!(after_restart, total);
+        all.extend(rest);
+        assert_eq!(all, expected.as_bytes());
+    }
+
+    #[test]
+    fn build_bench_c4_platform_includes_toolchain_and_blink_stamps() {
+        let disk = Machine::new();
+        let input = (disk.folder().to_str().unwrap(), Vec::<String>::new());
+        let request = postcard::to_allocvec(&input).unwrap();
+        let digest = ProcessPort::default().digest_of(&request).unwrap();
+        type Digests = Vec<([u8; 32], u64)>;
+        let (platform, _): (Vec<(String, String)>, Digests) =
+            postcard::from_bytes(&digest).unwrap();
+        let names = platform
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["os", "arch", "rustc", "cargo", "cargo_blink"]);
+        assert!(platform.iter().all(|(_, value)| !value.is_empty()));
+        let stamps = |blink| platform_with_tools(None, Some("cargo 1"), blink);
+        let old = stamps(Some("0.3.3"));
+        let new = stamps(Some("0.4.0"));
+        assert_eq!(new, stamps(Some("0.4.0")));
+        assert_eq!(new[2].1, "absent");
+        assert_eq!(old[..4], new[..4]);
+        assert_ne!(old[4], new[4]);
     }
 
     #[test]

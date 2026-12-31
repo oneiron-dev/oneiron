@@ -4,7 +4,7 @@
 //! THE WAKE: the start notes the starter's room at the act's place; the outcome writes `talk`'s job end there once,
 //! addressed to the starter, with the job named. A fork of a resident is the same person by another session of its
 //! key, so its job wakes the resident.
-//! THE OUTPUT is read by stretches while the program runs, through the host ([`PORT_OUTPUT`]); a run that is no kept
+//! THE OUTPUT is read by stretches during and after the run, through the host ([`PORT_OUTPUT`]); a run that is no kept
 //! job is started as before and has none.
 //! THE STEP: a start that names inputs is a step of the build cache. The host reads the inputs ([`PORT_DIGEST`]; the
 //! starter's word is never taken for them), an unchanged step is answered with its kept result and starts nothing, and
@@ -23,6 +23,7 @@ use crate::{
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{
@@ -148,7 +149,6 @@ fn unread(whose: &str) -> Refusal {
 /// Only the resolved risky settings at the act's place travel to the process port.
 /// Neither job arguments nor the shell environment can supply this envelope.
 pub(crate) fn process_body(cx: &ActContext, request: &impl serde::Serialize) -> Vec<u8> {
-    use core_pack_api::decls::setting::Value;
     let mut policy = serde_json::Map::new();
     for key in crate::admission_keys() {
         let value = match cx.settings.get(&key.name).unwrap_or(&key.default) {
@@ -184,6 +184,11 @@ pub(crate) fn start(
         // What the program may reach decides its result as its command does.
         platform.push(("fenced".into(), request.fenced.to_string()));
         platform.push(("admit".into(), request.admit.clone()));
+        if let Some(Value::Int(cap)) = cx.settings.get(&crate::keys::RUN_MEMORY_BYTES)
+            && *cap > 0
+        {
+            platform.push(("memory_bytes".into(), cap.to_string()));
+        }
         Some(StepRow { platform, inputs })
     };
     if let Some(step) = &step
@@ -290,6 +295,27 @@ pub(crate) fn ended(core: &dyn CoreCalls, place: Place, receipt: &mut ReceiptRow
     }
 }
 
+const MAX_CACHED_LOG_BYTES: usize = 4 << 20;
+const LOG_STRETCH: usize = 64 << 10;
+
+/// Read raw bytes: a stretch may end in the middle of a character or a line.
+fn cached_log(core: &dyn CoreCalls, job: Id) -> Option<Vec<u8>> {
+    let mut log = Vec::new();
+    while log.len() < MAX_CACHED_LOG_BYTES {
+        let len = LOG_STRETCH.min(MAX_CACHED_LOG_BYTES - log.len());
+        let request = out(&(job, log.len() as u64, len as u64));
+        let (bytes, total) = host::<Option<(Vec<u8>, u64)>>(core, PORT_OUTPUT, request).ok()??;
+        if bytes.len() > len || (bytes.is_empty() && (log.len() as u64) < total) {
+            return None;
+        }
+        log.extend_from_slice(&bytes);
+        if log.len() as u64 >= total {
+            break;
+        }
+    }
+    Some(log)
+}
+
 fn store(
     core: &dyn CoreCalls,
     job: Id,
@@ -312,7 +338,17 @@ fn store(
         proved: fence.is_some() && fence_proved,
     };
     let no_files: Vec<(String, Vec<u8>)> = Vec::new();
-    let log = run.last_lines.join("\n").into_bytes();
+    // A run keeps at least one line of each stream, even for an unterminated line.
+    // Two empty tails therefore already tell us the whole log of a silent command.
+    let log = if run.last_lines.is_empty() && run.last_error_lines.is_empty() {
+        Vec::new()
+    } else {
+        cached_log(core, job).unwrap_or_else(|| {
+            let mut tail = run.last_lines.join("\n").into_bytes();
+            tail.truncate(MAX_CACHED_LOG_BYTES);
+            tail
+        })
+    };
     let step = cache::Step::of(&run.asked, step);
     let asked = out(&(step, no_files, 0i32, log, job, job, fence));
     ask::<(cache::ReapiDigest, Id, u32, bool)>(core, &cache::STORE, Some(place), asked)?;
@@ -363,14 +399,13 @@ fn wake(
     Ok(())
 }
 
-/// The stretch of a running job's output its machine has; none: it runs no more, or not on this machine.
+/// A stretch of a kept job's output, if this machine has it.
 pub(crate) fn output(
     core: &dyn CoreCalls,
     seen: &RunSeen,
     asked: Stretch,
 ) -> Result<Option<OutputSeen>, Refusal> {
-    let job = seen.receipt.as_deref().and_then(id_of);
-    let (State::Running, Some(job)) = (seen.state, job) else {
+    let Some(job) = seen.receipt.as_deref().and_then(id_of) else {
         return Ok(None);
     };
     let told: Option<(Vec<u8>, u64)> = host(core, PORT_OUTPUT, out(&(job, asked.from, asked.len)))?;

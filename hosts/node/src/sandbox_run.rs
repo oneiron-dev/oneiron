@@ -10,7 +10,7 @@
 //! [`crate::child::FENCE_NOT_PROVED`], never run bare, and so is a run asked behind the process fence, which confines nothing.
 //!
 //!   host-node sandbox-run [--fence process] <run folder> <program in it> [<args>...]
-//!   host-node sandbox-run --sh [--plain] [--keep <n>] [--admit <set>] [--carry <words>] <run folder> <command line> [<NAME=value>...]
+//!   host-node sandbox-run --sh [--plain] [--keep <n>] [--memory-bytes <n>] [--admit <set>] [--carry <words>] <run folder> <command line> [<NAME=value>...]
 //!
 //! One line of JSON: `{"fence", "command", "exit", "last"}`; exit 0 when the command ran (whatever its own exit),
 //! 3 with the refusal's word when nothing ran, 2 for a usage.
@@ -61,6 +61,7 @@ use core_pack_api::ContentHash;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
+use std::num::NonZeroU64;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -157,6 +158,7 @@ pub(crate) const RUN_FENCE: Name = LANDLOCK_RUN_FENCE;
 struct Shell<'a> {
     plain: bool,
     keep: usize,
+    memory_bytes: Option<NonZeroU64>,
     run: &'a str,
     line: &'a str,
     pairs: &'a [&'a str],
@@ -277,6 +279,7 @@ impl Carriage {
             false,
             None,
             false,
+            None,
             Some(&mount.join("src")),
         );
         workspace.checkpoint().map_err(refusal)?;
@@ -390,6 +393,14 @@ fn admitted_budget() -> ChildBudget {
     }
 }
 
+/// Apply the limit after selecting the host's ordinary or admitted shell budget.
+fn with_memory_cap(mut budget: ChildBudget, memory_bytes: Option<NonZeroU64>) -> ChildBudget {
+    if let Some(cap) = memory_bytes.map(NonZeroU64::get) {
+        budget.memory_bytes = budget.memory_bytes.min(cap);
+    }
+    budget
+}
+
 fn parse_host_fd_arg(value: &str) -> Option<libc::c_int> {
     let fd: libc::c_int = value.parse().ok()?;
     (fd == libc::STDIN_FILENO || fd >= 3).then_some(fd)
@@ -408,6 +419,7 @@ fn shell_args_with_disclaim<'a>(
     let mut shell = Shell {
         plain: false,
         keep: 20,
+        memory_bytes: None,
         run: "",
         line: "",
         pairs: &[],
@@ -438,6 +450,13 @@ fn shell_args_with_disclaim<'a>(
             }
             ["--carry", words, more @ ..] => {
                 shell.carry = Carriage::parse(words)?;
+                rest = more;
+            }
+            ["--memory-bytes", n, more @ ..] => {
+                if shell.memory_bytes.is_some() {
+                    return None;
+                }
+                shell.memory_bytes = Some(n.parse().ok()?);
                 rest = more;
             }
             ["--keep", n, more @ ..] => {
@@ -2289,6 +2308,7 @@ pub fn fenced_shell_carrying_with_disclaim(
         None,
         false,
         None,
+        None,
     ) {
         Ok(receipt) => Ok(receipt),
         Err(ShellRunError::Refused(refusal)) => Err(refusal),
@@ -2365,6 +2385,7 @@ fn fenced_shell_carrying_inner(
     disclaim_responsibility: bool,
     signals: Option<&CliSignalGuard>,
     live: bool,
+    memory_bytes: Option<NonZeroU64>,
     guest_run: Option<&Path>,
 ) -> Result<ShellReceipt, ShellRunError> {
     if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
@@ -2533,7 +2554,7 @@ fn fenced_shell_carrying_inner(
         build: runner.hash,
         fence: fence_name.clone(),
         grant,
-        budget,
+        budget: with_memory_cap(budget, memory_bytes),
     };
     let lease = match supervisor.start(&spec) {
         Ok(lease) => lease,
@@ -2688,6 +2709,7 @@ fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
         shell.disclaim_responsibility,
         Some(signals),
         shell.live,
+        shell.memory_bytes,
         None,
     ) {
         Err(ShellRunError::Stopped(reason)) => stop_exit_code(reason),
@@ -2745,7 +2767,7 @@ pub fn main(rest: &[&str]) -> ExitCode {
         let Some(shell) = shell_args_with_disclaim(rest, initial_host_fd, initial_disclaim) else {
             eprintln!(
                 "usage: sandbox-run --sh [--plain] [--live] [--disclaim-responsibility] [--keep <n>] \
-                 [--admit <set>] [--carry <words>] [--host-fd <fd>] <run folder> <command line> [<NAME=value>...]"
+                 [--memory-bytes <n>] [--admit <set>] [--carry <words>] [--host-fd <fd>] <run folder> <command line> [<NAME=value>...]"
             );
             return ExitCode::from(2);
         };
@@ -4451,6 +4473,64 @@ mod tests {
             Err(err) => err,
         };
         assert_eq!(err.word, crate::child::CHILD_REVOKED);
+    }
+
+    #[test]
+    fn build_bench_c4_sandbox_run_parses_and_narrows_memory_bytes_cap() {
+        for bad in ["0", "-1", "abc", "18446744073709551616"] {
+            let args = ["--sh", "--memory-bytes", bad, "/tmp", "true"];
+            assert_eq!(main(&args), ExitCode::from(2));
+        }
+        let args = ["--memory-bytes", "67108864", "/tmp", "make"];
+        let cap = shell_args(&args, None).unwrap().memory_bytes;
+        let tight = with_memory_cap(admitted_budget(), cap);
+        assert_eq!(tight.memory_bytes, 64 << 20);
+        let large = ["--memory-bytes", "18446744073709551615", "/tmp", "make"];
+        let cap = shell_args(&large, None).unwrap().memory_bytes;
+        for budget in [shell_budget(), admitted_budget()] {
+            let ceiling = budget.memory_bytes;
+            assert_eq!(with_memory_cap(budget, cap).memory_bytes, ceiling);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // Echo the supervisor's single request frame only on an allocation refusal.
+            let attempt = r#"import sys
+try:
+    bytearray(96 << 20)
+except MemoryError:
+    sys.stdout.buffer.write(sys.stdin.buffer.read1() or b'limited')
+"#;
+            let program = PathBuf::from("/usr/bin/python3");
+            let probe = PinnedBuild {
+                hash: ContentHash::of(&fs::read(&program).unwrap()),
+                program,
+                args: vec!["-I".into(), "-S".into(), "-c".into(), attempt.into()],
+            };
+            let disk = proofs_host::Machine::new();
+            if let Some(fence) = Fence::landlock_run(&probe, readable(), disk.folder().into()) {
+                let spec = ChildSpec {
+                    policy: ChildPolicy::Guest,
+                    build: probe.hash,
+                    fence: LANDLOCK_RUN_FENCE,
+                    grant: proofs_host::models::id("memory cap"),
+                    budget: tight,
+                };
+                let supervisor = Supervisor::new(vec![probe], vec![fence]);
+                let mut lease = supervisor.start(&spec).unwrap();
+                assert_eq!(lease.step(b"limited").unwrap(), b"limited");
+            } else {
+                // Restricted test hosts may forbid new namespaces but still enforce RLIMIT_AS.
+                let out = std::process::Command::new("prlimit")
+                    .arg(format!("--as={}", tight.memory_bytes))
+                    .arg(probe.program)
+                    .args(probe.args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(out.stdout, b"limited");
+            }
+        }
     }
 
     #[test]

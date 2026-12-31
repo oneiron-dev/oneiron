@@ -76,7 +76,7 @@ impl RunAsked {
     }
 }
 
-/// A run asked as a kept job: its end wakes who started it, and its output is read while it runs. `inputs` makes it a
+/// A run asked as a kept job: its end wakes who started it, and its log can be read even after it ends. `inputs` makes it a
 /// step of the build cache: the files and folders of the worktree the command reads, as paths in it. None named: it
 /// is no step, and is neither looked up nor stored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,11 +453,11 @@ pub struct JobSeen {
     pub stopped_by: Option<Id>,
     /// What its end could not do (the wake, the store), one line each with the refusal's word.
     pub undone: Vec<String>,
-    /// The stretch of the output that was asked for, while it runs; none: none was asked, or it runs no more.
+    /// The requested stretch, if any, of the output kept by this machine.
     pub output: Option<OutputSeen>,
 }
 
-/// A stretch of a running job's output, as it stands on the machine that runs it.
+/// A stretch of a kept job's output, as it stands on the machine that ran it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputSeen {
     pub from: u64,
