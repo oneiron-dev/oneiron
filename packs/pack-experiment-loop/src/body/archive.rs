@@ -134,6 +134,7 @@ pub(crate) fn record(call: &Call, args: ArchiveRecordArgs) -> Result<Answer, Ref
 }
 
 pub(crate) fn read(call: &Call, of: CampaignRef) -> Result<Answer, Refusal> {
+    campaign::load(call, of.campaign)?;
     let spec = configured(call, of.campaign)?;
     let archive = rebuild(call, of.campaign, &spec, None)?;
     let (occupied_cells, outputs) = counts(&archive);

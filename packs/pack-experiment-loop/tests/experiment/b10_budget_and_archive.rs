@@ -2,11 +2,14 @@
 
 use crate::set_up::*;
 use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{verbs, words};
 use proofs_host::refused;
+use proofs_test_client::forms::{ArchiveArgs, ArchiveOutput, PutArgs, PutOutput};
 
 #[test]
 fn b10_experiment_budget_halts_exploration_at_share_while_allowing_confirm_up_to_ceiling() {
@@ -64,7 +67,12 @@ fn b10_experiment_budget_halts_exploration_at_share_while_allowing_confirm_up_to
     bed.passes(candidate.hash, &cases);
     let serving = ScoreArgs { candidate, cohort };
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
-    let _: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+    let confirmed: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+    let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
+    let spent = shown.budget.unwrap();
+    assert_eq!((spent.total_spent, spent.exploration_spent), (3, 2));
+    let replayed: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+    assert_eq!(replayed, confirmed);
     let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
     let spent = shown.budget.unwrap();
     assert_eq!((spent.total_spent, spent.exploration_spent), (3, 2));
@@ -262,4 +270,146 @@ fn b10_experiment_niche_archive_configure_record_and_read_best_per_cell() {
         assert_eq!(winner.output, expected.score.output);
         assert_eq!(winner.quality, expected.score.quality);
     }
+}
+
+#[test]
+fn b10_experiment_fix_hold_confirm_replay_at_ceiling_and_archive_unknown_campaign() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let campaign = bed.open();
+    let of = CampaignRef { campaign };
+    let initial: BudgetState = bed.vault.owner(
+        verbs::BUDGET_SET,
+        &BudgetSetArgs {
+            campaign,
+            max_units: 4,
+            exploration_units: 2,
+        },
+        home(),
+    );
+    assert_eq!((initial.total_spent, initial.exploration_spent), (0, 0));
+
+    let candidate = bed.fork(campaign, INCUMBENT, "explore");
+    let (development, dev_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    bed.passes(candidate.hash, &dev_cases);
+    bed.measured_and_ready(candidate, development);
+    let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
+    let spent = shown.budget.unwrap();
+    assert_eq!((spent.total_spent, spent.exploration_spent), (2, 2));
+
+    let (cohort1, cases1) = bed.cohort(CasePurpose::HeldOut, "held 1", 2);
+    bed.passes(candidate.hash, &cases1);
+    let serving1 = ScoreArgs {
+        candidate,
+        cohort: cohort1,
+    };
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving1, home());
+    let c1: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving1, home());
+    let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
+    let spent = shown.budget.unwrap();
+    assert_eq!((spent.total_spent, spent.exploration_spent), (3, 2));
+
+    let (cohort2, cases2) = bed.cohort(CasePurpose::HeldOut, "held 2", 2);
+    bed.passes(candidate.hash, &cases2);
+    let serving2 = ScoreArgs {
+        candidate,
+        cohort: cohort2,
+    };
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving2, home());
+    let c2: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving2, home());
+    assert_ne!(c1.verdict, c2.verdict);
+    let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
+    let spent = shown.budget.unwrap();
+    assert_eq!((spent.total_spent, spent.exploration_spent), (4, 2));
+
+    let replay1: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving1, home());
+    assert_eq!(replay1, c1);
+    let replay2: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving2, home());
+    assert_eq!(replay2, c2);
+    let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
+    let spent = shown.budget.unwrap();
+    assert_eq!((spent.total_spent, spent.exploration_spent), (4, 2));
+
+    let (cohort3, _) = bed.cohort(CasePurpose::HeldOut, "held 3", 1);
+    let serving3 = ScoreArgs {
+        candidate,
+        cohort: cohort3,
+    };
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving3, home());
+    let err = refused(bed.vault.owner_answer(verbs::CONFIRM, &serving3, home()));
+    assert_eq!(err.word, words::BUDGET_EXHAUSTED);
+    let shown: BudgetShown = bed.vault.owner(verbs::BUDGET_GET, &of, home());
+    let spent = shown.budget.unwrap();
+    assert_eq!((spent.total_spent, spent.exploration_spent), (4, 2));
+
+    let unknown = Id::of(Purpose::new("experiment.b10.unknown"), &[b"missing"]);
+    let err = refused(bed.vault.owner_answer(
+        verbs::ARCHIVE_READ,
+        &CampaignRef { campaign: unknown },
+        home(),
+    ));
+    assert_eq!(err.word, words::NO_SUCH_CAMPAIGN);
+
+    let spec = ArchiveConfigureArgs {
+        campaign,
+        pin_version: "v1".into(),
+        descriptor: ArchiveDescriptor::Axes {
+            axes: vec![
+                ArchiveAxis {
+                    name: "style".into(),
+                    bins: vec!["formal".into(), "plain".into()],
+                },
+                ArchiveAxis {
+                    name: "length".into(),
+                    bins: vec!["brief".into(), "long".into()],
+                },
+            ],
+        },
+    };
+    let _: ArchiveConfigured = bed.vault.owner(verbs::ARCHIVE_CONFIGURE, &spec, home());
+    let closed: CampaignState = bed.vault.owner(verbs::CLOSE, &of, home());
+    assert_eq!(closed.state, CampaignStateWord::Closed);
+    let view: ArchiveView = bed.vault.owner(verbs::ARCHIVE_READ, &of, home());
+    assert_eq!(view.campaign, campaign);
+    assert_eq!(view.pin_version, "v1");
+}
+
+#[test]
+fn b10_experiment_advance_skips_campaign_with_unshown_goal_without_aborting_healthy() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let ephemeral: PutOutput = bed.vault.owner(
+        proofs_test_client::verbs::PUT,
+        &PutArgs {
+            text: "ephemeral goal".into(),
+        },
+        home(),
+    );
+    let mut args = bed.open_args(quality(), None);
+    args.goal = record_key(RecordId(ephemeral.note));
+    let stalled: CampaignState = bed.vault.owner(verbs::OPEN, &args, home());
+
+    let healthy = bed.ready_candidate("healthy campaign");
+    let _: ArchiveOutput = bed.vault.owner(
+        proofs_test_client::verbs::ARCHIVE,
+        &ArchiveArgs {
+            note: ephemeral.note,
+        },
+        home(),
+    );
+
+    let advanced: Advanced = bed.vault.owner(verbs::ADVANCE, &AdvanceArgs {}, home());
+    assert_eq!(
+        (advanced.campaigns, advanced.confirmed, advanced.owed),
+        (1, 1, 0)
+    );
+    assert_eq!(bed.verdicts(healthy.candidate).len(), 1);
+    let shown: Selection = bed.vault.owner(
+        verbs::SELECT,
+        &CampaignRef {
+            campaign: stalled.campaign,
+        },
+        home(),
+    );
+    assert_eq!(shown.campaign.state, CampaignStateWord::Running);
 }

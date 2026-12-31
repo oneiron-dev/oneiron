@@ -218,6 +218,11 @@ fn goal_version(call: &Call, goal: &RowKey) -> Option<Id> {
     call.view.get(goal).map(|row| row.version())
 }
 
+/// True when the campaign's goal row stands in this call's view.
+pub(crate) fn goal_is_shown(call: &Call, campaign: &CampaignRow) -> bool {
+    goal_version(call, &campaign.goal).is_some()
+}
+
 /// The campaign's pin still stands: the goal's row is the row the opening act was shown. A goal that moved, went
 /// or is not shown to this act is refused the same way (old `gate/decision/commit.rs`: "goal definition moved
 /// while the scorer was thinking"; old `gate/tradeoff/ladder.rs`: "tradeoff goal changed before the pick").
@@ -437,8 +442,9 @@ pub(crate) enum Charge {
 }
 
 impl Charge {
-    /// Check before any filler runs. Only the batch committing the new candidate,
-    /// measure or verdict takes this draft; waits and replays discard it.
+    /// Check before any filler runs. Standing-verdict replays return before
+    /// charging; only the batch committing the new candidate, measure or
+    /// verdict takes this draft, while waits and candidate replays discard it.
     pub(crate) fn batch(
         self,
         call: &Call,

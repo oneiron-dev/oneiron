@@ -148,6 +148,20 @@ enum Work {
     Tradeoff { of: VerdictRef, verdict: RowKey, asked: bool },
 }
 
+/// Auto-close a running campaign whose goal moved in place. If the goal is not shown to this call
+/// (e.g. erased or archived) or `put_campaign` refuses, return an empty batch so healthy campaigns
+/// in the same pass are not aborted.
+fn close_if_goal_shown(call: &Call, id: Id, place: Place, stored_campaign: CampaignRow) -> Batch {
+    if !campaign::goal_is_shown(call, &stored_campaign) {
+        return Batch::new();
+    }
+    let closed = CampaignRow {
+        state: CampaignStateWord::Closed,
+        ..stored_campaign
+    };
+    campaign::put_campaign(call, id, place, &closed).unwrap_or_else(|_| Batch::new())
+}
+
 /// One pass: over every running campaign within reach, or over those named. It goes on fairly from durable
 /// progress (old `autoreason_campaign/research/continuation/pass.rs`: each step is persisted on its own, a step
 /// that is held or refused is not taken again as if it were new): a whole pass starts after the campaign the last
@@ -170,11 +184,7 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
             && only.is_none_or(|only| only.contains(&id))
         {
             if campaign::pin_stands(call, &stored_campaign).is_err() {
-                let closed = CampaignRow {
-                    state: CampaignStateWord::Closed,
-                    ..stored_campaign
-                };
-                batch = batch.and(campaign::put_campaign(call, id, row.place, &closed)?);
+                batch = batch.and(close_if_goal_shown(call, id, row.place, stored_campaign));
             } else {
                 campaigns.push((id, stored_campaign, row.place));
             }

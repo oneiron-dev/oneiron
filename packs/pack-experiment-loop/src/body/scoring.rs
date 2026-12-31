@@ -773,8 +773,6 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     let (row, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
     let candidate = campaign::candidate(call, &args.candidate)?;
     not_by_the_writer(call, &candidate)?;
-    let charge =
-        Charge::Confirmation.batch(call, args.candidate.campaign, row.place, &stored_campaign)?;
     let key = rows::verdict_key(args.candidate.campaign, &args.candidate.hash, args.cohort);
     if let Some(standing) = call.own_row(&key) {
         let standing: VerdictRow = stored(&standing, "the verdict's row")?;
@@ -786,6 +784,8 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
             Batch::new(),
         );
     }
+    let charge =
+        Charge::Confirmation.batch(call, args.candidate.campaign, row.place, &stored_campaign)?;
     // A NEW verdict is said for the goal the campaign pinned: rechecked here, before any sealed case is read.
     campaign::pin_stands(call, &stored_campaign)?;
     // A NEW verdict is for a candidate that is still ready: one pruned or marked invalid since its exposure gets
