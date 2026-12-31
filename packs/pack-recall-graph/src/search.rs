@@ -194,7 +194,8 @@ impl Corpus {
             return Ok(graph.run_heat_kernel(&seeds, option("tau", 1.35).clamp(0.1, 5.0), 5, n));
         }
         let alpha = option("alpha", 0.24).clamp(0.05, 0.85);
-        let (full, discovery) = graph.run_ppr_both(&seeds, alpha, 16, n);
+        let gamma = option("gamma", MemoryGraph::DEFAULT_GAMMA).clamp(0.0, 1.0);
+        let (full, discovery) = graph.run_ppr_both_with_gamma(&seeds, alpha, gamma, 16, n);
         if *name == TEMPORAL_STRATA_PPR {
             let base: Hits = seeds.into_iter().map(|(i, s)| (i, s as f32)).collect();
             return Ok(run_temporal_strata_ppr_excluding(

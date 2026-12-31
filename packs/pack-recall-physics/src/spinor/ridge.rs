@@ -153,7 +153,6 @@ const CAUSAL_WINDOW: usize = 48;
 pub(super) struct LocalQuery<'a> {
     q_w: Vec<f64>,
     base: Hits,
-    total: usize,
     z: Vec<&'a [f64]>,
     ids: Option<&'a [&'a str]>,
 }
@@ -168,7 +167,7 @@ impl PhysicsEmbedder {
         check: Check<'_>,
     ) -> Work<LocalQuery<'a>> {
         let q = self.embed_query(&asked.question, idf);
-        let (base, _, total) =
+        let (base, _) =
             self.search_phys_embed_with_query(&q, ids, rows.max(LOCAL_WINDOW), check)?;
         let z = base
             .iter()
@@ -178,7 +177,6 @@ impl PhysicsEmbedder {
         Ok(LocalQuery {
             q_w: q.whitened,
             base,
-            total,
             z,
             ids,
         })
@@ -227,7 +225,6 @@ impl LocalQuery<'_> {
     }
 
     fn ranked(&self, scores: Vec<f64>, rows: usize) -> (Hits, bool) {
-        let capped = self.total > scores.len();
         let mut hits: Hits = self
             .base
             .iter()
@@ -239,6 +236,7 @@ impl LocalQuery<'_> {
             b.1.total_cmp(&a.1)
                 .then_with(|| super::by_id(self.ids, a.0, b.0))
         });
+        let capped = hits.len() > rows;
         hits.truncate(rows);
         (hits, capped)
     }

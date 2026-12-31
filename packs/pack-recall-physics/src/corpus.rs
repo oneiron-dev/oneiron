@@ -97,43 +97,54 @@ fn scan(
 ) -> Work<(Documents, bool)> {
     let mut remaining = option(asked, "max_corpus", DEFAULT_MAX_CORPUS, 1, 4_096);
     let mut docs = Documents::new();
-    let filter = Filter {
+    // Memory's Filter accepts one place. Push each branch of the union
+    // down before the cut; an unrelated world must not consume the budget.
+    let mut places: BTreeSet<_> = asked.inside.iter().copied().map(Some).collect();
+    if places.is_empty() {
+        places.insert(None);
+    }
+    let mut filter = Filter {
         kinds: asked.kinds.clone(),
-        inside: match &asked.inside[..] {
-            [p] => Some(*p),
-            _ => None,
-        },
         ..Default::default()
     };
     for table in [TABLE_RECORD, TABLE_CLAIM, TABLE_ENTITY] {
-        check()?;
-        for seen in core
-            .memory()
-            .read_rows(view, &table, &filter, remaining + 1)
-        {
-            if remaining == 0 {
-                return Ok((docs, true));
-            }
-            remaining -= 1;
-            if remaining % 32 == 0 {
-                check()?;
-            }
-            let (key, row) = (seen.key, seen.row);
-            if !filter.selects(&row) || !row.place.is_inside_one_of(&asked.inside) {
-                continue;
-            }
-            let time = occurred_of(&table, &row);
-            if asked
-                .window
-                .is_some_and(|w| !within(w, row.stamp.when, time))
+        let mut scanned = BTreeSet::new();
+        for &place in &places {
+            check()?;
+            filter.inside = place;
+            // Overlapping places may return the same keys. Allow for those
+            // keys in the lookahead but charge each only once.
+            let limit = remaining + scanned.len() + 1;
+            for (i, seen) in core
+                .memory()
+                .read_rows(view, &table, &filter, limit)
+                .into_iter()
+                .enumerate()
             {
-                continue;
-            }
-            let at = time
-                .and_then(|t| t.from.or(t.until))
-                .unwrap_or(row.stamp.when);
-            if let Some(text) = text(core, view, &key, &row).filter(|s| !s.trim().is_empty()) {
-                docs.insert(key, (at, text));
+                if i % 32 == 0 {
+                    check()?;
+                }
+                let (key, row) = (seen.key, seen.row);
+                if !filter.selects(&row) || !scanned.insert(key.clone()) {
+                    continue;
+                }
+                if remaining == 0 {
+                    return Ok((docs, true));
+                }
+                remaining -= 1;
+                let time = occurred_of(&table, &row);
+                if asked
+                    .window
+                    .is_some_and(|w| !within(w, row.stamp.when, time))
+                {
+                    continue;
+                }
+                let at = time
+                    .and_then(|t| t.from.or(t.until))
+                    .unwrap_or(row.stamp.when);
+                if let Some(text) = text(core, view, &key, &row).filter(|s| !s.trim().is_empty()) {
+                    docs.insert(key, (at, text));
+                }
             }
         }
     }

@@ -159,6 +159,98 @@ fn only_visible_seeds_steer_the_packing_and_never_return() {
 
 const GRINDER: &str = "Kyoto ceramic burr grinder espresso calibration";
 
+#[test]
+fn multi_place_cap_counts_only_distinct_records_inside_the_requested_projects() {
+    use core_pack_api::rows::memory::{
+        RecordBody, RecordId, Source, Writer, WriterClass, record_key,
+    };
+    use core_pack_api::rows::scope::{Place, level};
+    use core_pack_api::rows::store::{Batch, Change, Draft, Stamp};
+    use proofs_host::{Build, Vault, models};
+    use std::collections::BTreeSet;
+
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    let a = Place::whole_world(models::id("A"));
+    let a1 = vault.start_project("A1", a.world);
+    let a2 = vault.start_project("A2", a.world);
+    let b = Place::whole_world(models::id("B"));
+    let stamp = Stamp {
+        who: vault.owner_person().0,
+        when: Moment(vault.now()),
+        ..models::stamp("physics projects")
+    };
+    let record = RecordBody {
+        text: GRINDER.into(),
+        fields: Default::default(),
+        writer: Writer {
+            id: stamp.who,
+            class: WriterClass::Human,
+        },
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        occurred: None,
+    };
+    // Put every unrelated key before either project, independent of fingerprint order.
+    let mut keys: Vec<_> = (0u32..2_600)
+        .map(|i| record_key(RecordId::of(&[&i.to_be_bytes()])))
+        .collect();
+    keys.sort_unstable();
+    let mut batch = Batch::new();
+    for (i, key) in keys.iter().enumerate() {
+        let place = match i {
+            0..2_500 => b,
+            2_500..2_550 => a1,
+            _ => a2,
+        };
+        batch = batch.put(Draft::of(key.clone(), TABLE_RECORD, place, &record));
+    }
+    vault.close();
+    {
+        let (_store, mut writer) = vault.machine.closed_store_with_writer();
+        writer.apply(Change::from_batch(batch, &stamp)).unwrap();
+    }
+    vault.reopen();
+    let expected: BTreeSet<_> = keys.into_iter().skip(2_500).collect();
+    let mut read = |inside, cap: usize| {
+        let asked = ArmAsked {
+            question: GRINDER.into(),
+            inside,
+            kinds: vec![TABLE_RECORD],
+            rows: Some(200),
+            with: [
+                ("max_corpus".into(), cap.to_string()),
+                ("dim".into(), "64".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        vault.owner_at::<_, ArmRows>(PHYS_EMBED, &asked, a)
+    };
+    for hits in [read(vec![a1, a2], 200), read(vec![a, a1, a2], 100)] {
+        assert!(!hits.stopped_at_limit);
+        let found: BTreeSet<_> = hits.rows.into_iter().map(|row| row.key).collect();
+        assert_eq!(found, expected);
+    }
+    assert!(read(vec![a1, a2], 99).stopped_at_limit);
+}
+
+#[test]
+fn causal_chol_ridge_exhausts_its_window_before_a_sixty_row_page() {
+    let docs = (0..80)
+        .map(|i| (key(i), (Moment(0), GRINDER.into())))
+        .collect();
+    let asked = ArmAsked {
+        question: GRINDER.into(),
+        rows: Some(60),
+        with: [("dim".into(), "64".into())].into(),
+        ..Default::default()
+    };
+    let hits = corpus::rank(&CAUSAL_CHOL_RIDGE, &asked, docs, false, &|| Ok(())).unwrap();
+    assert_eq!(hits.rows.len(), 48);
+    assert!(!hits.stopped_at_limit);
+}
+
 fn partition_room() -> (ViewerSight, Vec<RowAccessMeta>, PartitionedPhysicsVault) {
     let base = RowAccessMeta {
         id: "mill".into(),

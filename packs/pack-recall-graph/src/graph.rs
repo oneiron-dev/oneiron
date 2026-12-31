@@ -345,6 +345,19 @@ impl MemoryGraph {
         iters: usize,
         rows: usize,
     ) -> (Hits, Hits) {
+        self.run_ppr_both_with_gamma(seeds, alpha, Self::DEFAULT_GAMMA, iters, rows)
+    }
+
+    pub(crate) const DEFAULT_GAMMA: f64 = 0.62;
+
+    pub(crate) fn run_ppr_both_with_gamma(
+        &self,
+        seeds: &[(usize, f64)],
+        alpha: f64,
+        gamma: f64,
+        iters: usize,
+        rows: usize,
+    ) -> (Hits, Hits) {
         if seeds.is_empty() || self.n == 0 {
             return (Vec::new(), Vec::new());
         }
@@ -373,7 +386,6 @@ impl MemoryGraph {
             }
         }
 
-        let gamma = 0.62_f64;
         let inv_du: Vec<f64> = self
             .deg
             .iter()

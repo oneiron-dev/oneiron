@@ -69,6 +69,36 @@ fn diffusion_reaches_beyond_direct_links_and_gar_adds_one_hop() {
 }
 
 #[test]
+fn graph_ppr_gamma_changes_scores_along_a_chain_with_unequal_degrees() {
+    use core_pack_api::rows::{memory::TABLE_RECORD, store::RowKey};
+
+    // Endpoints have fewer temporal neighbors than the middle stations.
+    let key = |i: u8| RowKey::new(TABLE_RECORD, vec![i; 16]);
+    let neighbor = |gamma: &str| {
+        let docs = (0..12)
+            .map(|i| {
+                let text = format!("Station {i} connects to station {}", i + 1);
+                (key(i), (u64::from(i) * 90_000, text, SpeakerRole::Unknown))
+            })
+            .collect();
+        let asked = ArmAsked {
+            question: "station".into(),
+            seeds: vec![key(0)],
+            with: [("gamma".into(), gamma.into())].into(),
+            ..Default::default()
+        };
+        let found = corpus::rank(&arms::GRAPH_PPR, &asked, docs, false, &|| Ok(())).unwrap();
+        found
+            .rows
+            .iter()
+            .find(|row| row.key == key(1))
+            .unwrap()
+            .score
+    };
+    assert!((neighbor("0.1") - neighbor("0.9")).abs() > 1e-5);
+}
+
+#[test]
 fn phase_follows_causal_direction_not_insertion_order() {
     let texts = vec!["itinerary revision".into(); 3];
     let graph = MemoryGraph::build(&texts, &[2000, 0, 1000]);

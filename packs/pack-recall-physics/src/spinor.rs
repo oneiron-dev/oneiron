@@ -65,7 +65,7 @@ fn parameter(asked: &ArmAsked, key: &str, default: f64, min: f64, max: f64) -> f
         .clamp(min, max)
 }
 
-/// The flag records an internal candidate cut, independent of the caller's row limit.
+/// The flag says whether a local ridge dropped scored hits to fit `k`.
 pub(crate) fn search(
     name: &Name,
     asked: &ArmAsked,
@@ -91,7 +91,7 @@ pub(crate) fn search(
     }
     if *name == arms::PHYS_EMBED {
         let query = room.embed_query(q, &idf);
-        let (hits, _, _) = room.search_phys_embed_with_query(&query, ids, k, check)?;
+        let (hits, _) = room.search_phys_embed_with_query(&query, ids, k, check)?;
         return Ok((hits, false));
     }
     if *name == arms::PHYS_EMBED_SLATER {
@@ -277,10 +277,8 @@ impl PhysicsEmbedder {
         rows: usize,
     ) -> (Vec<(usize, f32)>, f64) {
         let q = self.embed_query(question, idf_map);
-        let (hits, gauge, _) = self
-            .search_phys_embed_with_query(&q, None, rows, &|| Ok(()))
-            .expect("no deadline");
-        (hits, gauge)
+        self.search_phys_embed_with_query(&q, None, rows, &|| Ok(()))
+            .expect("no deadline")
     }
 
     fn search_phys_embed_with_query(
@@ -289,7 +287,7 @@ impl PhysicsEmbedder {
         ids: Option<&[&str]>,
         rows: usize,
         check: Check<'_>,
-    ) -> Work<(Hits, f64, usize)> {
+    ) -> Work<(Hits, f64)> {
         let mut scores: Vec<(usize, f64)> = Vec::with_capacity(self.n_active);
         for (i, dv) in self.whitened_vecs.iter().enumerate() {
             if i % 32 == 0 {
@@ -330,10 +328,9 @@ impl PhysicsEmbedder {
             0.0
         };
 
-        let total = scores.len();
         scores.truncate(rows);
         let out = scores.into_iter().map(|(k, s)| (k, s as f32)).collect();
-        Ok((out, h_pgate_norm, total))
+        Ok((out, h_pgate_norm))
     }
 
     /// ARM: `recall_physics.arm.phys_embed_slater` — Slater-Pauli Orthogonalized Selection in `S^{D-1}`!

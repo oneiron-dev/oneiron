@@ -341,6 +341,39 @@ impl Reading<'_> {
 }
 
 impl Ask<'_> {
+    /// Count only as far as the first extra visible key. Each table read already returns
+    /// distinct keys; only a union of places needs to account for overlap.
+    fn corpus_exceeds(&self, arm: &ArmAsked, mut remaining: usize) -> bool {
+        let mut places: BTreeSet<_> = arm.inside.iter().copied().map(Some).collect();
+        if places.is_empty() {
+            places.insert(None);
+        }
+        let mut filter = Filter {
+            kinds: arm.kinds.clone(),
+            ..Default::default()
+        };
+        let memory = self.core.memory();
+        for table in [TABLE_RECORD, TABLE_CLAIM, TABLE_ENTITY] {
+            let mut seen = HashSet::new();
+            let mut count = 0;
+            for &place in &places {
+                filter.inside = place;
+                let rows = memory.read_rows(self.view, &table, &filter, remaining + 1);
+                count = if places.len() == 1 {
+                    rows.len()
+                } else {
+                    seen.extend(rows.into_iter().map(|row| row.key));
+                    seen.len()
+                };
+                if count > remaining {
+                    return true;
+                }
+            }
+            remaining -= count;
+        }
+        false
+    }
+
     /// How many links a walk goes: what its leg says, else what the effort's own plan says, else one.
     fn links(&self, leg: &Leg) -> u32 {
         let said = |leg: &Leg| leg.with.get(LINKS)?.parse().ok();
@@ -381,7 +414,41 @@ impl Ask<'_> {
     }
 }
 
+/// The corpus cut in graph and physics precedes the time window, scoring and seed exclusion.
+/// Only these three inputs vary its membership or limit on the run's immutable view.
+pub(super) type CorpusScope = (Vec<Name>, Vec<Place>, usize);
+
 impl Run<'_> {
+    /// A full result page and a cut corpus set the same bit. Before v4 treats an absent hit as
+    /// negative evidence, look one key past the corpus cap, once per scope, under the asker's sight.
+    fn check_corpus(&mut self, read: &Name, arm: &ArmAsked) -> Result<(), Refusal> {
+        let Some(checked) = &mut self.synth_corpora else {
+            return Ok(());
+        };
+        if !read.is_under(&Name::new("recall_physics.arm"))
+            && !read.is_under(&Name::new("recall_graph.arm"))
+        {
+            return Ok(());
+        }
+        let max_corpus = arm
+            .with
+            .get("max_corpus")
+            .and_then(|n| n.parse::<i64>().ok())
+            .unwrap_or(2_048)
+            .clamp(1, 4_096) as usize;
+        if !checked.insert((arm.kinds.clone(), arm.inside.clone(), max_corpus)) {
+            return Ok(());
+        }
+        if self.asked.corpus_exceeds(arm, max_corpus) {
+            let why = format!(
+                "program_synth_v4: scope exceeds {read} max_corpus={max_corpus}; \
+                 narrow the scope or use unicode_v3"
+            );
+            return Err(refused(words::PLAN_UNFIT, why));
+        }
+        Ok(())
+    }
+
     /// Makes one leg. `own_kinds`: the kinds it names for itself. `best`: the rows a leg starts from where nobody names
     /// one.
     pub(super) fn make(
@@ -398,9 +465,9 @@ impl Run<'_> {
             Some(Own::Walk) => Some(self.by_walk(&reading, best)),
             Some(Own::Sources) => Some(self.by_sources(&reading, best)),
             Some(Own::Ranked) => Some(self.by_rank(&reading)?),
-            None => match self.by_another(&reading) {
-                Ok(found) => Some(found),
-                Err(word) => return Ok(Made::NotRun(word)),
+            None => match self.by_another(&reading)? {
+                Made::Found(found) => Some(found),
+                other => return Ok(other),
             },
         };
         let Some(mut found) = found else {
@@ -741,8 +808,8 @@ impl Run<'_> {
     /// Another pack's arm, asked as the asker. Where it says it stopped at the rows asked, and too few of those it named
     /// are the asker's to be served, it is asked again for twice as many, up to the fold cap, as an index is
     /// (`read_until_enough`). It is told the seeds and knows of no fold: what it names that would answer one takes no
-    /// place of the rows asked, nor of the cap. `Err`: the word it was refused with.
-    fn by_another(&mut self, reading: &Reading) -> Result<Listed, Name> {
+    /// place of the rows asked, nor of the cap. A short page has exhausted the arm's own window.
+    fn by_another(&mut self, reading: &Reading) -> Result<Made, Refusal> {
         let (asked, leg) = (self.asked, reading.leg);
         let vector = self.vector_handed_in(leg);
         let mut arm = ArmAsked {
@@ -757,7 +824,7 @@ impl Run<'_> {
             with: leg.with.clone(),
         };
         if reading.inside.is_none() {
-            return Ok(Listed::default());
+            return Ok(Made::Found(Listed::default()));
         }
         let mut most = reading.limit.min(reading.said.unwrap_or(usize::MAX));
         let fold_cap = asked.reads_at_most(most);
@@ -768,18 +835,22 @@ impl Run<'_> {
             let handed = match answer.and_then(|answer| read_exactly(&answer)) {
                 Ok(handed) => handed,
                 // It gave rows, and no more of them: those stand.
-                Err(word) => return kept.ok_or(word),
+                Err(word) => return Ok(kept.map_or(Made::NotRun(word), Made::Found)),
             };
+            if handed.stopped_at_limit {
+                self.check_corpus(&leg.read, &arm)?;
+            }
+            let full_page = handed.rows.len() >= most;
             let spans = handed.spans.into_iter().flatten();
             let spans = spans.chain(std::iter::repeat(None));
             let named = handed.rows.into_iter().zip(spans);
             let named = named.map(|(row, span)| (row.key, row.score, span));
             let mut found = self.read_again(reading, most, named);
-            found.stopped = handed.stopped_at_limit;
+            found.stopped = handed.stopped_at_limit && full_page;
             let enough = holds_enough(&found.rows, reading.wanted, reading.kinds(asked));
             let at_the_cap = most.saturating_sub(found.of_seeds) >= fold_cap;
             if !found.stopped || enough || at_the_cap || self.past_deadline() {
-                return Ok(found);
+                return Ok(Made::Found(found));
             }
             kept = Some(found);
             most = most.saturating_mul(2);

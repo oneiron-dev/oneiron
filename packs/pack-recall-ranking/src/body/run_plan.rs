@@ -7,7 +7,7 @@
 
 mod operations;
 
-use super::arms::{Listed, Made, Own};
+use super::arms::{CorpusScope, Listed, Made, Own};
 use super::ask::{
     Candidate, Gated, Hits, List, PER_SCAN_CAP_FACTOR, TIME_READ_ROWS_AT_MOST, TO_ANSWER_MS,
     cut_of_the_gate, document_versions_of, empty_of, fold_into_turns, is_by, kinds_asked,
@@ -246,6 +246,8 @@ pub(super) struct Run<'a> {
     /// The legs of this round that stopped with more to find, and whether the read of the rows nearest now did.
     stopped: Vec<Leg>,
     more_near: bool,
+    /// Scopes v4 checked for corpus truncation on this view, shared across both rounds.
+    pub(super) synth_corpora: Option<BTreeSet<CorpusScope>>,
     /// For how many rows the rows nearest now were last read; 0: they were not.
     near_read_for: usize,
     /// What a leg by time left of its window, by the name of the leg: a window is read once.
@@ -319,7 +321,10 @@ impl<'a> Run<'a> {
         };
         let (question, window) = (asked.args.question.trim(), asked.args.window);
         let mut rounds = plan.iter().flat_map(|plan| &plan.rounds);
-        let thinks = rounds.any(|round| round.process.is_logic());
+        let thinks = rounds.clone().any(|round| round.process.is_logic());
+        let synth = rounds.any(|round| {
+            matches!(&round.process, Process::Block(block) if block.name == crate::blocks::PROGRAM_SYNTH_V4)
+        });
         Run {
             asked,
             ran,
@@ -329,6 +334,7 @@ impl<'a> Run<'a> {
             by_budget,
             full: false,
             stopped: Vec::new(),
+            synth_corpora: synth.then(BTreeSet::new),
             more_near: false,
             near_read_for: 0,
             rest: HashMap::new(),

@@ -212,8 +212,8 @@ pub mod words {
     /// A deadline of zero milliseconds, an input past a ceiling of the code, an entry of `recall.floor` that does not
     /// read, or a question to keep that asks nothing or names no row that is given here.
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
-    /// A plan that does not hold together; the refusal says the round and the reason, and nothing was read. In a reply
-    /// (`plan::NotRun`): what a program of the plan decided does not.
+    /// A plan that does not hold together (refused before reading), or a `program_synth_v4` run whose
+    /// scope exceeds an arm's corpus cap. In a reply (`plan::NotRun`): a program decision that does not hold together.
     pub const PLAN_UNFIT: Name = Name::new("recall.plan_unfit");
     /// A step of a plan that was not run: no verb of its name stands in this vault, or what it answered is not what such
     /// a step answers. A reply names it (`plan::NotRun`) and stands without it. A step that was refused, or a program
