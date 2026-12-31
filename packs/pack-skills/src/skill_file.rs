@@ -14,6 +14,10 @@
 
 use crate::fork_identity::{FrontmatterFault, source_frontmatter};
 use crate::needs::CapabilitySurface;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,10 +40,26 @@ pub enum FileRole {
     Callable,
 }
 
-/// The contract of a callable: the file that holds its program, and the shapes of its arguments and its answer.
+/// A string in a stored call is always the original file reference. A verb is named
+/// explicitly, never guessed from a path (both can be valid names).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CallTarget {
+    Reference(String),
+    Verb { verb: Name },
+}
+
+/// A bare path still compares as a file reference, not as a verb with the same spelling.
+impl PartialEq<&str> for CallTarget {
+    fn eq(&self, path: &&str) -> bool {
+        matches!(self, Self::Reference(file) if file == *path)
+    }
+}
+
+/// The target of a callable and the shapes of its arguments and its answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallContract {
-    pub reference: String,
+    pub reference: CallTarget,
     pub arguments: JsonValue,
     pub returns: JsonValue,
 }
@@ -49,6 +69,10 @@ pub struct CallContract {
 pub struct SkillFile {
     pub name: String,
     pub description: String,
+    /// Why the skill exists, and an optional goal (JSON row key and hex revision id).
+    pub intent: Option<String>,
+    pub goal_key: Option<RowKey>,
+    pub goal_revision: Option<Id>,
     /// `None`: the file names no version, and the version is named by the content.
     pub version: Option<String>,
     pub role: FileRole,
@@ -200,6 +224,27 @@ fn call_field_value(value: &str) -> Result<JsonValue, SkillFileFault> {
     Ok(JsonValue::String(value.to_owned()))
 }
 
+fn call_contract(mut fields: JsonMap<String, JsonValue>) -> Result<CallContract, SkillFileFault> {
+    let incomplete = "call requires reference, arguments and returns only";
+    let reference = match (fields.remove("reference"), fields.remove("verb")) {
+        (Some(JsonValue::String(path)), None) => CallTarget::Reference(path),
+        (None, Some(JsonValue::String(name))) => CallTarget::Verb {
+            verb: Name::parse(&name).map_err(|_| SkillFileFault("invalid call verb name"))?,
+        },
+        (Some(_), Some(_)) => return fault("call names either reference or verb, not both"),
+        (None, Some(_)) => return fault("invalid call verb name"),
+        _ => return fault(incomplete),
+    };
+    match (fields.remove("arguments"), fields.remove("returns")) {
+        (Some(arguments), Some(returns)) if fields.is_empty() => Ok(CallContract {
+            reference,
+            arguments,
+            returns,
+        }),
+        _ => fault(incomplete),
+    }
+}
+
 fn bounded(value: String, max: usize, why: &'static str) -> Result<String, SkillFileFault> {
     if value.is_empty() || value.len() > max || value.chars().any(char::is_control) { fault(why) } else { Ok(value) }
 }
@@ -310,7 +355,9 @@ pub fn read_skill_file(text: &str) -> Result<SkillFile, SkillFileFault> {
             let Some((key, value)) = nested.split_once(':') else { return fault("invalid nested frontmatter field") };
             let value = value.trim();
             if in_call {
-                if !matches!(key, "reference" | "arguments" | "returns") || call_fields.insert(key.to_owned(), call_field_value(value)?).is_some() {
+                if !matches!(key, "reference" | "verb" | "arguments" | "returns")
+                    || call_fields.insert(key.to_owned(), call_field_value(value)?).is_some()
+                {
                     return fault("call must have unique reference, arguments and returns fields");
                 }
             } else if metadata_block && key == "requires" && value.is_empty() {
@@ -351,6 +398,7 @@ pub fn read_skill_file(text: &str) -> Result<SkillFile, SkillFileFault> {
         }
         match key {
             "name" | "description" | "version" | "license" | "compatibility" | "role" => {}
+            "intent" | "goal_key" | "goal_revision" => {}
             // A coding agent's invocation hints: read as inert, never a need and never a step.
             "homepage" | "model" | "argument-hint" | "user-invocable" | "disable-model-invocation" => {}
             "call" if value.is_empty() => in_call = true,
@@ -391,17 +439,10 @@ pub fn read_skill_file(text: &str) -> Result<SkillFile, SkillFileFault> {
         Some("callable") => FileRole::Callable,
         Some(_) => return fault("role must be knowledge|workflow|callable"),
     };
-    let call = if fields.contains_key("call") {
-        let (reference, arguments, returns) = (call_fields.remove("reference"), call_fields.remove("arguments"), call_fields.remove("returns"));
-        match (reference, arguments, returns) {
-            (Some(JsonValue::String(reference)), Some(arguments), Some(returns)) if call_fields.is_empty() => {
-                Some(CallContract { reference, arguments, returns })
-            }
-            _ => return fault("call requires reference, arguments and returns only"),
-        }
-    } else {
-        None
-    };
+    let call = fields
+        .contains_key("call")
+        .then(|| call_contract(call_fields))
+        .transpose()?;
     // The version the file names wins over `metadata.version`; with neither, the content names it.
     let version = match scalar("version")? {
         Some(version) => Some(version),
@@ -415,7 +456,28 @@ pub fn read_skill_file(text: &str) -> Result<SkillFile, SkillFileFault> {
     if text[4 + front.len() + 5..].trim().is_empty() {
         return fault("SKILL.md has no instruction text below its frontmatter");
     }
+    let intent = scalar("intent")?
+        .map(|why| {
+            if why.trim().is_empty() {
+                return fault("intent must not be blank");
+            }
+            bounded(why, DESCRIPTION_MAX_BYTES, "intent is one line of 1 to 4096 bytes")
+        })
+        .transpose()?;
+    let goal_key = fields
+        .get("goal_key")
+        .map(|key| serde_json::from_str(key).map_err(|_| SkillFileFault("invalid goal_key")))
+        .transpose()?;
+    let goal_revision = scalar("goal_revision")?
+        .map(|revision| {
+            serde_json::from_value(JsonValue::String(revision))
+                .map_err(|_| SkillFileFault("invalid goal_revision"))
+        })
+        .transpose()?;
     Ok(SkillFile {
+        intent,
+        goal_key,
+        goal_revision,
         name: bounded(name, NAME_MAX_BYTES, "name is 1 to 256 bytes with no control character")?,
         description: bounded(description, DESCRIPTION_MAX_BYTES, "description is one line of 1 to 4096 bytes")?,
         version: version.map(|version| bounded(version, VERSION_MAX_BYTES, "version is 1 to 128 bytes")).transpose()?,

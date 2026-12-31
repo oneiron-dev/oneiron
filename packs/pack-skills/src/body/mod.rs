@@ -12,6 +12,7 @@ pub(crate) use write::scan_born;
 
 use crate::forms::{Needs, Origin, Role, SkillSeen, SkillState, StateRow};
 use crate::needs::CapabilitySurface;
+use crate::skill_file::CallTarget;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -61,6 +62,15 @@ pub(crate) struct Meta {
     pub version: String,
     pub description: String,
     pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_key: Option<RowKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_revision: Option<Id>,
+    /// The head when saved, independent of what an eventual admit replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<Id>,
     /// The stored id of the version it was forked from, in hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -70,9 +80,9 @@ pub(crate) struct Meta {
     /// The name's tier as a person marked it: `Some(true)` protected (identity, alignment), `Some(false)` standard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected: Option<bool>,
-    /// A callable's contract: the path of its program, and the JSON shapes of its arguments and its answer.
+    /// A callable's target and the JSON shapes of its arguments and its answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call: Option<(String, String, String)>,
+    pub call: Option<(CallTarget, String, String)>,
     /// The fit step's analysis at its birth, cut to `skills.fit.analysis_bytes` where it is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fit: String,

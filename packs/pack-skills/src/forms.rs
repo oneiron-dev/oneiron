@@ -105,6 +105,13 @@ pub struct Resolved {
     pub tier: Tier,
     /// The declared shape of the answer (JSON text).
     pub returns: String,
+    /// Instead of a script, a verb for the caller to invoke under its own powers.
+    #[serde(
+        default,
+        deserialize_with = "tail",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub verb: Option<Name>,
 }
 
 /// `skills.load`: the run, the version and the exact hash the run names.
@@ -173,6 +180,9 @@ pub struct Saved {
     pub wrote: bool,
     /// How many rules of the fit step hit.
     pub hits: u32,
+    /// This save took the intent of the version in use rather than one in the file.
+    #[serde(default, deserialize_with = "tail")]
+    pub inherited_intent: bool,
 }
 
 /// The input of `admit`, `reject`, `revert`, `archive`, `restore` and `mark_stale`: one version.

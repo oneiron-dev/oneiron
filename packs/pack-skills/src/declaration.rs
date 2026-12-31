@@ -186,7 +186,8 @@ fn ask_on_more_needs_hook() -> HookDecl {
     }
 }
 
-/// A member reads, loads, saves and retires; an admin also admits, rejects, reverts and marks a version stale
+/// A member or delegate reads, loads, saves and retires. An admin also admits, rejects,
+/// reverts and marks a version stale
 /// (the brief gives `skills.mark_stale` to no member: it is the pack's own act on a deleted source, and until the
 /// pack hears that delete a person who administers the place calls it).
 fn role_presets() -> Vec<RolePreset> {
@@ -194,6 +195,7 @@ fn role_presets() -> Vec<RolePreset> {
     let admin = [verbs::ADMIT, verbs::REJECT, verbs::REVERT, verbs::MARK_STALE];
     vec![
         RolePreset { role: roles::MEMBER, powers: member.to_vec() },
+        RolePreset { role: roles::DELEGATE, powers: member.to_vec() },
         RolePreset { role: roles::ADMIN, powers: member.iter().chain(&admin).cloned().collect() },
     ]
 }

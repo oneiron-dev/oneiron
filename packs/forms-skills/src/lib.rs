@@ -13,7 +13,9 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::de::{SeqAccess, Visitor};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 use std::marker::PhantomData;
@@ -109,18 +111,49 @@ pub struct GetArgs {
     pub text: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Got {
     pub seen: SkillSeen,
     pub text: Option<String>,
-    /// With the text, the files beside `SKILL.md` in the byte order of their paths: the two make `seen.hash`, the
-    /// content hash of the version. (Added at the end: an answer with no file is, byte for byte, the form before it.)
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "tail"
-    )]
+    /// With the text, the files beside `SKILL.md` in path order: together they make `seen.hash`.
+    #[serde(default, deserialize_with = "tail")]
     pub files: Vec<FilePart>,
+    /// Why this skill exists, including intent inherited from the version in use at save time.
+    #[serde(default, deserialize_with = "tail")]
+    pub intent: Option<String>,
+    #[serde(default, deserialize_with = "tail")]
+    pub goal_key: Option<RowKey>,
+    #[serde(default, deserialize_with = "tail")]
+    pub goal_revision: Option<Id>,
+    /// The version in use under this name when this version was saved, not a fork parent.
+    #[serde(default, deserialize_with = "tail")]
+    pub continues: Option<Id>,
+}
+
+/// Keep both earlier forms byte-for-byte when there is no metadata. A positional tail may
+/// end early, but never have a gap: even an empty `files` precedes the metadata.
+impl Serialize for Got {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let metadata = self.intent.is_some()
+            || self.goal_key.is_some()
+            || self.goal_revision.is_some()
+            || self.continues.is_some();
+        let files = metadata || !self.files.is_empty();
+        let fields = 2 + usize::from(files) + 4 * usize::from(metadata);
+        let mut form = to.serialize_struct("Got", fields)?;
+        form.serialize_field("seen", &self.seen)?;
+        form.serialize_field("text", &self.text)?;
+        if files {
+            form.serialize_field("files", &self.files)?;
+        }
+        if metadata {
+            form.serialize_field("intent", &self.intent)?;
+            form.serialize_field("goal_key", &self.goal_key)?;
+            form.serialize_field("goal_revision", &self.goal_revision)?;
+            form.serialize_field("continues", &self.continues)?;
+        }
+        form.end()
+    }
 }
 
 /// One load: the stored form of a `skills.load_row` row, and what `skills.loads` gives.

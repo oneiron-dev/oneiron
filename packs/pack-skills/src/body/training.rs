@@ -1,6 +1,6 @@
 //! The three entries that fill the experiment loop's port `experiment.target` for a skill a model is trained by. The
-//! campaign's thing is one version of the skill, by its row, and its versions are that one and the forks that descend
-//! from it, each by its content hash. None of the three writes: `skills.fork` saved the candidate before, and
+//! campaign's thing is one version of the skill, by its row. Its versions include descendants by both forks and
+//! same-name saves, each by its content hash. None of the three writes: the candidate was saved before, and
 //! `train.test` measured both versions. The loop reads the output's row itself and scores it.
 
 use super::read::{hash_bytes, read as answer};
@@ -24,7 +24,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::iter::successors;
 
-/// A version of the campaign's skill: its thing, or a fork that descends from it. A skill a person marked protected is
+/// A fork names its parent, a save the version it continues. Only one is set at birth.
+/// Admission and revert can move the head, but never change this link.
+fn predecessor(version: &Version) -> Option<Id> {
+    version.parent().or(version.meta.continues)
+}
+
+/// A version of the campaign's skill: its thing, or a descendant. A skill a person marked protected is
 /// no target, whichever of the two bears the mark and whenever it was made.
 // CHOICE[skills-target]: `life::is_optimizer_target` also keeps out a skill no mark and no birth calls standard. Today
 // every skill is such a one (no verb writes the mark or the birth it asks for), and a campaign brings nothing into use:
@@ -39,7 +45,7 @@ fn one_of<'a>(
         .find(|version| &skill_key(version.id) == thing)
         .ok_or_else(no_such_skill)?;
     let parent = |version: &&'a Version| {
-        let parent = version.parent()?;
+        let parent = predecessor(version)?;
         versions.iter().find(|one| one.id == parent)
     };
     let descends = |version: &'a Version| {
@@ -61,30 +67,29 @@ fn by_hash(hash: VersionHash) -> impl Fn(&Version) -> bool {
     move |version| hash_bytes(&version.meta.hash) == Some(hash)
 }
 
-/// `experiment.target.make`: the candidate is the fork the change names.
+/// `experiment.target.make`: the candidate is the version the change names.
 pub(crate) fn make(act: &Act, args: MakeRequest) -> Result<Answer, Refusal> {
     let (hash, version) = linked(&act.versions(), &args)?;
     answer(&Made { hash, version })
 }
 
-/// A fork is linked to the campaign's skill by its line of parents, and to the parent the campaign forks from by that
-/// one's hash.
+/// The change must descend from the campaign's skill and directly follow a named parent hash.
 fn linked(versions: &[Version], args: &MakeRequest) -> Result<(VersionHash, RowKey), Refusal> {
     let not_a_fork = |why: &str| Refusal::new(words::NOT_A_FORK, why);
-    let change = args.change.as_ref().ok_or_else(|| {
-        not_a_fork("a candidate is a fork that `skills.fork` wrote: name its row as the change")
-    })?;
-    let fork = one_of(versions, &args.thing, |one| &skill_key(one.id) == change)?;
-    let parent = fork
-        .parent()
-        .ok_or_else(|| not_a_fork("the version named as the change was forked from none"))?;
+    let change = args
+        .change
+        .as_ref()
+        .ok_or_else(|| not_a_fork("name the row of the fork or continuation as the change"))?;
+    let candidate = one_of(versions, &args.thing, |one| &skill_key(one.id) == change)?;
+    let parent = predecessor(candidate)
+        .ok_or_else(|| not_a_fork("the version named as the change has no predecessor"))?;
     let parent = one_of(versions, &args.thing, |one| one.id == parent)?;
     if !hash_bytes(&parent.meta.hash).is_some_and(|hash| args.parents.contains(&hash)) {
         return Err(not_a_fork(
-            "the change was forked from another version than the parent the campaign names",
+            "the change follows another version than the parent the campaign names",
         ));
     }
-    let hash = hash_bytes(&fork.meta.hash).ok_or_else(no_such_skill)?;
+    let hash = hash_bytes(&candidate.meta.hash).ok_or_else(no_such_skill)?;
     Ok((hash, change.clone()))
 }
 

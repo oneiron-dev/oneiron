@@ -17,7 +17,7 @@ use crate::forms::{
 };
 use crate::life::{self, Move};
 use crate::needs::{admit_widens_needs, permission_labels};
-use crate::skill_file::{FileRole, read_skill_file};
+use crate::skill_file::{CallTarget, FileRole, read_skill_file};
 use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::pack::warnings::CODE_NOT_TESTED_YET as NOT_TESTED_YET;
@@ -304,10 +304,15 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     let cx = act.cx;
     let file = read_skill_file(&born.text).map_err(|fault| Refusal::new(words::FILE_UNREADABLE, fault.0))?;
     check_files(&born.files)?;
-    if let Some(call) = &file.call
-        && !born.files.iter().any(|part| part.path == call.reference && std::str::from_utf8(&part.bytes).is_ok())
+    if let Some(CallTarget::Reference(path)) = file.call.as_ref().map(|call| &call.reference)
+        && !born.files.iter().any(|part| {
+            &part.path == path && std::str::from_utf8(&part.bytes).is_ok()
+        })
     {
-        return refuse(words::FILE_UNREADABLE, "call reference must name a UTF-8 file in the exact skill tree");
+        return refuse(
+            words::FILE_UNREADABLE,
+            "call reference must name a UTF-8 file in the exact skill tree",
+        );
     }
     let hash = content_hash(&born.text, &born.files);
     let version = file.version.clone().unwrap_or_else(|| hash[..16].to_owned());
@@ -325,7 +330,14 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     let here: Vec<&Version> = versions.iter().filter(|version| version.name == file.name && version.row.place == cx.place).collect();
     // An exact duplicate writes nothing.
     if let Some(same) = here.iter().find(|version| version.meta.hash == hash) {
-        let saved = Saved { skill: same.id, hash, state: same.state.state, wrote: false, hits: same.state.hits };
+        let saved = Saved {
+            skill: same.id,
+            hash,
+            state: same.state.state,
+            wrote: false,
+            hits: same.state.hits,
+            inherited_intent: false,
+        };
         return Ok((saved, Batch::new(), receipt_words::DUPLICATE));
     }
     let head = in_use(&versions, &file.name, &cx.place);
@@ -395,8 +407,19 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     };
 
     let list = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect();
+    // Only a save continues the local head. A fork has its own parent and a hub
+    // package must not acquire a local skill's intent just by sharing its name.
+    let previous = head.filter(|_| {
+        born.parent.is_none() && !matches!(born.origin, Origin::FromHub { .. })
+    });
+    let inherited = previous.and_then(|v| v.meta.intent.as_ref());
+    let inherited_intent = file.intent.is_none() && inherited.is_some();
     let meta = Meta {
         version,
+        intent: file.intent.or_else(|| inherited.cloned()),
+        goal_key: file.goal_key,
+        goal_revision: file.goal_revision,
+        continues: previous.map(|v| v.id),
         description: file.description.clone(),
         hash: hash.clone(),
         parent: born.parent.map(|parent| hex(&parent.to_stored())),
@@ -408,7 +431,9 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
         needs: Needs { bins: list(&surface.bins), env: list(&surface.env), mcp: list(&surface.mcp), allowed_tools: list(&surface.allowed_tools) },
         origin: born.origin,
         protected,
-        call: file.call.as_ref().map(|call| (call.reference.clone(), call.arguments.to_string(), call.returns.to_string())),
+        call: file.call.map(|call| {
+            (call.reference, call.arguments.to_string(), call.returns.to_string())
+        }),
         fit: analysis,
     };
     let writer = act.writer();
@@ -450,7 +475,15 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
         (_, 0) => receipt_words::CANDIDATE,
         _ => receipt_words::CANDIDATE_ON_HIT,
     };
-    Ok((Saved { skill: id, hash, state, wrote: true, hits }, batch, word))
+    let saved = Saved {
+        skill: id,
+        hash,
+        state,
+        wrote: true,
+        hits,
+        inherited_intent,
+    };
+    Ok((saved, batch, word))
 }
 
 /// The source label Memory judges for the proved writer's class.

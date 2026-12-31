@@ -63,6 +63,18 @@ fn the_life_has_one_state_in_use_per_move_and_no_move_from_a_closed_state() {
 
 const TRIAGE: &str = "---\nname: triage-inbox\ndescription: Sorts new mail into three piles.\nversion: 1.0.0\nallowed-tools: [\"mail.message.list\"]\n---\n# Triage\nRead the newest ten.\n";
 
+#[test]
+fn up1_skills_a_call_has_one_target_and_a_verb_must_be_a_name() {
+    for fields in [
+        "  reference: run.js\n  verb: tally.count_notes",
+        "  verb: tally..count_notes",
+    ] {
+        let call = format!("role: callable\ncall:\n{fields}\n  arguments: {{}}\n  returns: number");
+        let file = TRIAGE.replace("version: 1.0.0", &call);
+        assert!(read_skill_file(&file).is_err(), "{fields}");
+    }
+}
+
 proptest::proptest! {
     #[test]
     fn skills_save_args_without_trailing_written_from_decodes_empty(
@@ -198,7 +210,22 @@ mod hook_bench {
         let id = Id::of(TEST, &[&[number]]);
         let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
         let needs = Needs { allowed_tools: tools.iter().map(|tool| (*tool).to_owned()).collect(), ..Needs::default() };
-        let meta = Meta { version: number.to_string(), description: "one line".into(), hash: "0".repeat(64), parent: None, role: Role::Knowledge, needs, origin: Origin::Written, protected: None, call: None, fit: String::new() };
+        let meta = Meta {
+            version: number.to_string(),
+            description: "one line".into(),
+            hash: "0".repeat(64),
+            intent: None,
+            goal_key: None,
+            goal_revision: None,
+            continues: None,
+            parent: None,
+            role: Role::Knowledge,
+            needs,
+            origin: Origin::Written,
+            protected: None,
+            call: None,
+            fit: String::new(),
+        };
         let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, crate::body::field_of(&meta));
         rows.0.insert(skill_key(id), Row::new(kinds::SKILL, place(), stamp, postcard::to_allocvec(&entity).expect("plain data")));
         let standing = StateRow { state, since: Moment(1), by: id, earlier, before: None, hits: 0, gone_seen: 0 };

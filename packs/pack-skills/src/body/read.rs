@@ -9,6 +9,7 @@ use crate::board_section::{Cell, CellValue, Count, Part, STATUS_IN_USE, SectionA
 use crate::callable::{Ancestor, GuestTier, callable_script, callable_tier, matches_shape};
 use crate::forms::{CallArgs, FileRow, FindArgs, GetArgs, Got, ListArgs, LoadSeen, LoadsArgs, Origin, RANK_CANDIDATES_AT_MOST, RankAnswer, RankCandidate, RankRequest, Resolved, SkillFound, SkillState, Tier};
 use crate::site_folder::{SITE_FILE, SiteFolder, SitePage};
+use crate::skill_file::CallTarget;
 use crate::{NO_FILLER, keys, kinds, port, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -69,7 +70,15 @@ pub(crate) fn get(act: &Act, args: GetArgs) -> Result<Answer, Refusal> {
     let version = act.version(args.skill).ok_or_else(no_such_skill)?;
     let whole = args.text.then(|| PinnedFiles::read(act, &version)).transpose()?;
     let (text, files) = whole.map(PinnedFiles::into_parts).unzip();
-    read(&Got { seen: version.seen(), text, files: files.unwrap_or_default() })
+    read(&Got {
+        seen: version.seen(),
+        text,
+        files: files.unwrap_or_default(),
+        intent: version.meta.intent,
+        goal_key: version.meta.goal_key,
+        goal_revision: version.meta.goal_revision,
+        continues: version.meta.continues,
+    })
 }
 
 /// `skills.list`.
@@ -218,7 +227,7 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     if version.state.state != SkillState::InUse {
         return refuse(words::NOT_IN_USE, format!("a version that is {:?} is not called", version.state.state));
     }
-    let Some((reference, arguments, returns)) = version.meta.call.clone() else {
+    let Some((target, arguments, returns)) = version.meta.call.clone() else {
         return refuse(words::NOT_CALLABLE, "this version is no callable");
     };
     let unfit = || Refusal::new(words::ARGUMENTS_UNFIT, "the arguments do not fit the callable's declared shape");
@@ -227,8 +236,15 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     if !matches_shape(&given, &shape) {
         return Err(unfit());
     }
-    let source = String::from_utf8(file_at(act, version.id, &reference).ok_or_else(no_such_skill)??).map_err(|_| Refusal::new(words::NOT_CALLABLE, "the program is not UTF-8"))?;
-    let script = callable_script(&given, &source).map_err(|_| unfit())?;
+    let (script, verb) = match target {
+        CallTarget::Reference(path) => {
+            let bytes = file_at(act, version.id, &path).ok_or_else(no_such_skill)??;
+            let source = String::from_utf8(bytes)
+                .map_err(|_| Refusal::new(words::NOT_CALLABLE, "the program is not UTF-8"))?;
+            (callable_script(&given, &source).map_err(|_| unfit())?, None)
+        }
+        CallTarget::Verb { verb } => (String::new(), Some(verb)),
+    };
     // Foreign when it or any ancestor was taken from outside; an ancestor that is not shown fails the walk.
     let ancestor = |version: &Version| Ancestor {
         imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk),
@@ -237,5 +253,12 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     let tier = callable_tier(&version.id, ancestor(&version), |id| act.stored(*id).map(|parent| ancestor(&parent)))
         .map_err(|fault| Refusal::new(words::NOT_CALLABLE, format!("the ancestry of this callable does not read: {fault:?}")))?;
     let tier = if tier == GuestTier::Foreign { Tier::Foreign } else { Tier::Native };
-    read(&Resolved { skill: version.id, hash: args.hash, script, tier, returns })
+    read(&Resolved {
+        skill: version.id,
+        hash: args.hash,
+        script,
+        tier,
+        returns,
+        verb,
+    })
 }

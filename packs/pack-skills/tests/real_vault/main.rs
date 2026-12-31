@@ -6,3 +6,4 @@ mod board;
 mod gate;
 mod other_packs;
 mod owed;
+mod up1_skills;
