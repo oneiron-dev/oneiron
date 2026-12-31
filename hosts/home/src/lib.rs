@@ -18,6 +18,7 @@
 //! share this crate's copy. A test that names a pack's `forms` and nothing else of this crate says `use host_home as _;`.
 
 mod companion;
+pub mod decision_model;
 mod inference;
 pub mod linked;
 mod mcp_books;
@@ -126,6 +127,7 @@ pub fn run_with(
 }
 
 fn configure_ports(ports: &mut core_gate::Ports) {
+    decision_model::configure_ports(ports);
     inference::configure_ports(ports);
     training_serve::configure_ports(ports);
     #[cfg(target_os = "linux")]

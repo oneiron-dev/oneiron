@@ -27,6 +27,7 @@ pub mod note;
 pub mod rung_read;
 pub mod start;
 pub mod state;
+pub mod sureness;
 pub mod tournament;
 pub mod values;
 pub mod walk;

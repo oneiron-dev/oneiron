@@ -34,3 +34,77 @@ fn installed_and_used_with_no_step_by_hand() {
         "the default list in order; no model rung is seated without an offer of model-routing"
     );
 }
+
+#[test]
+fn b4_judge_rungs_shows_two_seated_rungs_when_decision_wire_offer_bound() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
+    use pack_model_routing as hub;
+    use pack_model_routing::forms::{
+        CallKind, Locality, Model, Offer, PaidBy, Provider, RowsChanged,
+    };
+    use pack_typed_judgments::rungs::DECISION_WIRE;
+
+    let build = Build::default()
+        .with_pack(hub::declaration(), hub::body())
+        .with_pack(declaration(), body());
+    let mut vault = Vault::open(build);
+    vault.install(&hub::declaration());
+    vault.install(&declaration());
+    let place = Place::whole_world(Id::of(TEST, &[b"home"]));
+    let provider = Provider {
+        name: "house".into(),
+        filler: Name::new("offline"),
+        locality: Locality::ThirdParty,
+        host: Some("house.invalid".into()),
+        base_path: "/v1".into(),
+        login: None,
+        codecs: [(CallKind::Score, "score".into())].into(),
+        requests_a_minute: 0,
+        cache: Default::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let _: RowsChanged = vault.owner(hub::verbs::PROVIDER_PUT, &provider, place);
+    let model = Model {
+        id: "house/scorer".into(),
+        kinds: vec![CallKind::Score],
+        takes_images: false,
+        takes_audio: false,
+        context_tokens: 4096,
+        max_output_tokens: 512,
+        prices: Default::default(),
+        descriptions: ["scorer".into(), String::new(), String::new(), String::new()],
+        scores: vec![],
+        retires_at: None,
+        abilities: vec![],
+    };
+    let _: RowsChanged = vault.owner(hub::verbs::MODEL_PUT, &model, place);
+    let offer = Offer {
+        name: "scorer".into(),
+        model: model.id,
+        provider: provider.name,
+        wire_model: "scorer".into(),
+        kinds: model.kinds,
+        paid: PaidBy::Free,
+    };
+    let _: RowsChanged = vault.owner(hub::verbs::OFFER_PUT, &offer, place);
+
+    let seated = |vault: &mut Vault| {
+        let shown: RungsSeated = vault.owner(verbs::RUNGS, &(), place);
+        shown
+            .rungs
+            .into_iter()
+            .filter(|r| r.seated)
+            .map(|r| r.rung)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seated(&mut vault), [Rung::Rule]);
+    let roles = [(
+        DECISION_WIRE.into(),
+        Value::List(vec![Value::Text(offer.name)]),
+    )];
+    vault.put_setting(hub::keys::ROLES, Value::Map(roles.into()));
+    assert_eq!(seated(&mut vault), [Rung::Rule, Rung::DecisionWire]);
+}

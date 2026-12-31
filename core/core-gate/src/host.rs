@@ -13,6 +13,9 @@ pub mod model_channel;
 pub mod named;
 pub mod peer_fetch;
 
+pub use core_checkin::port::{
+    DecisionModel, TypedAnswer, TypedQuestion, labels as decision_labels,
+};
 pub use peer_fetch::{
     AddressedWire, PeerFetchPort, PeerReadOutcome, PeerReadRequest, PeerReadResponse,
     PresentedWire, ServedWire, ShownWire, SourceWire, SourcesWire,
