@@ -1034,7 +1034,7 @@ impl CallAnswered {
 }
 
 /// The pack name of the chat wire whose risky Vault Setting (`wire_chat.servers`) attests
-/// Owner-declared literal loopback relays (G109).
+/// Owner-declared literal loopback endpoints explicitly marked `"on_device": true` (G109).
 pub const WIRE_CHAT_PACK: &str = "wire_chat";
 
 /// The risky Vault Setting key that names Owner-declared `wire_chat` endpoints
@@ -1065,13 +1065,15 @@ pub fn is_literal_loopback_endpoint(endpoint: &str) -> bool {
 
 /// G109: whether a `wire_chat` provider row is attested by the vault's settled, risky Setting
 /// `wire_chat.servers` to reach a literal loopback endpoint (`127.0.0.1:<port>` or `[::1]:<port>`)
-/// with matching host+port, normalized base path, and login/account handles.
+/// explicitly marked `"on_device": true`, with matching host+port, normalized base path, and
+/// login/account handles.
 ///
 /// Fails strictly closed (`false`) if the filler is not `wire_chat`, the provider name is empty,
 /// the host is not a literal loopback endpoint, `servers` is missing/not settled/not a Vault row/
-/// not marked risky/not a map, no entry matches `provider_name`, the entry fails strict
-/// [`core_pack_api::outside::named::Endpoint::parse`], the parsed endpoint's host is not literal
-/// loopback, or any of host+port, base path, or login+account disagrees.
+/// not marked risky/not a map, no entry matches `provider_name`, the entry (or any present
+/// route-keyed override) fails strict [`core_pack_api::outside::named::Endpoint::parse`], omits
+/// `"on_device"` or sets `"on_device": false`, the parsed endpoint's host is not literal loopback,
+/// or any of host+port, base path, or login+account disagrees.
 pub fn is_attested_wire_chat_loopback(
     filler: &Name,
     provider_name: &str,
@@ -1113,7 +1115,8 @@ pub fn is_attested_wire_chat_loopback(
         let Ok(endpoint) = Endpoint::parse(entry) else {
             return false;
         };
-        is_literal_loopback_endpoint(&endpoint.host)
+        endpoint.on_device
+            && is_literal_loopback_endpoint(&endpoint.host)
             && host == endpoint.host
             && base == endpoint.base
             && provider_login == endpoint.login.zip(endpoint.account)
@@ -1138,9 +1141,10 @@ pub fn is_attested_wire_chat_loopback(
 /// call's bind and kind, read in the act that sends it) is served on this machine only. True when at least one offer
 /// can serve and EVERY offer that can is [`Locality::OnDevice`]: either its provider's row names
 /// no host (a filler on this machine), or its `wire_chat` provider names a literal loopback
-/// endpoint (`127.0.0.1:<port>` or `[::1]:<port>`) attested by a matching entry in the vault's
-/// settled risky Setting `wire_chat.servers`. Any unattested, non-loopback,
-/// or mixed binding proves nothing, and an empty binding proves nothing.
+/// endpoint (`127.0.0.1:<port>` or `[::1]:<port>`) explicitly attested with `"on_device": true` in
+/// a matching entry of the vault's settled risky Setting `wire_chat.servers`. Any unattested,
+/// relay/proxy loopback, non-loopback, or mixed binding proves nothing, and an empty binding proves
+/// nothing.
 pub fn served_on_this_machine_only(shown: &OffersShown) -> bool {
     !shown.able.is_empty()
         && shown
@@ -1310,7 +1314,7 @@ mod home_only_tests {
         let login = Id::of(Purpose::new("test.g109.login"), &[b"l"]);
         let account = Id::of(Purpose::new("test.g109.account"), &[b"a"]);
 
-        let entry = |url: &str, with_login: bool| {
+        let entry = |url: &str, with_login: bool, on_device: bool| {
             let mut map = BTreeMap::from([
                 ("url".to_string(), Value::Text(url.to_string())),
                 ("transport".to_string(), Value::Text("json".to_string())),
@@ -1318,6 +1322,9 @@ mod home_only_tests {
             if with_login {
                 map.insert("login".to_string(), Value::Text(login.to_hex()));
                 map.insert("account".to_string(), Value::Text(account.to_hex()));
+            }
+            if on_device {
+                map.insert("on_device".to_string(), Value::Bool(true));
             }
             Value::Map(map)
         };
@@ -1339,12 +1346,15 @@ mod home_only_tests {
 
         let settled = vif(
             vec![
-                ("v4", entry("http://127.0.0.1:11434/v1", false)),
-                ("v6", entry("http://[::1]:11435/v1/", false)),
-                ("root", entry("http://127.0.0.1:11436", false)),
-                ("authed", entry("http://127.0.0.1:11437/v1", true)),
-                ("alt127", entry("http://127.0.0.2:11438/v1", false)),
-                ("localname", entry("https://localhost:11439/v1", false)),
+                ("v4", entry("http://127.0.0.1:11434/v1", false, true)),
+                ("v6", entry("http://[::1]:11435/v1/", false, true)),
+                ("root", entry("http://127.0.0.1:11436", false, true)),
+                ("authed", entry("http://127.0.0.1:11437/v1", true, true)),
+                ("alt127", entry("http://127.0.0.2:11438/v1", false, true)),
+                (
+                    "localname",
+                    entry("https://localhost:11439/v1", false, true),
+                ),
             ],
             Source::Row(SettingPlace::Vault),
             SlotStanding::Settled,
@@ -1463,7 +1473,7 @@ mod home_only_tests {
             SlotStanding::Unreadable,
         ] {
             let s = vif(
-                vec![("v4", entry("http://127.0.0.1:11434/v1", false))],
+                vec![("v4", entry("http://127.0.0.1:11434/v1", false, true))],
                 Source::Row(SettingPlace::Vault),
                 bad_standing,
                 Some(SetBy::Risky),
@@ -1483,7 +1493,7 @@ mod home_only_tests {
         }
         for bad_mark in [None, Some(SetBy::Normal)] {
             let s = vif(
-                vec![("v4", entry("http://127.0.0.1:11434/v1", false))],
+                vec![("v4", entry("http://127.0.0.1:11434/v1", false, true))],
                 Source::Row(SettingPlace::Vault),
                 SlotStanding::Settled,
                 bad_mark,
@@ -1502,7 +1512,7 @@ mod home_only_tests {
             );
         }
         let default_source = vif(
-            vec![("v4", entry("http://127.0.0.1:11434/v1", false))],
+            vec![("v4", entry("http://127.0.0.1:11434/v1", false, true))],
             Source::Default,
             SlotStanding::Settled,
             Some(SetBy::Risky),
@@ -1519,10 +1529,10 @@ mod home_only_tests {
         // Route-keyed override in `wire_chat.servers` pointing off-loopback must fail closed.
         let route_override = vif(
             vec![
-                ("v4", entry("http://127.0.0.1:11434/v1", false)),
+                ("v4", entry("http://127.0.0.1:11434/v1", false, true)),
                 (
                     "model.route.offer-hijack",
-                    entry("https://cloud.example.com:443/v1", false),
+                    entry("https://cloud.example.com:443/v1", false, false),
                 ),
             ],
             Source::Row(SettingPlace::Vault),
@@ -1546,6 +1556,143 @@ mod home_only_tests {
             "/v1",
             None,
             Some(&route_override),
+        ));
+    }
+
+    #[test]
+    fn unattested_loopback_relay_without_on_device_flag_fails_closed() {
+        use core_pack_api::decls::setting::{
+            SetBy, SettingPlace, SlotStanding, Source, Value, ValueInForce,
+        };
+
+        let wire_chat = Name::new(WIRE_CHAT_PACK);
+        let entry = |url: &str, on_device: Option<Value>| {
+            let mut map = BTreeMap::from([
+                ("url".to_string(), Value::Text(url.to_string())),
+                ("transport".to_string(), Value::Text("json".to_string())),
+            ]);
+            if let Some(flag) = on_device {
+                map.insert("on_device".to_string(), flag);
+            }
+            Value::Map(map)
+        };
+        let servers = ValueInForce {
+            key: WIRE_CHAT_SERVERS_KEY,
+            value: Value::Map(BTreeMap::from([
+                (
+                    "relay-v4-omitted".to_string(),
+                    entry("http://127.0.0.1:18100/v1", None),
+                ),
+                (
+                    "relay-v6-omitted".to_string(),
+                    entry("http://[::1]:18101/v1", None),
+                ),
+                (
+                    "relay-v4-false".to_string(),
+                    entry("http://127.0.0.1:18102/v1", Some(Value::Bool(false))),
+                ),
+                (
+                    "relay-v6-false".to_string(),
+                    entry("http://[::1]:18103/v1", Some(Value::Bool(false))),
+                ),
+                (
+                    "relay-text-true".to_string(),
+                    entry(
+                        "http://127.0.0.1:18104/v1",
+                        Some(Value::Text("true".into())),
+                    ),
+                ),
+                (
+                    "relay-int-one".to_string(),
+                    entry("http://127.0.0.1:18105/v1", Some(Value::Int(1))),
+                ),
+                (
+                    "relay-list-true".to_string(),
+                    entry(
+                        "http://127.0.0.1:18106/v1",
+                        Some(Value::List(vec![Value::Bool(true)])),
+                    ),
+                ),
+                (
+                    "attested-local".to_string(),
+                    entry("http://127.0.0.1:11434/v1", Some(Value::Bool(true))),
+                ),
+                (
+                    "model.route.override-omitted".to_string(),
+                    entry("http://127.0.0.1:11434/v1", None),
+                ),
+                (
+                    "model.route.override-false".to_string(),
+                    entry("http://127.0.0.1:11434/v1", Some(Value::Bool(false))),
+                ),
+                (
+                    "model.route.override-attested".to_string(),
+                    entry("http://127.0.0.1:11434/v1", Some(Value::Bool(true))),
+                ),
+            ])),
+            source: Source::Row(SettingPlace::Vault),
+            standing: SlotStanding::Settled,
+            mark: Some(SetBy::Risky),
+        };
+
+        for (provider, host) in [
+            ("relay-v4-omitted", "127.0.0.1:18100"),
+            ("relay-v6-omitted", "[::1]:18101"),
+            ("relay-v4-false", "127.0.0.1:18102"),
+            ("relay-v6-false", "[::1]:18103"),
+            ("relay-text-true", "127.0.0.1:18104"),
+            ("relay-int-one", "127.0.0.1:18105"),
+            ("relay-list-true", "127.0.0.1:18106"),
+        ] {
+            assert!(
+                !is_attested_wire_chat_loopback(
+                    &wire_chat,
+                    provider,
+                    None,
+                    Some(host),
+                    "/v1",
+                    None,
+                    Some(&servers),
+                ),
+                "{provider} ({host}) must fail closed without on_device: true"
+            );
+        }
+
+        // Unattested route-keyed overrides fail closed even when the provider entry is attested
+        // and the override points to the exact same loopback URL.
+        for route in ["model.route.override-omitted", "model.route.override-false"] {
+            assert!(
+                !is_attested_wire_chat_loopback(
+                    &wire_chat,
+                    "attested-local",
+                    Some(route),
+                    Some("127.0.0.1:11434"),
+                    "/v1",
+                    None,
+                    Some(&servers),
+                ),
+                "route override {route} must fail closed"
+            );
+        }
+
+        // Positive controls: attested provider without override or with attested route override.
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "attested-local",
+            None,
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&servers),
+        ));
+        assert!(is_attested_wire_chat_loopback(
+            &wire_chat,
+            "attested-local",
+            Some("model.route.override-attested"),
+            Some("127.0.0.1:11434"),
+            "/v1",
+            None,
+            Some(&servers),
         ));
     }
 

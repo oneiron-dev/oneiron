@@ -293,11 +293,12 @@ impl Act<'_> {
 impl Catalogue {
     /// Where an offer's model runs: on this machine when its provider's row has no host, OR
     /// (G109) when its `wire_chat` provider names a literal loopback endpoint (`127.0.0.1:<port>`
-    /// or `[::1]:<port>`) attested by a matching entry in the vault's settled risky Setting
-    /// `wire_chat.servers`. Every other provider with a host classifies strictly as
-    /// [`Locality::ThirdParty`], whatever the row says of itself. The schema re-ask and the
-    /// parameters kept for an own server continue to read [`ATTESTED_ROUTE`]. `None`: the offer's
-    /// provider is not in the catalogue.
+    /// or `[::1]:<port>`) explicitly attested with `"on_device": true` in a matching entry of the
+    /// vault's settled risky Setting `wire_chat.servers`. Every other provider with a host —
+    /// including every loopback `wire_chat` entry without `"on_device": true` (such as a local
+    /// relay or reverse proxy) — classifies strictly as [`Locality::ThirdParty`], whatever the row
+    /// says of itself. The schema re-ask and the parameters kept for an own server continue to
+    /// read [`ATTESTED_ROUTE`]. `None`: the offer's provider is not in the catalogue.
     pub(super) fn locality(&self, offer: &Offer) -> Option<Locality> {
         let provider = self.providers.get(&offer.provider)?;
         if provider.host.is_none() {

@@ -99,8 +99,9 @@ const SOCKET: &str = "socket";
 const LOGIN: &str = "login";
 const ACCOUNT: &str = "account";
 const USAGE_URL: &str = "usage_url";
+const ON_DEVICE: &str = "on_device";
 /// The keys an entry may hold; an entry with another one is refused.
-const KEYS: [&str; 6] = [URL, TRANSPORT, SOCKET, LOGIN, ACCOUNT, USAGE_URL];
+const KEYS: [&str; 7] = [URL, TRANSPORT, SOCKET, LOGIN, ACCOUNT, USAGE_URL, ON_DEVICE];
 
 /// One Owner entry of a `<wire>.servers` map, read strictly ([`Endpoint::parse`]): the fields are
 /// its canonical reading, and [`Endpoint::value`] writes it back as the one map it reads from.
@@ -129,22 +130,28 @@ pub struct Endpoint {
     /// Where a person reads the endpoint's usage: shown, never fetched, and read as strictly as the
     /// URL, so it carries no credential (no user, no query, no fragment).
     pub usage_url: Option<String>,
+    /// Explicit Owner attestation that a canonical literal loopback endpoint (`127.0.0.1` or
+    /// `::1`) runs strictly on this machine and never relays off-device. Defaults strictly to
+    /// `false` when omitted.
+    pub on_device: bool,
     /// The id of this entry's canonical map ([`Endpoint::value`]) under [`PURPOSE_ENDPOINT`]: of
     /// the entry alone, whatever else the map of servers holds. Another base, port, transport,
-    /// handle, usage URL or set of socket terms is another digest.
+    /// handle, usage URL, `on_device` flag or set of socket terms is another digest.
     pub digest: Id,
 }
 
 impl Endpoint {
     /// Reads one entry of a `<wire>.servers` map: `url` and `transport`, optional `login` and
-    /// `account` (the hex of an id each, both or neither), optional `usage_url` and an optional
-    /// `socket` map. A URL is `https://`, or `http://` to a literal loopback address
-    /// (`127.0.0.1`, `[::1]`); then a host in lower case (a name, an IPv4 address, or an IPv6
-    /// address in brackets, each written its one way), an optional port, and an optional base of
-    /// plain segments. Refused, each with its word ([`words`]): another type or key, a user before
-    /// the host, a query, a fragment, a dot, percent-encoded or empty segment inside the path, a
-    /// control character, a host or a port that does not read, one handle without the other,
-    /// another transport or none.
+    /// `account` (the hex of an id each, both or neither), optional `usage_url`, an optional
+    /// `socket` map and an optional boolean `on_device` attestation (defaulting to `false`,
+    /// accepted as `true` only on canonical literal loopback `127.0.0.1` or `::1`). A URL is
+    /// `https://`, or `http://` to a literal loopback address (`127.0.0.1`, `[::1]`); then a host
+    /// in lower case (a name, an IPv4 address, or an IPv6 address in brackets, each written its one
+    /// way), an optional port, and an optional base of plain segments. Refused, each with its word
+    /// ([`words`]): another type or key, a user before the host, a query, a fragment, a dot,
+    /// percent-encoded or empty segment inside the path, a control character, a host or a port that
+    /// does not read, one handle without the other, another transport or none, or a non-boolean or
+    /// non-canonical-loopback `on_device`.
     pub fn parse(value: &Value) -> Result<Endpoint, Refusal> {
         let entry = entry(value)?;
         let url = Url::read(text(entry, URL)?.ok_or_else(|| shape("the entry names no url"))?)?;
@@ -157,6 +164,14 @@ impl Endpoint {
             .transpose()?
             .map(|url| url.text());
         let socket = entry.get(SOCKET).map(SocketTerms::parse).transpose()?;
+        let on_device = match entry.get(ON_DEVICE) {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return Err(shape("on_device is a boolean")),
+        };
+        if on_device && !matches!(url.name.as_str(), "127.0.0.1" | "::1") {
+            return Err(shape("on_device requires a canonical loopback host"));
+        }
         let canonical = entry_value(
             url.text(),
             transport,
@@ -164,6 +179,7 @@ impl Endpoint {
             account,
             usage_url.as_deref(),
             socket,
+            on_device,
         );
         Ok(Endpoint {
             host: with_port(&url.name, url.port),
@@ -176,13 +192,14 @@ impl Endpoint {
             transport,
             socket,
             usage_url,
+            on_device,
             digest: digest_of(&canonical),
         })
     }
 
     /// The entry as its one map: the URL written its canonical way (no default port, no trailing
-    /// slash), the transport, and the handles, usage URL and socket terms when it names them.
-    /// [`Endpoint::parse`] reads it back as this endpoint.
+    /// slash), the transport, and the handles, usage URL, socket terms and `on_device: true` when
+    /// set (`on_device: false` is omitted). [`Endpoint::parse`] reads it back as this endpoint.
     pub fn value(&self) -> Value {
         let url = url_text(self.tls, &self.server_name, self.port, &self.base);
         let usage_url = self.usage_url.as_deref();
@@ -193,6 +210,7 @@ impl Endpoint {
             self.account,
             usage_url,
             self.socket,
+            self.on_device,
         )
     }
 
@@ -262,6 +280,7 @@ fn entry_value(
     account: Option<Id>,
     usage_url: Option<&str>,
     socket: Option<SocketTerms>,
+    on_device: bool,
 ) -> Value {
     let named = [
         (URL, Some(url)),
@@ -274,7 +293,8 @@ fn entry_value(
         .into_iter()
         .filter_map(|(key, text)| Some((key.to_string(), Value::Text(text?))));
     let offer = socket.map(|terms| (SOCKET.to_string(), terms.value()));
-    Value::Map(entry.chain(offer).collect())
+    let local = on_device.then(|| (ON_DEVICE.to_string(), Value::Bool(true)));
+    Value::Map(entry.chain(offer).chain(local).collect())
 }
 
 fn digest_of(entry: &Value) -> Id {

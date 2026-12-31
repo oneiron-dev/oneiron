@@ -277,3 +277,97 @@ fn a_request_path_and_an_endpoint_base_have_no_dot_segment() {
         assert_eq!(url_word(url), words::PATH, "{url}");
     }
 }
+
+/// `on_device` defaults strictly to `false` (omitted in canonical `value()`), accepts `true` only
+/// on canonical literal loopback (`127.0.0.1` or `::1`), changes `Endpoint::digest`, and refuses
+/// non-boolean values and non-canonical hosts with `words::SHAPE` without repeating caller data.
+#[test]
+fn on_device_defaults_false_requires_canonical_loopback_and_affects_digest() {
+    let make = |url: &str, on_device: Option<Value>| {
+        let mut map = BTreeMap::from([
+            ("url".to_string(), Value::Text(url.to_string())),
+            ("transport".to_string(), Value::Text("json".to_string())),
+        ]);
+        if let Some(flag) = on_device {
+            map.insert("on_device".to_string(), flag);
+        }
+        Value::Map(map)
+    };
+
+    for url in ["http://127.0.0.1:11434/v1", "https://api.example.com/v1"] {
+        let omitted = Endpoint::parse(&make(url, None)).expect("omitted on_device reads");
+        assert!(!omitted.on_device, "{url}: omitted must default to false");
+        let map = omitted.value();
+        assert!(
+            !map.as_map().expect("map").contains_key("on_device"),
+            "{url}: false on_device must be omitted from canonical value"
+        );
+        assert_eq!(Endpoint::parse(&map), Ok(omitted.clone()));
+
+        let explicit_false = Endpoint::parse(&make(url, Some(Value::Bool(false))))
+            .expect("explicit false on_device reads");
+        assert!(!explicit_false.on_device);
+        assert_eq!(explicit_false.value(), map);
+        assert_eq!(explicit_false.digest, omitted.digest);
+        assert_eq!(explicit_false, omitted);
+    }
+
+    for url in [
+        "http://127.0.0.1:11434/v1",
+        "https://127.0.0.1:11434/v1",
+        "http://[::1]:11435/v1",
+        "https://[::1]:11435/v1",
+    ] {
+        let attested = Endpoint::parse(&make(url, Some(Value::Bool(true))))
+            .expect("canonical loopback accepts on_device: true");
+        assert!(attested.on_device, "{url}: on_device must be true");
+        let canonical = attested.value();
+        assert_eq!(
+            canonical.as_map().expect("map").get("on_device"),
+            Some(&Value::Bool(true)),
+            "{url}: canonical value must emit on_device: true"
+        );
+        assert_eq!(Endpoint::parse(&canonical), Ok(attested.clone()));
+
+        let unattested = Endpoint::parse(&make(url, None)).expect("unattested loopback reads");
+        assert!(!unattested.on_device);
+        assert_ne!(
+            attested.digest, unattested.digest,
+            "{url}: on_device flag must change Endpoint::digest"
+        );
+    }
+
+    let secret_host = format!("https://{SECRET}.example.com/v1");
+    let secret_path = format!("https://api.example.com/{SECRET}");
+    for url in [
+        "https://api.example.com/v1",
+        "https://localhost:11434/v1",
+        "http://127.0.0.2:11434/v1",
+        "https://10.0.0.1:11434/v1",
+        secret_host.as_str(),
+        secret_path.as_str(),
+    ] {
+        assert_eq!(
+            word_of(Endpoint::parse(&make(url, Some(Value::Bool(true))))),
+            words::SHAPE,
+            "on_device: true must be refused on non-canonical host {url}"
+        );
+    }
+
+    for bad_value in [
+        Value::Text(SECRET.to_string()),
+        Value::Text("true".to_string()),
+        Value::Int(1),
+        Value::List(vec![Value::Bool(true)]),
+        Value::Map(BTreeMap::from([(SECRET.to_string(), Value::Bool(true))])),
+    ] {
+        assert_eq!(
+            word_of(Endpoint::parse(&make(
+                "http://127.0.0.1:11434/v1",
+                Some(bad_value.clone()),
+            ))),
+            words::SHAPE,
+            "non-boolean on_device must be refused: {bad_value:?}"
+        );
+    }
+}

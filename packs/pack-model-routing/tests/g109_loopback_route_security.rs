@@ -18,8 +18,9 @@ use forms_model_call::{
 };
 use pack_model_routing::forms::names as form;
 use pack_model_routing::forms::{
-    Bind, CacheWindows, CallKind, Locality, LoginHandle, Model, Offer, OffersAsked, OffersShown,
-    PaidBy, Prices, Provider, RowsChanged, SlotDescribed,
+    Bind, CacheWindows, CallKind, FailureClass, Locality, LoginHandle, Model, Offer, OffersAsked,
+    OffersShown, PaidBy, PassedOver, Prices, Provider, RowsChanged, SlotDescribed, Unable,
+    route_name_of,
 };
 use pack_model_routing::{body, declaration, keys, port, verbs};
 use proofs_host::{Build, Vault, refused};
@@ -130,7 +131,12 @@ fn vault_with_wire_chat(install_wire_chat: bool) -> Vault {
     vault
 }
 
-fn server_entry(url: &str, transport: &str, login: Option<LoginHandle>) -> Value {
+fn server_entry(
+    url: &str,
+    transport: &str,
+    login: Option<LoginHandle>,
+    on_device: Option<Value>,
+) -> Value {
     let mut map = BTreeMap::from([
         ("url".to_string(), Value::Text(url.to_string())),
         ("transport".to_string(), Value::Text(transport.to_string())),
@@ -139,7 +145,14 @@ fn server_entry(url: &str, transport: &str, login: Option<LoginHandle>) -> Value
         map.insert("login".to_string(), Value::Text(handle.login.to_hex()));
         map.insert("account".to_string(), Value::Text(handle.account.to_hex()));
     }
+    if let Some(flag) = on_device {
+        map.insert("on_device".to_string(), flag);
+    }
     Value::Map(map)
+}
+
+fn attested_server_entry(url: &str, transport: &str, login: Option<LoginHandle>) -> Value {
+    server_entry(url, transport, login, Some(Value::Bool(true)))
 }
 
 fn put_wire_chat_servers(vault: &mut Vault, entries: &[(&str, Value)]) {
@@ -246,15 +259,15 @@ fn owner_attested_literal_loopback_ipv4_and_ipv6_admit_private_extraction() {
         &[
             (
                 "relay-v4",
-                server_entry("http://127.0.0.1:11434/v1", "json", None),
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
             ),
             (
                 "relay-v6",
-                server_entry("http://[::1]:11435/v1", "sse", Some(handle)),
+                attested_server_entry("http://[::1]:11435/v1", "sse", Some(handle)),
             ),
             (
                 "relay-root",
-                server_entry("http://127.0.0.1:11436", "json", None),
+                attested_server_entry("http://127.0.0.1:11436", "json", None),
             ),
         ],
     );
@@ -336,7 +349,7 @@ fn unattested_loopback_provider_without_wire_chat_servers_stays_third_party() {
         WIRE_CHAT_SERVERS_KEY,
         Value::Map(BTreeMap::from([(
             "unattested-v4".to_string(),
-            server_entry("http://127.0.0.1:11434/v1", "json", None),
+            attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
         )])),
     );
     let _ = refused(attempted);
@@ -377,7 +390,7 @@ fn unattested_loopback_provider_without_wire_chat_servers_stays_third_party() {
         &mut vault,
         &[(
             "other-filler-provider",
-            server_entry("http://127.0.0.1:11434/v1", "json", None),
+            attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
         )],
     );
     let non_wire_chat = put_offer_stack(
@@ -472,7 +485,7 @@ fn localhost_lan_zero_addr_and_cloud_hosts_are_refused_for_private_words() {
     ];
     let entries: Vec<(&str, Value)> = cases
         .iter()
-        .map(|(name, _, url)| (*name, server_entry(url, "json", None)))
+        .map(|(name, _, url)| (*name, attested_server_entry(url, "json", None)))
         .collect();
     put_wire_chat_servers(&mut vault, &entries);
 
@@ -502,11 +515,11 @@ fn mixed_loopback_and_cloud_offers_refuse_private_words_fail_closed() {
         &[
             (
                 "attested-loopback",
-                server_entry("http://127.0.0.1:11434/v1", "json", None),
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
             ),
             (
                 "cloud-provider",
-                server_entry("https://cloud.example.com:443/v1", "json", None),
+                server_entry("https://cloud.example.com:443/v1", "json", None, None),
             ),
         ],
     );
@@ -562,11 +575,11 @@ fn restricted_and_sealed_words_remain_refused_even_on_attested_loopback() {
         &[
             (
                 "loopback-v4",
-                server_entry("http://127.0.0.1:11434/v1", "json", None),
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
             ),
             (
                 "loopback-v6",
-                server_entry("http://[::1]:11435/v1", "json", None),
+                attested_server_entry("http://[::1]:11435/v1", "json", None),
             ),
         ],
     );
@@ -613,23 +626,23 @@ fn mismatched_port_or_base_path_against_wire_chat_servers_fails_closed() {
         &[
             (
                 "relay-port",
-                server_entry("http://127.0.0.1:11434/v1", "json", None),
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
             ),
             (
                 "relay-path",
-                server_entry("http://127.0.0.1:11435/v1", "json", None),
+                attested_server_entry("http://127.0.0.1:11435/v1", "json", None),
             ),
             (
                 "relay-v6-port",
-                server_entry("http://[::1]:11436/v1", "json", None),
+                attested_server_entry("http://[::1]:11436/v1", "json", None),
             ),
             (
                 "relay-login",
-                server_entry("http://127.0.0.1:11437/v1", "json", Some(expected_login)),
+                attested_server_entry("http://127.0.0.1:11437/v1", "json", Some(expected_login)),
             ),
             (
                 "relay-bad-url",
-                server_entry("http://127.0.0.1:11438/v1?secret=1", "json", None),
+                attested_server_entry("http://127.0.0.1:11438/v1?secret=1", "json", None),
             ),
         ],
     );
@@ -707,4 +720,232 @@ fn mismatched_port_or_base_path_against_wire_chat_servers_fails_closed() {
     assert_eq!(shown_fixed.able.len(), 1);
     assert_eq!(shown_fixed.able[0].locality, Locality::OnDevice);
     assert!(served_on_this_machine_only(&shown_fixed));
+}
+
+#[test]
+fn loopback_relay_without_on_device_flag_stays_third_party_and_blocks_private_words() {
+    let mut vault = vault_with_wire_chat(true);
+    put_wire_chat_servers(
+        &mut vault,
+        &[
+            (
+                "relay-v4",
+                server_entry("http://127.0.0.1:18100/v1", "json", None, None),
+            ),
+            (
+                "relay-v6",
+                server_entry("http://[::1]:18101/v1", "json", None, None),
+            ),
+            (
+                "relay-false",
+                server_entry(
+                    "http://127.0.0.1:18102/v1",
+                    "json",
+                    None,
+                    Some(Value::Bool(false)),
+                ),
+            ),
+            (
+                "relay-malformed",
+                server_entry(
+                    "http://127.0.0.1:18103/v1",
+                    "json",
+                    None,
+                    Some(Value::Text("true".to_string())),
+                ),
+            ),
+        ],
+    );
+    let offer_v4 = put_offer_stack(
+        &mut vault,
+        "relay-v4",
+        WIRE_CHAT_PACK,
+        Some("127.0.0.1:18100"),
+        "/v1",
+        None,
+    );
+    let offer_v6 = put_offer_stack(
+        &mut vault,
+        "relay-v6",
+        WIRE_CHAT_PACK,
+        Some("[::1]:18101"),
+        "/v1",
+        None,
+    );
+    let offer_false = put_offer_stack(
+        &mut vault,
+        "relay-false",
+        WIRE_CHAT_PACK,
+        Some("127.0.0.1:18102"),
+        "/v1",
+        None,
+    );
+    let offer_malformed = put_offer_stack(
+        &mut vault,
+        "relay-malformed",
+        WIRE_CHAT_PACK,
+        Some("127.0.0.1:18103"),
+        "/v1",
+        None,
+    );
+
+    for offer in [&offer_v4, &offer_v6, &offer_false, &offer_malformed] {
+        bind_role(&mut vault, "extraction", &[offer]);
+
+        let shown = extraction_offers(&mut vault);
+        assert_eq!(shown.able.len(), 1, "{offer}: {shown:?}");
+        assert_eq!(
+            shown.able[0].locality,
+            Locality::ThirdParty,
+            "unattested loopback relay {offer} must stay ThirdParty"
+        );
+        let on_this_machine = served_on_this_machine_only(&shown);
+        assert!(!on_this_machine, "{offer} must not prove this-machine-only");
+        assert!(!may_hand_to_model(level::PRIVATE, on_this_machine));
+        assert!(!may_hand_to_model(level::UNSTAMPED, on_this_machine));
+        assert!(may_hand_to_model(level::PUBLIC, on_this_machine));
+
+        let on_device_shown: OffersShown = vault.owner(
+            verbs::OFFERS,
+            &OffersAsked {
+                bind: Bind::OnDevice(Box::new(Bind::Purpose("extraction".to_string()))),
+                kind: CallKind::Generate,
+            },
+            home(),
+        );
+        assert!(
+            on_device_shown.able.is_empty(),
+            "{offer} must have empty able under Bind::OnDevice: {on_device_shown:?}"
+        );
+        assert_eq!(
+            on_device_shown.unable,
+            vec![PassedOver {
+                offer: offer.clone(),
+                why: Unable::Failed(FailureClass::RouteRefused),
+            }],
+            "{offer} must be RouteRefused under Bind::OnDevice"
+        );
+        assert!(!served_on_this_machine_only(&on_device_shown));
+
+        vault.put_setting(
+            keys::LOCAL_ONLY,
+            Value::List(vec![Value::Text("extraction".to_string())]),
+        );
+        let local_only_shown = extraction_offers(&mut vault);
+        assert!(
+            local_only_shown.able.is_empty(),
+            "{offer} must have empty able under model.roles.local_only: {local_only_shown:?}"
+        );
+        assert_eq!(
+            local_only_shown.unable,
+            vec![PassedOver {
+                offer: offer.clone(),
+                why: Unable::Failed(FailureClass::RouteRefused),
+            }],
+            "{offer} must be RouteRefused under model.roles.local_only"
+        );
+        assert!(!served_on_this_machine_only(&local_only_shown));
+        vault.clear_setting(keys::LOCAL_ONLY);
+    }
+}
+
+#[test]
+fn route_override_without_on_device_flag_fails_closed_even_on_same_loopback() {
+    let mut vault = vault_with_wire_chat(true);
+    let offer = put_offer_stack(
+        &mut vault,
+        "local-v4",
+        WIRE_CHAT_PACK,
+        Some("127.0.0.1:11434"),
+        "/v1",
+        None,
+    );
+    let route_key = route_name_of(&offer);
+    assert!(!route_key.is_empty());
+    bind_role(&mut vault, "extraction", &[&offer]);
+
+    // Control: provider entry carries on_device: true and no route override exists.
+    put_wire_chat_servers(
+        &mut vault,
+        &[(
+            "local-v4",
+            attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
+        )],
+    );
+    let baseline = extraction_offers(&mut vault);
+    assert_eq!(baseline.able.len(), 1, "{baseline:?}");
+    assert_eq!(baseline.able[0].locality, Locality::OnDevice);
+    assert!(served_on_this_machine_only(&baseline));
+
+    // Route-keyed entry pointing to the exact same loopback URL without on_device fails closed.
+    put_wire_chat_servers(
+        &mut vault,
+        &[
+            (
+                "local-v4",
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
+            ),
+            (
+                route_key.as_str(),
+                server_entry("http://127.0.0.1:11434/v1", "json", None, None),
+            ),
+        ],
+    );
+    let omitted = extraction_offers(&mut vault);
+    assert_eq!(omitted.able.len(), 1, "{omitted:?}");
+    assert_eq!(
+        omitted.able[0].locality,
+        Locality::ThirdParty,
+        "route override omitting on_device must fail closed: {omitted:?}"
+    );
+    assert!(!served_on_this_machine_only(&omitted));
+    assert!(!may_hand_to_model(level::PRIVATE, false));
+    assert!(!may_hand_to_model(level::UNSTAMPED, false));
+
+    // Route-keyed entry on the same loopback URL with explicit on_device: false fails closed.
+    put_wire_chat_servers(
+        &mut vault,
+        &[
+            (
+                "local-v4",
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
+            ),
+            (
+                route_key.as_str(),
+                server_entry(
+                    "http://127.0.0.1:11434/v1",
+                    "json",
+                    None,
+                    Some(Value::Bool(false)),
+                ),
+            ),
+        ],
+    );
+    let explicit_false = extraction_offers(&mut vault);
+    assert_eq!(explicit_false.able.len(), 1, "{explicit_false:?}");
+    assert_eq!(
+        explicit_false.able[0].locality,
+        Locality::ThirdParty,
+        "route override with on_device: false must fail closed: {explicit_false:?}"
+    );
+    assert!(!served_on_this_machine_only(&explicit_false));
+
+    // Route-keyed entry with explicit on_device: true on the same loopback URL is admitted.
+    put_wire_chat_servers(
+        &mut vault,
+        &[
+            (
+                "local-v4",
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
+            ),
+            (
+                route_key.as_str(),
+                attested_server_entry("http://127.0.0.1:11434/v1", "json", None),
+            ),
+        ],
+    );
+    let both_attested = extraction_offers(&mut vault);
+    assert_eq!(both_attested.able.len(), 1, "{both_attested:?}");
+    assert_eq!(both_attested.able[0].locality, Locality::OnDevice);
+    assert!(served_on_this_machine_only(&both_attested));
 }
