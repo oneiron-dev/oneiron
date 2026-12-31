@@ -370,7 +370,7 @@ fn scan_born_fails_closed_when_secret_detector_errors() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.9.0 81621af4fd41f45d45021e7d0957fc70b09cbb1d1f182e10558462f1158aa14d");
+    declaration_pin::holds(&[crate::declaration()], "0.10.0 78bd7e69641eba2964a524faf09b9b3d1b27fbc3aea728edb292c1d6f79f483e");
 }
 
 #[path = "../../declaration_pin.rs"]
