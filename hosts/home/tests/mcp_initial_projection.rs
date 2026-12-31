@@ -41,7 +41,10 @@ fn mcp_initial_projection() {
         );
     }
 
-    // The instructions name the verbs of the Grant, in the detail the Owner sets.
+    // The instructions stay short and name each branch of the Grant's verbs, and under it the verbs themselves in the
+    // detail the Owner sets: none of them while nothing is set.
+    let setup = mcp.result("initialize", json!({}))["instructions"].take();
+    assert!(setup.as_str().unwrap().len() <= 8_000, "{setup}");
     let mut line = |verb: &str| {
         let setup = mcp.result("initialize", json!({}))["instructions"].take();
         let lines = setup.as_str().unwrap().lines();
@@ -50,6 +53,13 @@ fn mcp_initial_projection() {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    assert_eq!(line("notes (").lines().count(), 1, "{setup}");
+    assert_eq!(line("notes.find"), "");
+    assert_eq!(line("notes.archive"), "");
+    home.set(
+        "codemode.setup_detail",
+        json!({"Map": {"notes": {"Text": "full"}}}),
+    );
     assert!(line("notes.find").contains("\"words\""));
     assert_eq!(line("notes.archive"), "");
     home.set(
@@ -57,6 +67,7 @@ fn mcp_initial_projection() {
         json!({"Map": {"notes": {"Text": "names"}}}),
     );
     assert_eq!(line("notes.find"), "notes.find");
+    assert_eq!(line("notes.archive"), "");
 
     // A verb that is not listed is called by its name, and the Gate judges a program's calls like any other's.
     let quince = note("observation", "Quince", "Quince in flower", &[]);
