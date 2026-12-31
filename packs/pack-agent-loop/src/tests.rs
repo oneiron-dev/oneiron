@@ -225,6 +225,115 @@ proptest::proptest! {
     }
 }
 
+/// CM-11: the prompt and the pack's file teach the same calls of the sandbox, and the prompt stays short.
+#[test]
+fn cm11_loop_wire_teaching_and_pack_md_name_help_and_short_ids() {
+    use crate::body::run::WIRE_TEACHING;
+    let pack = std::str::from_utf8(declaration::PACK_TEXT).unwrap();
+    for text in [WIRE_TEACHING, pack] {
+        for taught in [
+            "finish(text)",
+            "rest()",
+            "await verb.name(args)",
+            "await help()",
+            "await help(\"branch\")",
+            "await help(\"verb.name\")",
+            "await help({ search: \"words\" })",
+            "short model IDs",
+        ] {
+            assert!(text.contains(taught), "{taught} is not in: {text}");
+        }
+    }
+    assert!(WIRE_TEACHING.len() <= 600, "{}", WIRE_TEACHING.len());
+}
+
+/// CM-11: what a try sends `codemode.execute` for the program its step kept reads as Code Mode's own input, and asks
+/// for the model view of ids in the byte after the ordinary fields.
+#[test]
+fn cm11_loop_execute_wire_sets_model_ids_true() {
+    use crate::body::run::closed_after;
+    use crate::forms::{
+        Cause, MessageClass, RunRef, SeatRun, StepEnd, StepPart, StepRow, WakeCarried,
+    };
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::memory::{
+        RecordBody, RecordId, Source, TABLE_RECORD, Writer, WriterClass, record_key,
+    };
+    use core_pack_api::rows::scope::{Place, level};
+    use core_pack_api::rows::store::Draft;
+    use pack_code_mode::forms::ExecuteInput;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
+
+    const PROGRAM: &str = "finish('hi');";
+    let home = Place::whole_world(id("home"));
+    let cx = call_of_a_person(home, 1, Default::default());
+    let agent = cx.actor.person_id().unwrap();
+    let message = record_key(RecordId(id("message")));
+    let imports = vec![Name::new("people.read")];
+    let run = SeatRun {
+        run: RunRef::OfAgent { agent, n: 1 },
+        id: id("run"),
+        agent,
+        landed: 2,
+        wakes: vec![WakeCarried {
+            wake: id("wake"),
+            cause: Cause {
+                kind: TABLE_RECORD,
+                row: message.clone(),
+            },
+            class: MessageClass::FollowUp,
+            caused_by: agent,
+        }],
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: None,
+        left: Some(encode(&imports)),
+    };
+    let words = RecordBody {
+        text: "Use the vault.".into(),
+        fields: Default::default(),
+        writer: Writer {
+            id: agent,
+            class: WriterClass::Human,
+        },
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        occurred: None,
+    };
+    let mut kept = closed_after(replied_from(&[PROGRAM], true, model()));
+    kept.end = StepEnd::Waits {
+        on: outside::CODEMODE_EXECUTE,
+    };
+    let step = StepRow {
+        run: run.id,
+        step: 0,
+        part: StepPart::Closed(kept),
+    };
+    let key = step_key(&run.id, 0, Half::Closed);
+    let mut rows = Rows::default();
+    for draft in [
+        Draft::of(message, TABLE_RECORD, home, &words),
+        Draft::in_form(key, crate::kinds::STEP, home, &step).unwrap(),
+    ] {
+        let (key, row) = draft.stamped(&stamp("kept"));
+        rows.0.insert(key, row);
+    }
+    let body = crate::body();
+    let seat = BodyAlone::new(&body, cx, rows, []);
+    // A body alone has no writer for the step that follows the call.
+    seat.call(&verbs::SEAT_RUN, encode(&run)).unwrap_err();
+    let calls = seat.verbs.borrow();
+    let (_, sent) = calls
+        .iter()
+        .find(|(verb, _)| *verb == outside::CODEMODE_EXECUTE)
+        .expect("the try runs the program");
+    let read: ExecuteInput = pack_code_mode::forms::read(sent).expect("Code Mode's own input");
+    assert_eq!((read.code.as_str(), read.imports), (PROGRAM, imports));
+    assert!(read.model_ids);
+    assert_eq!(sent.last(), Some(&1));
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

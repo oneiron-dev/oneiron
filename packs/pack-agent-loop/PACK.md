@@ -8,4 +8,8 @@ Send the program bare, with no fences and no tags. Use `finish(text)` to return 
 To rest, send `rest()` on its own line followed by any speech for the room. A console block written by the
 model is thrown away; only the sandbox writes the console.
 
+Granted verbs are dotted async functions: `await verb.name(args)`. `await help()` lists them, `await help("branch")`
+one branch, `await help("verb.name")` gives a signature, `await help({ search: "words" })` searches.
+Answers use short model IDs (`no1`, `pr1`), valid as inputs.
+
 Each step is kept as `loop.step` (opened before its request leaves, closed with the reply) and read with `loop.steps`.

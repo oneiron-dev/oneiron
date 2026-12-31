@@ -8,6 +8,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
 use laboratory::programs::{answer_with, seat};
 use laboratory::{bytes, id};
+use pack_agent_loop::body::run::WIRE_TEACHING;
 use pack_agent_loop::forms::{Part, SeatEnd, StepEnd};
 use pack_agent_loop::{keys, outside, words};
 use pack_code_mode::forms::RunState;
@@ -40,6 +41,47 @@ fn model_emitted_program_runs_via_codemode_and_feeds_console_to_next_step() {
     assert_eq!(fixed.end, StepEnd::Ran);
     assert_eq!(fixed.acts.len(), 1);
     assert_eq!(seat.nested_calls(EXECUTE), 2);
+}
+
+/// CM-11: the seat's model is told of `help()` and of short ids, its program's own read is answered and what it
+/// finishes with is the next step's console, and the run's record keeps the model view of ids the loop asked for.
+#[test]
+fn cm11_loop_seat_runs_codemode_with_model_ids_and_teaches_help() {
+    // The program says how many people it read and spells no id: this laboratory's fence has no numbers of the vault,
+    // so it shows whole ids in either view.
+    let (mut seat, mut run) = seat(
+        &[
+            "const seen = await people.read(null);\nfinish('people read: ' + seen.people.length);",
+            "rest()",
+        ],
+        Some(&Steps::default()),
+    );
+    assert_eq!(seat.drive(&mut run), SeatEnd::Ended);
+    let sent = seat.sent();
+    let saw = |i: usize, words: &str| {
+        sent[i]
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|p| matches!(p, Part::Text { text, .. } if text.contains(words)))
+    };
+    for taught in [WIRE_TEACHING, "await help()", "short model IDs"] {
+        assert!(saw(0, taught), "not in the prompt: {taught}");
+    }
+    // A program that fails ends its step as `Ran` too, its error on the console: these words say this one did not.
+    let ran = seat.closed(0);
+    assert_eq!(ran.end, StepEnd::Ran);
+    assert_eq!(ran.console, "people read: 1");
+    assert!(saw(1, "<console>\npeople read: 1\n</console>"));
+
+    let key = record_key(RecordId(ran.acts[0]));
+    let rows = seat.v.rows_and_reopen();
+    let (_, row) = rows.into_iter().find(|(k, _)| *k == key).unwrap();
+    let record = row.read::<RecordBody>().unwrap();
+    assert_eq!(
+        record.fields.get("model_ids").map(String::as_str),
+        Some("true")
+    );
 }
 
 #[test]

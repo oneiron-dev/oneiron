@@ -32,7 +32,11 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall}
 /// the same to a reader).
 pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Use finish(text) to \
     return output to the next step. To rest, send rest() on its own line followed by any speech \
-    for the room. Never write a console block: only the sandbox writes the console.";
+    for the room. Never write a console block: only the sandbox writes the console. Granted verbs \
+    are dotted async functions: await verb.name(args). await help() lists them, \
+    await help(\"branch\") one branch, await help(\"verb.name\") gives a signature, \
+    await help({ search: \"words\" }) searches. Answers use short model IDs (no1, pr1), valid as \
+    inputs.";
 
 /// The row a step is written FROM, by agent-dispatch's own rule for its wake (NAMES[agent-dispatch], CHANGED-5): a
 /// child's prompt; else the row the first wake's cause gives: for a cause of kind `tasks.fact` (a plain table) the

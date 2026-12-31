@@ -123,7 +123,7 @@ fn after_success(closed: &StepClosed, room: bool) -> StepEnd {
     }
 }
 
-// Code Mode has no separate forms crate. Use its Execute wire and read the RunAnswer
+// Code Mode has no separate forms crate. Use its ExecuteInput wire and read the RunAnswer
 // prefix through output (the optional type-check report follows it).
 #[derive(Serialize)]
 enum CodeSource {
@@ -142,6 +142,8 @@ struct Execute<'a> {
     source: CodeSource,
     framed: &'a [Name],
     language: ArmersProgramLanguage,
+    // Last on the wire, where Code Mode reads its tag: the program's calls answer in short ids.
+    model_ids: bool,
 }
 
 #[derive(Deserialize)]
@@ -247,6 +249,7 @@ impl Pending<'_> {
                     source: CodeSource::Outside { origin },
                     framed: &[],
                     language: configured_language(cx),
+                    model_ids: true,
                 };
                 (outside::CODEMODE_EXECUTE, encode(&args))
             }
