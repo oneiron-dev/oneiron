@@ -246,10 +246,12 @@ fn a_program_that_throws_still_traps_with_host_code_guest_trapped() {
         output.contains("Error: deliberate boom"),
         "expected error message in output, got: {output}"
     );
+    assert_eq!(reply["isError"], true, "{reply}");
     let text_reply = reply["content"][0]["text"].as_str().unwrap_or_default();
     assert!(
         text_reply.contains("state: Failed")
-            && text_reply.contains("word: host.code_guest_trapped"),
+            && text_reply.contains("word: host.code_guest_trapped")
+            && text_reply.contains("Error: deliberate boom"),
         "{text_reply}"
     );
 
@@ -264,4 +266,29 @@ fn a_program_that_throws_still_traps_with_host_code_guest_trapped() {
         output.contains("ReferenceError"),
         "expected ReferenceError in output, got: {output}"
     );
+}
+
+#[test]
+fn cm1_mcp_surface_live_throw_and_missing_field_surface_error_in_content_text() {
+    let (home, lead, _, _) = lead_desk();
+    // Keep the structured copy for comparison even when the refusal includes a whole schema.
+    let mut mcp = home.mcp(&lead, &[]);
+
+    // The live door walks the pack's execute form, including the saved source alternatives.
+    let listing = mcp.result("tools/list", json!({}));
+    let tools = listing["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "execute").unwrap();
+    let schema = &tool["inputSchema"];
+    assert!(schema["properties"]["source"].is_object(), "{schema}");
+    assert_eq!(schema["required"], json!([]));
+
+    // The missing `words` field makes the guest throw an uncaught Denied.
+    let (state, output, reply) = execute(&mut mcp, "await notes.find({});");
+    assert!(state.get("Failed").is_some(), "{reply}");
+    assert_eq!(reply["isError"], true, "{reply}");
+    assert!(output.contains("words"), "{output}");
+    let text_reply = text(&reply["content"][0]["text"]);
+    assert!(text_reply.contains("state: Failed"), "{text_reply}");
+    assert!(text_reply.contains("missing field `words`"), "{text_reply}");
+    assert!(text_reply.contains(&output), "{text_reply}");
 }

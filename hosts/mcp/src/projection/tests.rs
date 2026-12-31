@@ -1,8 +1,6 @@
-//! The short Code Mode tools (row mcp-execute-code-alone-and-a-verbs-tool): `execute` needs its code
-//! alone, the pair speaks text where the bytes are text, and `help` shows a seat the verbs its Grant
-//! gives and no other. The text of the pair's reply is its run's own (row
-//! mcp-execute-reply-is-the-programs-text): a finished run's output and nothing else, the state, error
-//! and run id of any other.
+//! The short Code Mode tools: `execute` takes code alone or a saved source, the pair speaks text
+//! where the bytes are text, and `help` shows a seat the verbs its Grant gives and no other. A
+//! finished run shows its output alone or a hint if empty; other runs show the state, error and id.
 //!
 //! The door is a stand-in: it lists the verbs it is handed, answers every other call with one output
 //! and keeps what it was told. Legacy messages and those of revision 2026-07-28 reach a tool by paths
@@ -231,6 +229,37 @@ fn a_program_is_not_run_with_its_imports_unknown() {
 }
 
 #[test]
+fn cm1_mcp_surface_skill_or_record_source_without_code_fills_all_granted_imports() {
+    let mut listing = verbs();
+    let list = listing.as_array_mut().unwrap();
+    list.reverse();
+    list.push(list[0].clone());
+    let door = Door::new(listing, ran(b"ok"));
+    let server = door.server();
+    let granted = json!([
+        "codemode.execute",
+        "codemode.resume",
+        "memory.search",
+        "notes.create",
+        "notes.find",
+        "notesy.list"
+    ]);
+    for source in [
+        json!({"Skill": {"skill": "01ab"}}),
+        json!({"Record": {"record": "02cd"}}),
+    ] {
+        for speak in BOTH {
+            let answer = call(&server, speak, "execute", json!({"source": source}));
+            assert_eq!(answer["result"]["isError"], false, "{answer}");
+            let args = &door.run()["args"];
+            assert_eq!(args["source"], source);
+            assert_eq!(args["code"], "");
+            assert_eq!(args["imports"], granted);
+        }
+    }
+}
+
+#[test]
 fn code_only_execute_infers_imports_with_whitespace_after_dot() {
     let door = Door::new(verbs(), ran(b"ok"));
     let server = door.server();
@@ -365,6 +394,28 @@ fn a_hash_in_a_python_triple_quoted_string_starts_no_comment() {
 }
 
 #[test]
+fn cm1_mcp_surface_finished_empty_output_hints_finish_and_omits_python_language() {
+    let door = Door::new(verbs(), ran(b""));
+    let server = door.server();
+    for speak in BOTH {
+        let tools = listed(&server, &Replies::new(0), speak);
+        let execute = tools.iter().find(|t| t["name"] == "execute").unwrap();
+        let language = &execute["inputSchema"]["properties"]["language"];
+        assert_eq!(language["enum"], json!(["javascript", "typescript"]));
+        assert!(!language.to_string().contains("python"), "{language}");
+        for (tool, arguments) in short_calls() {
+            let answer = call(&server, speak, tool, arguments);
+            let (failed, told) = text(&answer);
+            assert!(!failed && told.contains("finish(text)"), "{answer}");
+            assert_eq!(
+                answer["result"]["structuredContent"]["output"]["output"],
+                ""
+            );
+        }
+    }
+}
+
+#[test]
 fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let words = "caf\u{e9} \u{96ea} \"\n";
     let bytes = json!(words.as_bytes());
@@ -372,7 +423,11 @@ fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let named = json!({"run_ref": "01"});
     for (output, shown, told) in [
         (words.as_bytes(), json!(words), words),
-        (b"".as_slice(), json!(""), ""),
+        (
+            b"".as_slice(),
+            json!(""),
+            "(finished with no output; call finish(text) to return output)",
+        ),
         (&[0xff, 0x00, 0x41], json!([0xff, 0x00, 0x41]), "[255,0,65]"),
     ] {
         let door = Door::new(verbs(), ran(output));
@@ -421,22 +476,68 @@ fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
 }
 
 #[test]
+fn cm1_mcp_surface_failed_and_expired_set_is_error_and_include_output_text() {
+    let message = "Error: missing field `words`\n    at notes.find";
+    for (state, failed, heading) in [
+        (
+            json!({"Failed": {"word": "host.code_guest_trapped"}}),
+            true,
+            "state: Failed\nword: host.code_guest_trapped",
+        ),
+        (json!("Expired"), true, "state: Expired"),
+        (
+            json!({"EndedOnHeld": {"held": "02cd"}}),
+            false,
+            "state: EndedOnHeld",
+        ),
+        (json!("AwaitingReview"), false, "state: AwaitingReview"),
+        (json!("Running"), false, "state: Running"),
+    ] {
+        let mut run = stopped(state);
+        run["output"] = json!(message.as_bytes());
+        let door = Door::new(verbs(), run);
+        let server = door.server();
+        for speak in BOTH {
+            for (tool, arguments) in short_calls() {
+                let answer = call(&server, speak, tool, arguments);
+                let (is_error, told) = text(&answer);
+                assert_eq!(is_error, failed, "{answer}");
+                assert!(
+                    told.contains(heading) && told.contains("run: 01ab"),
+                    "{told}"
+                );
+                if failed {
+                    assert!(told.contains(message), "{told}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_run_that_did_not_finish_says_its_state_its_error_and_its_run() {
-    for (state, told) in [
+    for (state, failed, told) in [
         (
             json!({"Failed": {"word": "codemode.diverged"}}),
+            true,
             "state: Failed\nword: codemode.diverged\nrun: 01ab",
         ),
         (
             json!({"EndedOnHeld": {"held": "02cd"}}),
+            false,
             "state: EndedOnHeld\nheld: 02cd\nrun: 01ab",
         ),
         (
             json!({"EndedOnHeld": {"held": null}}),
+            false,
             "state: EndedOnHeld\nrun: 01ab",
         ),
-        (json!("AwaitingReview"), "state: AwaitingReview\nrun: 01ab"),
-        (json!("Expired"), "state: Expired\nrun: 01ab"),
+        (
+            json!("AwaitingReview"),
+            false,
+            "state: AwaitingReview\nrun: 01ab",
+        ),
+        (json!("Expired"), true, "state: Expired\nrun: 01ab"),
     ] {
         let mut result = done(&stopped(state));
         result["receipt"] = json!({"id": "r1", "end": "Applied"});
@@ -451,7 +552,7 @@ fn a_run_that_did_not_finish_says_its_state_its_error_and_its_run() {
             result["output"]["output"] = json!("");
             for (tool, arguments) in short_calls() {
                 let answer = call(&server, speak, tool, arguments);
-                assert_eq!(text(&answer), (false, told.to_owned()), "{tool}");
+                assert_eq!(text(&answer), (failed, told.to_owned()), "{tool}");
                 assert_eq!(answer["result"]["structuredContent"], result, "{tool}");
             }
             result["output"]["output"] = json!([]);

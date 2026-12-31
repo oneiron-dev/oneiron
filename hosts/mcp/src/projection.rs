@@ -211,6 +211,10 @@ fn help_tool(intro: &str) -> Value {
 
 fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
     let mut schema = input_schema(verb, forms).unwrap_or_else(|| json!({"type":"object"}));
+    // Only a form known to lack a source field needs inline code in every call.
+    let inline_only = schema
+        .get("properties")
+        .is_some_and(|fields| fields.get("source").is_none());
     let fields = &mut schema["properties"];
     fields["place"] = json!({"type":"object", "description":"the place (default: the server's)"});
     fields["call"] = json!({"type":"string", "description": CALL_SAYS});
@@ -221,13 +225,21 @@ fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
          list of bytes when it is not UTF-8."
             .to_owned()
     } else {
-        schema["required"] = json!(["code"]);
+        // Project the MCP languages directly, regardless of the form's enum, oneOf or anyOf.
+        fields["language"] = json!({"type": "string", "enum": ["javascript", "typescript"]});
+        schema["required"] = if inline_only {
+            json!(["code"])
+        } else {
+            json!([])
+        };
         // The guide first: a harness that cuts a long description shows its beginning.
         code_mode_guide::first_call().join("\n")
-            + "\nRun code with your own grants. Only code is needed. Left out, input and framed are \
-               empty, source is Vault, and imports are the verbs in force whose dotted names stand \
-               in the code: list them yourself when the code builds a name. input may be text too; \
-               output is text, or a list of bytes when it is not UTF-8."
+            + "\nRun code with your own grants, or give a saved Skill or Record in source \
+               instead of code. Saved programs import all granted verbs by default. For inline \
+               code, source defaults to Vault and imports to the verbs in force whose dotted \
+               names stand in the code: list them yourself when the code builds a name. input \
+               and framed default to empty. input may be text too; output is text, or a list \
+               of bytes when it is not UTF-8."
     };
     json!({
         "name": tool,
@@ -296,13 +308,28 @@ fn own_fields(mut fields: Map<String, Value>) -> Value {
     }
 }
 
-/// Code alone is a whole call of `execute`: fill what is left out, and take what is given as given.
+/// Supply code or name a saved program. Only inline code can be scanned for imports.
 /// The form itself fills `language`.
 fn fill(server: &Server, args: &mut Map<String, Value>) -> Result<(), Failed> {
+    let saved = args
+        .get("source")
+        .is_some_and(|source| source.get("Skill").is_some() || source.get("Record").is_some());
+    if saved {
+        args.entry("code").or_insert_with(|| json!(""));
+    }
     if !args.contains_key("imports") {
         let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
-        let python = args.get("language").is_some_and(|l| l == "python");
-        let imports = imports_of(server, &uncommented(code, python))?;
+        let imports = if saved && code.is_empty() {
+            import_listing(server)?
+                .iter()
+                .filter(|v| v["granted"] == true)
+                .filter_map(|v| v["name"].as_str())
+                .map(str::to_owned)
+                .collect()
+        } else {
+            let python = args.get("language").is_some_and(|l| l == "python");
+            imports_of(server, &uncommented(code, python))?
+        };
         args.insert("imports".into(), json!(imports));
     }
     for (field, left_out) in [
@@ -458,17 +485,21 @@ fn decimal_point(left: &str) -> bool {
         && word.chars().all(|c| c.is_ascii_digit() || c == '_')
 }
 
+/// A run stops at a call of a verb it does not import, so a listing that cannot be read is told
+/// here, before anything runs.
+fn import_listing(server: &Server) -> Result<Vec<Value>, Failed> {
+    server.verbs().map_err(|(number, why)| {
+        let told = format!("imports were left out and cannot be filled, so list them: {why}");
+        (number, told)
+    })
+}
+
 /// The verbs in force whose dotted names stand in `code`, granted or not: the Gate judges each call.
-/// A run stops at a call of a verb it does not import, so a listing that cannot be read is told here,
-/// before anything runs.
 fn imports_of(server: &Server, code: &str) -> Result<BTreeSet<String>, Failed> {
     if !code.contains('.') {
         return Ok(BTreeSet::new());
     }
-    let list = server.verbs().map_err(|(number, why)| {
-        let told = format!("imports were left out and cannot be filled, so list them: {why}");
-        (number, told)
-    })?;
+    let list = import_listing(server)?;
     let in_force: BTreeSet<&str> = list.iter().filter_map(|v| v["name"].as_str()).collect();
     let code = join_members(code);
     // A leading dot makes a member of a value (`f().notes.create`), but three dots spread a name.
@@ -494,30 +525,43 @@ pub(super) fn text_output(tool: &str, answer: &mut Value) {
     }
 }
 
-/// The text of a short tool's reply is its run's own: a finished run's output and nothing else, and
-/// what [`unfinished`] says of any other. The structured copy keeps every field. An answer that tells
-/// no run stays whole in the text (a named call told again: the Gate keeps no output of a run): an
-/// empty text would pass for a program that finished and said nothing.
+/// The short tools show the program's output or explain why there is none. The structured copy
+/// keeps every field. An answer that tells no run stays whole in the text.
 pub(super) fn run_text(tool: &str, args: Option<&str>, result: &mut Value) {
     if target(tool).is_none() {
         return;
     }
     let run = &result["structuredContent"]["output"];
-    let said = if run["state"] == "Finished" {
-        Some(plain(&run["output"]))
+    let state = &run["state"];
+    let failed = state == "Expired" || state.get("Failed").is_some();
+    let said = if state == "Finished" {
+        Some(run_output(run).unwrap_or_else(|| {
+            "(finished with no output; call finish(text) to return output)".to_owned()
+        }))
     } else {
-        unfinished(result, &asked_run(tool, args))
+        unfinished(result, &asked_run(tool, args), failed)
     };
+    if failed {
+        result["isError"] = json!(true);
+    }
     if let Some(said) = said {
         result["content"][0]["text"] = Value::String(said);
     }
 }
 
-/// A run that did not finish, a line for each thing told: its state, what that state holds (the word
-/// of a failure, the act a hold waits on), and the run id `resume` takes. The Gate's hold or refusal
-/// of the call itself names no run: there it is the one `asked` for, if any. A call the door gave no
-/// answer to is `unknown`: it may have run.
-fn unfinished(result: &Value, asked: &Value) -> Option<String> {
+fn run_output(run: &Value) -> Option<String> {
+    match &run["output"] {
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::Array(bytes) if bytes.is_empty() => None,
+        output => Some(plain(output)),
+    }
+}
+
+/// A run that did not finish: its state, what that state holds, the run id `resume` takes and
+/// any failure message. The Gate's hold or refusal of the call itself names no run: there it is
+/// the one `asked` for, if any. A call the door gave no answer to is `unknown`: it may have run.
+fn unfinished(result: &Value, asked: &Value, failed: bool) -> Option<String> {
     let copy = &result["structuredContent"];
     let run = &copy["output"];
     let error = &result["content"][0]["text"];
@@ -533,16 +577,20 @@ fn unfinished(result: &Value, asked: &Value) -> Option<String> {
         _ if copy.get("error").is_some() => ("unknown", one("error", error)),
         _ => return None,
     };
-    let run = match &run["run"] {
+    let id = match &run["run"] {
         Value::Null => asked,
         run => run,
     };
     let mut told = format!("state: {state}");
     let holds = holds.iter().map(|(name, value)| (name.as_str(), value));
-    for (name, value) in holds.chain([("run", run)]) {
+    for (name, value) in holds.chain([("run", id)]) {
         if !value.is_null() {
             told += &format!("\n{name}: {}", plain(value));
         }
+    }
+    if failed && let Some(message) = run_output(run) {
+        told += "\nerror: ";
+        told += &message;
     }
     Some(told)
 }
