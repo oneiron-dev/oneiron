@@ -570,8 +570,11 @@ pub fn standing_row(rows: &ModeRows, act: &Act, actor: &Actor, chain: &ParentCha
 pub struct Changer {
     pub person: PersonId,
     pub kind: PersonKind,
+    /// An Owner, or a holder of the Grant power that loosens a guard (`crate::powers::LOOSEN_GUARD`, which an Owner
+    /// gives): who writes and takes back explicit loosening rows and loosens a child's row again.
     pub is_owner: bool,
-    /// Holds the policy power for the act the row is about (ARCH-0082 `#changing-title`).
+    /// Holds the policy power for the act the row is about (ARCH-0082 `#changing-title`): an Owner, or a holder of
+    /// `crate::powers::WRITE_POLICY_ROW` by a Grant an Owner gave.
     pub policy_holder: bool,
     /// The people whose parent or grantor the changer is.
     pub parent_of: Vec<PersonId>,
@@ -634,7 +637,7 @@ pub fn judge_row_change(
             return match old.author {
                 // Taking back an Owner's loosening tightens: free for the Owner who wrote it or any Owner.
                 Author::OwnerLoosening(p) if changer.is_owner || p == changer.person => ChangeVerdict::Lands,
-                Author::OwnerLoosening(_) => refused(words::OWNER_ONLY, "an Owner's loosening row is taken back by an Owner"),
+                Author::OwnerLoosening(_) => refused(words::OWNER_ONLY, "a loosening row is taken back by the one who wrote it, an Owner, or a holder of checkin.loosen_guard"),
                 _ if changer.is_owner || changer.policy_holder => ChangeVerdict::Lands,
                 _ => ChangeVerdict::Asks(Refusal::new(words::LOOSENING_OWN_ROW, "clearing a row loosens it: it is a proposal to a holder")),
             };
@@ -651,7 +654,10 @@ pub fn judge_row_change(
     match row.author {
         Author::OwnerLoosening(p) => {
             if !changer.is_owner || p != changer.person {
-                return refused(words::OWNER_ONLY, "only an Owner writes an explicit loosening row, in his own name");
+                return refused(
+                    words::OWNER_ONLY,
+                    "an explicit loosening row is written by an Owner or a holder of checkin.loosen_guard (an Owner may give it to anyone), in their own name",
+                );
             }
             if row.at == Reach::Vault {
                 return refused(words::NEVER_THE_VAULT, "an Owner's row loosens a guarded act for one project or one thread, never the vault");

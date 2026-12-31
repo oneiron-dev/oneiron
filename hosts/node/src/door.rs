@@ -1657,7 +1657,7 @@ impl Host {
         let answered = match method.as_str() {
             "status" => Ok(self.door_status()),
             "started_as" if side == Side::Owners => Ok(json!(self.started_as)),
-            "started_as" => Err(not_the_owners_side("only the Owner can ask how the program started")),
+            "started_as" => Err(not_the_owners_side("only a caller on the Owner's side of the door (its socket) asks how the program started")),
             // The store's own count of the rows its reads handed out while this host answered lines at its door (its
             // own turns between two lines not counted): what a read costs, measured as the difference around it
             // (tools/m2/room_read_flat.sh), never by a clock.

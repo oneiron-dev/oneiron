@@ -307,6 +307,20 @@ pub fn kinds() -> Vec<KindDecl> {
 }
 
 /// The Setting keys Check-in reads, handed in by the Gate as values in force.
+/// The Grant powers over Check-in's mode rows that an Owner holds by structure and may give to anyone (a person or an
+/// agent), with `grant.give`. No role holds them by default: the self-service `checkin.write_mode_row` (everyone's own
+/// row) never stands for them.
+pub mod powers {
+    use core_base::register::Name;
+    /// Write or clear a policy holder's row for an act (`Author::PolicyHolder`): the mode an act is asked in, never
+    /// below the floor of a guarded act.
+    pub const WRITE_POLICY_ROW: Name = Name::new("checkin.write_policy_row");
+    /// Write or take back an explicit loosening row of a guarded act for one project or one thread, in one's own name
+    /// (`Author::OwnerLoosening`), never for the whole vault. The write itself switches a security control off, so the
+    /// Gate still holds it for a Check-in answer where the writer's own mode asks.
+    pub const LOOSEN_GUARD: Name = Name::new("checkin.loosen_guard");
+}
+
 pub mod keys {
     use core_base::register::Name;
     /// The wait of a person rung, in milliseconds (ARCH-0082 R2: "the wait per person rung is 24 hours, and

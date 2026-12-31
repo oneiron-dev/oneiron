@@ -561,6 +561,26 @@ pub(crate) mod testing {
                 .apply(Change::from_batch(batch, &stamp))
                 .expect("the batch applies")
         }
+        /// The Owner `by` gives `holder` these powers over the whole vault (`grant.give`, on one machine with no root),
+        /// and Grant's part is folded again from the rows.
+        pub fn give(&mut self, by: PersonId, holder: Holder, powers: &[Name], act: &str) {
+            let give = core_grant::fold::Give::new(
+                holder,
+                None,
+                powers.iter().cloned().collect(),
+                core_grant::Reach::Vault,
+                core_grant::GrantKind::Ordinary,
+            );
+            let given = self
+                .run(&verb("grant.give"), by, act, &give)
+                .expect("the Owner gives");
+            self.apply(given.batch);
+            let (part, _) = core_grant::rows::part_from_rows(&self.store.snapshot());
+            self.folded.grant = part.into();
+            self.folded
+                .grant
+                .import_role_table(&core_grant::default_role_table());
+        }
     }
 
     pub fn frame<T: Serialize>(a: &T) -> Vec<u8> {

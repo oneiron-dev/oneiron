@@ -856,10 +856,7 @@ fn select_core_power(
             if f.from_outer.by_pack.is_some() {
                 return Err(Refusal::new(
                     core_pack::words::UPGRADE_WAITS,
-                    format!(
-                        "the changed declaration of the pack {} waits for the Owner: only the Owner's own pack.accept_upgrade takes it",
-                        decl.name
-                    ),
+                    crate::core_body::part_a::pack::upgrade_waits_why(&decl.name),
                 ));
             }
             Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))
@@ -879,7 +876,7 @@ fn select_core_power(
             if f.from_outer.by_pack.is_some() {
                 return Err(Refusal::new(
                     core_pack::words::UPGRADE_WAITS,
-                    "changed declarations of packs wait for the Owner: only the Owner's own pack.accept_non_widening_upgrades takes them",
+                    crate::core_body::part_a::pack::NON_WIDENING_UPGRADES_WAIT_WHY,
                 ));
             }
             Ok(PowerRequirement::act_power_at(Reach::Vault, Vec::new()))

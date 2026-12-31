@@ -1468,6 +1468,7 @@ mod tests {
                     owners: vec![owner_id],
                     judged: powers::READ,
                     by_a_body: false,
+                    decides_owners_texts: false,
                 }),
                 owners: Box::new(move || vec![owner_id]),
                 cover: None,

@@ -320,7 +320,7 @@ impl Host {
             "status" => Ok(self.door_status()),
             "started_as" if side == Side::Owners => Ok(json!(self.started_as)),
             "started_as" => Err(not_the_owners_side(
-                "only the Owner can ask how the program started",
+                "only a caller on the Owner's side of the door (its socket) asks how the program started",
             )),
             "memory_by_part" if side == Side::Owners => Ok(self.say_memory()),
             "memory_by_part" => Err(not_the_owners_side(

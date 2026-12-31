@@ -53,6 +53,9 @@ pub struct ImportFacts {
     pub judged: Name,
     /// Another body called this act while it ran, with words of its own choosing.
     pub by_a_body: bool,
+    /// The act's actor holds `pack.power.accept_upgrade` (`core_pack::verbs::ACCEPT_UPGRADE_POWER`) now: the Grant power
+    /// that decides the texts a pack keeps for the Owners. Every Owner holds it; so does anyone an Owner gave it to.
+    pub decides_owners_texts: bool,
 }
 
 impl NarrowedView {

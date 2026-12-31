@@ -3371,3 +3371,112 @@ fn batch_accept_approve_once_zero_landed_single_pack_spends_and_blocks_replay() 
         );
     }
 }
+
+const RULES: Name = Name::new("rules");
+const RULES_V: Name = Name::new("rules.ver");
+
+/// A pack that ships one text kept for the Owners (`rules.txt`), its words `body`.
+fn rules_pack(minor: u32, body: &'static [u8]) -> Pack {
+    let mut d = declared(RULES, &[RULES_V]);
+    d.version = Version::new(1, minor, 0);
+    d.grant_asked.powers.insert(powers::READ);
+    let (text_kind, text_def) = shipped_texts(Name::new("rules.text"), &[]);
+    d.kinds.push(text_kind);
+    d.definitions
+        .push(text_def.for_owners(Name::new("rules.policy.words"), "rules.txt"));
+    d.files.push(FileDecl::of("rules.txt", body));
+    pack_of(d, move |_| Ok(says(&minor)))
+}
+
+/// The pin of `pack` in force in the vault.
+fn pin_in_force(lab: &Lab, pack: &Name) -> Option<Pin> {
+    read_row(&lab.gate.store.snapshot(), pack)
+        .ok()
+        .flatten()
+        .and_then(|(_, row)| row.pin_in_force())
+}
+
+/// The owner's ruling of 30 Dec 2026 ("everything owner only is owner grant, and I can give you the grant"): a person
+/// or an agent who is NOT an Owner and who was given `pack.power.accept_upgrade` takes a changed declaration through
+/// `pack.accept_upgrade` in one act, also where the change touches a text the pack keeps for the Owners (before, the
+/// body asked "is the caller an Owner" a second time and refused `pack.text_owner_only`). Without the Grant the same
+/// call waits for the power, as before.
+#[test]
+fn a_holder_of_pack_power_accept_upgrade_takes_a_changed_text_kept_for_the_owners() {
+    for as_agent in [false, true] {
+        let mut lab = Lab::with_packs(vec![rules_pack(1, b"v1\n")]);
+        let holder = if as_agent {
+            lab.let_in_agent("Cora", &[RULES_V, powers::READ])
+        } else {
+            lab.let_in("Mina", &[RULES_V, powers::READ])
+        };
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+        let v2 = rules_pack(2, b"v2\n");
+        let mut lab = lab.reopen_with(vec![v2.clone()]);
+        assert_eq!(
+            lab.gate.changed_packs().len(),
+            1,
+            "agent {as_agent}: v2 waits"
+        );
+        assert_eq!(read_u32(&mut lab, &holder, RULES_V), None);
+
+        // Without the Grant power the call waits for it (an ask to the Owners), and nothing moves.
+        let before = pin_in_force(&lab, &RULES);
+        let req = accept(&mut lab, &v2);
+        let _ = held(lab.tell(&holder, &req));
+        assert_eq!(pin_in_force(&lab, &RULES), before, "agent {as_agent}");
+
+        // With the Grant power an Owner gave, the holder takes it, Owner-kept text and all.
+        lab.open_to(&holder, &ACCEPT_UPGRADE);
+        let req = accept(&mut lab, &v2);
+        let (answer, acts) = accepted(lab.tell(&holder, &req));
+        assert_eq!((answer.waits.len(), acts), (0, 1), "agent {as_agent}");
+        assert_eq!(
+            pin_in_force(&lab, &RULES),
+            Some(v2.0.pin()),
+            "agent {as_agent}"
+        );
+        assert_eq!(
+            read_u32(&mut lab, &holder, RULES_V),
+            Some(2),
+            "agent {as_agent}"
+        );
+        assert!(lab.gate.changed_packs().is_empty(), "agent {as_agent}");
+    }
+}
+
+/// A call of `pack.accept_upgrade` that another body makes is refused `pack.upgrade_waits`, by the Owner too, and the
+/// refusal names the Grant power that takes the declaration (`pack.power.accept_upgrade`, which an Owner may give),
+/// never "only the Owner".
+#[test]
+fn the_refusal_of_a_nested_accept_names_the_grant_power_not_the_owner_alone() {
+    let mut lab = Lab::with_packs(vec![lantern(1, &[]), probe()]);
+    let mina = lab.let_in("Mina", &[LIT, RELAY]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let v2 = lantern(2, &[]);
+    let mut lab = lab.reopen_with(vec![v2.clone(), probe()]);
+    lab.open_to(&mina, &ACCEPT_UPGRADE);
+    lab.give(
+        pack_holder(&PROBE),
+        &[ACCEPT_UPGRADE, opening_of(&ACCEPT_UPGRADE).1],
+    );
+    let frame = ActInput {
+        args: v2.0.encode(),
+        ..ActInput::default()
+    }
+    .encode();
+    let nested: Inner = lab.read(&mina, RELAY, &(ACCEPT_UPGRADE.as_str().to_string(), frame));
+    assert_eq!(nested, Inner::Refused(UPGRADE_WAITS));
+    let why = core_gate::core_body::part_a::pack::upgrade_waits_why(&LANTERN);
+    assert!(
+        why.contains("pack.power.accept_upgrade") && why.contains("anyone an Owner gave it to"),
+        "{why}"
+    );
+    assert!(!why.contains("only the Owner"), "{why}");
+    let batch_why = core_gate::core_body::part_a::pack::NON_WIDENING_UPGRADES_WAIT_WHY;
+    assert!(
+        batch_why.contains("pack.power.accept_upgrade") && !batch_why.contains("only the Owner"),
+        "{batch_why}"
+    );
+    assert_eq!(lit(&mut lab, &mina), None, "nothing moved: v2 still waits");
+}

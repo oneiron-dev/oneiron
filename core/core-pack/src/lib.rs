@@ -279,10 +279,16 @@ pub mod verbs {
     pub const SWITCH_OFF: Name = Name::new("pack.switch_off");
     pub const SWITCH_ON: Name = Name::new("pack.switch_on");
     pub const REMOVE: Name = Name::new("pack.remove");
-    /// The Owner takes a pack's changed declaration in ONE act (PK-6, need CODEH-N4): the input is the new declaration,
-    /// as `pack.install` takes one; the pin moves to it and the Grant that came with the old pin counts under it.
+    /// A holder of [`ACCEPT_UPGRADE_POWER`] (every Owner, and whoever an Owner gave it to) takes a pack's changed
+    /// declaration in ONE act (PK-6, need CODEH-N4): the input is the new declaration, as `pack.install` takes one; the
+    /// pin moves to it and the Grant that came with the old pin counts under it.
     pub const ACCEPT_UPGRADE: Name = Name::new("pack.accept_upgrade");
-    /// The Owner takes every named waiting non-widening compiled pack upgrade in ONE act (PK-6):
+    /// The Grant power of [`ACCEPT_UPGRADE`] and [`ACCEPT_NON_WIDENING_UPGRADES`] (the act power `x.power.y` of
+    /// `pack.accept_upgrade`). Every Owner holds it through the Owner Grant; an Owner gives it to a person or an agent
+    /// with `grant.give`. It is also the power that decides which words of a text a pack keeps for the Owners are in
+    /// force (an upgrade that changes such a text waits on it).
+    pub const ACCEPT_UPGRADE_POWER: Name = Name::new("pack.power.accept_upgrade");
+    /// A holder of [`ACCEPT_UPGRADE_POWER`] takes every named waiting non-widening compiled pack upgrade in ONE act (PK-6):
     /// each pack is named by exact `(pack, pin)` (version + hash), judged strictly by
     /// [`crate::can_auto_land`]; widening or pin-mismatched upgrades stay waiting and are named in
     /// the answer with why.

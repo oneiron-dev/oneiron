@@ -35,7 +35,7 @@ pub(super) fn ask(input: &[u8]) -> Result<SpendAsk, Refusal> {
 }
 
 struct Reader<'a> {
-    person: Option<Id>, // None only for the Owner
+    person: Option<Id>, // None only for a reader of the whole line (an Owner, or a holder of `line.billing` there)
     cx: &'a ActContext,
     facts: &'a CoreFacts<'a>,
 }
@@ -165,7 +165,17 @@ pub(super) fn page(
     if cx.actor != cx.for_whom || facts.called_by.is_some() {
         return Err(bad());
     }
-    let owner = core_grant::is_owner(actor, &facts.folded.grant, &facts.folded.people);
+    // The whole line (every person's spend, and its balance) is read by a holder of `line.billing` at the line's
+    // place: every Owner, and anyone an Owner gave it to (the Deputy role holds it by default). Anyone else reads the
+    // receipts of their own spend under their own Grants.
+    let owner = core_grant::is_owner(actor, &facts.folded.grant, &facts.folded.people)
+        || crate::core_body::caller_holds_power(
+            cx,
+            view,
+            facts,
+            &core_decls::grant::powers::BILLING,
+            &core_grant::Reach::At(line.place),
+        );
     let reader = Reader {
         person: (!owner).then_some(actor.0),
         cx,
@@ -176,8 +186,9 @@ pub(super) fn page(
     if after.is_some_and(|key| !history.iter().any(|(e, ..)| cursor(e) == key)) {
         return Err(bad());
     }
-    // A Grant filter selects receipts, not a separate line cap. Only the Owner
-    // can read the line's actual balance, and only after a visible match.
+    // A Grant filter selects receipts, not a separate line cap. Only a reader of
+    // the whole line (an Owner, or a holder of `line.billing` at the line's
+    // place) reads the line's actual balance, and only after a visible match.
     let remaining = if owner && !history.is_empty() {
         line_remaining(view, facts, &ask.line, line)?
     } else {

@@ -261,7 +261,7 @@ impl History {
 impl Act<'_> {
     /// `T`'s local read: the same authorized read for a list, a peer's stamp and
     /// a guard. A restricted reader cannot tell an invisible task from an absent
-    /// one, so only the Owner's view of the whole place is read.
+    /// one, so only a view with sight of the whole place is read.
     pub(super) fn local_table(&self) -> Reading<Table> {
         // The actor can be an Owner even when a nested call or an audience
         // narrows the view. Require sight over the entire place and history,

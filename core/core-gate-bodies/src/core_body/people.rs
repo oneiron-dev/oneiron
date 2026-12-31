@@ -1111,7 +1111,7 @@ pub fn set_own_face_with_files(
     let a: SetFaceArgs = args(&SET_OWN_FACE, input)?;
     let me = person_of(cx)?;
     let target = a.person.unwrap_or(me);
-    check_rename_caller(cx, facts, target, &SET_OWN_FACE)?;
+    check_rename_caller(cx, view, facts, target, &SET_OWN_FACE)?;
     let pins = match a.face {
         Some(Face::File { file, version }) => face_file_pins(
             file_packs,
@@ -1143,8 +1143,12 @@ fn set_own_face(
     with_default_files(set_own_face_with_files, cx, view, input, facts)
 }
 
+/// Who changes a person's names, aliases or face: the person themself, the person behind an agent, an Owner acting
+/// directly, or a person who is no Owner and holds `people.rename_others` (`core_people::person::RENAME_OTHERS`) by a
+/// Grant an Owner gave. The Gate's rename rule (`core_gate_read::judge::rename`) judges the same before the body runs.
 fn check_rename_caller(
     cx: &ActContext,
+    view: &dyn View,
     facts: &CoreFacts<'_>,
     target: PersonId,
     verb: &Name,
@@ -1156,14 +1160,24 @@ fn check_rename_caller(
             format!("{verb} is only for a person acting directly"),
         ));
     }
+    let is_owner = core_grant::is_owner(me, &facts.folded.grant, &facts.folded.people);
+    let direct_owner = facts.grant_basis().is_direct_owner() && is_owner;
+    let granted = !is_owner
+        && crate::core_body::caller_holds_power(
+            cx,
+            view,
+            facts,
+            &core_people::person::RENAME_OTHERS,
+            &core_grant::Reach::Vault,
+        );
     if target != me
         && facts.folded.people.companion_of(&target) != Some(me)
-        && (!facts.grant_basis().is_direct_owner()
-            || !core_grant::is_owner(me, &facts.folded.grant, &facts.folded.people))
+        && !direct_owner
+        && !granted
     {
         return Err(Refusal::new(
             core_grant::words::MISSING_POWER,
-            "another person is renamed by an Owner alone, an agent also by the person behind it",
+            "another person is renamed by an Owner acting directly or by a holder of people.rename_others (an Owner may give it to anyone), an agent also by the person behind it",
         ));
     }
     Ok(())
@@ -1176,7 +1190,7 @@ fn rename(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: RenameArgs = args(&RENAME, input)?;
-    check_rename_caller(cx, facts, a.person, &RENAME)?;
+    check_rename_caller(cx, view, facts, a.person, &RENAME)?;
     let batch =
         core_people::person::rename(view, &facts.folded.people, a.person, &a.label, cx.place)?;
     Ok(CoreAnswer {
@@ -1193,7 +1207,7 @@ fn edit_aliases(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let a: EditAliasesArgs = args(&EDIT_ALIASES, input)?;
-    check_rename_caller(cx, facts, a.person, &EDIT_ALIASES)?;
+    check_rename_caller(cx, view, facts, a.person, &EDIT_ALIASES)?;
     let batch = core_people::person::edit_aliases(
         view,
         &facts.folded.people,

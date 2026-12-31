@@ -400,3 +400,50 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     assert_eq!(new_read.members, roster.members);
     assert!(new_read.aliases.is_empty());
 }
+
+/// The owner's ruling of 30 Dec 2026 ("everything owner only is owner grant"): renaming ANOTHER person is the Owner's
+/// by structure and anyone's an Owner gives `people.rename_others` to, a person or an agent. The rename stands on that
+/// Grant (its receipt cites it), replicates to a peer, and ends with the Grant: once it is taken back, the same call is
+/// refused again. A Grant of the verb's own power, or the Admin role, still gives nothing over another person.
+#[test]
+fn a_holder_of_people_rename_others_renames_another_person() {
+    use core_gate::core_body::part_b::grant::TAKE_BACK;
+    use core_grant::fold::TakeBack;
+    use core_people::person::RENAME_OTHERS;
+    let mut lab = Lab::rooted();
+    let pip = lab.let_in_agent("Pip", &[RENAME]);
+    let vera = lab.let_in("Vera", &[powers::READ]);
+    let cora = lab.let_in_agent("Cora", &[powers::READ]);
+    let mut peer = lab.pair();
+    not_echoed(rename(&mut lab, &vera, pip.person, "Scout"));
+    not_echoed(rename(&mut lab, &cora, vera.person, "Vee"));
+
+    let for_vera = lab.give(vera.holder(), &[RENAME_OTHERS]);
+    let (_, receipt) = done(rename(&mut lab, &vera, pip.person, "Scout"));
+    assert_eq!(
+        receipt.under,
+        [for_vera.0],
+        "it stands on the Grant an Owner gave"
+    );
+    let for_cora = lab.give(cora.holder(), &[RENAME_OTHERS]);
+    done(rename(&mut lab, &cora, vera.person, "Vee"));
+    let after = who_is_in(&mut lab);
+    assert!(after.labels.contains(&(pip.person, "Scout".to_string())));
+    assert!(after.labels.contains(&(vera.person, "Vee".to_string())));
+    lab.exchange(&mut peer);
+    let there = call_on(&mut peer, &vera, READ, &(), lab.clock + 1);
+    assert_eq!(
+        decode::<WhoIsIn>(&done(there).0),
+        after,
+        "the peer takes the renames"
+    );
+
+    lab.owner(TAKE_BACK, &TakeBack { grant: for_cora });
+    not_echoed(rename(&mut lab, &cora, vera.person, "Vera"));
+    let _ = for_vera;
+}
+
+#[track_caller]
+fn not_echoed(answer: CallAnswer) {
+    assert_eq!(refused(answer).word, MISSING_POWER);
+}

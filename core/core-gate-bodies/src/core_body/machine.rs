@@ -303,7 +303,7 @@ fn set_name(
     if !facts.grant_basis().is_granted() {
         return Err(Refusal::new(
             words::OWNERS_ONLY,
-            "only an Owner may name a machine",
+            "naming a machine needs machine.power.set_name: every Owner holds it, and an Owner may give it to anyone",
         ));
     }
     if !facts.folded.machine.is_in(&machine) {

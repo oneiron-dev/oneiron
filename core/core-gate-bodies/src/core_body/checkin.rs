@@ -991,9 +991,13 @@ fn holds_policy_power(
         })
 }
 
-/// A mode row, judged by Check-in's rule (ARCH-0082 `#changing-title`): an Owner's explicit row
+/// A mode row, judged by Check-in's rule (ARCH-0082 `#changing-title`): an explicit loosening row
 /// loosens a guarded act for one project or one thread, never the vault, and never an agent's
 /// widening of a world. A change that "asks" is a proposal to a holder: the Gate opens that ask.
+/// The changer's standing is Grant's: an Owner holds both powers over mode rows by structure; anyone
+/// else holds the policy power (`core_checkin::powers::WRITE_POLICY_ROW`, or an administration power
+/// via `holds_policy_power`) and the loosening power (`core_checkin::powers::LOOSEN_GUARD`) by a
+/// Grant an Owner gave, over the whole vault.
 fn write_mode_row(
     cx: &ActContext,
     view: &dyn View,
@@ -1008,11 +1012,16 @@ fn write_mode_row(
             .as_ref()
             .map_or(core_grant::Reach::At(cx.place), |row| row.at),
     };
+    let holds = |power: &Name| {
+        crate::core_body::caller_holds_power(cx, view, facts, power, &core_grant::Reach::Vault)
+    };
     let changer = Changer {
         person: me.person,
         kind: me.kind,
-        is_owner: me.is_owner,
-        policy_holder: me.is_owner || holds_policy_power(cx, view, facts, reach),
+        is_owner: me.is_owner || holds(&core_checkin::powers::LOOSEN_GUARD),
+        policy_holder: me.is_owner
+            || holds_policy_power(cx, view, facts, reach)
+            || holds(&core_checkin::powers::WRITE_POLICY_ROW),
         parent_of: crate::core_body::part_a::setting::granted_children(me.person, facts),
     };
     match core_checkin::judge_row_change(
@@ -1065,6 +1074,7 @@ mod tests {
     use super::super::testing::*;
     use super::*;
     use core_checkin::{Author, Mode, Subject, Whom};
+    use core_decls::grant::Holder;
     use core_grant::Reach;
 
     fn loosening(at: Reach, effect: Name) -> ModeRow {
@@ -1123,6 +1133,75 @@ mod tests {
             &ModeChange::Put(row),
         );
         assert_eq!(word(r), core_checkin::words::OWNER_ONLY);
+    }
+
+    /// The owner's ruling of 30 Dec 2026: the mode rows that were the Owner's alone are anyone's an Owner gives the
+    /// power to. An agent given `checkin.loosen_guard` writes a loosening row for one project in its own name (still
+    /// never the vault), and a person given `checkin.write_policy_row` writes a policy holder's row; without the
+    /// Grants both are refused, and the refusals name the power.
+    #[test]
+    fn a_holder_of_the_mode_row_powers_writes_what_was_the_owners_alone() {
+        let mut bed = Bed::with_owner("ann");
+        let (ann, bob, cora) = (person("ann"), person("bob"), person("cora"));
+        bed.folded.people.admit(bob, PersonKind::Human);
+        bed.folded.people.admit(cora, PersonKind::Agent);
+        let mut row = loosening(Reach::At(place()), guarded::ERASE);
+        row.author = Author::OwnerLoosening(cora);
+        row.id = core_checkin::mode_row_id(&row.about, &row.at, &row.whom, &row.author);
+        let write = verb("checkin.write_mode_row");
+        let refused = bed.run(&write, cora, "row", &ModeChange::Put(row.clone()));
+        assert_eq!(word(refused), core_checkin::words::OWNER_ONLY);
+        bed.give(
+            ann,
+            Holder::person(cora),
+            &[core_checkin::powers::LOOSEN_GUARD],
+            "give-cora",
+        );
+        let landed = bed
+            .run(&write, cora, "row", &ModeChange::Put(row.clone()))
+            .expect("the holder of checkin.loosen_guard writes a loosening row for one project");
+        bed.apply(landed.batch);
+        assert_eq!(
+            core_checkin::read_mode_rows(&bed.store.snapshot())
+                .rows
+                .len(),
+            1
+        );
+        let mut vault_wide = row.clone();
+        vault_wide.at = Reach::Vault;
+        vault_wide.id = core_checkin::mode_row_id(
+            &vault_wide.about,
+            &vault_wide.at,
+            &vault_wide.whom,
+            &vault_wide.author,
+        );
+        let refused = bed.run(&write, cora, "row2", &ModeChange::Put(vault_wide));
+        assert_eq!(word(refused), core_checkin::words::NEVER_THE_VAULT);
+
+        let about = Subject::Class(classes::OUTBOUND_SEND);
+        let (at, whom, author) = (
+            Reach::At(place()),
+            Whom::Everyone,
+            Author::PolicyHolder(bob),
+        );
+        let policy = ModeRow {
+            id: core_checkin::mode_row_id(&about, &at, &whom, &author),
+            about,
+            at,
+            whom,
+            mode: Mode::AlwaysAsk,
+            author,
+        };
+        let refused = bed.run(&write, bob, "policy", &ModeChange::Put(policy.clone()));
+        assert_eq!(word(refused), core_checkin::words::NOT_A_POLICY_HOLDER);
+        bed.give(
+            ann,
+            Holder::person(bob),
+            &[core_checkin::powers::WRITE_POLICY_ROW],
+            "give-bob",
+        );
+        bed.run(&write, bob, "policy", &ModeChange::Put(policy))
+            .expect("the holder of checkin.write_policy_row writes a policy holder's row");
     }
 
     /// An ask opened by the agent `scout` (as the Gate's `call` would), on one rung: the Owner ann.

@@ -61,22 +61,24 @@ impl ActMemory<'_> {
         })
     }
 
-    /// True for a call an Owner of the vault made himself, as the Gate proved its actor: not for an agent's, a pack's or a
-    /// machine's, whomever it acts for, nor for one another body made inside an Owner's act.
-    fn actor_is_owner(&self) -> bool {
+    /// True for a call made directly (not by another body inside the act) by a holder of the Grant power that decides
+    /// the texts a pack keeps for the Owners (`pack.power.accept_upgrade`), as the Gate proved its actor: every Owner,
+    /// and anyone an Owner gave it to, a person or an agent.
+    fn actor_decides_owners_texts(&self) -> bool {
         let (Some(facts), Some(writer)) = (&self.1, self.0.writer()) else {
             return false;
         };
-        !facts.by_a_body && facts.owners.contains(&writer.id)
+        !facts.by_a_body && (facts.decides_owners_texts || facts.owners.contains(&writer.id))
     }
 
     fn may_choose(&self, shipped: &ShippedFile) -> Result<(), Refusal> {
-        if !shipped.owner_only || self.actor_is_owner() {
+        if !shipped.owner_only || self.actor_decides_owners_texts() {
             return Ok(());
         }
         let why = format!(
-            "{} is kept for the Owners: fork it and leave the fork open, and an Owner accepts it himself",
-            shipped.file.path
+            "{} is kept for the Owners: fork it and leave the fork open, and a holder of {} (every Owner, or anyone an Owner gave it to) accepts it",
+            shipped.file.path,
+            core_pack::verbs::ACCEPT_UPGRADE_POWER
         );
         Err(Refusal::new(words::TEXT_OWNER_ONLY, why))
     }
@@ -177,7 +179,7 @@ impl ActMemory<'_> {
     }
 
     /// Refuses a pack body's archive, restore, or delete of an entity or document row keeping an Owner-only shipped
-    /// text when the act is not a direct Owner act.
+    /// text when the act is not a direct act of a holder of `pack.power.accept_upgrade`.
     pub(super) fn owner_text_row_writable(&self, key: &RowKey) -> Result<(), Refusal> {
         let whole = self.0.whole();
         let row = whole.get(key);
@@ -190,7 +192,7 @@ impl ActMemory<'_> {
     }
 
     /// Refuses a pack body's batch if any row it deletes belongs to an Owner-only shipped text and the act is not a
-    /// direct Owner act.
+    /// direct act of a holder of `pack.power.accept_upgrade`.
     pub(super) fn owner_text_batch_writable(&self, batch: &Batch) -> Result<(), Refusal> {
         for want in &batch.wants {
             if let Want::Delete(key) = want {

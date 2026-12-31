@@ -1134,7 +1134,7 @@ fn link_room_project(
     let not_the_owner = || {
         Refusal::new(
             core_scope::words::NOT_THE_OWNER,
-            "only the Owner of a rooted vault links a room",
+            "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
         )
     };
     if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
@@ -2308,7 +2308,7 @@ pub fn select_scope_power(
         if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
             return Err(Refusal::new(
                 core_scope::words::NOT_THE_OWNER,
-                "only the Owner of a rooted vault links a room",
+                "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
             ));
         }
         let mut bound = Vec::new();

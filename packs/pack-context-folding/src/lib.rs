@@ -170,8 +170,9 @@ pub mod words {
     pub const OVERLAP: Name = Name::new("fold.overlap");
     /// A source of the fold is gone or not shown to the caller.
     pub const SOURCE_GONE: Name = Name::new("fold.source_gone");
-    /// A write names a run its caller is not proved to hold: the core proves no binding of a caller to a run yet
-    /// (G82), so only the Owner's own act and the pack's own act write a run's fold rows.
+    /// A write names a run its caller is not proved to hold: inside a run only that run's own rows are written; outside
+    /// a run, the pack's own act or a caller the Gate judged under the verb's act power (every Owner, or anyone an Owner
+    /// gave `fold.power.<verb>` to) writes a run's fold rows (G82).
     pub const NOT_YOUR_RUN: Name = Name::new("fold.not_your_run");
     /// The fold of that mark has started: it cannot be taken back.
     pub const ALREADY_STARTED: Name = Name::new("fold.already_started");

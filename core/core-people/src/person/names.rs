@@ -19,6 +19,12 @@ pub const RENAME: Name = Name::new("people.rename");
 /// Add and/or remove aliases of a person without changing their shown name.
 pub const EDIT_ALIASES: Name = Name::new("people.edit_aliases");
 
+/// The Grant power to change ANOTHER person's names, aliases and face (`people.rename`, `people.edit_aliases`,
+/// `people.set_own_face` with another person named). Every Owner holds it through the Owner Grant; an Owner gives it to
+/// a person or an agent with `grant.give`. No role holds it by default, so the self-service powers of the three verbs
+/// (everyone renames themself) never stand for it.
+pub const RENAME_OTHERS: Name = Name::new("people.rename_others");
+
 const ALIAS_PREFIX: &str = "alias.";
 
 /// Input of `people.rename`: postcard order `PersonId` then `String`; JSON `{person, label}`.

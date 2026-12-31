@@ -58,6 +58,115 @@ pub fn reaches(
     }
 }
 
+/// Grant's answer for a body that gates one of its moves on a Grant power: the call is made directly (no other body
+/// made it inside an act) and every holder of it (its actor, and the one it acts for) holds `power` at `reach` now, by
+/// a Grant that is no proposal. An Owner holds every power through the Owner Grant, and that counts only where the
+/// Gate proved this call an Owner's own at owner grade (`GrantBasis::Owner`): an Owner's key of a lesser grade acts as
+/// anyone else. Anyone else holds it through a Grant an Owner gave (to a person or an agent alike). A registered act
+/// power (`x.power.y`) is judged as the Gate judges it before a body runs (`judge_act_power_with_max_hops_folded`: a
+/// named Grant, a role's power cell, a translated opening, honoring `grant.delegation.max_hops`); any other power by
+/// Grant's `max_hops`-aware plain judgement (`judge_with_table_max_hops_folded`). ONE rule for every move of
+/// the core that an Owner may hand on, so none of them asks "is the caller an Owner" where a Grant suffices.
+pub(crate) fn caller_holds_power(
+    cx: &core_pack_api::ActContext,
+    view: &dyn core_rows::store::View,
+    facts: &crate::types::CoreFacts<'_>,
+    power: &core_base::register::Name,
+    reach: &core_grant::Reach,
+) -> bool {
+    if facts.called_by.is_some() {
+        return false;
+    }
+    let f = facts.folded;
+    let chain = match reach {
+        core_grant::Reach::Vault => part_b::chain_of(reach),
+        core_grant::Reach::At(place) => {
+            chain_at(view, place).unwrap_or_else(|_| core_scope::ParentChain::alone(*place))
+        }
+    };
+    let descriptor = core_grant::verb_of_act_power(power)
+        .and_then(|verb| facts.act_power_descriptor(&verb))
+        .filter(|desc| desc.branch_power() == power);
+    let pause_after = descriptor
+        .as_ref()
+        .map(|_| pause_after_in_force(view, facts.tables, &chain))
+        .unwrap_or(core_decls::setting::Value::Absent);
+    let last_use_of = |id: &core_grant::GrantId| core_grant::access::last_use_of(view, id);
+    let proved_owner = facts.grant_basis().is_direct_owner();
+    let holds = |holder: &core_decls::grant::Holder| match &descriptor {
+        Some(desc) => {
+            let query = core_grant::ActPowerQuery {
+                descriptor: desc,
+                holder: *holder,
+                reach,
+                chain: &chain,
+                route: core_grant::ActPowerRoute::Direct {
+                    direct_owner_eligible: proved_owner,
+                    machine_reach: core_grant::AgentReach::Acts,
+                    run_grants: None,
+                },
+                context: core_grant::ActPowerContext::Live {
+                    authority_now: facts.times.authority,
+                    recording_now: facts.times.recording,
+                    pause_after: &pause_after,
+                    last_use_of: &last_use_of,
+                },
+                role_presets: None,
+            };
+            matches!(
+                core_gate_read::judge::judge_act_power_with_max_hops_folded(
+                    f,
+                    &facts.tables.keys,
+                    &chain,
+                    &query,
+                ),
+                core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only
+            )
+        }
+        None => match core_gate_read::judge::judge_with_table_max_hops_folded(
+            f,
+            &facts.tables.keys,
+            holder,
+            power,
+            reach,
+            f.role_table(),
+            &chain,
+            facts.times.authority,
+        ) {
+            core_grant::Verdict::Yes(allowed) => allowed.under.iter().all(|u| match u.basis {
+                core_grant::Basis::Owner(_) => proved_owner,
+                core_grant::Basis::Grant(id) => f
+                    .grant
+                    .grant(&id)
+                    .is_some_and(|(g, _)| !g.kind.is_proposal()),
+                _ => false,
+            }),
+            core_grant::Verdict::No(_) => false,
+        },
+    };
+    holds(&cx.actor) && (cx.for_whom == cx.actor || holds(&cx.for_whom))
+}
+
+/// The value in force of the Setting that pauses an agent's unused access (`grant.agent_access_pauses_after_unused_ms`),
+/// at `chain`, as the Gate's act-power judgement reads it.
+pub(crate) fn pause_after_in_force(
+    view: &dyn core_rows::store::View,
+    tables: &core_pack::Tables,
+    chain: &core_scope::ParentChain,
+) -> core_decls::setting::Value {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    if tables.keys.get(&key).is_none() {
+        return core_decls::setting::Value::Absent;
+    }
+    let at = core_setting::ReadAt {
+        chain: chain.clone(),
+        ..core_setting::ReadAt::vault()
+    };
+    core_setting::value_in_force(view, &tables.keys, &key, &at)
+        .map(|v| v.value)
+        .unwrap_or(core_decls::setting::Value::Int(0))
+}
+
 /// The chain of parents a judgement at `place` reads: Project's links for a place inside a project, the place alone
 /// for a whole world. ONE rule for Setting's read (`setting::read_at`) and for the reach of a read by id
 /// ([`WithinReach`]), so the two cannot differ on a Grant that sits at a parent project.

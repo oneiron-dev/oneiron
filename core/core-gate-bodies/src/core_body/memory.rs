@@ -2776,7 +2776,7 @@ fn archive(
     let key: RowKey = args(&archive_decl(), cx, input)?;
     let row = row_inside(view, cx, &key)?;
     not_a_packs_own(cx, facts, &key, &row, &ARCHIVE)?;
-    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
     let batch = core_memory::archive(view, &write_context(cx, facts)?, &key)?;
     Ok(answer(&key, batch))
 }
@@ -2791,7 +2791,7 @@ fn restore(
     // A row a pack archived is that pack's to restore, as to archive.
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &RESTORE)?;
-    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
     let batch = core_memory::restore(view, &key)?;
     Ok(answer(&key, batch))
 }
@@ -2838,6 +2838,7 @@ fn delete_row(
     for reached in &statement.reach {
         super::pack::text_update::owners_text_row(
             cx,
+            view,
             facts,
             &reached.key,
             view.get(&reached.key).as_ref(),
@@ -3000,7 +3001,7 @@ fn delete(
     not_another_notions(&key)?;
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE)?;
-    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
     delete_row(
         cx,
         view,
@@ -3025,7 +3026,7 @@ fn delete_picked(
     not_another_notions(&key)?;
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE_PICKED)?;
-    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
     delete_row(
         cx,
         view,
@@ -3049,7 +3050,7 @@ fn delete_own(
     not_another_notions(&key)?;
     let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
-    super::pack::text_update::owners_text_row(cx, facts, &key, Some(&row))?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, Some(&row))?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(
             super::words::NOT_OWN_ROW,
@@ -3129,7 +3130,7 @@ fn erase_row(
     if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
-    super::pack::text_update::owners_text_row(cx, facts, &key, found.as_ref())?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &key, found.as_ref())?;
     let shown =
         |row: &RowKey| core_memory::erase_target(view, &callers_value(view, cx, row), row).is_ok();
     // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
@@ -3153,6 +3154,7 @@ fn erase_row(
     for reached in &statement.reach {
         super::pack::text_update::owners_text_row(
             cx,
+            view,
             facts,
             &reached.key,
             view.get(&reached.key).as_ref(),
@@ -3219,7 +3221,7 @@ fn redact(
 ) -> Result<CoreAnswer, Refusal> {
     let a: Redaction = args(&redact_decl(), cx, input)?;
     let row = row_inside(view, cx, &a.key)?;
-    super::pack::text_update::owners_text_row(cx, facts, &a.key, Some(&row))?;
+    super::pack::text_update::owners_text_row(cx, view, facts, &a.key, Some(&row))?;
     let kind = kind_decl(facts, &row.kind)?;
     let batch = core_memory::redact(view, kind, &write_context(cx, facts)?, &a.key, a.text)?;
     Ok(answer(&a.key, batch))

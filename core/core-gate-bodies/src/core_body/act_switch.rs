@@ -17,7 +17,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::{
-    GrantId, GrantKind, Holder, HolderKind, Reach, keys, pack_holder, powers, roles,
+    GrantId, GrantKind, Holder, HolderKind, Reach, pack_holder, powers, roles,
 };
 use core_decls::setting::{Loss, Value};
 use core_gate_read::fold::{FoldOutcome, fold_run};
@@ -297,7 +297,7 @@ fn build_who_may_answer(
     chain: &ParentChain,
     descriptors: &[ActPowerDescriptor],
 ) -> WhoMayAnswer {
-    let full_owner_view = is_direct_owner(cx, facts);
+    let full_owner_view = sees_every_holder(cx, view, facts);
     let read_reach =
         (!full_owner_view).then(|| crate::core_body::within_reach(cx, view, facts, powers::READ));
     let candidates = candidate_holders(facts.folded, full_owner_view, cx, facts);
@@ -397,14 +397,19 @@ fn switch_scope_of(place: &Place) -> Reach {
     }
 }
 
-fn is_direct_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
-    cx.actor == cx.for_whom
-        && facts.called_by.is_none()
-        && facts.grant_basis().is_direct_owner()
+/// True when the caller sees every holder of every act power, not only its own reasons: a direct call for oneself by
+/// an Owner acting directly, or by anyone who holds `grant.give` over the whole vault (who may give a power may see who
+/// holds it). An Owner gives `grant.give` like any other power; the Admin and Deputy roles hold it by default.
+fn sees_every_holder(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> bool {
+    if cx.actor != cx.for_whom || facts.called_by.is_some() {
+        return false;
+    }
+    let direct_owner = facts.grant_basis().is_direct_owner()
         && cx
             .actor
             .as_person()
-            .is_some_and(|p| is_owner(p, &facts.folded.grant, &facts.folded.people))
+            .is_some_and(|p| is_owner(p, &facts.folded.grant, &facts.folded.people));
+    direct_owner || super::super::caller_holds_power(cx, view, facts, &powers::GIVE, &Reach::Vault)
 }
 
 fn candidate_holders(
@@ -482,17 +487,7 @@ fn active_role_presets(folded: &Folded, tables: &Tables) -> BTreeMap<Name, BTree
 }
 
 fn pause_after_in_force(view: &dyn View, tables: &Tables, chain: &ParentChain) -> Value {
-    let key = keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
-    if tables.keys.get(&key).is_none() {
-        return Value::Absent;
-    }
-    let at = core_setting::ReadAt {
-        chain: chain.clone(),
-        ..core_setting::ReadAt::vault()
-    };
-    core_setting::value_in_force(view, &tables.keys, &key, &at)
-        .map(|v| v.value)
-        .unwrap_or(Value::Int(0))
+    super::super::pause_after_in_force(view, tables, chain)
 }
 
 fn effect_checks_of(tables: &Tables, verb: &Name) -> EffectChecks {
@@ -2332,6 +2327,68 @@ mod tests {
         let rb2 = run_at(&bed, "grant.set_power", ann, "on-bob-2", proj_p, &on_bob).unwrap();
         let ab2: SetPowerAnswer = postcard::from_bytes(&rb2.output).unwrap();
         assert!(!ab2.changed && rb2.batch.is_empty());
+    }
+
+    /// A non-Owner who holds `grant.give` over the whole vault (given by an Owner) sees every holder in
+    /// `grant.who_may`, as an Owner does; one who holds only the act power sees only its own reasons.
+    #[test]
+    fn a_holder_of_grant_give_sees_every_holder_in_who_may() {
+        let mut bed = test_bed_with_registered_verb();
+        let ann = person("ann");
+        let bob = person("bob");
+        let dana = person("dana");
+        bed.folded.people.admit(bob, PersonKind::Human);
+        bed.folded.people.admit(dana, PersonKind::Agent);
+        let (_, proj_p) = add_project(&mut bed, "proj-p", Vec::new());
+        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
+        give_grant(
+            &mut bed,
+            ann,
+            "bob-bp",
+            Give::new(
+                Holder::person(bob),
+                None,
+                [bp.clone(), powers::READ].into(),
+                Reach::At(proj_p),
+                GrantKind::Ordinary,
+            ),
+        );
+        give_grant(
+            &mut bed,
+            ann,
+            "dana-give",
+            Give::new(
+                Holder::person(dana),
+                None,
+                [powers::GIVE, powers::READ].into(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            ),
+        );
+        let who = |bed: &Bed, by: PersonId, act: &str| -> WhoMayAnswer {
+            let raw = run_at(
+                bed,
+                "grant.who_may",
+                by,
+                act,
+                proj_p,
+                &WhoMayArgs {
+                    verb: Some(TEST_VERB),
+                },
+            )
+            .expect("who_may reads");
+            postcard::from_bytes(&raw.output).unwrap()
+        };
+        let bob_sees = who(&bed, bob, "bob-who");
+        assert_eq!(bob_sees.acts[0].holders.len(), 1);
+        assert_eq!(bob_sees.acts[0].holders[0].holder, Holder::person(bob));
+        let dana_sees = who(&bed, dana, "dana-who");
+        let holders: BTreeSet<Holder> =
+            dana_sees.acts[0].holders.iter().map(|h| h.holder).collect();
+        assert!(
+            holders.contains(&Holder::person(bob)) && holders.contains(&Holder::person(ann)),
+            "the holder of grant.give sees the Owner and bob: {holders:?}"
+        );
     }
 
     #[test]

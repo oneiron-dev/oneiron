@@ -3437,6 +3437,7 @@ mod tests {
                 owners: vec![owner_p.0],
                 judged: powers::WORK,
                 by_a_body: false,
+                decides_owners_texts: false,
             }),
             owners: Box::new(move || vec![owner_p.0]),
             cover: None,

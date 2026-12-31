@@ -124,7 +124,7 @@ impl Act<'_> {
     }
 
     /// Computes the exact-place table cut `T` for an authorized caller with whole-place sight.
-    /// Matches `body::table::Table::cut` byte-for-byte without weakening Owner-only `tasks.list`.
+    /// Matches `body::table::Table::cut` byte-for-byte without weakening the whole-place sight `tasks.list` cuts need.
     fn place_table_cut(&self) -> Reading<TableCut> {
         const DOCUMENT: Name = Name::new("memory.document");
         let whole_place = self.cx.scope.sights.iter().any(|sight| {

@@ -38,22 +38,32 @@ pub(crate) fn no_shipped_text(facts: &CoreFacts<'_>, kind: &Name) -> Result<(), 
     Err(Refusal::new(core_pack::words::TEXT_BASE_PINNED, why))
 }
 
-/// True for a call an Owner of the vault made himself: not for another person, an agent, a pack, a machine, or a
-/// nested call made by another body inside an Owner's act.
-fn is_direct_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
+/// True for a call made directly (not by another body inside an act) by an Owner of the vault, or by a holder of the
+/// Grant power that decides the texts a pack keeps for the Owners: [`core_pack::verbs::ACCEPT_UPGRADE_POWER`], which an
+/// Owner may give to anyone else, a person or an agent; that holder may then do all an Owner does to such a text.
+fn decides_owners_texts(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> bool {
     let (grants, people) = (&facts.folded.grant, &facts.folded.people);
-    facts.called_by.is_none()
+    let owner = facts.called_by.is_none()
         && cx
             .actor
             .as_person()
-            .is_some_and(|person| core_grant::is_owner(person, grants, people))
+            .is_some_and(|person| core_grant::is_owner(person, grants, people));
+    owner
+        || crate::core_body::caller_holds_power(
+            cx,
+            view,
+            facts,
+            &core_pack::verbs::ACCEPT_UPGRADE_POWER,
+            &core_grant::Reach::Vault,
+        )
 }
 
 /// Refuses a Memory verb (`delete`, `delete_picked`, `delete_own`, `erase`, `erase_picked`, `redact`, `archive`,
-/// `restore`) on an entity or document row keeping an Owner-only shipped text when the caller is not an Owner acting
-/// directly.
+/// `restore`) on an entity or document row keeping an Owner-only shipped text when the caller does not hold
+/// [`core_pack::verbs::ACCEPT_UPGRADE_POWER`] in a direct call.
 pub(crate) fn owners_text_row(
     cx: &ActContext,
+    view: &dyn View,
     facts: &CoreFacts<'_>,
     key: &RowKey,
     row: Option<&Row>,
@@ -61,28 +71,30 @@ pub(crate) fn owners_text_row(
     let Some(shipped) = owner_only_shipped_text(&facts.tables.texts, key, row) else {
         return Ok(());
     };
-    if is_direct_owner(cx, facts) {
+    if decides_owners_texts(cx, view, facts) {
         return Ok(());
     }
     let why = format!(
-        "{} is kept for the Owners: only an Owner may remove or alter the rows that keep it",
-        shipped.file.path
+        "{} is kept for the Owners: only a holder of {} (every Owner, or one an Owner gave it to) may remove or alter the rows that keep it",
+        shipped.file.path,
+        core_pack::verbs::ACCEPT_UPGRADE_POWER
     );
     Err(Refusal::new(core_pack::words::TEXT_OWNER_ONLY, why))
 }
 
 /// Refuses a declaration that would change which words of a text kept for the Owners are in force, or drop, rename the
-/// kind of, or clear `owner_only` on such a text, where the one who brings it is no Owner: with no branch of the
-/// vault's in force it is the file of the pin in force that every body reads, so another file there is a change of the
-/// text. Where a branch is in force only a change of the file's bytes passes for a non-Owner, and the new file waits
-/// beside it.
+/// kind of, or clear `owner_only` on such a text, where the one who brings it does not hold
+/// [`core_pack::verbs::ACCEPT_UPGRADE_POWER`]: with no branch of the vault's in force it is the file of the pin in force
+/// that every body reads, so another file there is a change of the text. Where a branch is in force only a change of the
+/// file's bytes passes for such a caller, and the new file waits beside it. `pack.accept_upgrade` does not ask this: the
+/// Gate judges that verb under the same power before its body runs.
 pub(super) fn owners_bring(
     cx: &ActContext,
     view: &dyn View,
     facts: &CoreFacts<'_>,
     decl: &Declaration,
 ) -> Result<(), Refusal> {
-    if is_direct_owner(cx, facts) {
+    if decides_owners_texts(cx, view, facts) {
         return Ok(());
     }
     let row = core_pack::read_row(view, &decl.name)?;
@@ -95,7 +107,8 @@ pub(super) fn owners_bring(
     let refuse = |path: &str| {
         let pack = &decl.name;
         let why = format!(
-            "this declaration of {pack} changes {path}, which is kept for the Owners: an Owner brings it"
+            "this declaration of {pack} changes {path}, which is kept for the Owners: a holder of {} (every Owner, or one an Owner gave it to) brings it, or takes it with pack.accept_upgrade",
+            core_pack::verbs::ACCEPT_UPGRADE_POWER
         );
         Err(Refusal::new(core_pack::words::TEXT_OWNER_ONLY, why))
     };

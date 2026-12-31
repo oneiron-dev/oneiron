@@ -1371,8 +1371,8 @@ pub fn judge_power(
 /// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is.
 /// An opening proposal may also stand on its holder, and so may a bind or an unbind of a companion that is the
 /// caller's own to make. Renaming, editing aliases and setting a face follow the rename rule alone
-/// (`rename::judge_call`): self, the person behind an agent, or a proved Owner acting directly; no
-/// arbitrary Grant substitutes for it.
+/// (`rename::judge_call`): self, the person behind an agent, a proved Owner acting directly, or a person who
+/// holds `people.rename_others` by a Grant an Owner gave; no Grant of the verbs' own powers substitutes for it.
 pub fn judge_power_of_call(
     read: &ReadState,
     verb: &VerbDecl,
@@ -5289,6 +5289,21 @@ pub fn eval_act_power_candidate(
         }
         core_grant::ActPowerJudgement::Missing(_) => (false, None),
     }
+}
+
+/// True when `holder`, a person in the vault, holds the registered act power `power` (`x.power.y`) over the whole vault
+/// now, by a Grant that is no proposal: an Owner through the Owner Grant, anyone else through a Grant an Owner gave (a
+/// named Grant, a role's power cell, a translated opening). False for a machine or a pack, and for a power no
+/// declaration in force registers. The Gate hands it to a door that would otherwise ask "is the actor an Owner".
+pub fn holds_act_power_at_vault(read: &ReadState, holder: &Holder, power: &Name) -> bool {
+    let Some(person) = holder.as_person() else {
+        return false;
+    };
+    let Some(desc) = act_power_descriptor_for_power(read, power) else {
+        return is_owner(person, &read.folded.grant, &read.folded.people);
+    };
+    let chain = ParentChain::default();
+    eval_act_power_candidate(read, &desc, person, &Reach::Vault, &chain, false).0
 }
 
 /// Non-Owner standing people who currently hold the registered act power `desc` at `(reach, chain)`

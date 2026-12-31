@@ -1538,7 +1538,8 @@ pub(super) fn run(
                 self_person,
             );
             // A verb whose body is not here is listed with why (row hole-verbs-listed-when-passed-on): a pack this program
-            // links under another declaration than the one in force waits on the Owner's pack.accept_upgrade.
+            // links under another declaration than the one in force waits on pack.accept_upgrade, by any holder of its
+            // Grant power pack.power.accept_upgrade (every Owner, or anyone an Owner gave it to).
             // Only a missing body needs the catalogue comparison.
             let changed = std::cell::LazyCell::new(|| gate.changed_packs());
             let not_here = |pack: &Name| match changed.iter().find(|c| &c.pack == pack) {

@@ -156,7 +156,8 @@ pub mod words {
     pub const POLICY_REFUSED: Name = Name::new("lane.policy_refused");
     /// The seats in force are more than `lane.seat_cap` (or `lane.pinned_seat_cap`, `lane.new_idea.slots`) lets a lead fill.
     pub const NO_SEAT_FREE: Name = Name::new("lane.no_seat_free");
-    /// A seat on the pinned track is the Owner's to give.
+    /// A seat past the cap of the pinned track is given by a holder of the act power of `lane.family.seat` (every Owner,
+    /// or anyone an Owner gave it to); the word keeps its first name.
     pub const PINNED_SEAT_IS_OWNERS: Name = Name::new("lane.pinned_seat_is_owners");
     pub const NO_SUCH_SEAT: Name = Name::new("lane.no_such_seat");
     /// The family holds a seat on another track.

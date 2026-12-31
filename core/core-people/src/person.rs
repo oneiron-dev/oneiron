@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod names;
 pub use names::{
-    EDIT_ALIASES, EditAliasesArgs, NameMatch, RENAME, RenameArgs, aliases_of, edit_aliases,
+    EDIT_ALIASES, EditAliasesArgs, NameMatch, RENAME, RENAME_OTHERS, RenameArgs, aliases_of, edit_aliases,
     find_in_pairs, find_in_view, read_aliases, rename,
 };
 

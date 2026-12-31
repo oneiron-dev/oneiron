@@ -82,9 +82,10 @@
 //! - `<program> [--as <folder>] install --stock`: the Owner's `pack.install` of every stock pack not in force, in
 //!   order; a pack in force in another version is left and named with its `accept-upgrade` line, and a pack the Gate
 //!   refuses is named with the Gate's word while the others go on.
-//! - `<program> [--as <folder>] accept-upgrade <pack>`: the Owner's `pack.accept_upgrade` at the door, with the
-//!   declaration of the linked pack of that name: his ONE act that takes a linked pack's changed declaration (`status`
-//!   lists such packs as `packs_changed`, each with what the linked declaration asks beyond the one in force).
+//! - `<program> [--as <folder>] accept-upgrade <pack>`: `pack.accept_upgrade` at the door, with the declaration of the
+//!   linked pack of that name: the ONE act that takes a linked pack's changed declaration, by any holder of
+//!   `pack.power.accept_upgrade` (every Owner, or anyone an Owner gave it to; `--as` names the holder's key folder).
+//!   `status` lists such packs as `packs_changed`, each with what the linked declaration asks beyond the one in force.
 //! - `<program> seal <machine> <row's key as JSON>`: the row sealed at the door to the receiving key that machine of
 //!   the vault states, under the crypto policy in force; the capsule is printed as JSON (`sealed`, in hex).
 //! - `<program> open`: what `seal` printed on another machine, read from the standard input, opened at this machine's
@@ -990,8 +991,9 @@ impl Program {
         ExitCode::from(u8::from(refused_any))
     }
 
-    /// `pack.accept_upgrade` of the linked pack `pack`, through the door: the Owner's ONE act that takes the declaration
-    /// this program links in place of the one in force in the vault. Its arguments are the linked declaration's
+    /// `pack.accept_upgrade` of the linked pack `pack`, through the door: the ONE act that takes the declaration this
+    /// program links in place of the one in force in the vault, by a holder of `pack.power.accept_upgrade` (every Owner,
+    /// or anyone an Owner gave it to). Its arguments are the linked declaration's
     /// canonical bytes, as the door's `linked` gives them. With `--as`, the call is proved by the key in that folder.
     fn accept_upgrade(&self, as_folder: Option<&str>, pack: &str) -> ExitCode {
         let declaration = match linked_declaration(pack, false) {

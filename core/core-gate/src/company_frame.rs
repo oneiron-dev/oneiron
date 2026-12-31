@@ -159,7 +159,7 @@ impl Gate {
                 if row.shown_to != signer {
                     return Err(Refusal::new(
                         words::NOT_SHOWN_TO,
-                        "only the Owner the card was shown to frames its birth",
+                        "only the person the card was shown to frames its birth",
                     ));
                 }
                 let project = project_of_card(row.card);

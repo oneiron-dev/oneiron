@@ -292,10 +292,14 @@ pub fn not_here_says(verb: &Value) -> String {
         ))
     };
     match not_here.get("waits_on").and_then(Value::as_str) {
+        // The act is taken by whoever holds its Grant power, not by the Owner alone: every Owner holds it through the
+        // Owner Grant, and an Owner may give it to anyone (a person or an agent).
         Some(act) => format!(
-            "NOT AVAILABLE HERE YET: the pack {owner} is in force under another declaration{} than the one this program links{}, and waits on the Owner's {act}; until the Owner takes it, a call is refused gate.not_available_here. ",
+            "NOT AVAILABLE HERE YET: the pack {owner} is in force under another declaration{} than the one this program links{}, and waits on {act} by a holder of {} (every Owner, or anyone an Owner gave it to); until one takes it, a call is refused gate.not_available_here. ",
             version("in_force").unwrap_or_default(),
             version("linked").unwrap_or_default(),
+            core_pack_api::act_power_name(act)
+                .map_or_else(|| act.to_string(), |power| power.as_str().to_string()),
         ),
         None => format!(
             "NOT AVAILABLE HERE: no body of the pack {owner} that matches its declaration in force is on this machine; a call is refused gate.not_available_here. "

@@ -8,11 +8,14 @@
 //!   direct [`ProvedActor::Person`] (human or agent) acting directly for themself.
 //! - Acting on an agent bound as somebody's companion (People's `companion_of`) stands on
 //!   `Basis::Itself` in the same way for the person behind it.
-//! - Acting on anybody else requires the real Owner path:
-//!   a live direct [`ProvedActor::Person`] proved at owner grade ([`super::proved_owner`])
-//!   holding a standing Owner Grant (`Basis::Owner`).
+//! - Acting on anybody else requires one of two paths:
+//!   - the Owner path: a live direct [`ProvedActor::Person`] proved at owner grade
+//!     ([`super::proved_owner`]) holding a standing Owner Grant (`Basis::Owner`);
+//!   - the granted path: a live direct [`ProvedActor::Person`] (human or agent) who is no Owner and holds
+//!     [`RENAME_OTHERS`] (`people.rename_others`) by a standing Grant that is no proposal (an Owner gave it). No role
+//!     holds it by default, so the self-service power of the three verbs never stands for it.
 //!
-//! Neither arbitrary Grants for these verbs, carried actors, machines, packs, invitees,
+//! Neither Grants of the verbs' own powers, carried actors, machines, packs, invitees,
 //! mismatched `for_whom`, nor names/aliases can confer this authority, at call or at write.
 
 use super::{Judged, Power, ProvedActor, proposal};
@@ -20,12 +23,12 @@ use crate::types::ReadState;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_decls::setting::Value;
-use core_grant::{Allowed, Basis, HolderPerson, Reach, Under, Verdict, judge_all};
+use core_grant::{Allowed, Basis, HolderPerson, Reach, Under, Verdict};
 use core_pack::CORE;
 use core_pack_api::{InputRead, VerbDecl};
 use core_people::PersonId;
 use core_people::person::{
-    EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs, SET_OWN_FACE, SetFaceArgs,
+    EDIT_ALIASES, EditAliasesArgs, RENAME, RENAME_OTHERS, RenameArgs, SET_OWN_FACE, SetFaceArgs,
 };
 use core_scope::ParentChain;
 use serde::{Serialize, de::DeserializeOwned};
@@ -43,6 +46,8 @@ enum RenameStanding {
     /// The caller changes themself, or the agent they are the person behind.
     DirectSelf(Holder),
     ProvedOwner(Holder),
+    /// A person who is no Owner and holds [`RENAME_OTHERS`] by a Grant an Owner gave.
+    Granted(Holder),
 }
 
 impl RenameStanding {
@@ -86,9 +91,12 @@ impl RenameStanding {
         if super::proved_owner(read, actor) {
             return Ok(Self::ProvedOwner(holder));
         }
+        if !core_grant::is_owner(caller, &read.folded.grant, &read.folded.people) {
+            return Ok(Self::Granted(holder));
+        }
         Err(Refusal::new(
             core_grant::words::MISSING_POWER,
-            "another person is renamed by a proved Owner, an agent also by the person behind it",
+            "another person is renamed by a proved Owner or a holder of people.rename_others, an agent also by the person behind it",
         ))
     }
 }
@@ -112,6 +120,28 @@ pub(super) fn judge_call(
                     core_grant::words::MISSING_POWER,
                     "changing another person's names requires the Owner's own standing Grant",
                 ));
+            }
+            Ok(power)
+        }
+        RenameStanding::Granted(holder) => {
+            let refused = || {
+                Refusal::new(
+                    core_grant::words::MISSING_POWER,
+                    "changing another person's names needs people.rename_others: every Owner holds it, and an Owner may give it to anyone",
+                )
+            };
+            let power = super::judge_power_under(
+                read,
+                verb,
+                &RENAME_OTHERS,
+                Reach::At(input.place),
+                actor,
+                for_whom,
+                &input.place,
+            )
+            .map_err(|_| refused())?;
+            if !is_granted_power(&power, holder) {
+                return Err(refused());
             }
             Ok(power)
         }
@@ -158,15 +188,13 @@ pub(super) fn recheck_at_write(
                     "the recorded Owner power does not match the call at the write".into(),
                 ));
             }
-            let verdict = judge_all(
+            let verdict = super::judge_all_with_max_hops(
+                read,
                 &judged.power.asked,
                 &judged.power.power,
                 &judged.power.reach,
-                &read.folded.grant,
                 role_table,
-                &read.folded.people,
                 chain,
-                read.times.authority,
             );
             let allowed = match verdict {
                 Verdict::Yes(a) => a,
@@ -191,12 +219,54 @@ pub(super) fn recheck_at_write(
             }
             Ok(allowed)
         }
-        (RenameStanding::DirectSelf(_), false) | (RenameStanding::ProvedOwner(_), true) => {
-            Err(ended(format!(
-                "{} standing basis does not match the call at the write",
-                judged.verb.name
-            )))
+        (RenameStanding::Granted(holder), false) => {
+            if judged.owner != CORE
+                || judged.power.place != judged.input.place
+                || judged.power.reach != Reach::At(judged.power.place)
+                || !is_granted_power(&judged.power, holder)
+            {
+                return Err(ended(
+                    "the recorded people.rename_others power does not match the call at the write"
+                        .into(),
+                ));
+            }
+            let verdict = super::judge_all_with_max_hops(
+                read,
+                &judged.power.asked,
+                &RENAME_OTHERS,
+                &judged.power.reach,
+                role_table,
+                chain,
+            );
+            let allowed = match verdict {
+                Verdict::Yes(a) => a,
+                Verdict::No(r) => {
+                    return Err(ended(format!(
+                        "people.rename_others was not live at the write ({}): {}",
+                        r.word, r.why
+                    )));
+                }
+            };
+            super::not_paused(read, &allowed, chain).map_err(|r| {
+                ended(format!(
+                    "people.rename_others was not live at the write ({}): {}",
+                    r.word, r.why
+                ))
+            })?;
+            if !granted_allowed(&allowed, holder) {
+                return Err(ended(
+                    "people.rename_others no longer stands for the caller by a Grant at the write"
+                        .into(),
+                ));
+            }
+            Ok(allowed)
         }
+        (RenameStanding::DirectSelf(_), false)
+        | (RenameStanding::ProvedOwner(_), true)
+        | (RenameStanding::Granted(_), true) => Err(ended(format!(
+            "{} standing basis does not match the call at the write",
+            judged.verb.name
+        ))),
     }
 }
 
@@ -208,6 +278,27 @@ fn is_direct_owner_allowed(allowed: &Allowed, holder: Holder) -> bool {
             basis: Basis::Owner(_)
         }] if *h == holder
     )
+}
+
+/// The caller alone, on a standing Grant that is no Owner's (a Grant an Owner gave).
+fn granted_allowed(allowed: &Allowed, holder: Holder) -> bool {
+    matches!(
+        allowed.under.as_slice(),
+        [Under {
+            holder: h,
+            basis: Basis::Grant(_)
+        }] if *h == holder
+    )
+}
+
+/// A direct, non-proposal judgement of [`RENAME_OTHERS`] for the caller alone, on a Grant an Owner gave.
+fn is_granted_power(power: &Power, holder: Holder) -> bool {
+    power.on_the_way.is_none()
+        && !power.is_proposal_grant()
+        && power.power == RENAME_OTHERS
+        && power.holders == [holder]
+        && power.asked == [holder]
+        && granted_allowed(&power.allowed, holder)
 }
 
 fn is_direct_owner_power(power: &Power, holder: Holder, expected_power: &Name) -> bool {

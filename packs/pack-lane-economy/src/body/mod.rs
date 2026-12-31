@@ -615,7 +615,7 @@ impl LaneBody {
             return Err(Refusal::new(
                 word,
                 format!(
-                    "{filled} such seats stand and {cap_key} lets a lead fill {cap}: the Owner seats past it, or changes {cap_key}"
+                    "{filled} such seats stand and {cap_key} lets a lead fill {cap}: a holder of the act power of lane.family.seat (every Owner, or anyone an Owner gave it to) seats past it, or {cap_key} is changed"
                 ),
             ));
         }

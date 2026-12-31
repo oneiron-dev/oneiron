@@ -489,14 +489,15 @@ pub struct NotHereListed {
     pub in_force: Option<core_pack_api::Version>,
     /// The version of the pack this program links, under another declaration than the one in force.
     pub linked: Option<core_pack_api::Version>,
-    /// The act that brings the verb here: the Owner's `pack.accept_upgrade` of the linked declaration, when this program
-    /// links the pack under another declaration than the one in force; `None` when no body of the pack is here.
+    /// The act that brings the verb here: `pack.accept_upgrade` of the linked declaration, by a holder of
+    /// `pack.power.accept_upgrade` (every Owner, or anyone an Owner gave it to), when this program links the pack under
+    /// another declaration than the one in force; `None` when no body of the pack is here.
     pub waits_on: Option<Name>,
 }
 
 impl NotHereListed {
-    /// A verb whose pack this program links under another declaration than the one in force: it waits on the Owner's
-    /// one act that takes the linked declaration.
+    /// A verb whose pack this program links under another declaration than the one in force: it waits on the one act
+    /// that takes the linked declaration, `pack.accept_upgrade` by a holder of its Grant power.
     pub fn waits_for_upgrade(
         in_force: core_pack_api::Version,
         linked: core_pack_api::Version,
@@ -1424,9 +1425,26 @@ fn upgrade(
     catalogue_move(&pv::UPGRADE, cx, view, input, facts)
 }
 
+/// Why a call of `pack.accept_upgrade` that holds no Grant of its power, or that another body made, takes nothing: it
+/// names the Grant power, which every Owner holds and an Owner may give to anyone (a person or an agent).
+pub fn upgrade_waits_why(pack: &Name) -> String {
+    format!(
+        "the changed declaration of the pack {pack} waits for pack.accept_upgrade: a direct call by a holder of {} (every Owner, or anyone an Owner gave it to) takes it",
+        core_pack::verbs::ACCEPT_UPGRADE_POWER
+    )
+}
+
+/// The same for `pack.accept_non_widening_upgrades`, which is judged under the same Grant power.
+pub const NON_WIDENING_UPGRADES_WAIT_WHY: &str = concat!(
+    "changed declarations of packs wait for pack.accept_non_widening_upgrades: ",
+    "a direct call by a holder of pack.power.accept_upgrade ",
+    "(every Owner, or anyone an Owner gave it to) takes them",
+);
+
 /// `pack.accept_upgrade` (need CODEH-N4): takes a pack's changed declaration in ONE act. The input is the
-/// new declaration (the one this program links, as `pack.install` takes one). By a direct call with Owner access
-/// alone: no pack's body moves a pin or widens a pack's Grant. In this one commit the pin moves to the new
+/// new declaration (the one this program links, as `pack.install` takes one). By a direct call of a holder of
+/// `pack.power.accept_upgrade` alone (every Owner, or anyone an Owner gave it to; the Gate judges it before this body
+/// runs): no pack's body moves a pin or widens a pack's Grant. In this one commit the pin moves to the new
 /// declaration, the Grant that came with the old pin counts under the new hash, and the actual installer gives the
 /// pack what the new declaration asks beyond what it holds and what that installer may give (recorded against the new
 /// hash). The test run of new code stays owed and its verdict is recorded on the active row, as after
@@ -1460,14 +1478,13 @@ fn accepted(
     if facts.called_by.is_some() || !facts.grant_basis().is_granted() {
         return Err(Refusal::new(
             core_pack::words::UPGRADE_WAITS,
-            format!(
-                "the changed declaration of the pack {} waits for the Owner: only the Owner's own pack.accept_upgrade takes it",
-                decl.name
-            ),
+            upgrade_waits_why(&decl.name),
         ));
     }
     let waits = check_install(view, facts, &decl)?;
-    text_update::owners_bring(cx, view, facts, &decl)?;
+    // No `text_update::owners_bring` here: the Gate judged this call under pack.accept_upgrade's act power
+    // (`ACCEPT_UPGRADE_POWER`), which is the power that decides the texts a pack keeps for the Owners too. A holder of it
+    // by any Grant basis (an Owner's own, one an Owner gave, or the Owner's yes once) takes their changes with the rest.
     let (widening, batch) =
         core_pack::accept_declared_judged(view, &decl, facts.live_held_of, cx.place)?;
     let mut batch = batch.and(first_due_rows(view, facts, &decl)?);
@@ -1982,7 +1999,7 @@ pub fn accept_non_widening_upgrades_with_once(
     if facts.called_by.is_some() || !facts.grant_basis().is_granted() {
         return Err(Refusal::new(
             core_pack::words::UPGRADE_WAITS,
-            "changed declarations of packs wait for the Owner: only the Owner's own pack.accept_non_widening_upgrades takes them",
+            NON_WIDENING_UPGRADES_WAIT_WHY,
         ));
     }
 

@@ -4538,6 +4538,17 @@ fn port_facts<'a>(
             owners: read.folded.owners().iter().map(|owner| owner.0).collect(),
             judged: judged.verb.power.clone(),
             by_a_body: matches!(f.origin, Origin::Nested { .. }),
+            // Judged only where a text kept for the Owners is in force at all, so no other act pays for it.
+            decides_owners_texts: read
+                .tables
+                .texts
+                .all()
+                .any(|(_, shipped)| shipped.owner_only)
+                && crate::judge::holds_act_power_at_vault(
+                    read,
+                    &f.actor.holder(),
+                    &core_pack::verbs::ACCEPT_UPGRADE_POWER,
+                ),
         }),
         owners: Box::new(move || read.folded.owners().iter().map(|owner| owner.0).collect()),
         cover: f

@@ -117,7 +117,10 @@ pub mod acts {
             return refuse(words::NO_ROOT, "a signed machine name needs a root");
         }
         if !signs_name_set(part, signer, actor, h) {
-            return refuse(words::NOT_AN_OWNER, "only an Owner may name a machine");
+            return refuse(
+                words::NOT_AN_OWNER,
+                "a machine is named by a holder of machine.power.set_name: every Owner, or anyone an Owner gave it to",
+            );
         }
         let set: NameSet = postcard::from_bytes(bytes).map_err(|_| {
             Refusal::new(words::PAYLOAD_UNREADABLE, "the machine name does not read")

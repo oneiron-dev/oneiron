@@ -18,7 +18,8 @@
 //! Code Mode's `execute`, `resume` and `help` when the seat holds Code Mode: a list never hides Code Mode (good
 //! defaults B5, 28 Dec 2026). Only the Gate's `granted` mark includes a verb in that list.
 //! A verb with no body here (its pack stands under another declaration than the program
-//! links, and waits on the Owner's `pack.accept_upgrade`) is listed too, its description starting with one sentence
+//! links, and waits on `pack.accept_upgrade` by a holder of its Grant power `pack.power.accept_upgrade`, every Owner or
+//! anyone an Owner gave it to) is listed too, its description starting with one sentence
 //! that says so; its call is refused by the Gate, `gate.not_available_here` (row hole-verbs-listed-when-passed-on).
 //! Nothing is refused here for it: a call of a verb that is not listed, by its name, goes to the
 //! door as any other and the Gate judges it. A tool's name is its verb's with each `.` written `_` (harnesses take
@@ -3116,10 +3117,11 @@ mod tests {
     }
 
     /// Row hole-verbs-listed-when-passed-on: a verb whose pack stands under another declaration is listed, its
-    /// description starting with the one sentence that it waits on the Owner's pack.accept_upgrade; a verb that runs
+    /// description starting with the one sentence that it waits on pack.accept_upgrade by a holder of its Grant power
+    /// (every Owner, or anyone an Owner gave it to); a verb that runs
     /// here says nothing of it.
     #[test]
-    fn a_verb_whose_pack_waits_on_the_owner_is_listed_and_says_so_first() {
+    fn a_verb_whose_pack_waits_on_an_accepted_upgrade_is_listed_and_says_so_first() {
         let v = |major, minor, patch| json!({"major": major, "minor": minor, "patch": patch});
         let verbs = vec![
             json!({"name": "talk.read.room", "owner": "talk", "input": "talk.read_room", "output": "talk.room_page", "writes": false, "power": "talk.read", "granted": true, "not_here": {"in_force": v(0, 3, 0), "linked": v(0, 4, 0), "waits_on": "pack.accept_upgrade"}}),
@@ -3133,7 +3135,8 @@ mod tests {
         assert!(sentence.starts_with("NOT AVAILABLE HERE YET: the pack talk is in force under another declaration (0.3.0)"), "{first}");
         assert!(
             sentence.contains("(0.4.0)")
-                && sentence.contains("waits on the Owner's pack.accept_upgrade"),
+                && sentence.contains("waits on pack.accept_upgrade by a holder of pack.power.accept_upgrade (every Owner, or anyone an Owner gave it to)")
+                && !sentence.contains("the Owner's pack.accept_upgrade"),
             "{first}"
         );
         assert!(
