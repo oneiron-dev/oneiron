@@ -626,9 +626,21 @@ impl Snapshot {
     /// which stay on one machine and are made again on each: what Replica looks through. Owned
     /// rows, as [`Snapshot::raw_rows`] gives them.
     pub fn rows_kept(&self) -> impl Iterator<Item = (RowKey, Row)> + '_ {
+        self.rows_kept_from(None)
+    }
+
+    /// The same walk as [`Snapshot::rows_kept`], strictly after the last key of the previous
+    /// page. A seek can land on that key or on its successor if the key is no longer present.
+    pub fn rows_kept_from<'a>(
+        &'a self,
+        after: Option<&'a RowKey>,
+    ) -> impl Iterator<Item = (RowKey, Row)> + 'a {
         self.note_whole();
-        let kept = self.rows.kept_from(None, true).map(|(key, kept)| (key, kept.row));
-        kept.take_while(|_| !self.let_go())
+        self.rows
+            .kept_from(after, true)
+            .take_while(|_| !self.let_go())
+            .skip_while(move |(key, _)| Some(key) == after)
+            .map(|(key, kept)| (key, kept.row))
     }
 
     /// The markers of work owed for `work` at this moment, in key order.
@@ -1484,6 +1496,13 @@ impl Store {
     pub fn feed_since(&self, after: u64) -> Vec<FeedEntry> {
         let s = self.inner.now_telling();
         s.feed_after(after).map(|i| i.entry).collect()
+    }
+
+    /// Has the retained feed touched any of these tables? Stop at the first match and
+    /// never collect the intervening keys. As with `feed_since`, callers check for pruning.
+    pub fn feed_touches_since(&self, after: u64, tables: &[Name]) -> bool {
+        let s = self.inner.now_telling();
+        s.feed_after(after).any(|item| tables.contains(&item.entry.key.table))
     }
 
     /// The feed items (carrying each changed row's place and write moment beside its [`FeedEntry`])
@@ -2850,6 +2869,29 @@ mod range_tests {
     use crate::tests::{K, T, commit, place};
     use crate::{Batch, Draft};
     use proofs_harness::proptest::prelude::*;
+
+    #[test]
+    fn exclusive_kept_pages_match_the_whole_walk() {
+        let (store, mut writer) = Store::open_in_memory();
+        for n in 0..=6 {
+            if n != 0 {
+                let table = if n % 2 == 0 { T } else { crate::tests::UNKNOWN };
+                let key = RowKey::new(table, vec![n]);
+                commit(&mut writer, Batch::new().put(Draft::new(key, K, place(), vec![n])));
+            }
+            let snapshot = store.snapshot();
+            let expected: Vec<_> = snapshot.rows_kept().collect();
+            for size in 1..=4 {
+                let mut after = None;
+                for page in expected.chunks(size) {
+                    let got: Vec<_> = snapshot.rows_kept_from(after).take(size).collect();
+                    assert_eq!(got, page);
+                    after = page.last().map(|(key, _)| key);
+                }
+                assert!(snapshot.rows_kept_from(after).next().is_none());
+            }
+        }
+    }
 
     #[test]
     fn a_checked_stretch_distinguishes_missing_bytes_from_an_invalid_range() {

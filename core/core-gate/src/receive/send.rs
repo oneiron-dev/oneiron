@@ -3,7 +3,7 @@
 //! the machine that sends, from the peer's wants.
 
 mod outgoing;
-pub use outgoing::Outgoing;
+pub use outgoing::{Outgoing, OutgoingCursor, OutgoingView};
 
 use super::handed::peer_wants;
 use crate::types::Times;

@@ -1,23 +1,59 @@
-//! A hand-over can span many turns. Fix its keys and their order at one commit;
-//! judge and encode only the next slice. Never continue an obsolete admission.
+//! A hand-over can span many turns. Pin one snapshot, not a list of every key in it.
+//! Only the authority log needs a global sort. Never continue an obsolete admission.
 
-use super::{
-    Pass, changes_after, filtered_counted, in_sending_order, mark_with_kinds, peer_wants,
-    unit_is_owed,
-};
+use super::super::SETTING_TABLES;
+use super::{Pass, changes_after, in_sending_order, mark_with_kinds, peer_wants, unit_is_owed};
 use crate::Gate;
+use crate::folded::Folded;
 use crate::kinds::model_numbers;
 use crate::types::Times;
 use core_base::fingerprint::Id;
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
-use core_replica::Unit;
 use core_replica::behind::{self, PeerWants, RowJudge, StoredBehind};
-use core_rows::store::{Row, RowKey, View};
-use core_store::Snapshot;
+use core_replica::versions_beside::{VersionBeside, VersionId, version_beside_key};
+use core_replica::{CarriedUse, Unit};
+use core_rows::store::{Row, RowKey, View, WholeView};
+use core_store::{Snapshot, Store};
 use core_vault::log::TABLE_ACT;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::vec::IntoIter;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Phase {
+    Acts(usize),     // offset in ancestry order, not key order
+    Settings(usize), // catalogue first, then SETTING_TABLES
+    Ordinary,
+    Numbers(usize),
+    Done,
+}
+
+/// A local checkpoint. Persist only after the peer has accepted the entire lot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingCursor {
+    phase: Phase,
+    after: Option<RowKey>,
+    cut_seq: u64,
+    mark: Id,
+    source: MachineId,
+    rooted: bool,
+    admitted: bool,
+    left_out: usize,
+}
+
+/// The immutable inputs a worker needs for a lot. Created only after the Gate's hand-over
+/// barrier; renew it when the store publishes a new snapshot or authority time changes.
+pub struct OutgoingView {
+    store: Store,
+    now: Snapshot,
+    epoch: u64,
+    folded: Arc<Folded>,
+    source: MachineId,
+    authority: core_rows::scope::Moment,
+    admission: (Id, bool),
+}
 
 /// A single cut of `Gate::units_owed`. Rows written later belong to the next pass.
 pub struct Outgoing {
@@ -27,12 +63,23 @@ pub struct Outgoing {
     mark: Id,
     pass: Pass,
     acts: IntoIter<Unit>,
-    keys: IntoIter<RowKey>,
+    // Only a feed pass has a list of keys. Full passes seek directly to their next row.
+    changes: IntoIter<RowKey>,
+    phase: Phase,
+    after: Option<RowKey>,
+    cut_seq: u64,
     left_out: usize,
     checked: u64,
     rooted: bool,
     admitted: bool,
     abandoned: bool,
+}
+
+fn special_table(table: &Name) -> bool {
+    *table == TABLE_ACT
+        || *table == TABLE_CATALOGUE
+        || SETTING_TABLES.contains(table)
+        || model_numbers::tables().contains(table)
 }
 
 fn admission(gate: &Gate, snapshot: &Snapshot, peer: &PeerWants) -> (Id, bool) {
@@ -162,8 +209,7 @@ impl Gate {
         self.outgoing_with_start(machine, times, base, owes, None::<fn(u64)>)
     }
 
-    /// Like `outgoing`, notifying the caller of a nonempty cut before a full
-    /// pass collects keys, and before either kind of pass sorts or encodes.
+    /// Like `outgoing`, notifying the caller of a nonempty cut before sorting or encoding.
     pub fn outgoing_with_start(
         &self,
         machine: MachineId,
@@ -176,145 +222,142 @@ impl Gate {
         let snapshot = self.store.snapshot();
         let peer = peer_wants(self, &snapshot, machine, times);
         let (mark, admitted) = admission(self, &snapshot, &peer);
-        let plan_after = changes_after(self, &snapshot, machine, mark, base, owes);
+        let plan = changes_after(self, &snapshot, machine, mark, base, owes);
         if let Some(refusal) = snapshot.fault() {
             return Err(refusal);
         }
-        let start = start.filter(|_| admitted);
-        let mut judge: Option<RowJudge<'_>> = None;
-        let (keys, pass) = match plan_after {
+        let unread = self.store.unread_so_far();
+        let mut changes = Vec::new();
+        let mut phase = Phase::Done;
+        let pass = match plan {
             Ok(after) => {
-                let unread = self.store.unread_so_far();
                 let changed = self
                     .store
                     .feed_since(after)
                     .into_iter()
-                    .map(|entry| entry.key)
+                    .map(|e| e.key)
                     .collect();
-                if let Some(refusal) = self.store.unread_since(unread) {
-                    return Err(refusal);
-                }
-                let (mut keys, looked) = behind::keys_for_rows(
+                let (keys, looked) = behind::keys_for_rows(
                     &snapshot,
                     &self.folded.machine,
                     &peer,
-                    Some(const { &TABLE_CATALOGUE }),
+                    Some(&TABLE_CATALOGUE),
                     &changed,
                 );
-                let unread_owes = self.store.unread_so_far();
-                let owes_any = if start.is_some() {
-                    let judge = judge.get_or_insert_with(|| {
-                        RowJudge::new(
-                            &snapshot,
-                            &self.folded.machine,
-                            &peer,
-                            Some(const { &TABLE_CATALOGUE }),
-                        )
-                    });
-                    self.probe_keys(&snapshot, judge, &mut keys)
-                } else {
-                    false
-                };
-                if let Some(refusal) = snapshot
-                    .fault()
-                    .or_else(|| self.store.unread_since(unread_owes))
-                {
-                    return Err(refusal);
-                }
-                if owes_any && let Some(start) = start {
-                    start(snapshot.seq());
-                }
-                (keys, Pass::Changes { after, looked })
+                changes = keys;
+                Pass::Changes { after, looked }
             }
             Err(why) => {
-                let unread_owes = self.store.unread_so_far();
-                let owes_any = if start.is_some() {
-                    let judge = judge.get_or_insert_with(|| {
-                        RowJudge::new(
-                            &snapshot,
-                            &self.folded.machine,
-                            &peer,
-                            Some(const { &TABLE_CATALOGUE }),
-                        )
-                    });
-                    self.owes_full_pass(&snapshot, judge)
-                } else {
-                    false
-                };
-                if let Some(refusal) = snapshot
-                    .fault()
-                    .or_else(|| self.store.unread_since(unread_owes))
-                {
-                    return Err(refusal);
+                if admitted {
+                    phase = Phase::Acts(0);
                 }
-                if owes_any && let Some(start) = start {
-                    start(snapshot.seq());
-                }
-                let keys: Vec<_> = if admitted {
-                    snapshot.rows_kept().map(|(key, _)| key.clone()).collect()
-                } else {
-                    Vec::new()
-                };
-                if let Some(refusal) = snapshot.fault() {
-                    return Err(refusal);
-                }
-                let looked = keys.len();
-                (keys, Pass::Full { why, looked })
+                Pass::Full { why, looked: 0 }
             }
         };
-        // Only acts need a global sort. Catalogue and ordinary keys are already
-        // ordered within their groups, including carriers added by a feed pass.
-        // The short numbers follow the receipts that prove them, which may be in
-        // an earlier slice.
-        let numbered = model_numbers::tables();
+        let judge = RowJudge::new(
+            &snapshot,
+            &self.folded.machine,
+            &peer,
+            Some(const { &TABLE_CATALOGUE }),
+        );
+        let owes_any = admitted
+            && start.is_some()
+            && match pass {
+                Pass::Full { .. } => self.owes_full_pass(&snapshot, &judge),
+                Pass::Changes { .. } => self.probe_keys(&snapshot, &judge, &mut changes),
+            };
+        if let Some(r) = snapshot.fault().or_else(|| self.store.unread_since(unread)) {
+            return Err(r);
+        }
+        if owes_any && let Some(start) = start {
+            start(snapshot.seq());
+        }
+
+        // Feed keys already include the carriers of changed rows. Preserve key order within
+        // each group and sort just the affected acts by ancestry.
         let mut acts = Vec::new();
-        let mut catalogue = Vec::new();
-        let mut rest = Vec::new();
-        let mut numbers = Vec::new();
-        for key in keys {
-            if key.table == TABLE_ACT {
-                acts.push(key);
-            } else if key.table == TABLE_CATALOGUE {
-                catalogue.push(key);
-            } else if numbered.contains(&key.table) {
-                numbers.push(key);
-            } else {
-                rest.push(key);
+        changes.retain(|key| {
+            if key.table != TABLE_ACT {
+                return true;
             }
+            acts.extend(judge.unit_at_key(&snapshot, key));
+            false
+        });
+        changes.sort_by_key(|k| {
+            if k.table == TABLE_CATALOGUE {
+                0
+            } else if SETTING_TABLES.contains(&k.table) {
+                1
+            } else if model_numbers::tables().contains(&k.table) {
+                3
+            } else {
+                2
+            }
+        });
+        if let Some(r) = snapshot.fault() {
+            return Err(r);
         }
-        let acts = if acts.is_empty() {
-            Vec::new()
-        } else {
-            let judge = judge.get_or_insert_with(|| {
-                RowJudge::new(
-                    &snapshot,
-                    &self.folded.machine,
-                    &peer,
-                    Some(const { &TABLE_CATALOGUE }),
-                )
-            });
-            acts.iter()
-                .filter_map(|key| judge.unit_at_key(&snapshot, key))
-                .collect()
-        };
-        if let Some(refusal) = snapshot.fault() {
-            return Err(refusal);
-        }
-        catalogue.extend(rest);
-        catalogue.extend(numbers);
         Ok(Outgoing {
             checked: snapshot.seq(),
+            cut_seq: snapshot.seq(),
             snapshot,
             source: MachineId(self.machine),
             peer,
             mark,
             pass,
             acts: in_sending_order(acts).into_iter(),
-            keys: catalogue.into_iter(),
+            changes: changes.into_iter(),
+            phase,
+            after: None,
             left_out: 0,
             rooted: self.folded.rooted,
             admitted,
             abandoned: false,
+        })
+    }
+
+    /// Resume an accepted prefix only for the same source and admission. A newer snapshot
+    /// cannot recreate overwritten rows; those writes belong to the feed after `cut_seq`.
+    pub fn outgoing_from_cursor(
+        &self,
+        machine: MachineId,
+        times: Times,
+        cursor: OutgoingCursor,
+    ) -> Result<Outgoing, Refusal> {
+        let mut cut = self.outgoing(machine, times, None, None)?;
+        if cut.source == cursor.source
+            && cut.rooted == cursor.rooted
+            && (cut.mark, cut.admitted) == (cursor.mark, cursor.admitted)
+            && cut.admitted
+            && cut.cut_seq >= cursor.cut_seq
+            && !matches!(cursor.phase, Phase::Settings(i) if i > SETTING_TABLES.len())
+            && !matches!(cursor.phase, Phase::Numbers(i) if i >= model_numbers::tables().len())
+        {
+            cut.phase = cursor.phase;
+            cut.after = cursor.after;
+            cut.cut_seq = cursor.cut_seq;
+            cut.left_out = cursor.left_out;
+        }
+        Ok(cut)
+    }
+
+    /// Capture the current authority and read side for an off-loop hand-over to `machine`.
+    pub fn outgoing_view(&self, machine: MachineId, times: Times) -> Result<OutgoingView, Refusal> {
+        self.hands_out()?;
+        let (epoch, now) = self.store.snapshot_with_epoch();
+        let peer = peer_wants(self, &now, machine, times);
+        let admission = admission(self, &now, &peer);
+        if let Some(r) = now.fault() {
+            return Err(r);
+        }
+        Ok(OutgoingView {
+            store: self.store.clone(),
+            now,
+            epoch,
+            folded: self.folded.clone(),
+            source: MachineId(self.machine),
+            authority: times.authority,
+            admission,
         })
     }
 
@@ -333,9 +376,294 @@ impl Gate {
     }
 }
 
+impl OutgoingView {
+    // The single-unit counterpart of send::filtered_counted. No Gate, write handle or
+    // signing key crosses the worker boundary. Keep the original key when a thin index or
+    // a version beside was projected in place of the stored row.
+    fn prepare(&self, snapshot: &Snapshot, unit: Unit, missed: &mut usize) -> Option<Unit> {
+        if super::carries_a_roster_row(&unit)
+            || (self.folded.rooted && super::is_view_of_the_fold(&unit))
+        {
+            return None;
+        }
+        match unit {
+            Unit::Catalogue(c) if self.folded.rooted => {
+                if let Some(pack) = core_pack::read_body(&c.row.body)
+                    && let Some(pins) = self.folded.pins.get(pack.name())
+                    && !core_pack::proved_by_installs(&c.key, &c.row, pins)
+                {
+                    let kept = crate::open::read_proved_catalogue(snapshot, pack.name())?;
+                    return core_pack::is_non_widening_over_proved(&c.key, &c.row, &kept, pins)
+                        .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)));
+                }
+                Some(Unit::Catalogue(c))
+            }
+            Unit::Row(_) | Unit::DeleteMark(_) => {
+                let named = self.name_uses(snapshot, unit);
+                *missed += usize::from(named.is_none());
+                named
+            }
+            _ => Some(unit),
+        }
+    }
+
+    fn name_uses(&self, snapshot: &Snapshot, unit: Unit) -> Option<Unit> {
+        let read = |key: &RowKey| -> Option<Vec<CarriedUse>> {
+            snapshot
+                .blobs_of_row(key)
+                .into_iter()
+                .map(|hash| {
+                    let len = self.store.blob_len(&hash).ok()??;
+                    Some(CarriedUse { hash, len })
+                })
+                .collect()
+        };
+        let with = match &unit {
+            Unit::Row(c) => &c.with,
+            Unit::DeleteMark(m) => &m.with,
+            _ => return Some(unit),
+        };
+        let mut beside = Vec::new();
+        for (key, _) in with {
+            if key.table == core_replica::TABLE_VERSION_BESIDE {
+                let uses = read(key)?;
+                if !uses.is_empty() {
+                    beside.push((key.clone(), uses));
+                }
+            }
+        }
+        Some(match unit {
+            Unit::Row(mut c) => {
+                let uses = if snapshot.get(&c.key).as_ref() == Some(&c.row) {
+                    read(&c.key)?
+                } else {
+                    let key = version_beside_key(&c.key, VersionId::of_row(&c.row));
+                    if snapshot
+                        .get(&key)
+                        .and_then(|r| r.read_in_form::<VersionBeside>().ok())
+                        .is_some_and(|v| v.key == c.key && v.row == c.row)
+                    {
+                        read(&key)?
+                    } else {
+                        Vec::new()
+                    }
+                };
+                if !uses.is_empty() {
+                    c = c.using(uses);
+                }
+                if !beside.is_empty() {
+                    c = c.using_beside(beside);
+                }
+                Unit::Row(c)
+            }
+            Unit::DeleteMark(m) if !beside.is_empty() => Unit::DeleteMark(m.using_beside(beside)),
+            _ => unit,
+        })
+    }
+}
+
+struct Lot<'a> {
+    snapshot: &'a Snapshot,
+    view: &'a OutgoingView,
+    judge: RowJudge<'a>,
+    cut_seq: u64,
+    remaining: usize,
+    bytes: usize,
+    units: Vec<Vec<u8>>,
+    missed: usize,
+}
+
+impl Lot<'_> {
+    fn full(&self) -> bool {
+        self.remaining == 0 || (self.bytes == 0 && !self.units.is_empty())
+    }
+
+    // False leaves the candidate at the head of the next lot, including in a checkpoint.
+    fn push(&mut self, unit: &Unit) -> bool {
+        let bytes = core_replica::encode(unit);
+        if bytes.len() > self.bytes && !self.units.is_empty() {
+            return false;
+        }
+        self.bytes = self.bytes.saturating_sub(bytes.len());
+        self.units.push(bytes);
+        true
+    }
+
+    fn in_cut(&self, key: &RowKey) -> bool {
+        self.snapshot.seq() == self.cut_seq
+            || self
+                .snapshot
+                .written_at(key)
+                .is_none_or(|seq| seq <= self.cut_seq)
+    }
+
+    fn row(&mut self, key: &RowKey, row: &Row) -> bool {
+        if !self.in_cut(key) {
+            return true;
+        }
+        let Some(unit) = self.judge.unit_for_row(self.snapshot, key, row) else {
+            return true;
+        };
+        // Recheck the source key, not a projected key. This also covers a thin index,
+        // delete-mark companions and a row purged or redacted since the pinned snapshot.
+        if self.view.now.seq() != self.snapshot.seq()
+            && self.judge.unit_at_key(&self.view.now, key).as_ref() != Some(&unit)
+        {
+            return true;
+        }
+        self.view
+            .prepare(self.snapshot, unit, &mut self.missed)
+            .is_none_or(|unit| self.push(&unit))
+    }
+
+    fn send_acts(&mut self, acts: &mut IntoIter<Unit>) -> bool {
+        while let Some(unit) = acts.as_slice().first() {
+            if self.full() || !self.push(unit) {
+                return false;
+            }
+            acts.next();
+            self.remaining -= 1;
+        }
+        true
+    }
+
+    fn changes(&mut self, acts: &mut IntoIter<Unit>, changes: &mut IntoIter<RowKey>) {
+        if !self.send_acts(acts) {
+            return;
+        }
+        while !self.full()
+            && let Some(key) = changes.as_slice().first()
+        {
+            if let Some(row) = self.snapshot.get(key)
+                && !self.row(key, &row)
+            {
+                break;
+            }
+            changes.next();
+            self.remaining -= 1;
+        }
+    }
+
+    fn acts(&self, sent: usize) -> IntoIter<Unit> {
+        let acts = self
+            .snapshot
+            .scan(&TABLE_ACT, &[])
+            .into_iter()
+            .filter_map(|(key, row)| {
+                let key = RowKey::new(TABLE_ACT, key);
+                if !self.in_cut(&key) {
+                    return None;
+                }
+                self.judge.unit_for_row(self.snapshot, &key, &row)
+            })
+            .collect();
+        let mut ordered = in_sending_order(acts).into_iter();
+        ordered.by_ref().take(sent).for_each(drop);
+        ordered
+    }
+
+    // Walk one named table. The smallest key strictly greater than k is k followed by zero.
+    fn table(&mut self, table: &Name, after: &mut Option<RowKey>) -> bool {
+        let mut from = after.as_ref().map_or_else(Vec::new, |k| {
+            let mut from = k.key.clone();
+            from.push(0);
+            from
+        });
+        while !self.full() {
+            let Some((key, row)) = self.snapshot.scan_range(table, &from, None, 1).pop() else {
+                *after = None;
+                return true;
+            };
+            let key = RowKey::new(table.clone(), key);
+            if !self.row(&key, &row) {
+                break;
+            }
+            from.clone_from(&key.key);
+            from.push(0);
+            *after = Some(key);
+            self.remaining -= 1;
+        }
+        false
+    }
+
+    fn ordinary(&mut self, after: &mut Option<RowKey>) -> bool {
+        let start = after.clone();
+        let snapshot = self.snapshot;
+        for (key, row) in snapshot.rows_kept_from(start.as_ref()) {
+            if !special_table(&key.table) && !self.row(&key, &row) {
+                return false;
+            }
+            *after = Some(key);
+            self.remaining -= 1;
+            if self.full() {
+                return false;
+            }
+        }
+        *after = None;
+        true
+    }
+
+    fn full_page(
+        &mut self,
+        phase: &mut Phase,
+        after: &mut Option<RowKey>,
+        acts: &mut IntoIter<Unit>,
+    ) {
+        while !self.full() {
+            *phase = match *phase {
+                Phase::Acts(sent) => {
+                    if acts.len() == 0 {
+                        *acts = self.acts(sent);
+                    }
+                    let before = acts.len();
+                    if !self.send_acts(acts) {
+                        *phase = Phase::Acts(sent + (before - acts.len()));
+                        return;
+                    }
+                    Phase::Settings(0)
+                }
+                Phase::Settings(index) => {
+                    let table = if index == 0 {
+                        &TABLE_CATALOGUE
+                    } else {
+                        &SETTING_TABLES[index - 1]
+                    };
+                    if !self.table(table, after) {
+                        return;
+                    }
+                    if index == SETTING_TABLES.len() {
+                        Phase::Ordinary
+                    } else {
+                        Phase::Settings(index + 1)
+                    }
+                }
+                Phase::Ordinary => {
+                    if !self.ordinary(after) {
+                        return;
+                    }
+                    Phase::Numbers(0)
+                }
+                Phase::Numbers(index) => {
+                    let mut tables = model_numbers::tables();
+                    tables.sort();
+                    if !self.table(&tables[index], after) {
+                        return;
+                    }
+                    if index + 1 == tables.len() {
+                        Phase::Done
+                    } else {
+                        Phase::Numbers(index + 1)
+                    }
+                }
+                Phase::Done => break,
+            };
+        }
+    }
+}
+
 impl Outgoing {
     pub fn commit(&self) -> u64 {
-        self.snapshot.seq()
+        self.cut_seq
     }
     pub fn wants(&self) -> Id {
         self.mark
@@ -347,84 +675,146 @@ impl Outgoing {
         self.left_out
     }
     pub fn finished(&self) -> bool {
-        self.acts.len() == 0 && self.keys.len() == 0
+        self.phase == Phase::Done && self.acts.len() == 0 && self.changes.len() == 0
     }
 
-    // A changed mark (or a gap in the feed that could hide one) can put a
-    // row off limits even when the peer's grants and residence haven't moved.
-    fn still_allowed(&mut self, gate: &Gate, times: Times) -> bool {
-        if gate.hands_out().is_err()
-            || MachineId(gate.machine) != self.source
-            || gate.folded.rooted != self.rooted
+    pub fn cursor(&self) -> Option<OutgoingCursor> {
+        if self.abandoned
+            || !matches!(self.pass, Pass::Full { .. })
             || self.snapshot.fault().is_some()
         {
-            return false;
+            return None;
         }
-        let now = gate.store.snapshot();
-        let peer = peer_wants(gate, &now, self.peer.machine, times);
-        if admission(gate, &now, &peer) != (self.mark, self.admitted)
+        Some(OutgoingCursor {
+            phase: self.phase,
+            after: self.after.clone(),
+            cut_seq: self.cut_seq,
+            mark: self.mark,
+            source: self.source,
+            rooted: self.rooted,
+            admitted: self.admitted,
+            left_out: self.left_out,
+        })
+    }
+
+    /// Recheck a cut at the Gate before handing work to a worker.
+    pub fn still_allowed(&mut self, gate: &Gate, times: Times) -> bool {
+        gate.outgoing_view(self.peer.machine, times)
+            .is_ok_and(|view| self.allowed_on(&view, times))
+    }
+
+    fn allowed_on(&mut self, view: &OutgoingView, times: Times) -> bool {
+        let now = &view.now;
+        if self.abandoned
+            || view.authority != times.authority
+            || view.store.snapshot_epoch() != view.epoch
+            || view.source != self.source
+            || view.folded.rooted != self.rooted
+            || view.admission != (self.mark, self.admitted)
             || now.seq() < self.checked
+            || self.snapshot.fault().is_some()
             || now.fault().is_some()
         {
             return false;
         }
         if now.seq() == self.checked {
-            return self.snapshot.fault().is_none();
+            return true;
         }
         let tables = [
             core_memory::shapes::TABLE_MARK,
             core_replica::TABLE_DELETE_MARK,
         ];
-        let marked = if gate.store.feed_pruned_through() > self.checked {
-            // Before the first applied base exists a tick may prune a concurrent
-            // write. Check the two sets of marks themselves across that gap.
-            tables
-                .iter()
-                .any(|table| now.scan(table, &[]) != self.snapshot.scan(table, &[]))
+        let unread = view.store.unread_so_far();
+        let full = matches!(self.pass, Pass::Full { .. });
+        let marked = if view.store.feed_pruned_through() > self.checked {
+            // A gap may hide a mark. For a full pass it suffices to detect a nonempty
+            // mark table: the precise decision is made per row against `now`.
+            tables.iter().any(|table| {
+                if full {
+                    !now.scan_range(table, &[], None, 1).is_empty()
+                } else {
+                    now.scan(table, &[]) != self.snapshot.scan(table, &[])
+                }
+            })
         } else {
-            let unread = gate.store.unread_so_far();
-            let found = gate
-                .store
-                .feed_since(self.checked)
-                .iter()
-                .any(|entry| tables.contains(&entry.key.table));
-            if gate.store.unread_since(unread).is_some() {
-                return false;
-            }
-            found
+            view.store.feed_touches_since(self.checked, &tables)
         };
-        if marked || now.fault().is_some() || self.snapshot.fault().is_some() {
+        if (marked && !full)
+            || now.fault().is_some()
+            || self.snapshot.fault().is_some()
+            || view.store.unread_since(unread).is_some()
+        {
             return false;
         }
         self.checked = now.seq();
         true
     }
 
-    /// Judge at most `limit` entries. A filtered slice may be empty before
-    /// `finished`. `None` abandons this cut: do not close or acknowledge it.
+    /// `None` abandons this cut: do not close or acknowledge it.
     pub fn next_part(&mut self, gate: &Gate, times: Times, limit: usize) -> Option<Vec<Vec<u8>>> {
-        if self.abandoned || !self.still_allowed(gate, times) {
+        self.next_lot(gate, times, limit, usize::MAX)
+    }
+
+    /// An oversized first unit travels alone. A filtered page can be empty before `finished`.
+    pub fn next_lot(
+        &mut self,
+        gate: &Gate,
+        times: Times,
+        max_units: usize,
+        max_bytes: usize,
+    ) -> Option<Vec<Vec<u8>>> {
+        let Ok(view) = gate.outgoing_view(self.peer.machine, times) else {
+            self.abandoned = true;
+            return None;
+        };
+        self.next_lot_on_view(&view, times, max_units, max_bytes)
+    }
+
+    /// Drive a lot without borrowing the Gate. Never publish work from a stale view.
+    pub fn next_lot_on_view(
+        &mut self,
+        view: &OutgoingView,
+        times: Times,
+        max_units: usize,
+        max_bytes: usize,
+    ) -> Option<Vec<Vec<u8>>> {
+        if !self.allowed_on(view, times) {
             self.abandoned = true;
             return None;
         }
-        let unread = gate.store.unread_so_far();
-        let mut units: Vec<_> = self.acts.by_ref().take(limit).collect();
-        let count = self.keys.len().min(limit - units.len());
-        units.extend(behind::units_at_keys(
-            &self.snapshot,
-            &gate.folded.machine,
-            &self.peer,
-            Some(const { &TABLE_CATALOGUE }),
-            &self.keys.as_slice()[..count],
-        ));
-        self.keys.by_ref().take(count).for_each(drop);
-        let (units, missed) = filtered_counted(gate, &self.snapshot, units, None);
-        if self.snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+        let unread = view.store.unread_so_far();
+        let mut lot = Lot {
+            snapshot: &self.snapshot,
+            view,
+            judge: RowJudge::new(
+                &self.snapshot,
+                &view.folded.machine,
+                &self.peer,
+                Some(const { &TABLE_CATALOGUE }),
+            ),
+            cut_seq: self.cut_seq,
+            remaining: max_units,
+            bytes: max_bytes,
+            units: Vec::new(),
+            missed: 0,
+        };
+        if let Pass::Full { looked, .. } = &mut self.pass {
+            let before = lot.remaining;
+            lot.full_page(&mut self.phase, &mut self.after, &mut self.acts);
+            *looked += before - lot.remaining;
+        } else {
+            lot.changes(&mut self.acts, &mut self.changes);
+        }
+        if self.snapshot.fault().is_some()
+            || view.now.fault().is_some()
+            || view.store.unread_since(unread).is_some()
+            || view.store.snapshot_epoch() != view.epoch
+        {
             self.abandoned = true;
             return None;
         }
-        self.left_out += missed;
-        Some(units.iter().map(core_replica::encode).collect())
+        self.left_out = self.left_out.saturating_add(lot.missed);
+        Some(lot.units)
     }
 
     /// Projects a peer-authorized replica proof package for `receipt_id` from this cut's snapshot:
@@ -810,6 +1200,198 @@ mod tests {
             *b ^= 0x55;
         }
         std::fs::write(path, &bytes).unwrap();
+    }
+
+    #[test]
+    fn paged_lots_resume_halfway_and_match_the_whole_hand_over() {
+        let mut f = fixture(true, Reach::Vault);
+        let peer = me(&f.b);
+        let table = put_note(&mut f.a, &f.o, "first", "w1", "first", 40).table;
+        let mut batch = Batch::new();
+        for n in 0..3072u32 {
+            let key = RowKey::new(table.clone(), n.to_be_bytes().to_vec());
+            batch = batch.put(Draft::of(key, table.clone(), world("w1"), &n));
+        }
+        write(&mut f.a, &f.o, "notes for paging", batch, 41);
+        let at = t(50);
+        let all = f.a.units_owed(peer, at, None, None);
+        assert!(all.units.len() >= 3072);
+        let mut start = None;
+        let mut cut =
+            f.a.outgoing_with_start(peer, at, None, None, Some(|seq| start = Some(seq)))
+                .unwrap();
+        assert_eq!(start, Some(cut.commit()));
+        assert_eq!(cut.pass().looked(), 0);
+        let mut got = cut.next_lot(&f.a, at, 47, 1).unwrap();
+        assert_eq!(got.len(), 1);
+        let halfway = all.units.len() / 2;
+        while got.len() < halfway {
+            let limit = 47.min(halfway - got.len());
+            let before = cut.pass().looked();
+            let lot = cut.next_lot(&f.a, at, limit, 8192).unwrap();
+            assert!(lot.len() <= limit);
+            assert!(lot.len() <= 1 || lot.iter().map(Vec::len).sum::<usize>() <= 8192);
+            assert!(cut.pass().looked() - before <= limit);
+            assert!(!cut.finished());
+            got.extend(lot);
+        }
+        let saved = postcard::to_allocvec(&cut.cursor().unwrap()).unwrap();
+        let seq = cut.commit();
+        drop(cut);
+        put_note(&mut f.a, &f.o, "later", "w1", "next pass", 51);
+        let at = t(52);
+        let mut cut =
+            f.a.outgoing_from_cursor(peer, at, postcard::from_bytes(&saved).unwrap())
+                .unwrap();
+        assert_eq!(cut.commit(), seq);
+        let view = f.a.outgoing_view(peer, at).unwrap();
+        let got = std::thread::spawn(move || {
+            while !cut.finished() {
+                let lot = cut.next_lot_on_view(&view, at, 31, 4096).unwrap();
+                assert!(lot.len() <= 31);
+                assert!(lot.len() <= 1 || lot.iter().map(Vec::len).sum::<usize>() <= 4096);
+                got.extend(lot);
+            }
+            got
+        })
+        .join()
+        .unwrap();
+        assert_eq!(got.len(), all.units.len());
+        for (index, (paged, whole)) in got.iter().zip(&all.units).enumerate() {
+            assert_eq!(paged, whole, "unit {index}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_join_commits_settings_before_gathering_entity_bytes() {
+        use crate::receive::tests::{decoded, raw};
+        use crate::tables::keys::LARGE_BYTES_ACT_MAX;
+        use core_memory::{EntityBody, KIND_CONTACT, contact_id, entity_draft, entity_key};
+        use core_replica::Unit;
+
+        let mut f = fixture(true, Reach::Vault);
+        let peer = me(&f.b);
+        let default = core_setting::accept_default(
+            &f.a.store.snapshot(),
+            &f.a.tables.keys,
+            &LARGE_BYTES_ACT_MAX,
+            core_decls::setting::Value::Int(4096),
+        )
+        .unwrap();
+        let entity = contact_id(b"fresh join");
+        let key = entity_key(entity);
+        let draft = entity_draft(entity, world("w1"), &EntityBody::new(KIND_CONTACT, "new"));
+        let hash = crate::commit::stage_blob(&mut f.a, b"larger than one byte").unwrap();
+        write(
+            &mut f.a,
+            &f.o,
+            "contact",
+            default.put(draft).use_blob(key.clone(), hash),
+            40,
+        );
+        crate::commit::unstage_blob(&mut f.a, &hash);
+        let at = t(50);
+        let mut cut = f.a.outgoing(peer, at, None, None).unwrap();
+        let mut wire = Vec::new();
+        while !cut.finished() {
+            wire.extend(cut.next_lot(&f.a, at, 11, 8192).unwrap());
+        }
+        let units = decoded(&wire);
+        let setting = core_setting::default_row_key(&LARGE_BYTES_ACT_MAX);
+        let limit = units
+            .iter()
+            .position(|u| matches!(u, Unit::Row(c) if c.key == setting))
+            .unwrap();
+        let data = units
+            .iter()
+            .position(|u| matches!(u, Unit::Row(c) if c.key == key && !c.uses.is_empty()))
+            .unwrap();
+        assert!(limit < data);
+        assert!(
+            !units[data..]
+                .iter()
+                .any(|u| matches!(u, Unit::Row(c) if super::SETTING_TABLES.contains(&c.key.table)))
+        );
+        // Even an out-of-order batch must take the acts and commit the setting rows first.
+        let early = wire.remove(data);
+        wire.insert(0, early);
+        let report =
+            f.b.receive_asking(me(&f.a), wire, at, &mut |ask| f.a.piece_for(peer, ask, at));
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert_eq!(report.waiting, 0);
+        assert_eq!(
+            crate::tick::bound_in_force(&f.b, &LARGE_BYTES_ACT_MAX).unwrap(),
+            Some(4096)
+        );
+        assert_eq!(raw(&f.b, &key), raw(&f.a, &key));
+        assert_eq!(f.b.store.snapshot().blobs_of_row(&key), vec![hash]);
+    }
+
+    #[test]
+    fn marks_skip_live_rows_but_only_a_changed_admission_stops_the_full_pass() {
+        use crate::receive::tests::decoded;
+        use core_replica::Unit;
+
+        let mut f = fixture(true, Reach::Vault);
+        let peer = me(&f.b);
+        let erased = put_memo(&mut f.a, &f.o, "old", "erased", Vec::new(), 40);
+        let deleted = put_note(&mut f.a, &f.o, "delete", "w1", "deleted", 41);
+        let kept = put_note(&mut f.a, &f.o, "keep", "w1", "kept", 42);
+        let mut cut = f.a.outgoing(peer, t(50), None, None).unwrap();
+        let base = (cut.commit(), cut.wants());
+        assert_eq!(cut.next_part(&f.a, t(50), 1).unwrap().len(), 1);
+        let (_, batch) =
+            core_memory::erase_begin(&f.a.store.snapshot(), &f.o.writes(51), &erased).unwrap();
+        write(&mut f.a, &f.o, "erase", batch, 51);
+        let batch = core_replica::mark_delete(&f.a.store.snapshot(), &deleted, Moment(52)).unwrap();
+        write(&mut f.a, &f.o, "delete", batch, 52);
+        let mut tail = Vec::new();
+        while !cut.finished() {
+            tail.extend(cut.next_part(&f.a, t(53), 13).unwrap());
+        }
+        let sent = decoded(&tail);
+        assert!(
+            !sent
+                .iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == erased || c.key == deleted))
+        );
+        assert!(
+            sent.iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == kept))
+        );
+        let mut feed = f.a.outgoing(peer, t(54), Some(base), None).unwrap();
+        assert!(feed.cursor().is_none());
+        let changes = decoded(&feed.next_lot(&f.a, t(54), usize::MAX, usize::MAX).unwrap());
+        assert!(
+            changes
+                .iter()
+                .any(|u| matches!(u, Unit::EraseMark(m) if m.marked().as_ref() == Some(&erased)))
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|u| matches!(u, Unit::DeleteMark(m) if m.marked().as_ref() == Some(&deleted)))
+        );
+
+        let mut cut = f.a.outgoing(peer, t(55), None, None).unwrap();
+        cut.next_part(&f.a, t(55), 1).unwrap();
+        let cursor = cut.cursor().unwrap();
+        let change = core_setting::set(
+            &f.a.store.snapshot(),
+            &f.a.tables.keys,
+            &core_machine::KEY_RESIDENCE,
+            core_setting::SettingPlace::Machine(peer.0),
+            core_machine::ResidenceLevel::Shallow.value(),
+        )
+        .unwrap();
+        write(&mut f.a, &f.o, "change residence", change, 56);
+        assert!(cut.next_lot(&f.a, t(57), 10, 8192).is_none());
+        let resumed = f.a.outgoing_from_cursor(peer, t(57), cursor).unwrap();
+        assert_ne!(resumed.wants(), base.1);
+        assert_eq!(
+            resumed.cursor(),
+            f.a.outgoing(peer, t(57), None, None).unwrap().cursor()
+        );
     }
 
     #[test]

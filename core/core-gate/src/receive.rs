@@ -39,7 +39,7 @@
 //! that reaches the line's issuer moves the act's hold (`effect::hold_move_for_act`).
 
 pub(crate) mod handed;
-pub use send::{Handing, Outgoing, Pass};
+pub use send::{Handing, Outgoing, OutgoingCursor, OutgoingView, Pass};
 mod model_ids;
 mod pending;
 pub(crate) mod send;
@@ -1311,6 +1311,33 @@ mod reconnect_tests {
     }
 }
 
+// In key order within the settings part of a full pass. The ordinary travel checks still
+// apply: in particular a local view of a signed setting never travels in place of its act.
+const SETTING_TABLES: &[Name] = &[
+    core_setting::TABLE_ACCEPTED,
+    core_setting::TABLE_DEFAULT,
+    core_setting::TABLE_FIT,
+    core_setting::TABLE_MARK,
+    core_setting::TABLE_SHAPE,
+    core_setting::TABLE_VALUE,
+];
+
+fn tier(unit: &Unit) -> u8 {
+    match unit {
+        Unit::Act(_) => 0,
+        Unit::Catalogue(_) => 1,
+        Unit::Row(c) if SETTING_TABLES.contains(&c.key.table) => 1,
+        u if model_ids::carries_a_number(u) => 3,
+        _ => 2,
+    }
+}
+
+// The whole-list entries already have acts in ancestry order and catalogue rows first.
+// Move only the settings and short numbers, retaining the sender's exact encoded bytes.
+fn order_whole_pass(units: &mut [Vec<u8>]) {
+    units.sort_by_cached_key(|bytes| core_replica::decode(bytes).map_or(2, |u| tier(&u)));
+}
+
 impl Gate {
     /// Takes in encoded units that arrived from another machine of the vault. A row that names large bytes this
     /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.
@@ -1412,8 +1439,10 @@ impl Gate {
                 Err(refusal) => report.refused.push(refusal),
             }
         }
-        // The short numbers last, in the order they came in: what proves them is then here.
-        decoded.sort_by_key(model_ids::carries_a_number);
+        // Keep ancestry and the sender's order within each tier. Large-byte bounds read
+        // the committed Store, not the overlay of the pending run.
+        decoded.sort_by_key(tier);
+        let after_settings = decoded.partition_point(|u| tier(u) <= 1);
         let mut run: Option<RowRun> = None;
         let mut i = 0;
         while i < decoded.len() {
@@ -1436,6 +1465,9 @@ impl Gate {
                 }
                 i += n;
             } else {
+                if i == after_settings {
+                    flush(self, &mut run, &cx, &mut report, ask);
+                }
                 take_unit(self, &cx, &mut run, &decoded[i], &mut report, ask);
                 i += 1;
             }
@@ -1471,7 +1503,9 @@ impl Gate {
         if self.hands_out().is_err() {
             return Vec::new();
         }
-        send::units_for(self, peer, times)
+        let mut units = send::units_for(self, peer, times);
+        order_whole_pass(&mut units);
+        units
     }
 
     /// The encoded units this machine sends `peer` now when it holds what this machine handed it up to `base` (the
@@ -1495,7 +1529,9 @@ impl Gate {
         if self.store.drain_waiting().is_err() {
             return Handing::nothing("the commits of plain reads that wait could not be written");
         }
-        send::units_since(self, peer, times, base, owes)
+        let mut handing = send::units_since(self, peer, times, base, owes);
+        order_whole_pass(&mut handing.units);
+        handing
     }
 
     /// The commit up to which the Store's feed is no longer kept.
