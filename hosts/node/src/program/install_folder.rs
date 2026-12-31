@@ -1,12 +1,13 @@
 //! `oneiron [--as <folder>] install --from <folder>`: loads and validates a local pack folder
 //! (Hub `declaration.json` layout or canonical `PACK.md` layout) under strict folder containment,
 //! uploads its pinned sandboxed code and declared files via `artifacts.upload`, and installs the
-//! canonical `Declaration` via `pack.install` idempotently.
+//! canonical `Declaration` via `pack.install` idempotently. Installed takers receive shipped
+//! skills and lenses through hubs, from the same verified bytes.
 
 use crate::door::{self, OwnKey};
 use core_base::hex;
 use core_base::register::Name;
-use core_gate_bodies::core_body::part_a::pack::{CatalogueListing, LIST_CATALOGUE};
+use core_gate_bodies::core_body::part_a::pack::{CatalogueEntry, CatalogueListing, LIST_CATALOGUE};
 use core_pack::catalogue::PackState;
 use core_pack_api::agents::AgentBrought;
 use core_pack_api::declaration::{
@@ -65,6 +66,7 @@ pub(crate) struct UploadBlob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoadedPack {
     pub(crate) decl: Declaration,
+    /// Keep every declared path, even when several paths share one upload hash.
     pub(crate) uploads: Vec<UploadBlob>,
 }
 
@@ -189,7 +191,7 @@ pub(crate) fn load_pack_folder(folder: &Path) -> Result<LoadedPack, String> {
     let decl_json_path = ContainedRelPath::parse("declaration.json")?;
     let pack_md_path = ContainedRelPath::parse("PACK.md")?;
 
-    let (decl, raw_uploads) = if root.exists_file(&decl_json_path)? {
+    let (decl, uploads) = if root.exists_file(&decl_json_path)? {
         let bytes = root.read_bytes(&decl_json_path)?;
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("declaration.json is not valid UTF-8: {e}"))?;
@@ -209,14 +211,6 @@ pub(crate) fn load_pack_folder(folder: &Path) -> Result<LoadedPack, String> {
     };
 
     core_pack::validate::validate(&decl).map_err(|r| format!("{}: {}", r.word, r.why))?;
-
-    let mut seen_hashes = BTreeSet::new();
-    let mut uploads = Vec::new();
-    for blob in raw_uploads {
-        if seen_hashes.insert(blob.hash) {
-            uploads.push(blob);
-        }
-    }
 
     Ok(LoadedPack { decl, uploads })
 }
@@ -1800,17 +1794,22 @@ pub(crate) fn install_from_folder(as_folder: Option<&str>, folder: &Path) -> Exi
         return super::no_door();
     };
 
-    if let Some(code) = check_catalogue(&at, key.as_ref(), &loaded.decl) {
-        return code;
-    }
+    let listing = match check_catalogue(&at, key.as_ref(), &loaded.decl) {
+        Ok(Some(listing)) => listing,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(code) => return code,
+    };
 
+    let mut seen_hashes = BTreeSet::new();
     for blob in &loaded.uploads {
-        if let Err(code) = upload_blob(&at, key.as_ref(), &loaded.decl.name, blob) {
+        if seen_hashes.insert(blob.hash)
+            && let Err(code) = upload_blob(&at, key.as_ref(), &loaded.decl.name, blob)
+        {
             return code;
         }
     }
 
-    install_declaration(&at, key.as_ref(), &loaded.decl)
+    install_declaration(&at, key.as_ref(), &loaded, &listing)
 }
 
 fn door_call(at: &Path, key: Option<&OwnKey>, params: &Value) -> Result<Value, ExitCode> {
@@ -1861,18 +1860,26 @@ fn fetch_catalogue(at: &Path, key: Option<&OwnKey>) -> Result<CatalogueListing, 
     Err(ExitCode::from(1))
 }
 
-fn check_catalogue(at: &Path, key: Option<&OwnKey>, decl: &Declaration) -> Option<ExitCode> {
-    let listing = match fetch_catalogue(at, key) {
-        Ok(listing) => listing,
-        Err(code) => return Some(code),
+fn installed<'a>(listing: &'a CatalogueListing, name: &str) -> Option<&'a CatalogueEntry> {
+    listing.packs.iter().find(|p| {
+        p.name.as_str() == name && !matches!(p.state, PackState::Absent | PackState::Removed)
+    })
+}
+
+/// Return the catalogue for a new installation, or None for an exact re-install.
+fn check_catalogue(
+    at: &Path,
+    key: Option<&OwnKey>,
+    decl: &Declaration,
+) -> Result<Option<CatalogueListing>, ExitCode> {
+    let listing = fetch_catalogue(at, key)?;
+    let Some(entry) = installed(&listing, decl.name.as_str()) else {
+        return Ok(Some(listing));
     };
-    let entry = listing.packs.iter().find(|p| {
-        p.name == decl.name && !matches!(p.state, PackState::Absent | PackState::Removed)
-    })?;
     let expected_pin = decl.pin();
     if entry.pin_in_force.as_ref() == Some(&expected_pin) {
         println!("{}: already installed ({})", decl.name, decl.version);
-        return Some(ExitCode::SUCCESS);
+        return Ok(None);
     }
     let in_force = match &entry.pin_in_force {
         Some(pin) if pin.version == decl.version => {
@@ -1882,7 +1889,7 @@ fn check_catalogue(at: &Path, key: Option<&OwnKey>, decl: &Declaration) -> Optio
         None => "unknown".to_owned(),
     };
     println!("{}: in force in another version ({in_force})", decl.name);
-    Some(ExitCode::from(1))
+    Err(ExitCode::from(1))
 }
 
 #[derive(Deserialize)]
@@ -1957,7 +1964,13 @@ fn upload_blob(
     }
 }
 
-fn install_declaration(at: &Path, key: Option<&OwnKey>, decl: &Declaration) -> ExitCode {
+fn install_declaration(
+    at: &Path,
+    key: Option<&OwnKey>,
+    loaded: &LoadedPack,
+    listing: &CatalogueListing,
+) -> ExitCode {
+    let decl = &loaded.decl;
     let decl_bytes = decl.encode();
     let decl_hex = hex::encode(&decl_bytes);
 
@@ -1970,7 +1983,7 @@ fn install_declaration(at: &Path, key: Option<&OwnKey>, decl: &Declaration) -> E
             Ok(answer) => answer,
             Err(code) => return code,
         };
-        return finish_install(at, key, decl, &answer);
+        return finish_install(at, key, loaded, listing, &answer);
     }
 
     let preview = InstallPreview {
@@ -2031,7 +2044,7 @@ fn install_declaration(at: &Path, key: Option<&OwnKey>, decl: &Declaration) -> E
                 Ok(answer) => answer,
                 Err(code) => return code,
             };
-            finish_install(at, key, decl, &answer)
+            finish_install(at, key, loaded, listing, &answer)
         }
         "d" | "discuss" => {
             println!("{}", json!({"answer": "discuss", "card": screen}));
@@ -2044,11 +2057,21 @@ fn install_declaration(at: &Path, key: Option<&OwnKey>, decl: &Declaration) -> E
     }
 }
 
-fn finish_install(at: &Path, key: Option<&OwnKey>, decl: &Declaration, answer: &Value) -> ExitCode {
+fn finish_install(
+    at: &Path,
+    key: Option<&OwnKey>,
+    loaded: &LoadedPack,
+    listing: &CatalogueListing,
+    answer: &Value,
+) -> ExitCode {
+    let decl = &loaded.decl;
     match answer.pointer("/result/answer").and_then(Value::as_str) {
         Some("done") => {
             println!("{}: installed", decl.name);
-            ExitCode::SUCCESS
+            match take_shipped(at, key, loaded, listing) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(code) => code,
+            }
         }
         Some("held") => {
             eprintln!("{}: held", decl.name);
@@ -2056,15 +2079,92 @@ fn finish_install(at: &Path, key: Option<&OwnKey>, decl: &Declaration, answer: &
         }
         _ => {
             let word = refusal_word(answer);
-            if word == core_pack::words::ALREADY_INSTALLED.as_str()
-                && let Some(code) = check_catalogue(at, key, decl)
-            {
-                return code;
+            if word == core_pack::words::ALREADY_INSTALLED.as_str() {
+                match check_catalogue(at, key, decl) {
+                    Ok(None) => return ExitCode::SUCCESS,
+                    Err(code) => return code,
+                    Ok(Some(_)) => {}
+                }
             }
             eprintln!("{}: refused ({word})", decl.name);
             ExitCode::from(1)
         }
     }
+}
+
+#[derive(serde::Serialize)]
+struct MemberFile<'a> {
+    path: &'a str,
+    content: &'a [u8],
+}
+
+fn take_shipped(
+    at: &Path,
+    key: Option<&OwnKey>,
+    loaded: &LoadedPack,
+    listing: &CatalogueListing,
+) -> Result<(), ExitCode> {
+    let pack = &loaded.decl.name;
+    let members = core_pack::members::shipped_members(&loaded.decl).map_err(|why| {
+        eprintln!("{pack}: invalid shipped files: {why}");
+        ExitCode::from(1)
+    })?;
+    if installed(listing, "hubs").is_none() {
+        return Ok(());
+    }
+    let blobs: BTreeMap<_, _> = loaded
+        .uploads
+        .iter()
+        .map(|blob| (blob.rel_path.as_str(), blob.bytes.as_slice()))
+        .collect();
+    for member in members {
+        let taker = match member.folder.as_str() {
+            "skills" => "skills",
+            "lenses" => "lens",
+            _ => continue,
+        };
+        if installed(listing, taker).is_none() {
+            continue;
+        }
+        let mut files = Vec::with_capacity(member.files.len());
+        for entry in &member.files {
+            let path = entry.file.path.as_str();
+            let Some(&content) = blobs.get(path) else {
+                eprintln!("{pack}: missing shipped file {path}");
+                return Err(ExitCode::from(1));
+            };
+            if ContentHash::of(content) != entry.file.hash {
+                eprintln!("{pack}: hash mismatch for shipped file {path}");
+                return Err(ExitCode::from(1));
+            }
+            files.push(MemberFile {
+                path: &entry.rel_path,
+                content,
+            });
+        }
+        // Like pack.install, use the caller's key and the door's vault place.
+        let params = json!({
+            "verb": "hubs.take_shipped",
+            "args": {
+                "pack": pack,
+                "folder": member.folder,
+                "member": member.name,
+                "files": files,
+            },
+        });
+        let answer = door_call(at, key, &params)?;
+        let why = match answer.pointer("/result/answer").and_then(Value::as_str) {
+            Some("done") => continue,
+            Some("held") => "held".to_owned(),
+            _ => format!("refused ({})", refusal_word(&answer)),
+        };
+        eprintln!(
+            "{pack}: hubs.take_shipped {why} for {}/{}",
+            member.folder, member.name
+        );
+        return Err(ExitCode::from(1));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2079,6 +2179,43 @@ mod tests {
             fs::create_dir_all(parent).expect("create parent");
         }
         fs::write(full, bytes).expect("write file");
+    }
+
+    #[test]
+    fn up2b_both_layouts_keep_verified_bytes_for_every_shipped_path() {
+        let dir = TempDir::new().expect("pack folder");
+        let paths = [
+            ("skills/triage/SKILL.md", b"triage".as_slice()),
+            ("lenses/queue/queue.lens.json", b"{}"),
+            ("skills/triage/notes.txt", b"shared"),
+            ("lenses/queue/notes.txt", b"shared"),
+        ];
+        let files: Vec<_> = paths
+            .iter()
+            .map(|(path, bytes)| FileDecl::of(path, bytes))
+            .collect();
+        for (path, bytes) in paths {
+            write_file(dir.path(), path, bytes);
+        }
+        let md = format!(
+            "---\nname: demo-pack\nversion: 1.0.0\ndescription: Triage.\nfiles: {}\n---\n",
+            json!(files)
+        );
+        let hub = json!({"name": "demo-pack", "version": "1.0.0", "files": files});
+        for (layout, manifest) in [("PACK.md", md), ("declaration.json", hub.to_string())] {
+            write_file(dir.path(), layout, manifest.as_bytes());
+            let loaded = load_pack_folder(dir.path()).expect(layout);
+            assert_eq!(loaded.decl.files.len(), paths.len());
+            for (path, bytes) in paths {
+                let blob = loaded
+                    .uploads
+                    .iter()
+                    .find(|b| b.rel_path == path)
+                    .expect(path);
+                assert_eq!(blob.bytes, bytes, "{layout}: {path}");
+                assert_eq!(blob.hash, ContentHash::of(bytes));
+            }
+        }
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub mod names {
     pub const PACKAGE_OF_REF: Name = Name::new("hubs.form.package_of_ref");
     pub const PACKAGE_DONE: Name = Name::new("hubs.form.package_done");
     pub const SCANNED: Name = Name::new("hubs.form.scanned");
+    pub const SHIPPED_MEMBER_TAKE: Name = Name::new("hubs.form.shipped_member_take");
     pub const TAKE_DONE: Name = Name::new("hubs.form.take_done");
     pub const DISCOVER: Name = Name::new("hubs.form.discover");
     pub const UPDATE_SETTLE: Name = Name::new("hubs.form.update_settle");
@@ -263,6 +264,15 @@ pub struct PackageOfRef {
     pub content_hash: String,
 }
 
+/// `hubs.take_shipped`: one declared member, with paths relative to its root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShippedMemberTake {
+    pub pack: Name,
+    pub folder: String,
+    pub member: String,
+    pub files: Vec<PackageFile>,
+}
+
 /// The output of `hubs.fetch` and `hubs.drop`: the hash, and what the act changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageDone {
@@ -445,6 +455,7 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<PackageOfRef>(names::PACKAGE_OF_REF);
     w.form::<PackageDone>(names::PACKAGE_DONE);
     w.form::<Scanned>(names::SCANNED);
+    w.form::<ShippedMemberTake>(names::SHIPPED_MEMBER_TAKE);
     w.form::<TakeDone>(names::TAKE_DONE);
     w.form::<Discover>(names::DISCOVER);
     w.form::<UpdateSettle>(names::UPDATE_SETTLE);

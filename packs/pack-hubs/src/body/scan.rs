@@ -26,12 +26,10 @@ use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortCall, RequestF
 
 /// The record of a skill package: the file the static pass reads as the skill's own text.
 pub(super) const SKILL_RECORD: &str = "SKILL.md";
-/// The kind of a skill package; any other kind is scanned as a pack/definition tree.
-pub(super) const KIND_SKILL: Name = Name::new("skills.skill");
 
-/// The static-pass provider selected for `kind`.
+/// The static-pass provider selected for `kind`: non-skills are scanned as pack/definition trees.
 pub(super) fn static_provider(kind: &Name) -> &'static str {
-    if *kind == KIND_SKILL {
+    if *kind == forms_skills::kinds::SKILL {
         STATIC_SCAN_PROVIDER
     } else {
         STATIC_PACK_SCAN_PROVIDER
@@ -74,7 +72,7 @@ pub(crate) fn static_receipt(
         file_max_bytes: bounds.file_max_bytes,
         package_max_bytes: bounds.max_bytes,
     };
-    let mut receipt = if *kind == KIND_SKILL {
+    let mut receipt = if *kind == forms_skills::kinds::SKILL {
         match files.iter().find(|file| file.path == SKILL_RECORD) {
             Some(record) => {
                 let surface = parse_declared_surface(&record.content);

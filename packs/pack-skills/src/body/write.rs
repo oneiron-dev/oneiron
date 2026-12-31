@@ -450,6 +450,20 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     done(&saved, batch, word)
 }
 
+fn fetched_origin(hub_ref: String) -> Origin {
+    if let Some(shipped) = hub_ref.strip_prefix("shipped:")
+        && let Some((pack, member)) = shipped.split_once('/')
+        && !matches!(member, "" | "." | "..")
+        && !member.contains(['/', '\\', ':'])
+        && !member.contains(char::is_control)
+        && let Ok(pack) = Name::parse(pack)
+    {
+        Origin::Shipped { pack }
+    } else {
+        Origin::FromHub { hub_ref }
+    }
+}
+
 /// The entry filling `hubs.taker` / `hubs.taker.take`: checks kind, UTF-8, expected index metadata drift,
 /// runs secret scanning combined with any standing hub scan, threads advisories into `fit_package`, and
 /// returns `Taken { version, state }`.
@@ -470,15 +484,16 @@ pub(crate) fn take_fetched(act: &Act, args: Fetched) -> Result<Answer, Refusal> 
             bytes: file.content,
         })
         .collect();
+    let origin = fetched_origin(args.hub_ref);
     let (saved, batch, word) = birth(
         act,
         Birth {
-            force_candidate: false,
+            force_candidate: matches!(origin, Origin::Shipped { .. }),
             text,
             files,
             written_from: Vec::new(),
             mark: None,
-            origin: Origin::FromHub { hub_ref: args.hub_ref },
+            origin,
             parent: None,
             also: None,
             standing_scan: args.scan,
@@ -526,6 +541,16 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     let here: Vec<&Version> = versions.iter().filter(|version| version.name == file.name && version.row.place == cx.place).collect();
     // An exact duplicate writes nothing.
     if let Some(same) = here.iter().find(|version| version.meta.hash == hash) {
+        // A shipped take cannot claim an existing local or already admitted version.
+        if born.force_candidate
+            && matches!(born.origin, Origin::Shipped { .. })
+            && (same.meta.origin != born.origin || same.state.state != SkillState::Candidate)
+        {
+            return refuse(
+                words::VERSION_KEPT,
+                "these bytes already belong to a version other than this pack's candidate",
+            );
+        }
         let saved = Saved {
             skill: same.id,
             hash,
@@ -603,10 +628,11 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     };
 
     let list = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect();
-    // Only a save continues the local head. A fork has its own parent and a hub
-    // package must not acquire a local skill's intent just by sharing its name.
+    // Only a save continues the local head. A fork has its own parent; neither hub
+    // nor shipped bytes acquire a local skill's intent just by sharing its name.
     let previous = head.filter(|_| {
-        born.parent.is_none() && !matches!(born.origin, Origin::FromHub { .. })
+        born.parent.is_none()
+            && !matches!(born.origin, Origin::FromHub { .. } | Origin::Shipped { .. })
     });
     let inherited = previous.and_then(|v| v.meta.intent.as_ref());
     let inherited_intent = file.intent.is_none() && inherited.is_some();

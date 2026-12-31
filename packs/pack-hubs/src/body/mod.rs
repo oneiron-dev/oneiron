@@ -16,7 +16,10 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use crate::forms::{Discover, HubArgs, HubPut, Nothing, PackageArgs, PackageOfRef, RefArgs, RefSet, ScanRequest, UpdateSettle};
+use crate::forms::{
+    Discover, HubArgs, HubPut, Nothing, PackageArgs, PackageOfRef, RefArgs, RefSet, ScanRequest,
+    ShippedMemberTake, UpdateSettle,
+};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -121,6 +124,7 @@ enum Asked {
     Signals(PackageArgs),
     StaticScan(ScanRequest),
     Take(PackageOfRef),
+    TakeShipped(ShippedMemberTake),
     UpdateCheck(RefArgs),
     UpdateJob,
     UpdateSettle(UpdateSettle),
@@ -144,6 +148,7 @@ fn asked(verb: &Name, args: &[u8]) -> Result<Option<Asked>, Refusal> {
         v if *v == verbs::SIGNALS => exactly(args).map(Asked::Signals),
         v if *v == verbs::STATIC_SCAN => exactly(args).map(Asked::StaticScan),
         v if *v == verbs::TAKE => exactly(args).map(Asked::Take),
+        v if *v == verbs::TAKE_SHIPPED => exactly(args).map(Asked::TakeShipped),
         v if *v == verbs::UPDATE_CHECK => exactly(args).map(Asked::UpdateCheck),
         v if *v == verbs::JOB_UPDATE => exactly::<Nothing>(args).map(|_| Asked::UpdateJob),
         v if *v == verbs::UPDATE_SETTLE => exactly(args).map(Asked::UpdateSettle),
@@ -180,6 +185,7 @@ impl CompiledBody for HubsBody {
             Asked::Signals(args) => self.signals(cx, view, args),
             Asked::StaticScan(args) => self.static_scan_entry(cx, core, args),
             Asked::Take(args) => self.take(cx, view, core, args),
+            Asked::TakeShipped(args) => self.take_shipped(cx, view, core, args),
             Asked::UpdateCheck(args) => self.update_check(cx, view, core, args),
             Asked::UpdateJob => self.update_job(cx, view, core),
             Asked::UpdateSettle(args) => self.update_settle(cx, view, core, args),

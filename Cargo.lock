@@ -5672,6 +5672,8 @@ dependencies = [
  "core-vault",
  "flate2",
  "forms-hubs",
+ "forms-lens",
+ "forms-skills",
  "pack-agent-definitions",
  "postcard",
  "proofs-host",

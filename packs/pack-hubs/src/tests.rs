@@ -389,6 +389,148 @@ fn static_receipt_fails_closed_on_detector_error_and_fetched_matches_agentdef_by
     assert_eq!(adef_decoded.hub_ref, hub_fetched.hub_ref);
 }
 
+mod shipped {
+    use super::*;
+    use crate::{ports, receipt_words, verbs, words};
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::{CompiledBody, PortAnswer, PortCall};
+    use proofs_host::decode;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id};
+    use proofs_host::openings::at;
+
+    #[test]
+    fn hub_names_cannot_supply_a_shipped_reference() {
+        let body = crate::body();
+        let cx = call_of_a_person(Place::whole_world(id("home")), 1, Default::default());
+        let core = BodyAlone::new(&body, cx, Rows::default(), []);
+        for name in [
+            "shipped",
+            "  ShiPPed  ",
+            "shipped:demo",
+            " ShIpPeD:demo/triage ",
+        ] {
+            let hub = HubPut {
+                name: name.into(),
+                kind: HubKind::HttpIndex,
+                endpoint: "https://hub.example/".into(),
+                trust: HubTrust::Verified,
+                filler: None,
+            };
+            let why = core.call(&verbs::PUT, encode(&hub)).unwrap_err();
+            assert_eq!(why.word, words::ROW_INVALID, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn shipped_members_reach_only_their_taker_with_scan_but_no_trust() {
+        let body = crate::body();
+        let place = Place::whole_world(id("home"));
+        for (folder, taker, kind, main, state) in [
+            (
+                "skills",
+                "skills",
+                "skills.skill",
+                "SKILL.md",
+                "skills.candidate",
+            ),
+            ("lenses", "lens", "lens.lens", "view.JsOn", "proposed"),
+        ] {
+            let taken = Taken {
+                version: id("version"),
+                state: Name::new(state),
+            };
+            let cx = call_of_a_person(place, 1000, Default::default());
+            let answers = [PortAnswer::Answered(encode(&taken))];
+            let core = BodyAlone::new(&body, cx, Rows::default(), answers);
+            let other = PackageFile {
+                path: "README.md".into(),
+                content: b"notes".to_vec(),
+            };
+            let args = ShippedMemberTake {
+                pack: Name::new("demo-pack"),
+                folder: folder.into(),
+                member: "triage".into(),
+                files: vec![
+                    PackageFile {
+                        path: main.into(),
+                        content: b"main".to_vec(),
+                    },
+                    other.clone(),
+                ],
+            };
+            let frame = at(place, &args).encode();
+            let answer = body
+                .call(&verbs::TAKE_SHIPPED, &core.cx, &core.rows, &frame, &core)
+                .unwrap();
+            assert_eq!(answer.ends_in, Some(receipt_words::TAKEN));
+            assert_eq!(answer.batch.wants.len(), 1, "a static signal was kept");
+            let done: TakeDone = decode(&answer.output);
+            assert_eq!(done.taken, Some(taken));
+            let calls = core.ports.into_inner();
+            let [(call, bytes, None)] = calls.as_slice() else {
+                panic!("one unbound fill")
+            };
+            let expected =
+                PortCall::new(ports::TAKER, ports::TAKER_TAKE).filled_by(Name::new(taker));
+            assert_eq!(call, &expected);
+            let fetched: Fetched = decode(bytes);
+            assert_eq!(fetched.kind, Name::new(kind));
+            assert_eq!(fetched.hub_ref, "shipped:demo-pack/triage");
+            assert_eq!(fetched.trust, HubTrust::Untrusted);
+            assert_eq!(fetched.expected, None);
+            assert!(fetched.scan.is_some());
+            assert_eq!(fetched.bytes, b"main");
+            assert_eq!(fetched.files, [other]);
+            assert_eq!(fetched.content_hash, done.content_hash);
+        }
+    }
+
+    #[test]
+    fn invalid_shipped_members_never_reach_a_taker() {
+        let body = crate::body();
+        let place = Place::whole_world(id("home"));
+        let cx = call_of_a_person(place, 1000, Default::default());
+        let core = BodyAlone::new(&body, cx, Rows::default(), []);
+        let refused = |folder: &str, member: &str, paths: &[&str]| {
+            let args = ShippedMemberTake {
+                pack: Name::new("demo-pack"),
+                folder: folder.into(),
+                member: member.into(),
+                files: paths
+                    .iter()
+                    .map(|path| PackageFile {
+                        path: (*path).into(),
+                        content: b"main".to_vec(),
+                    })
+                    .collect(),
+            };
+            let frame = at(place, &args).encode();
+            let result = body.call(&verbs::TAKE_SHIPPED, &core.cx, &core.rows, &frame, &core);
+            assert_eq!(result.unwrap_err().word, words::PACKAGE_INVALID, "{args:?}");
+        };
+        refused("prompts", "triage", &["SKILL.md"]);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "foo:bar",
+            "C:",
+            "a\nb",
+        ] {
+            refused("skills", bad, &["SKILL.md"]);
+        }
+        refused("skills", "triage", &["nested/SKILL.md"]);
+        refused("skills", "triage", &["SKILL.md", "../notes"]);
+        refused("skills", "triage", &["SKILL.md", "skill.md"]);
+        refused("lenses", "triage", &["one.json", "two.JSON"]);
+        refused("lenses", "triage", &["one.txt", "two.md"]);
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

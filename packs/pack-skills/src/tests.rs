@@ -433,6 +433,97 @@ fn scan_born_fails_closed_when_secret_detector_errors() {
     assert_eq!(decision.outcome, FitOutcome::NoFit);
 }
 
+#[test]
+fn shipped_take_by_a_person_stays_a_candidate_without_local_intent() {
+    use crate::forms::{Fetched, GetArgs, Got, HubTrust, SaveArgs, Saved, Taken, names};
+    use core_pack_api::decls::checkin::classes;
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::{Undo, VerbDecl};
+    use proofs_host::models::id;
+    use proofs_host::openings::overlaid;
+    use proofs_host::{Build, Vault, refused};
+
+    // Exercise the filler with a human writer, without relying on a nested call
+    // to prevent admission. The real entry is core-only.
+    const DIRECT: Name = Name::new("skills.direct_take");
+    let mut decl = declaration();
+    decl.verbs.push(VerbDecl::write(
+        DIRECT,
+        names::FETCHED,
+        names::TAKEN,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: verbs::ARCHIVE,
+        },
+        &[EFFECT_SKILL_ROWS],
+    ));
+    let direct = overlaid(&decl, body(), |body, verb, cx, view, input, core| {
+        (*verb == DIRECT).then(|| body.call(&verbs::TAKE_FETCHED, cx, view, input, core))
+    });
+    let mut vault = Vault::open(Build::default().with_pack(decl.clone(), direct));
+    vault.install(&decl);
+    let place = Place::whole_world(id("home"));
+    let skill = "---\nname: triage\ndescription: Sort mail.\n---\nSort by date.\n";
+    let local = SaveArgs {
+        file: skill.replace("name: triage", "name: triage\nintent: Local mail only."),
+        ..SaveArgs::default()
+    };
+    let saved: Saved = vault.owner(verbs::SAVE, &local, place);
+    assert_eq!(saved.state, S::InUse);
+    let fetched = |text: &str| Fetched {
+        kind: kinds::SKILL,
+        bytes: text.as_bytes().to_vec(),
+        files: vec![],
+        content_hash: content_hash(text, &[]),
+        hub_ref: "shipped:demo-pack/triage".into(),
+        trust: HubTrust::Untrusted,
+        scan: None,
+        advisory_ids: vec![],
+        expected: None,
+    };
+    let duplicate = vault.owner_answer(DIRECT, &fetched(&local.file), place);
+    assert_eq!(refused(duplicate).word, words::VERSION_KEPT);
+    let taken: Taken = vault.owner(DIRECT, &fetched(skill), place);
+    assert_eq!(taken.state, receipt_words::CANDIDATE);
+    let get = GetArgs {
+        skill: taken.version,
+        text: true,
+    };
+    let got: Got = vault.owner(verbs::GET, &get, place);
+    assert_eq!(got.seen.state, S::Candidate);
+    assert_eq!(
+        got.seen.origin,
+        Origin::Shipped {
+            pack: Name::new("demo-pack")
+        }
+    );
+    assert_eq!((got.intent, got.continues), (None, None));
+
+    // The prefix alone changes neither the origin nor the normal admission rule.
+    for (name, reference) in [
+        ("sort", "shipped:bad pack/sort"),
+        ("send", "shipped:demo-pack/mail/send"),
+    ] {
+        let package = Fetched {
+            hub_ref: reference.into(),
+            ..fetched(&skill.replace("triage", name))
+        };
+        let taken: Taken = vault.owner(DIRECT, &package, place);
+        let args = GetArgs {
+            skill: taken.version,
+            text: false,
+        };
+        let got: Got = vault.owner(verbs::GET, &args, place);
+        assert_eq!(got.seen.state, S::InUse);
+        assert_eq!(
+            got.seen.origin,
+            Origin::FromHub {
+                hub_ref: package.hub_ref
+            }
+        );
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

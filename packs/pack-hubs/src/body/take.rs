@@ -13,13 +13,14 @@ use super::{
     ref_key, stored,
 };
 use crate::forms::{
-    Fetched, HubTrust, OriginHolder, OriginKept, PackageOfRef, RefRow, ScanCompleteness,
-    ScanGovernance, ScanRisk, ScanVerdict, StaticScan, TakeDone, Taken,
+    Fetched, HubTrust, OriginHolder, OriginKept, PackageFile, PackageOfRef, RefRow, ScanCompleteness,
+    ScanGovernance, ScanRisk, ScanVerdict, ShippedMemberTake, StaticScan, TakeDone, Taken,
 };
 use crate::signal::static_scan_is_current;
 use crate::{PACK, keys, kinds, ports, receipt_words, words};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, HeldAct, PortAnswer, PortCall};
 
@@ -52,13 +53,196 @@ pub(super) enum Taking {
     Taken { taken: Option<Taken>, batch: Batch },
 }
 
+/// The whole checked tree, before its main file is split out for the taker.
+struct TakeTree<'a> {
+    kind: &'a Name,
+    content_hash: &'a str,
+    files: &'a [PackageFile],
+}
+
+impl TakeTree<'_> {
+    fn scan(
+        self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        place: Place,
+        automatic: bool,
+        mut batch: Batch,
+    ) -> Result<(Batch, Option<StaticScan>, Vec<String>), Refusal> {
+        let Self {
+            kind,
+            content_hash,
+            files,
+        } = self;
+        let mut signals = standing(view, cx, content_hash);
+        let provider = static_provider(kind);
+        let scan_on = !matches!(
+            cx.settings.get(&keys::SCAN_ON_TAKE),
+            Some(Value::Bool(false))
+        );
+        let receipts: Vec<_> = signals.iter().map(|row| row.receipt()).collect();
+        let digest = (scan_on || automatic).then(|| input_digest(files));
+        if scan_on && !static_scan_is_current(&receipts, provider, digest.as_deref()) {
+            let receipt = static_receipt(core, kind, files, &bounds(cx), seconds(cx));
+            let (with_signal, kept) =
+                keep(view, cx, place, content_hash, receipt, Vec::new(), batch)?;
+            batch = with_signal;
+            if let Some(kept) = kept {
+                signals.retain(|row| row.signal.provider != kept.signal.provider);
+                signals.push(kept);
+            }
+        }
+        let current = signals.iter().find(|row| row.signal.provider == provider);
+        // A manual take passes the signal on. Without a person, insist on a
+        // complete, current pass with no hit (the static pass never mints Clean).
+        if automatic
+            && !current.is_some_and(|row| {
+                row.static_input_digest == digest
+                    && row.signal.completeness == ScanCompleteness::Complete
+                    && matches!(
+                        row.signal.verdict,
+                        ScanVerdict::Unknown | ScanVerdict::Clean
+                    )
+                    && row.signal.risk < ScanRisk::High
+                    && row.signal.governance == ScanGovernance::Recommended
+            })
+        {
+            return Err(Refusal::new(
+                words::PACKAGE_INVALID,
+                "automatic update requires a complete static scan without a hit",
+            ));
+        }
+        let scan = current.map(|row| StaticScan {
+            verdict: row.signal.verdict,
+            risk: row.signal.risk,
+            governance: row.signal.governance,
+        });
+        let mut advisory_ids: Vec<String> = signals
+            .iter()
+            .flat_map(|row| row.signal.advisory_ids.iter().cloned())
+            .collect();
+        advisory_ids.sort();
+        advisory_ids.dedup();
+        Ok((batch, scan, advisory_ids))
+    }
+}
+
+impl Taking {
+    fn ask(
+        core: &dyn CoreCalls,
+        call: PortCall,
+        fetched: Fetched,
+        bound: Option<&BoundEnvelope>,
+        batch: Batch,
+    ) -> Result<Self, Refusal> {
+        let taken = match core.call_port(&call, &encode(&fetched), bound) {
+            PortAnswer::Answered(answer) => Some(exactly(&answer).ok_or_else(|| {
+                Refusal::new(
+                    words::UNREADABLE,
+                    "the taker's answer does not read as its form",
+                )
+            })?),
+            PortAnswer::Held(held) => return Ok(Self::Waiting(held)),
+            // A replay after a hold: the taker is done, but its answer is not at hand.
+            PortAnswer::DoneNotAtHand(_) => None,
+            PortAnswer::Refused(refusal) => return Err(refusal),
+            PortAnswer::Journalled(_) => {
+                return Err(Refusal::new(
+                    words::UNREADABLE,
+                    "a taker answers inside the vault",
+                ));
+            }
+        };
+        Ok(Self::Taken { taken, batch })
+    }
+
+    fn answer(self, content_hash: String) -> Result<Answer, Refusal> {
+        match self {
+            Self::Waiting(held) => Ok(Answer::waiting_on(held)),
+            Self::Taken { taken, batch } => Ok(done(
+                &TakeDone {
+                    content_hash,
+                    taken,
+                },
+                batch,
+            )?
+            .ending_in(receipt_words::TAKEN)),
+        }
+    }
+}
+
+fn shipped_main(kind: &Name, files: &[PackageFile]) -> Result<usize, Refusal> {
+    if *kind == forms_skills::kinds::SKILL {
+        return files
+            .iter()
+            .position(|file| file.path == SKILL_RECORD)
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::PACKAGE_INVALID,
+                    "a shipped skill needs SKILL.md at its root",
+                )
+            });
+    }
+    if files.len() == 1 {
+        return Ok(0);
+    }
+    let mut json = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.path.to_ascii_lowercase().ends_with(".json"));
+    match (json.next(), json.next()) {
+        (Some((index, _)), None) => Ok(index),
+        _ => Err(Refusal::new(
+            words::PACKAGE_INVALID,
+            "a shipped lens of several files needs exactly one .json file",
+        )),
+    }
+}
+
 impl HubsBody {
     /// `hubs.take`.
     pub(super) fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PackageOfRef) -> Result<Answer, Refusal> {
-        match self.take_package(cx, view, core, &args, None)? {
-            Taking::Waiting(held) => Ok(Answer::waiting_on(held)),
-            Taking::Taken { taken, batch } => Ok(done(&TakeDone { content_hash: args.content_hash, taken }, batch)?.ending_in(receipt_words::TAKEN)),
+        self.take_package(cx, view, core, &args, None)?.answer(args.content_hash)
+    }
+
+    /// The declaration supplies bytes, not a hub's trust or a choice of filler.
+    pub(super) fn take_shipped(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: ShippedMemberTake,
+    ) -> Result<Answer, Refusal> {
+        let (taker, kind) = match args.folder.as_str() {
+            "skills" => (Name::new("skills"), forms_skills::kinds::SKILL),
+            "lenses" => (Name::new("lens"), forms_lens::kinds::LENS),
+            _ => return Err(Refusal::new(words::PACKAGE_INVALID, "unknown shipped folder")),
+        };
+        if matches!(args.member.as_str(), "" | "." | "..")
+            || args.member.contains(['/', '\\', ':'])
+            || args.member.contains(char::is_control)
+        {
+            return Err(Refusal::new(words::PACKAGE_INVALID, "invalid shipped member name"));
         }
+        let (mut files, content_hash) = checked_package(args.files, &bounds(cx))?;
+        let tree = TakeTree { kind: &kind, content_hash: &content_hash, files: &files };
+        let (batch, scan, advisory_ids) = tree.scan(cx, view, core, cx.place, false, Batch::new())?;
+        let main = shipped_main(&kind, &files)?;
+        let fetched = Fetched {
+            kind,
+            bytes: files.remove(main).content,
+            files,
+            content_hash: content_hash.clone(),
+            hub_ref: format!("shipped:{}/{}", args.pack, args.member),
+            trust: HubTrust::Untrusted,
+            scan,
+            advisory_ids,
+            expected: None,
+        };
+        let call = PortCall::new(ports::TAKER, ports::TAKER_TAKE).filled_by(taker);
+        // The request is fixed by this act's input. No stored package row backs it.
+        Taking::ask(core, call, fetched, None, batch)?.answer(content_hash)
     }
 
     /// A manual take or settlement reads a committed package. An automatic take
@@ -141,57 +325,13 @@ impl HubsBody {
         }) {
             return Err(changed());
         }
-        let mut batch = Batch::new().expect(
+        let batch = Batch::new().expect(
             ref_key.clone(),
             core_pack_api::rows::store::Expected::Version(ref_row.version()),
         );
 
-        // The scan before a take (`hubs.scan.on_take`): the static pass, unless its word for these bytes stands.
-        let mut signals = standing(view, cx, content_hash);
-        let provider = static_provider(&package.kind);
-        let scan_on = !matches!(cx.settings.get(&keys::SCAN_ON_TAKE), Some(Value::Bool(false)));
-        let receipts: Vec<_> = signals.iter().map(|row| row.receipt()).collect();
-        let digest = (scan_on || automatic).then(|| input_digest(&files));
-        if scan_on && !static_scan_is_current(&receipts, provider, digest.as_deref()) {
-            let receipt = static_receipt(core, &package.kind, &files, &bounds(cx), seconds(cx));
-            let (with_signal, kept) = keep(
-                view,
-                cx,
-                row.place,
-                content_hash,
-                receipt,
-                Vec::new(),
-                batch,
-            )?;
-            batch = with_signal;
-            if let Some(kept) = kept {
-                signals.retain(|row| row.signal.provider != kept.signal.provider);
-                signals.push(kept);
-            }
-        }
-        let current = signals.iter().find(|row| row.signal.provider == provider);
-        // A manual take passes the signal on. Without a person, insist on a
-        // complete, current pass with no hit (the static pass never mints Clean).
-        if automatic && !current.is_some_and(|row| {
-            row.static_input_digest == digest
-                && row.signal.completeness == ScanCompleteness::Complete
-                && matches!(row.signal.verdict, ScanVerdict::Unknown | ScanVerdict::Clean)
-                && row.signal.risk < ScanRisk::High
-                && row.signal.governance == ScanGovernance::Recommended
-        }) {
-            return Err(Refusal::new(
-                words::PACKAGE_INVALID,
-                "automatic update requires a complete static scan without a hit",
-            ));
-        }
-        let scan = current.map(|row| StaticScan {
-            verdict: row.signal.verdict,
-            risk: row.signal.risk,
-            governance: row.signal.governance,
-        });
-        let mut advisory_ids: Vec<String> = signals.iter().flat_map(|row| row.signal.advisory_ids.iter().cloned()).collect();
-        advisory_ids.sort();
-        advisory_ids.dedup();
+        let tree = TakeTree { kind: &package.kind, content_hash, files: &files };
+        let (batch, scan, advisory_ids) = tree.scan(cx, view, core, row.place, automatic, batch)?;
 
         // The package's main file, and where the bytes came from. A hub that is no longer shown is named by its id.
         let main = if let Some(resolved) = &package.resolved {
@@ -221,13 +361,9 @@ impl HubsBody {
         let bound = BoundEnvelope::of_row(key, row.version(), cx.actor.id);
         let call = PortCall::new(ports::TAKER, ports::TAKER_TAKE).filled_by(package.taker.clone());
         let call = if cx.is_own_act_of(&PACK) { call.at(ref_row.place) } else { call };
-        let taken: Option<Taken> = match core.call_port(&call, &encode(&fetched), Some(&bound)) {
-            PortAnswer::Answered(answer) => Some(exactly(&answer).ok_or_else(|| Refusal::new(words::UNREADABLE, "the taker's answer does not read as its form"))?),
-            PortAnswer::Held(held) => return Ok(Taking::Waiting(held)),
-            // The taker's act is done and its answer is not at hand (this act ran again): done once, and said so.
-            PortAnswer::DoneNotAtHand(_) => None,
-            PortAnswer::Refused(refusal) => return Err(refusal),
-            PortAnswer::Journalled(_) => return Err(Refusal::new(words::UNREADABLE, "a taker answers inside the vault")),
+        let (taken, mut batch) = match Taking::ask(core, call, fetched, Some(&bound), batch)? {
+            waiting @ Taking::Waiting(_) => return Ok(waiting),
+            Taking::Taken { taken, batch } => (taken, batch),
         };
 
         // Opted-in moving refs need the current package as the comparison

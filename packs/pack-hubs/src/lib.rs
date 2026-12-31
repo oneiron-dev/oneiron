@@ -61,6 +61,7 @@ pub mod verbs {
     pub const DROP: Name = Name::new("hubs.drop");
     pub const SCAN: Name = Name::new("hubs.scan");
     pub const TAKE: Name = Name::new("hubs.take");
+    pub const TAKE_SHIPPED: Name = Name::new("hubs.take_shipped");
     pub const LIST: Name = Name::new("hubs.list");
     /// It reads the kind of row of this name.
     pub const ORIGIN: Name = super::kinds::ORIGIN;

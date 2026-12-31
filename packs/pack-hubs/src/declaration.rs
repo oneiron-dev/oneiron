@@ -96,8 +96,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name, input, output, undo, fx: &[_]| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, fx);
     // A take writes where its caller says: the taker's rows land at the place of the call (a project, a person).
     // Its undo is the taker's own verb, which this pack cannot name: not stated.
-    let mut take = write(verbs::TAKE, form::PACKAGE_OF_REF, form::TAKE_DONE, Undo::Unstated, &rows).calling(ports::TAKER, ports::TAKER_TAKE);
-    take.place = PlaceFrom::Input;
+    let take = |name, input| {
+        let mut verb = write(name, input, form::TAKE_DONE, Undo::Unstated, &rows)
+            .calling(ports::TAKER, ports::TAKER_TAKE);
+        verb.place = PlaceFrom::Input;
+        verb
+    };
     // The first filler of `hubs.scanner`: the static pass. A read: it keeps nothing and may run twice.
     let mut static_scan = VerbDecl::read(verbs::STATIC_SCAN, form::SCAN_REQUEST, form::SIGNAL).filling(ports::SCANNER, ports::SCANNER_SCAN);
     static_scan.callers = Callers::CoreOnly;
@@ -131,7 +135,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A fetch again may bring other bytes than the ones dropped: not stated.
         write(verbs::DROP, form::PACKAGE_OF_REF, form::PACKAGE_DONE, Undo::Unstated, &rows),
         scan,
-        take,
+        take(verbs::TAKE, form::PACKAGE_OF_REF),
+        take(verbs::TAKE_SHIPPED, form::SHIPPED_MEMBER_TAKE),
         // Both looks fetch a ref and may hand its update to the taker in the same act.
         write(verbs::UPDATE_CHECK, form::REF_ARGS, form::UPDATES_CHECKED, Undo::Unstated, &hub_rows)
             .calling(ports::TRANSPORT, ports::TRANSPORT_GET)
@@ -189,6 +194,10 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// listed, and a person who is not the Owner needs a Grant that names the verb.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::LIST, verbs::ORIGIN, verbs::SIGNALS];
-    let admin = [verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::TAKE, verbs::DISCOVER, verbs::UPDATES, verbs::UPDATE_CHECK, verbs::UPDATE_SETTLE, verbs::JOB_UPDATE];
+    let admin = [
+        verbs::PUT, verbs::REMOVE, verbs::REF_SET, verbs::FETCH, verbs::DROP, verbs::TAKE,
+        verbs::TAKE_SHIPPED, verbs::DISCOVER, verbs::UPDATES, verbs::UPDATE_CHECK,
+        verbs::UPDATE_SETTLE, verbs::JOB_UPDATE,
+    ];
     vec![RolePreset { role: roles::ADMIN, powers: admin.into_iter().chain(reads.clone()).collect() }, RolePreset { role: roles::MEMBER, powers: reads.to_vec() }]
 }

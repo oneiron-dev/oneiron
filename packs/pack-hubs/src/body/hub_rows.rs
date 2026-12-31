@@ -64,6 +64,10 @@ impl HubsBody {
     /// hub and a hub erased is never written again at its key.
     pub(super) fn put(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: HubPut) -> Result<Answer, Refusal> {
         check_hub_text(&args.name, "hub name must be non-empty").map_err(invalid)?;
+        let name = args.name.trim().to_ascii_lowercase();
+        if name == "shipped" || name.starts_with("shipped:") {
+            return Err(invalid("the shipped: prefix is reserved for pack members"));
+        }
         // The endpoint is a hub text of every kind (the old hub record's bound), then its kind's own location: a
         // location that carries a login is refused here, before any row is written.
         check_hub_text(&args.endpoint, "skill hub endpoint must be non-empty configurable data").map_err(invalid)?;

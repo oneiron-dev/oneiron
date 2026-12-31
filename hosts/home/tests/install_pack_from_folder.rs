@@ -390,3 +390,95 @@ fn b7_install_from_folder_canonical_pack_md_and_non_owner_refused() {
     let result = call_sandboxed_json(&home, "canon-math.mul7", json!({ "n": 6 }));
     assert_eq!(result, json!({ "owner": "canon-math", "answer": 42 }));
 }
+
+#[test]
+fn up2b_install_from_folder_hands_shipped_skill_and_lens_through_hubs_taker() {
+    let mut home = Served::with(linked, "artifacts hubs skills lens");
+    let folder = TempDir::new().expect("pack folder");
+    let skill = "skills/triage/SKILL.md";
+    let lens = "lenses/about/about.lens.json";
+    let decl = json!({"name": "demo-pack", "version": "1.0.0", "files": [skill, lens]});
+    write_file(
+        folder.path(),
+        "declaration.json",
+        decl.to_string().as_bytes(),
+    );
+    write_file(
+        folder.path(),
+        skill,
+        b"---\nname: triage\ndescription: Sort mail.\n---\nSort by date.\n",
+    );
+    write_file(folder.path(), lens, pack_lens::builtin::SHIPPED[0].bytes);
+
+    let install = [
+        "install",
+        "--from",
+        folder.path().to_str().expect("utf8 path"),
+    ];
+    let first = home.run(install);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let catalogue = home.owner_at(&Value::Null, "pack.list_catalogue", Value::Null);
+    assert!(
+        catalogue["packs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| { p["name"] == "demo-pack" && !p["pin_in_force"].is_null() })
+    );
+    let skills = home.owner_at(
+        &Value::Null,
+        "skills.list",
+        json!({"name": "triage", "states": ["Candidate", "InUse"], "count": null}),
+    );
+    assert_eq!(skills.as_array().unwrap().len(), 1, "{skills}");
+    assert_eq!(skills[0]["state"], "Candidate");
+    assert_eq!(
+        skills[0]["origin"],
+        json!({"Shipped": {"pack": "demo-pack"}})
+    );
+    let lenses = home.owner_at(
+        &Value::Null,
+        "lens.list",
+        json!({"slot": {"pack": "lens", "view": "about"}, "after": null, "count": null}),
+    );
+    assert_eq!(lenses["versions"].as_array().unwrap().len(), 1, "{lenses}");
+
+    let verbs = ["pack.install", "artifacts.upload", "hubs.take_shipped"];
+    let before = verbs.map(|verb| count_receipts(&home, verb));
+    assert_eq!(before[2], 2);
+    let second = home.run(install);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(verbs.map(|verb| count_receipts(&home, verb)), before);
+
+    // A listed lens is not necessarily live. Its taker's receipt records the proposal.
+    let receipts = core_gate::commit::every_receipt(&home.stop().gate().store_snapshot());
+    assert!(receipts.iter().any(|r| {
+        r.verb == pack_lens::fills::TAKE_FETCHED && r.word == Some(pack_lens::words::PROPOSED)
+    }));
+}
+
+#[test]
+fn up2b_install_from_folder_fails_when_the_skill_taker_refuses() {
+    let home = Served::changed(linked, "artifacts hubs skills", runs_programs);
+    // B7's sample ships a SKILL.md without frontmatter. Here the taker is installed.
+    let folder = make_hub_correction_record_folder("1.0.0", b"finish({});", None);
+    let result = home.run([
+        "install",
+        "--from",
+        folder.path().to_str().expect("utf8 path"),
+    ]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("hubs.take_shipped") && stderr.contains("skills.file_unreadable"),
+        "{stderr}"
+    );
+}
