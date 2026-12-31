@@ -33,6 +33,7 @@ pub mod changes;
 pub mod files;
 pub mod hooks;
 pub mod manifest;
+pub mod members;
 pub mod organ;
 pub mod removal;
 pub mod room_binding;
@@ -94,6 +95,9 @@ pub use declaration::{
 pub use changes::{ChangeLine, Comparison, compare, pack_list};
 pub use files::{PackFile, file_in_force, serve, serve_pinned};
 pub use manifest::Manifest;
+pub use members::{
+    ShippedMember, ShippedMemberFile, member_digest, shipped_members, shipped_members_under,
+};
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, build_to_start};
 pub use outside::IntentOutcome;
 pub use removal::{Removal, removal, route_open};

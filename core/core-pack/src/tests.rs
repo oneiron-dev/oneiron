@@ -152,6 +152,139 @@ fn a_declaration_has_one_canonical_form_and_one_hash() {
     refused_with(Declaration::decode(&[9, 1, 2]), words::DECLARATION_UNREADABLE);
 }
 
+#[test]
+fn up2_pack_empty_intent_and_brings_preserve_exact_bytes_and_pin() {
+    let empty = Declaration::new(n("sample"), Version::new(1, 0, 0));
+    let why = "Keep related material together.";
+    let mut decl = empty.clone();
+    decl.intent = Some(why.into());
+    decl.brings = vec![notes().pin(), mail(empty.version).pin()];
+
+    // Rebuild the old named record without either tail field. This pack has no binary
+    // fields once the pins are removed, so the map encodes directly in the stored form.
+    let mut old = serde_json::to_value(&decl).unwrap();
+    let fields = old.as_object_mut().unwrap();
+    fields.remove("intent").unwrap();
+    fields.remove("brings").unwrap();
+    let before = core_rows::form::encode(&old).unwrap();
+    let hash = ContentHash::of(&before);
+    assert_eq!(empty.encode(), before);
+    assert_eq!(empty.content_hash(), hash);
+    let before_pin = Pin {
+        name: empty.name.clone(),
+        version: empty.version,
+        hash,
+    };
+    assert_eq!(empty.pin(), before_pin);
+    assert_eq!(Declaration::decode_pinned(&before, &hash).unwrap(), empty);
+    assert_eq!(empty.intent(), None);
+    assert!(!empty.is_bundle());
+
+    let mut reversed = decl.clone();
+    reversed.brings.reverse();
+    assert_eq!(decl.pin(), reversed.pin());
+    let pack_md = format!(
+        "---\nname: sample\nversion: 1.0.0\ndescription: A set.\n\
+         intent: \"{why}\"\nbrings: {}\n---\n",
+        serde_json::to_string(&decl.brings).unwrap()
+    );
+    assert_eq!(manifest::parse(&pack_md).unwrap().declaration, decl);
+    for item in [
+        Declaration {
+            brings: vec![],
+            ..decl.clone()
+        },
+        Declaration {
+            intent: None,
+            ..decl.clone()
+        },
+        decl,
+    ] {
+        assert_ne!(item.content_hash(), hash);
+        assert_eq!(
+            Declaration::decode(&item.encode()).unwrap(),
+            item.canonical()
+        );
+    }
+}
+
+#[test]
+fn up2_pack_validate_checks_intent_brings_and_bundle_declarations() {
+    let mut decl = Declaration::new(n("sample"), Version::new(1, 0, 0));
+    let own = decl.pin();
+    decl.brings.push(notes().pin());
+    decl.intent = Some("Gather material.\n\tKeep it together.".into());
+    assert!(decl.is_bundle());
+    validate(&decl).unwrap();
+    decl.body = BodyForm::Compiled;
+    assert!(!decl.is_bundle());
+    decl.body = BodyForm::None;
+
+    decl.intent = Some("é".repeat(1_024));
+    validate(&decl).unwrap();
+    decl.intent.as_mut().unwrap().push('x');
+    refused_with(validate(&decl), words::DECLARATION_UNREADABLE);
+    for bad in [" \t\n", "why\r", "x\0y", "x\x7f"] {
+        decl.intent = Some(bad.into());
+        refused_with(validate(&decl), words::DECLARATION_UNREADABLE);
+    }
+    decl.intent = None;
+    let mut newer = notes();
+    newer.version.patch += 1;
+    decl.brings.push(newer.pin());
+    refused_with(validate(&decl), words::DECLARED_TWICE);
+    decl.brings = vec![own];
+    refused_with(validate(&decl), words::DECLARATION_UNREADABLE);
+    for reserved in [CORE, NOTION] {
+        decl.brings[0].name = reserved;
+        refused_with(validate(&decl), words::RESERVED_NAME);
+    }
+}
+
+#[test]
+fn up2_pack_shipped_members_groups_nested_trees_and_rejects_traversal() {
+    let mut decl = notes();
+    decl.files = vec![
+        FileDecl::of("sets/b/index", b"B"),
+        FileDecl::of("sets/a/sub/page", b"inside"),
+        FileDecl::of("PACK.md", b"root"),
+        FileDecl::of("cards/a/index", b"A"),
+        FileDecl::of("sets/index", b"directory"),
+        FileDecl::of("sets/a/index", b"A"),
+    ];
+    let all = shipped_members(&decl).unwrap();
+    let names: Vec<_> = all
+        .iter()
+        .map(|m| (m.folder.as_str(), m.name.as_str()))
+        .collect();
+    assert_eq!(names, [("cards", "a"), ("sets", "a"), ("sets", "b")]);
+    let sets = shipped_members_under(&decl, "sets").unwrap();
+    assert_eq!(sets, all[1..]);
+    let files = &sets[0].files;
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].rel_path, "index");
+    assert_eq!(files[1].rel_path, "sub/page");
+    assert_eq!(files[1].file, decl.files[1]);
+
+    let digest = member_digest(&sets[0]);
+    decl.files.reverse();
+    let reordered = shipped_members(&decl).unwrap();
+    assert_eq!(member_digest(&reordered[1]), digest);
+    let mut changed = sets[0].clone();
+    changed.files[1].file.hash = ContentHash::of(b"edited");
+    assert_ne!(member_digest(&changed), digest);
+    for folder in ["", ".", "..", "a..b", "sets/a", "a\\b", "bad\0"] {
+        refused_with(shipped_members_under(&decl, folder), words::FILE_PATH);
+    }
+    for path in [
+        "a/b/../x", "/a/b/x", "a//b/x", "a/./x", "a/b/", "a\\b", "bad\0", "C:/b/x", "",
+    ] {
+        decl.files = vec![FileDecl::of(path, b"")];
+        refused_with(shipped_members(&decl), words::FILE_PATH);
+        refused_with(validate(&decl), words::FILE_PATH);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // validate
 // ---------------------------------------------------------------------------------------------

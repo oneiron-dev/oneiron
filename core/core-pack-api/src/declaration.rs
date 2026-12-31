@@ -1417,6 +1417,14 @@ pub struct Declaration {
     /// Omitted when `None` so declarations without one keep their exact serialized bytes and pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fence_policy: Option<FencePolicyDecl>,
+    /// One or two sentences stating why this pack exists (rebuild-from-reason / UP-2).
+    /// Omitted when `None` so declarations without one keep their exact serialized bytes and pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    /// Member pack pins brought together by a Bundle declaration (`BodyForm::None` + `brings`).
+    /// Omitted when empty so declarations without one keep their exact serialized bytes and pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brings: Vec<Pin>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -1506,7 +1514,19 @@ impl Declaration {
             replaces: Vec::new(),
             switches_off: Vec::new(),
             fence_policy: None,
+            intent: None,
+            brings: Vec::new(),
         }
+    }
+
+    /// Whether this pack brings other pins together without a body of its own.
+    pub fn is_bundle(&self) -> bool {
+        self.body == BodyForm::None && !self.brings.is_empty()
+    }
+
+    /// Why this pack exists, when its author says so.
+    pub fn intent(&self) -> Option<&str> {
+        self.intent.as_deref()
     }
 
     /// Whether `verb`, a verb of this declaration, is DIRECT-ONLY (need G34, design part e): its shape says so
@@ -1544,6 +1564,7 @@ impl Declaration {
         let mut d = self.clone();
         d.replaces.sort();
         d.switches_off.sort();
+        d.brings.sort();
         d.kinds.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.kinds {
             k.erased_with.sort();

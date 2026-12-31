@@ -259,6 +259,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     }
     check_settlement(decl)?;
     check_fence_policy(decl)?;
+    check_intent_and_brings(decl, &mut seen)?;
     check_file_kinds(decl, &mut seen)?;
     check_hearing(decl)?;
     // The encryption switch, join line C8: a sealed format's purpose is the pack's own, one the pack declares among
@@ -384,8 +385,8 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             }
         }
     }
+    crate::members::validate_member_paths(decl)?;
     for file in &decl.files {
-        check_path(pack, &file.path)?;
         if !seen.paths.insert(file.path.clone()) {
             return Err(seen.twice(&format!("file {}", file.path)));
         }
@@ -854,14 +855,35 @@ fn paths_overlap(a: &str, b: &str) -> bool {
     }
 }
 
-/// A file's path is relative, has no empty, `.` or `..` part, and no backslash.
-fn check_path(pack: &Name, path: &str) -> Result<(), Refusal> {
-    let bad = path.is_empty()
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path.split('/').any(|part| part.is_empty() || part == "." || part == "..");
-    if bad {
-        return Err(Refusal::new(words::FILE_PATH, format!("the pack {pack} declares a file at {path:?}, which is not a plain relative path")));
+fn check_intent_and_brings(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {
+    const INTENT_MAX: usize = 2_048;
+    let pack = &decl.name;
+    if let Some(text) = decl.intent() {
+        let forbidden = |b: u8| b.is_ascii_control() && !matches!(b, b'\n' | b'\t');
+        if text.trim().is_empty() || text.len() > INTENT_MAX || text.bytes().any(forbidden) {
+            return Err(Refusal::new(
+                words::DECLARATION_UNREADABLE,
+                format!(
+                    "the intent of {pack} must be nonblank, at most {INTENT_MAX} bytes, \
+                     and free of ASCII controls except newline and tab"
+                ),
+            ));
+        }
+    }
+    for pin in &decl.brings {
+        if pin.name == *pack {
+            return Err(Refusal::new(
+                words::DECLARATION_UNREADABLE,
+                format!("the pack {pack} cannot bring itself"),
+            ));
+        }
+        if is_reserved(&pin.name) {
+            return Err(Refusal::new(
+                words::RESERVED_NAME,
+                format!("the pack {pack} cannot bring the reserved name {}", pin.name),
+            ));
+        }
+        seen.once("brought pack", &pin.name)?;
     }
     Ok(())
 }
