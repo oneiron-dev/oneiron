@@ -9,8 +9,8 @@ use crate::forms::{
     AskAgainArgs, End, HeadMoveArgs, HeadMoved, Message, MessageSeen, OpenAsk, OpenAsks, Posted,
     QuoteStrip, ReactionArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadInput,
     ReadTurnArgs, ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage,
-    SessionCloseArgs, SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn,
-    TurnHeader, TurnMark, TurnModel, TurnModels, TurnSeen,
+    RootThreadSummary, SessionCloseArgs, SessionClosed, SpanRead, StreamEnded, StripState,
+    ThreadPage, Turn, TurnHeader, TurnMark, TurnModel, TurnModels, TurnSeen,
 };
 use crate::kept_forms::{
     conversation_of, conversation_prefix, conversation_prefix_of, conversation_row_key,
@@ -289,27 +289,49 @@ impl Read {
 /// `roster`: read the room's roster through the core's scoped read (for the people a post addresses, and for the
 /// writer of a stream's saved text), with the names its members carry when a typed handle is addressed.
 fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal> {
-    read_room_mode(call, room, roster, true)
+    read_room_mode(call, room, roster, RoomRead::Write)
 }
 
 /// [`read_room`] for an answer that plans no write: what only a plan asks (each turn's tail row, the closed sessions,
 /// the length of each text, the place of each row) is not read.
 fn read_room_for_read(call: &Call<'_>, room: Id) -> Result<Read, Refusal> {
-    read_room_mode(call, room, Roster::Unread, false)
+    read_room_mode(call, room, Roster::Unread, RoomRead::Whole)
+}
+
+enum RoomRead {
+    Write,
+    Whole,
+    Roots,
 }
 
 fn read_room_mode(
     call: &Call<'_>,
     room: Id,
     roster: Roster,
-    for_write: bool,
+    mode: RoomRead,
 ) -> Result<Read, Refusal> {
+    let for_write = matches!(mode, RoomRead::Write);
     let conv = conversation_of(room);
     let prefix = conversation_prefix_of(conv);
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
     let mut messages = BTreeMap::new();
     let mut message_places = BTreeMap::new();
-    for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+    // Without the index, use the shown turn keys as message prefixes. A room-wide
+    // message scan would fetch the contents of every unopened thread.
+    let scan_turns = || call.view.scan(&TABLE_TURN, &prefix);
+    let turn_rows = matches!(mode, RoomRead::Roots).then(scan_turns);
+    let message_rows = match &turn_rows {
+        Some(turns) => turns
+            .iter()
+            .filter(|(_, row)| {
+                row.field_in_form::<Option<core_pack_api::rows::conversation::TurnId>>("thread")
+                    .is_ok_and(|thread| thread.is_none())
+            })
+            .flat_map(|(key, _)| call.view.scan(&TABLE_MESSAGE, key))
+            .collect(),
+        None => call.view.scan(&TABLE_MESSAGE, &prefix),
+    };
+    for (key, row) in message_rows {
         let (Some(id), Some((message, text, host_ended, _))) =
             (own_id(&key), message_ended_of(&row))
         else {
@@ -330,7 +352,7 @@ fn read_room_mode(
     let mut shown_sessions = BTreeSet::new();
     let mut turn_places = BTreeMap::new();
     let mut written = BTreeMap::new();
-    for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
+    for (key, row) in turn_rows.unwrap_or_else(scan_turns) {
         let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of_in(&row, room, conv))
         else {
             continue;
@@ -1084,7 +1106,12 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
                 }
                 _ => 0,
             };
-            let read = read_room_for_read(call, read_ask.room())?;
+            let read = match &read_ask {
+                ReadAsk::Room(args) if args.roots_only => {
+                    read_room_mode(call, args.room, Roster::Unread, RoomRead::Roots)?
+                }
+                _ => read_room_for_read(call, read_ask.room())?,
+            };
             // A thread, a turn or a span of a room this reader is shown no turn of here and whose roster it may not read
             // here (no such room at this place, or not its room) is refused by name, not answered as an empty page. The
             // room's own read still answers its empty page there (the keeper tests pin it, TALK-N10: the core's roster
@@ -1885,6 +1912,35 @@ fn read_turn(call: &Call<'_>, mut turn: Option<TurnSeen>) -> (Answer, bool) {
     (super::inward::read(call, turn), empty)
 }
 
+/// Both histories supply visible reply metadata in (time, id) order. Keep only
+/// the roots on this page, then emit in page order, not reply or key order.
+fn thread_summaries(
+    turns: &[TurnSeen],
+    replies: impl Iterator<Item = (Id, Moment, Id)>,
+) -> Vec<RootThreadSummary> {
+    let mut roots: BTreeMap<_, _> = turns.iter().map(|t| (t.turn, None)).collect();
+    for (root_turn, at, author) in replies {
+        let Some(slot) = roots.get_mut(&root_turn) else {
+            continue;
+        };
+        let summary = slot.get_or_insert_with(|| RootThreadSummary {
+            root_turn,
+            reply_count: 0,
+            latest_reply_at: at,
+            participants: Vec::new(),
+        });
+        summary.reply_count = summary.reply_count.saturating_add(1);
+        summary.latest_reply_at = summary.latest_reply_at.max(at);
+        if summary.participants.len() < 8 && !summary.participants.contains(&author) {
+            summary.participants.push(author);
+        }
+    }
+    turns
+        .iter()
+        .filter_map(|t| roots.remove(&t.turn).flatten())
+        .collect()
+}
+
 /// Both the indexed read and the whole-room read have now cut the page to the
 /// reader's view. Judge its sources before discarding any of the bodies.
 fn room_page(
@@ -1894,6 +1950,7 @@ fn room_page(
     next_after: Option<RoomAfter>,
     head: Option<Id>,
     read_on: Option<RoomAfter>,
+    thread_summaries: Vec<RootThreadSummary>,
 ) -> Answer {
     super::imported::link_page(call, &mut turns);
     // Before the cut to headers and the exchanges: each form of the page is made from these turns.
@@ -1923,6 +1980,7 @@ fn room_page(
                 exchanges,
             },
             turn_files,
+            thread_summaries,
         },
         Batch::new(),
     )
@@ -1974,10 +2032,13 @@ fn answer_read(
         ReadAsk::Room(args) => {
             // In the order asked: newest first is the same list read from its end, so `after` a turn is the turns
             // before it, and a page's last turn is where the next page of that order starts.
-            let ordered: Vec<&StandingTurn> = match args.order.unwrap_or_default() {
-                RoomOrder::OldestFirst => by_time.clone(),
-                RoomOrder::NewestFirst => by_time.iter().rev().copied().collect(),
-            };
+            let mut ordered = by_time.clone();
+            if args.roots_only {
+                ordered.retain(|t| t.row.thread.is_none());
+            }
+            if args.order == Some(RoomOrder::NewestFirst) {
+                ordered.reverse();
+            }
             let after = args.after.map(RoomFrom::turn);
             let (turns, next) = page(&ordered, after)?;
             let at_of = |id: Id| {
@@ -1992,8 +2053,16 @@ fn answer_read(
             // The head's id only when its turn is shown to this act: a reader not shown it posts and moves the head
             // with none (the plan takes this machine's head), and learns no id and no turn's standing.
             let head = read.standing.head_shown();
+            let summaries = if args.roots_only {
+                let replies = by_time
+                    .iter()
+                    .filter_map(|t| Some((t.row.thread?, t.row.at, t.row.author)));
+                thread_summaries(&turns, replies)
+            } else {
+                Vec::new()
+            };
             (
-                room_page(call, &args, turns, next_after, head, read_on),
+                room_page(call, &args, turns, next_after, head, read_on, summaries),
                 false,
             )
         }
@@ -2009,7 +2078,7 @@ fn answer_read(
                     }
                 }
             }
-            let list: Vec<&StandingTurn> = by_time
+            let mut list: Vec<&StandingTurn> = by_time
                 .iter()
                 .copied()
                 .filter(|t| {
@@ -2020,11 +2089,23 @@ fn answer_read(
                                 && t.row.answers.is_some_and(|id| targets.contains(&id))))
                 })
                 .collect();
+            let mut last_at = list.last().map(|t| t.row.at);
+            if args.order == Some(RoomOrder::NewestFirst) {
+                list.reverse();
+                // A private thread can name an anchor outside this place. Only
+                // include the root when it is itself in the visible history.
+                if let Some(&i) = read.shown.get(&args.thread) {
+                    let root = &read.standing.turns[i];
+                    if root.row.thread.is_none() {
+                        last_at = last_at.max(Some(root.row.at));
+                        list.push(root);
+                    }
+                }
+            }
             let (mut turns, next_after) = page(&list, args.after)?;
             let turn_files = finish_turns(call, &mut turns);
-            let live = list
-                .last()
-                .is_some_and(|t| fresh.now.0.saturating_sub(t.row.at.0) <= fresh.fresh_for_ms);
+            let live =
+                last_at.is_some_and(|at| fresh.now.0.saturating_sub(at.0) <= fresh.fresh_for_ms);
             let empty = turns.is_empty();
             (
                 done(
@@ -2032,7 +2113,7 @@ fn answer_read(
                         turns,
                         next_after,
                         count: list.len() as u64,
-                        last_at: list.last().map(|t| t.row.at),
+                        last_at,
                         live,
                         turn_files,
                     },

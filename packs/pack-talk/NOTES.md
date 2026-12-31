@@ -1,6 +1,10 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
 ## Thread placement and catch-up
+- `talk.read.room` with `roots_only: true` pages only trunk turns (at most 256). `thread_summaries`
+  lists the returned roots with visible replies, in page order, even for headers. Each gives
+  `root_turn`, `reply_count`, `latest_reply_at` and the first eight distinct replying speakers
+  (`participants`). No reply messages are opened, even for links from a trunk turn.
 - With `placing.thread` and no `placing.head`, a new reply follows the newest visible reply
   by (time, id), or the trunk root if there is none. `read_for_post` fetches the tip even if the
   newest room turn is elsewhere. Quotes and stream hand-overs use that branch too. `continues`
@@ -9,8 +13,10 @@
   current head only when shown.
 - `talk.read.thread` takes `ReadThreadArgs` as before. `ReadThreadInput` adds `include_answers`:
   also show turns answering a visible message of the root or a visible reply, not answers to
-  those extra turns. The root is not a result. Counts, freshness and cursors use this one list
-  ordered by (time, id). The index joins `/t/` to `/n/` by message, confirming the turns in the
+  those extra turns. As before, `OldestFirst` (the default) gives replies without the root.
+  `NewestFirst` walks backwards by (time, id), ending at the root if shown. Counts and freshness
+  cover the whole list in either direction. Pass `next_after` as `after` for the next page.
+  The index joins `/t/` to `/n/` by message, confirming the turns in the
   reader's view. Without the ask marker at this exact place, read the visible room instead
   (TALK-N10). No kept row or declaration changes.
 

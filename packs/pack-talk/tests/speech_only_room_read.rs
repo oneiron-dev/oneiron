@@ -43,6 +43,7 @@ fn read_room_input_speech_only_wire_compat_postcard_and_json() {
             limit: legacy.limit,
             exchange,
             speech_only,
+            roots_only: false,
         };
         let mut bytes = raw(&legacy);
         bytes.extend_from_slice(tail);
@@ -189,6 +190,7 @@ fn speech_only_room_read_omits_tool_traces_keeps_speech_and_metadata_and_leaves_
             limit,
             exchange,
             speech_only,
+            roots_only: false,
         };
         lab.done(who, verbs::READ_ROOM, &input)
     };

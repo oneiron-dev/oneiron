@@ -376,6 +376,11 @@ impl CompiledBody for TalkBody {
                 headers_only: args.limit.is_some(),
                 ..call
             };
+            let rows = if args.roots_only {
+                rows.min(crate::room_pages::FIRST_PAGE_ROWS)
+            } else {
+                rows
+            };
             kept::keep(&call, Ask::Read(ReadAsk::Room(args), rows))
         } else if is(&verbs::READ_THREAD) {
             let args: ReadThreadInput = self.args(name, cx, input)?;

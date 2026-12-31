@@ -120,6 +120,7 @@ fn files(lab: &mut Lab, who: Who, turn: Id) -> Vec<FilePartSeen> {
             limit,
             exchange: false,
             speech_only: false,
+            roots_only: false,
         };
         let page: RoomPageWithFiles = lab.done(who, verbs::READ_ROOM, &ask);
         given.push(page.turn_files);

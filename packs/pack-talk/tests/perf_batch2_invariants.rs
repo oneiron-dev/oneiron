@@ -198,6 +198,7 @@ fn reactions_probe_and_comment_views_avoid_room_wide_fanout() {
             limit: None,
             exchange: false,
             speech_only: false,
+            roots_only: false,
         };
         watched(lab, verbs::READ_ROOM, Changed::new(), |lab| {
             let page: RoomPageWithFiles = lab.done(None, verbs::READ_ROOM, &ask);

@@ -840,6 +840,7 @@ struct Points<'a, 'c> {
     room: Id,
     conv: ConversationId,
     base_key: Vec<u8>,
+    roots_only: bool,
     families: std::cell::OnceCell<Families>,
     turns: RefCell<BTreeMap<Id, Option<(Turn, WrittenOn)>>>,
     messages: RefCell<BTreeMap<Id, Option<Id>>>,
@@ -859,6 +860,7 @@ impl<'a, 'c> Points<'a, 'c> {
             room,
             conv,
             base_key,
+            roots_only: false,
             families: std::cell::OnceCell::new(),
             turns: RefCell::default(),
             messages: RefCell::default(),
@@ -1159,7 +1161,9 @@ impl<'a, 'c> Points<'a, 'c> {
         let mut rows = Merged::new(self.call, self.families(), f, after, want);
         while out.len() < want {
             let Some((_, id)) = rows.next() else { break };
-            if let Some(turn) = self.turn(id) {
+            if let Some(turn) = self.turn(id)
+                && (!self.roots_only || turn.thread.is_none())
+            {
                 out.push((id, turn));
             }
         }
@@ -1281,7 +1285,7 @@ impl<'a, 'c> Points<'a, 'c> {
 
     /// Candidate replies in time order. The key must name the same turn as the value;
     /// only a point read can tell whether that turn is shown in this thread.
-    fn thread_candidates(&self, anchor: Id) -> impl Iterator<Item = (Moment, Id)> {
+    fn thread_candidates(&self, anchor: Id) -> impl DoubleEndedIterator<Item = (Moment, Id)> {
         let prefix = self.link_prefix_cached(THREAD, anchor);
         self.call
             .view
@@ -1292,6 +1296,15 @@ impl<'a, 'c> Points<'a, 'c> {
                 let (at, key_id) = of_time_suffix(key.get(prefix.len()..)?)?;
                 (key_id == id).then_some((at, id))
             })
+    }
+
+    /// The index is only a list of candidates, never proof that a reply is still
+    /// visible. Reuse the turn metadata already read while walking past replies.
+    fn reply_metadata(&self, root: Id) -> impl Iterator<Item = (Id, Moment, Id)> {
+        self.thread_candidates(root).filter_map(move |(at, id)| {
+            let turn = self.turn(id)?;
+            (turn.thread == Some(root) && turn.at == at).then_some((root, at, turn.author))
+        })
     }
 
     /// Include direct answers only. Both a turn and its messages can have ANSWERED
@@ -1440,6 +1453,11 @@ impl Sight for Points<'_, '_> {
         );
         let shown = self.call.view.get(&key).and_then(|index| {
             let turn = postcard::from_bytes::<Id>(&index.body).ok()?;
+            // A trunk answer or quote can point into an unopened thread. As in
+            // the whole-room projection, do not open that message even for a link.
+            if self.roots_only && self.turn(turn)?.thread.is_some() {
+                return None;
+            }
             let row = self.kept(&message_row_key_in(self.conv, turn, *id))?;
             let (message, ..) = message_of(&row)?;
             (message.turn == turn && self.turn_shown(&turn)).then_some(turn)
@@ -1493,6 +1511,21 @@ impl Sight for Points<'_, '_> {
     }
 }
 
+/// Both sources are ordered by (time, id). Reverse the walk, not a page
+/// already cut at the oldest end of the thread.
+fn thread_order<T>(
+    mut rows: impl DoubleEndedIterator<Item = T>,
+    newest: bool,
+) -> impl Iterator<Item = T> {
+    std::iter::from_fn(move || {
+        if newest {
+            rows.next_back()
+        } else {
+            rows.next()
+        }
+    })
+}
+
 /// A read of a room by the index, when this act is shown the room's marker; `None`: the room is read whole, as before
 /// (a room written before the index, or a read its rows cannot answer).
 pub(super) fn read(
@@ -1512,12 +1545,15 @@ pub(super) fn read(
     if !call.cx.place.is_inside(&marker.place) {
         return None;
     }
-    if matches!(ask, ReadAsk::Thread(_) | ReadAsk::Replies(_))
+    let roots_only = matches!(ask, ReadAsk::Room(args) if args.roots_only);
+    if roots_only
+        || matches!(ask, ReadAsk::Thread(_) | ReadAsk::Replies(_))
         || matches!(ask, ReadAsk::TurnModels(args) if args.thread.is_some())
     {
         call.view.get(&links_marker_key(room))?;
     }
-    let points = Points::new(call, room);
+    let mut points = Points::new(call, room);
+    points.roots_only = roots_only;
     let mut texts = BTreeMap::new();
     let answer = match ask {
         ReadAsk::Turn(args) => {
@@ -1536,8 +1572,10 @@ pub(super) fn read(
             let from = match after {
                 None => None,
                 Some(id) => match points.turn(id) {
-                    Some(turn) => Some(time_suffix(f, turn.at, id)),
-                    None => {
+                    Some(turn) if !args.roots_only || turn.thread.is_none() => {
+                        Some(time_suffix(f, turn.at, id))
+                    }
+                    _ => {
                         return Some(Err(page_refused(
                             crate::room_pages::PageRefused::CursorNotInList,
                         )));
@@ -1565,8 +1603,14 @@ pub(super) fn read(
             let head = points
                 .head_for_read()
                 .filter(|head| points.turn_shown(head));
+            let summaries = if args.roots_only {
+                let replies = turns.iter().flat_map(|t| points.reply_metadata(t.turn));
+                super::thread_summaries(&turns, replies)
+            } else {
+                Vec::new()
+            };
             (
-                super::room_page(call, args, turns, next_after, head, read_on),
+                super::room_page(call, args, turns, next_after, head, read_on, summaries),
                 false,
             )
         }
@@ -1664,18 +1708,25 @@ pub(super) fn read(
                         more = true;
                     }
                 };
+                let newest = args.order == Some(RoomOrder::NewestFirst);
                 if args.include_answers {
-                    for (at, id) in points.thread_catchup(args.thread) {
+                    let replies = points.thread_catchup(args.thread);
+                    for (at, id) in thread_order(replies.into_iter(), newest) {
                         take(at, id);
                     }
                 } else {
                     let mut prev_id = None;
-                    for (at, id) in points.thread_candidates(args.thread) {
+                    for (at, id) in thread_order(points.thread_candidates(args.thread), newest) {
                         if prev_id != Some(id) && points.turn_in_thread(id, args.thread) {
                             prev_id = Some(id);
                             take(at, id);
                         }
                     }
+                }
+                if newest
+                    && let Some(root) = points.turn(args.thread).filter(|t| t.thread.is_none())
+                {
+                    take(root.at, args.thread);
                 }
             }
             if !after_found {

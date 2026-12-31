@@ -333,6 +333,7 @@ fn thread_catchup_unified_read_respects_visibility_and_private_thread_isolation_
         after: None,
         rows: None,
         include_answers: true,
+        order: None,
     };
     let at = inside(world("home"), "only a");
     lab.private_thread(at, a);

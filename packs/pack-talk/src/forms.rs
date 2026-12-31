@@ -587,14 +587,19 @@ pub struct ReadRoomInput {
     /// still gives the full turn, including the tools.
     #[serde(default, deserialize_with = "read_asked")]
     pub speech_only: bool,
+    /// Page the trunk alone and summarize visible replies to the roots on this page.
+    #[serde(default, deserialize_with = "read_asked")]
+    pub roots_only: bool,
 }
 
 impl Serialize for ReadRoomInput {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        // In postcard only a suffix can be omitted: speech_only needs the exchange slot.
-        let exchange = self.exchange || (!to.is_human_readable() && self.speech_only);
-        let fields = 5 + usize::from(exchange) + usize::from(self.speech_only);
+        // In postcard only a suffix can be omitted.
+        let speech_only = self.speech_only || (!to.is_human_readable() && self.roots_only);
+        let exchange = self.exchange || (!to.is_human_readable() && speech_only);
+        let fields =
+            5 + usize::from(exchange) + usize::from(speech_only) + usize::from(self.roots_only);
         let mut args = to.serialize_struct("ReadRoomInput", fields)?;
         args.serialize_field("room", &self.room)?;
         args.serialize_field("after", &self.after)?;
@@ -604,8 +609,11 @@ impl Serialize for ReadRoomInput {
         if exchange {
             args.serialize_field("exchange", &self.exchange)?;
         }
-        if self.speech_only {
+        if speech_only {
             args.serialize_field("speech_only", &self.speech_only)?;
+        }
+        if self.roots_only {
+            args.serialize_field("roots_only", &self.roots_only)?;
         }
         args.end()
     }
@@ -951,11 +959,15 @@ impl Serialize for TurnsWithExchanges<'_> {
 fn serialize_page_json<S: serde::Serializer>(
     page: &RoomPageWithSources,
     turn_files: Option<&[TurnFiles]>,
+    thread_summaries: &[RootThreadSummary],
     to: S,
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
     let headers = !page.page.turn_headers.is_empty();
-    let fields = 7 + usize::from(headers) + usize::from(turn_files.is_some());
+    let fields = 7
+        + usize::from(headers)
+        + usize::from(turn_files.is_some())
+        + usize::from(!thread_summaries.is_empty());
     let mut out = to.serialize_struct("RoomPage", fields)?;
     out.serialize_field("after", &page.page.read_on)?;
     out.serialize_field("head", &page.page.head)?;
@@ -981,6 +993,9 @@ fn serialize_page_json<S: serde::Serializer>(
     out.serialize_field("word_sources", &page.word_sources)?;
     if let Some(files) = turn_files {
         out.serialize_field("turn_files", files)?;
+    }
+    if !thread_summaries.is_empty() {
+        out.serialize_field("thread_summaries", thread_summaries)?;
     }
     out.end()
 }
@@ -1021,7 +1036,7 @@ impl Serialize for RoomPageWithSources {
             }
             return (unasked, &self.exchanges).serialize(to);
         }
-        serialize_page_json(self, None, to)
+        serialize_page_json(self, None, &[], to)
     }
 }
 
@@ -1039,6 +1054,8 @@ struct PageFields {
     word_sources: Vec<WordSource>,
     #[serde(default)]
     turn_files: Vec<TurnFiles>,
+    #[serde(default)]
+    thread_summaries: Vec<RootThreadSummary>,
 }
 
 /// A turn of that text: the fields of a [`TurnSeen`], then its exchange.
@@ -1089,6 +1106,7 @@ impl PageFields {
                 exchanges,
             },
             turn_files: self.turn_files,
+            thread_summaries: self.thread_summaries,
         }
     }
 }
@@ -1101,10 +1119,27 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
 
 // TurnFiles is nested in a vector: appending fields inside each element would eat the
 // next turn's bytes. Keep the old vector intact and put presentations after the whole page.
-#[derive(Serialize)]
-struct Parts<'a>(#[serde(serialize_with = "write_parts")] &'a [TurnFiles]);
+struct Parts<'a> {
+    files: &'a [TurnFiles],
+    // read_parts always tries to read a second vector. Only at EOF can it be omitted.
+    followed: bool,
+}
+
+impl Serialize for Parts<'_> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        serialize_parts(self.files, self.followed, to)
+    }
+}
 
 fn write_parts<S: serde::Serializer>(parts: &[TurnFiles], to: S) -> Result<S::Ok, S::Error> {
+    serialize_parts(parts, false, to)
+}
+
+fn serialize_parts<S: serde::Serializer>(
+    parts: &[TurnFiles],
+    followed: bool,
+    to: S,
+) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeSeq;
     if to.is_human_readable() {
         return parts.serialize(to);
@@ -1135,7 +1170,7 @@ fn write_parts<S: serde::Serializer>(parts: &[TurnFiles], to: S) -> Result<S::Ok
         .iter()
         .filter(|p| !p.views.is_empty() || !p.comments.is_empty())
         .count();
-    if rich_count == 0 {
+    if rich_count == 0 && !followed {
         FilesSeq(parts).serialize(to)
     } else {
         (FilesSeq(parts), RichSeq(parts, rich_count)).serialize(to)
@@ -1174,27 +1209,51 @@ fn read_parts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<TurnFiles
     Ok(parts)
 }
 
-/// What `talk.read.room` answers: the page, and the files of its turns, whole or as headers. With none it is the page
-/// alone, byte for byte; in JSON `turn_files` sits beside `turns`.
+/// Replies visible to this reader under one root on a room page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootThreadSummary {
+    pub root_turn: Id,
+    pub reply_count: u32,
+    pub latest_reply_at: Moment,
+    /// Up to eight distinct speakers, in order of first visible reply.
+    pub participants: Vec<Id>,
+}
+
+/// What `talk.read.room` answers: the page and optional tails, whole or as headers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomPageWithFiles {
     pub page: RoomPageWithSources,
     /// The files of the page's turns that hold one, in its order.
     pub turn_files: Vec<TurnFiles>,
+    /// On roots-only reads, roots with at least one visible reply, in page order.
+    pub thread_summaries: Vec<RootThreadSummary>,
 }
 
 impl Serialize for RoomPageWithFiles {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let RoomPageWithFiles { page, turn_files } = self;
-        if turn_files.is_empty() {
+        let Self {
+            page,
+            turn_files,
+            thread_summaries,
+        } = self;
+        let followed = !thread_summaries.is_empty();
+        if turn_files.is_empty() && !followed {
             return page.serialize(to);
         }
         if !to.is_human_readable() {
-            // The files are the third tail: the exchanges before them are written whether there are any or not.
-            let unasked = (&page.page, &page.word_sources);
-            return (unasked, &page.exchanges, Parts(turn_files)).serialize(to);
+            let parts = Parts {
+                files: turn_files,
+                followed,
+            };
+            let with_files = (&page.page, &page.word_sources, &page.exchanges, parts);
+            return if followed {
+                (with_files, thread_summaries).serialize(to)
+            } else {
+                with_files.serialize(to)
+            };
         }
-        serialize_page_json(page, Some(turn_files), to)
+        let files = (!turn_files.is_empty()).then_some(turn_files.as_slice());
+        serialize_page_json(page, files, thread_summaries, to)
     }
 }
 
@@ -1209,6 +1268,8 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
             exchanges: Vec<TurnExchange>,
             #[serde(deserialize_with = "read_parts")]
             turn_files: Vec<TurnFiles>,
+            #[serde(default, deserialize_with = "read_tail")]
+            thread_summaries: Vec<RootThreadSummary>,
         }
         let answer = if from.is_human_readable() {
             PageFields::deserialize(from)?.apart()
@@ -1218,6 +1279,7 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
                 word_sources,
                 exchanges,
                 turn_files,
+                thread_summaries,
             } = Wire::deserialize(from)?;
             Self {
                 page: RoomPageWithSources {
@@ -1226,6 +1288,7 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
                     exchanges,
                 },
                 turn_files,
+                thread_summaries,
             }
         };
         let read = &answer.page;
@@ -1240,6 +1303,14 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
             (h.turn, start)
         });
         let mut shown = whole.chain(headers);
+        let mut roots = shown.clone();
+        for summary in &answer.thread_summaries {
+            if !roots.any(|(turn, _)| turn == summary.root_turn) {
+                return Err(serde::de::Error::custom(
+                    "expected thread summaries of distinct turns in page order",
+                ));
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for source in &read.word_sources {
             let told = shown.find(|(turn, _)| *turn == source.turn);
@@ -1297,7 +1368,7 @@ where
     from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
-/// `talk.read.thread`: the thread of the trunk turn `thread`, root first, with no forks.
+/// `talk.read.thread`: replies under the trunk turn `thread`, oldest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadThreadArgs {
     pub room: Id,
@@ -1318,6 +1389,9 @@ pub struct ReadThreadInput {
     /// visible replies) alongside in-thread replies, merged in monotonic `(at, turn_id)` order.
     #[serde(default, deserialize_with = "read_asked")]
     pub include_answers: bool,
+    /// OldestFirst (default) pages replies forward. NewestFirst pages back through the visible root.
+    #[serde(default, deserialize_with = "read_tail")]
+    pub order: Option<RoomOrder>,
 }
 
 impl From<ReadThreadArgs> for ReadThreadInput {
@@ -1328,6 +1402,7 @@ impl From<ReadThreadArgs> for ReadThreadInput {
             after: args.after,
             rows: args.rows,
             include_answers: false,
+            order: None,
         }
     }
 }
@@ -1335,14 +1410,19 @@ impl From<ReadThreadArgs> for ReadThreadInput {
 impl Serialize for ReadThreadInput {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let tail = self.include_answers || to.is_human_readable();
-        let mut args = to.serialize_struct("ReadThreadInput", 4 + usize::from(tail))?;
+        let has_order = self.order.is_some();
+        let has_include = self.include_answers || has_order || to.is_human_readable();
+        let fields = 4 + usize::from(has_include) + usize::from(has_order);
+        let mut args = to.serialize_struct("ReadThreadInput", fields)?;
         args.serialize_field("room", &self.room)?;
         args.serialize_field("thread", &self.thread)?;
         args.serialize_field("after", &self.after)?;
         args.serialize_field("rows", &self.rows)?;
-        if tail {
+        if has_include {
             args.serialize_field("include_answers", &self.include_answers)?;
+        }
+        if has_order {
+            args.serialize_field("order", &self.order)?;
         }
         args.end()
     }
@@ -2005,7 +2085,15 @@ impl Serialize for RelayTurnRead {
                 return (read, relay).serialize(to);
             }
             // The files are the second tail: the byte that says "no relay" stands before them.
-            return (read, relay, Parts(files)).serialize(to);
+            return (
+                read,
+                relay,
+                Parts {
+                    files,
+                    followed: false,
+                },
+            )
+                .serialize(to);
         }
         use serde::ser::SerializeStruct;
         let turn = self
