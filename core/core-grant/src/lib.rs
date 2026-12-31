@@ -55,7 +55,7 @@ pub use fold::{
     ACT_KINDS, GrantPart, Handed, ProvedBy, SignerProves, act_kinds, chain_to_owner, default_grants_digest, fold_act, fold_act_handed, fold_act_proved, grants_of_holder, lapse_due, pack_give,
     pack_give_draft, person_signing, place_of_act, take_back_drafts, would_leave_no_owner,
 };
-pub use ends::{ActAt, EndCause, Ended, Ends, ProvedEnd, ends_of, stands_for};
+pub use ends::{ActAt, EndActMeta, EndCause, Ended, Ends, ProvedEnd, ends_of, stands_for};
 pub use rule::{GrantRule, RuleHanded};
 pub use judge::{
     Allowed, Basis, Under, Verdict, WorkBinding, admitted_grant, is_owner, judge, judge_act,

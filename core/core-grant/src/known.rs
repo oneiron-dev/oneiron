@@ -20,6 +20,7 @@ impl GrantPart {
     pub(crate) fn as_known(&self, known: &BTreeSet<ActId>) -> GrantPart {
         let unseen = |act: &Option<ActId>| act.is_some_and(|a| !known.contains(&a));
         let mut out = self.clone();
+        out.end_acts.retain(|act, _| known.contains(act));
         out.house_room_grants.clear();
         out.house_room_by_holder.clear();
         out.grants.retain(|_, e| !unseen(&e.started_by));

@@ -780,6 +780,7 @@ pub(crate) fn revoke(
     part: &mut GrantPart,
     id: GrantId,
     d: &Decided,
+    meta: Option<crate::EndActMeta>,
     people: &PeoplePart,
     table: Result<&RoleTable, &Refusal>,
     chain: &ParentChain,
@@ -819,6 +820,7 @@ pub(crate) fn revoke(
     drop(auth);
     if let Some(c) = part.circles.clauses.get_mut(&id) {
         c.revocations.insert(d.seed);
+        part.remember_end(d.act_id, meta);
     }
     Ok(())
 }

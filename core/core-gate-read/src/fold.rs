@@ -1400,7 +1400,7 @@ pub(super) fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
         return;
     }
     if let Some(out) = act.read::<people_acts::PutOut>() {
-        core_grant::fold::holder_went_out(&mut f.grant, out.person, Some(act.id()));
+        core_grant::fold::holder_went_out_by_act(&mut f.grant, out.person, act);
         f.refresh_owners();
     }
 }

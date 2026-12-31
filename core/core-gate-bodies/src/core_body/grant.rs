@@ -21,7 +21,7 @@ use core_rows::scope::Moment;
 use core_decls::setting::{Loss, Value};
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "grant_openings.rs"]
 mod grant_openings;
@@ -568,36 +568,47 @@ fn take_back(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 /// (`WithinReach`, by the reach the Grant was given at). The ends are read from that list alone.
 fn show(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
-    let within = facts.folded.grant.all().filter(|(g, _)| reach.covers_reach(&g.reach));
+    let mut covered = HashMap::new();
+    let within = facts.folded.grant.all().filter(|(g, _)| match &g.reach {
+        Reach::At(place) if place.is_inside(&cx.place) => true,
+        other => *covered.entry(*other).or_insert_with(|| reach.covers_reach(other)),
+    });
     let grants: Vec<_> = within.map(|(g, s)| (g.clone(), s)).collect();
     let ended = grants.iter().filter(|(_, s)| *s == GrantState::Ended);
-    let ends = ended.filter_map(|(g, _)| end_seen(view, facts, g.id)).collect();
+    let mut legacy = HashMap::new();
+    let ends = ended.filter_map(|(g, _)| end_seen(view, facts, g.id, &mut legacy)).collect();
     let openings = grant_openings::shown(view, facts, &grants);
     let shown = Shown { grants, ends, openings };
     Ok(CoreAnswer { output: output(&shown), batch: Batch::new(), acts: Vec::new() })
 }
 
-/// How one shown Grant ended: Grant's cause, and the moment and the person of the act that ended
-/// it, read from that act as the log holds it. No such act here (one machine with no root, or an
-/// act this log lacks): no moment and nobody. Never a stand-in: not an Owner, not the giver.
+/// How one shown Grant ended. Only old folds without the signed facts need the log.
+/// An end can reach many Grants; remember a missing act as well as a present one.
 fn end_seen(
     view: &dyn View,
     facts: &CoreFacts<'_>,
     grant: core_grant::GrantId,
+    legacy: &mut HashMap<core_vault::ActId, Option<(Moment, Option<PersonId>)>>,
 ) -> Option<GrantEndSeen> {
     let ended = facts.folded.grant.end_of(&grant)?;
-    let act = ended.by.and_then(|by| core_vault::log::act(view, &by));
-    let ended_at = act.as_ref().map(|a| a.body.at);
-    // A lapse is the core's own upkeep, signed by the key of the machine that saw the end pass:
-    // a Grant that ran out by its own end was taken by nobody.
-    let taken = act.filter(|_| ended.cause != core_grant::EndCause::RanOut);
-    let ended_by = taken.and_then(|a| signer_person(&facts.folded.people, &a.body));
+    let details = |meta: core_grant::EndActMeta| {
+        (meta.at, signer_person(&facts.folded.people, &meta))
+    };
+    let act = ended.meta.map(details).or_else(|| {
+        let by = ended.by?;
+        *legacy.entry(by).or_insert_with(|| {
+            core_vault::log::act(view, &by).map(|act| details((&act.body).into()))
+        })
+    });
+    let (ended_at, signer) = act.unzip();
+    // A lapse is the core's own upkeep, never a take-back by the signing machine.
+    let ended_by = signer.flatten().filter(|_| ended.cause != core_grant::EndCause::RanOut);
     Some(GrantEndSeen { grant, cause: ended.cause, ended_at, ended_by })
 }
 
 /// The person an act's signer speaks for, as People holds the key, when the act names no other
 /// actor (People's first rule of `whom_signer_proves`). A key that speaks for nobody: `None`.
-fn signer_person(people: &core_people::PeoplePart, act: &core_vault::ActBody) -> Option<PersonId> {
+fn signer_person(people: &core_people::PeoplePart, act: &core_grant::EndActMeta) -> Option<PersonId> {
     let person = people.person_of_key(&act.signer)?;
     act.actor.is_none_or(|actor| actor == person.0).then_some(person)
 }
@@ -645,6 +656,82 @@ fn give_own_data(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let g: OwnDataGive = args(&GIVE_OWN_DATA, input)?;
     let reach = g.reach;
     grant_act(cx, view, facts, act_kinds::OWN_DATA_GIVE, core_grant::fold::payload(&g), &reach)
+}
+
+#[cfg(test)]
+mod core_body {
+    use super::super::testing::*;
+    use super::*;
+
+    #[test]
+    fn grant_show_matches_the_log_with_one_judgement_per_outer_reach() {
+        use core_grant::EndCause;
+        use core_rows::store::{Row, RowKey};
+        use proofs_host::grant_history::grant_history;
+        use std::cell::Cell;
+
+        struct Counting<'a> {
+            view: &'a dyn View,
+            acts: Cell<usize>,
+            projects: Cell<usize>,
+        }
+
+        impl Counting<'_> {
+            fn count(&self, table: &Name) {
+                if *table == core_vault::log::TABLE_ACT {
+                    self.acts.set(self.acts.get() + 1);
+                }
+                if *table == core_project::TABLE_IN_FORCE {
+                    self.projects.set(self.projects.get() + 1);
+                }
+            }
+        }
+
+        impl View for Counting<'_> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                self.count(&key.table);
+                self.view.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                self.count(table);
+                self.view.scan(table, prefix)
+            }
+            fn seq(&self) -> u64 {
+                self.view.seq()
+            }
+        }
+
+        let history = grant_history();
+        let mut bed = Bed::new();
+        let mut cx = bed.cx(history.owner, "show");
+        cx.place = history.here;
+        bed.folded.rooted = true;
+        bed.folded.people = history.people.into();
+        bed.folded.grant = history.folded.into();
+        let view = Counting {
+            view: &history.log,
+            acts: Cell::new(0),
+            projects: Cell::new(0),
+        };
+        let run = verb(SHOW.as_str()).run;
+        let input = frame(&());
+        let fast = run(&cx, &view, &input, &bed.facts()).unwrap().output;
+        assert_eq!(view.acts.get(), 0);
+        assert_eq!(view.projects.get(), 2, "vault and the other project only");
+        bed.folded.grant = history.legacy.into();
+        let from_log = run(&cx, &view, &input, &bed.facts()).unwrap().output;
+        assert_eq!(view.acts.get(), 4, "one read per distinct visible end");
+        assert!(fast == from_log, "the complete Shown bytes must agree");
+        let shown: Shown = postcard::from_bytes(&fast).unwrap();
+        assert_eq!(shown.grants.len(), 2_000);
+        assert_eq!(shown.ends.len(), 1_500);
+        assert!(shown.openings.is_empty());
+        for cause in [EndCause::TakenBack, EndCause::GivenUp, EndCause::RanOut] {
+            let end = shown.ends.iter().find(|e| e.cause == cause).unwrap();
+            assert!(end.ended_at.is_some());
+            assert_eq!(end.ended_by.is_none(), cause == EndCause::RanOut);
+        }
+    }
 }
 
 #[cfg(test)]

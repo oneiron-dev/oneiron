@@ -31,7 +31,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 mod field_help;
 mod model_ids;
@@ -65,12 +65,20 @@ struct Typed {
     /// The form's fields as a JSON Schema, read off its type ([`crate::shape::schema`]).
     schema: fn() -> Value,
     /// That schema, read once: a refused call and the check for fields the form does not have read it.
-    read: std::sync::Arc<std::sync::OnceLock<Value>>,
+    read: Arc<OnceLock<Value>>,
+    inspect_rows: fn(&Value) -> bool,
+    may_contain_rows: Arc<OnceLock<bool>>,
 }
 
 impl Typed {
     fn fields(&self) -> &Value {
         self.read.get_or_init(self.schema)
+    }
+
+    fn may_contain_rows(&self) -> bool {
+        *self
+            .may_contain_rows
+            .get_or_init(|| (self.inspect_rows)(self.fields()))
     }
 
     /// The bytes of `value`, whose short references are written out in it first.
@@ -88,6 +96,72 @@ impl Typed {
             let at = crate::wants::place(&first, &why, value, self.fields());
             NotTaken { why, at, unknown }
         })
+    }
+}
+
+/// The schema probe stops a tuple at the first value that rejects its stand-in. In
+/// `Shown.grants` the Grant does so, leaving `{}` for the state. Ask that field's
+/// actual second type separately, without changing the schema published at the door.
+fn shown_may_contain_rows(schema: &Value) -> bool {
+    use core_gate_bodies::core_body::part_b::grant::Shown;
+
+    fn pairs<S: DeserializeOwned>(
+        schema: &Value,
+        _: fn(&Shown) -> &Vec<(core_grant::Grant, S)>,
+    ) -> bool {
+        schema
+            .pointer("/items/prefixItems/0")
+            .is_none_or(may_contain_rows)
+            || may_contain_rows(&crate::shape::schema::<S>())
+    }
+
+    let Some(fields) = schema.get("properties").and_then(Value::as_object) else {
+        return true;
+    };
+    fields.iter().any(|(field, schema)| match field.as_str() {
+        "grants" => pairs(schema, |shown| &shown.grants),
+        _ => may_contain_rows(schema),
+    })
+}
+
+/// Read only the shapes emitted by `shape::schema`. Its `properties` are the fields of a
+/// struct, not an open map. Optional fields can disappear when the value is written.
+/// Unknown, dynamic and recursive shapes must still go through `open_rows`.
+fn may_contain_rows(schema: &Value) -> bool {
+    for choice in ["anyOf", "oneOf"] {
+        if let Some(variants) = schema.get(choice).and_then(Value::as_array) {
+            return variants.is_empty() || variants.iter().any(may_contain_rows);
+        }
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("string" | "null" | "boolean" | "number" | "integer") => false,
+        Some("array") => {
+            if let Some(items) = schema.get("prefixItems").and_then(Value::as_array) {
+                // A fixed tuple, including the (Grant, GrantState) pairs in grant.show.
+                schema.get("maxItems").and_then(Value::as_u64) != Some(items.len() as u64)
+                    || items.iter().any(may_contain_rows)
+            } else {
+                schema.get("items").is_none_or(may_contain_rows)
+            }
+        }
+        Some("object") => {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            if let Some(extra) = schema.get("additionalProperties")
+                && extra != false
+            {
+                // A homogeneous integer map (Grant.line_maxima) can neither be a row
+                // nor hold one. Otherwise leave maps with dynamic keys to the walker.
+                return properties.is_some() || extra.get("type").is_none_or(|t| t != "integer");
+            }
+            let Some(fields) = properties else {
+                return true;
+            };
+            ["kind", "place", "stamp", "body"]
+                .iter()
+                .all(|name| fields.contains_key(*name))
+                || fields.values().any(may_contain_rows)
+        }
+        _ => true,
     }
 }
 
@@ -201,6 +275,14 @@ impl FormWalker for Forms {
                 to_model: bytes_to_model::<T>,
                 schema: crate::shape::schema::<T>,
                 read: Default::default(),
+                inspect_rows: if std::any::TypeId::of::<T>()
+                    == std::any::TypeId::of::<core_gate_bodies::core_body::part_b::grant::Shown>()
+                {
+                    shown_may_contain_rows
+                } else {
+                    may_contain_rows
+                },
+                may_contain_rows: Default::default(),
             },
         );
     }
@@ -240,6 +322,13 @@ impl std::fmt::Display for NotTheForm {
         }
         Ok(())
     }
+}
+
+struct RpcForms<'a> {
+    input: &'a Name,
+    output: &'a Name,
+    input_form: &'a Typed,
+    output_form: &'a Typed,
 }
 
 /// One verb's typed call binding projected from the verb table and the walked forms.
@@ -466,10 +555,7 @@ impl Forms {
         if self.bytes.contains(form) {
             return Some(Value::String(core_base::hex::encode(bytes)));
         }
-        let mut value = (self.typed.get(form)?.to_text)(bytes).ok()?;
-        self.show_sources(verb, &mut value, Forms::output);
-        self.open_rows(&mut value, Forms::open_body);
-        Some(value)
+        self.typed_output(verb, self.typed.get(form)?, bytes, false)
     }
 
     /// [`Forms::output`] as a model reads it: each id and each whole place that has a short reference
@@ -480,9 +566,32 @@ impl Forms {
         if self.model.is_empty() || self.bytes.contains(form) {
             return self.output(verb, bytes);
         }
-        let mut value = (self.typed.get(form)?.to_model)(bytes, &self.model)?;
-        self.show_sources(verb, &mut value, Forms::model_output);
-        self.open_rows(&mut value, Forms::open_body_for_model);
+        self.typed_output(verb, self.typed.get(form)?, bytes, true)
+    }
+
+    fn typed_output(&self, verb: &Name, typed: &Typed, bytes: &[u8], model: bool) -> Option<Value> {
+        let mut value = if model {
+            (typed.to_model)(bytes, &self.model)?
+        } else {
+            (typed.to_text)(bytes).ok()?
+        };
+        let sources = view_sources::has_sources(verb);
+        if sources {
+            let shown = if model {
+                Forms::model_output
+            } else {
+                Forms::output
+            };
+            self.show_sources(verb, &mut value, shown);
+        }
+        if sources || typed.may_contain_rows() {
+            let open = if model {
+                Forms::open_body_for_model
+            } else {
+                Forms::open_body
+            };
+            self.open_rows(&mut value, open);
+        }
         Some(value)
     }
 
@@ -508,20 +617,29 @@ impl Forms {
             .collect()
     }
 
-    /// The projected binding of `verb`, or `None` when [`Self::rpc_bindings`] would not emit it.
-    pub fn rpc_binding(&self, verb: &Name) -> Option<RpcFormBinding> {
+    /// The same eligibility rule for discovery and calls. Only discovery owns schemas.
+    fn rpc_forms(&self, verb: &Name) -> Option<RpcForms<'_>> {
         let (input, output) = self.verbs.get(verb)?;
         if self.bytes.contains(input) || self.bytes.contains(output) {
             return None;
         }
-        let input_form = self.typed.get(input)?;
-        let output_form = self.typed.get(output)?;
+        Some(RpcForms {
+            input,
+            output,
+            input_form: self.typed.get(input)?,
+            output_form: self.typed.get(output)?,
+        })
+    }
+
+    /// The projected binding of `verb`, or `None` when [`Self::rpc_bindings`] would not emit it.
+    pub fn rpc_binding(&self, verb: &Name) -> Option<RpcFormBinding> {
+        let binding = self.rpc_forms(verb)?;
         Some(RpcFormBinding {
             verb: verb.clone(),
-            input: input.clone(),
-            output: output.clone(),
-            input_schema: input_form.fields().clone(),
-            output_schema: output_form.fields().clone(),
+            input: binding.input.clone(),
+            output: binding.output.clone(),
+            input_schema: binding.input_form.fields().clone(),
+            output_schema: binding.output_form.fields().clone(),
         })
     }
 
@@ -532,8 +650,8 @@ impl Forms {
         verb: &Name,
         mut args: Value,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
-        let binding = self.rpc_binding(verb)?;
-        let typed = self.typed.get(&binding.input)?;
+        let binding = self.rpc_forms(verb)?;
+        let typed = binding.input_form;
         canonical_setting_key(verb, &mut args);
         if let Err(refused) = self.questions_written_out(verb, &mut args, false) {
             return Some(Err(refused));
@@ -541,18 +659,15 @@ impl Forms {
         let schema = typed.fields();
         let taken = typed
             .take(&self.model, &args)
-            .map_err(|not| refused_form(verb, &binding.input, not.why, not.at));
-        Some(stray_or_bytes(verb, &binding.input, &args, schema, taken))
+            .map_err(|not| refused_form(verb, binding.input, not.why, not.at));
+        Some(stray_or_bytes(verb, binding.input, &args, schema, taken))
     }
 
     /// JSON of `verb`'s typed output for `bytes`, rows opened as [`Forms::output`] opens them.
     /// `None`: the verb does not project, or the bytes are not that form. No hex fallback.
     pub fn rpc_result_value(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
-        let binding = self.rpc_binding(verb)?;
-        let mut value = (self.typed.get(&binding.output)?.to_text)(bytes).ok()?;
-        self.show_sources(verb, &mut value, Forms::output);
-        self.open_rows(&mut value, Forms::open_body);
-        Some(value)
+        let binding = self.rpc_forms(verb)?;
+        self.typed_output(verb, binding.output_form, bytes, false)
     }
 }
 
@@ -769,6 +884,136 @@ mod tests {
 
     fn forms() -> Forms {
         Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
+    }
+
+    #[test]
+    fn the_row_walk_is_reserved_for_rows_and_open_shapes() {
+        use core_gate_bodies::core_body::part_a::{memory, pack};
+        use core_gate_bodies::core_body::part_b::grant;
+        use core_rows::store::Row;
+
+        let mut forms = forms();
+        pack_notes::forms(&mut forms);
+        for verb in [pack::LIST_VERBS, grant::SHOW] {
+            let output = forms.rpc_forms(&verb).unwrap().output_form;
+            assert!(!output.may_contain_rows(), "{verb}: {}", output.fields());
+        }
+        let notes = &forms.typed[&pack_notes::forms::names::NOTES];
+        assert!(!notes.may_contain_rows(), "{}", notes.fields());
+        for verb in [memory::READ_BY_KIND, memory::READ_ROW] {
+            let output = forms.rpc_forms(&verb).unwrap().output_form;
+            assert!(output.may_contain_rows(), "{verb}");
+        }
+        for schema in [
+            crate::shape::schema::<Row>(),
+            crate::shape::schema::<memory::SeenRow>(),
+            crate::shape::schema::<Value>(),
+            crate::shape::schema::<BTreeMap<String, Value>>(),
+            json!({"type":"array", "items":true}),
+            json!({"type":"object", "additionalProperties":true}),
+        ] {
+            assert!(may_contain_rows(&schema), "{schema}");
+        }
+    }
+
+    #[test]
+    fn rpc_conversion_does_not_load_the_opposite_schema() {
+        use core_gate_bodies::core_body::part_a::pack::LIST_VERBS;
+        use core_gate_bodies::core_body::part_b::grant::SHOW;
+        let forms = forms();
+        forms
+            .rpc_request_bytes(&SHOW, Value::Null)
+            .unwrap()
+            .unwrap();
+        assert!(
+            forms
+                .rpc_forms(&SHOW)
+                .unwrap()
+                .output_form
+                .read
+                .get()
+                .is_none()
+        );
+        forms.rpc_result_value(&LIST_VERBS, &[0]).unwrap();
+        assert!(
+            forms
+                .rpc_forms(&LIST_VERBS)
+                .unwrap()
+                .input_form
+                .read
+                .get()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn all_three_outputs_match_the_full_walk_with_and_without_rows() {
+        use core_gate_bodies::core_body::part_a::memory::{READ_BY_KIND, SeenRow};
+        use core_gate_bodies::core_body::part_b::grant::{SHOW, Shown};
+        use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Holder, Reach};
+        use core_rows::memory::{EntityId, Writer, WriterClass, edge_key};
+        use core_rows::store::Row;
+        use proofs_host::models::{encode, id, stamp};
+
+        let forms = forms().with_model_ids(
+            Arc::new(|_| None),
+            Arc::new(|key| (key == id("writer")).then(|| "p1".to_string())),
+        );
+        let place = Place::whole_world(id("world"));
+        let edge = EdgeBody {
+            from: EntityId(id("from")),
+            to: EntityId(id("to")),
+            relation: Name::new("home.links"),
+            weight: 1.0,
+            level: 0,
+            writer: Writer {
+                id: id("writer"),
+                class: WriterClass::Human,
+            },
+        };
+        let row = Row::new(TABLE_EDGE, place, stamp("edge"), encode(&edge));
+        let seen = vec![SeenRow {
+            key: edge_key(edge.from, edge.to, &edge.relation),
+            version: row.version(),
+            row,
+        }];
+        let grant = Grant::new(
+            GrantId(id("grant")),
+            Holder::person(id("writer")),
+            None,
+            [core_grant::powers::READ].into(),
+            Reach::At(place),
+            Giver::Root,
+            None,
+            GrantKind::Ordinary,
+        );
+        let shown = Shown {
+            grants: vec![(grant, GrantState::Standing)],
+            ends: vec![],
+            openings: vec![],
+        };
+        for (verb, bytes) in [(READ_BY_KIND, encode(&seen)), (SHOW, encode(&shown))] {
+            let typed = forms.rpc_forms(&verb).unwrap().output_form;
+            let mut plain = (typed.to_text)(&bytes).unwrap();
+            let mut short = (typed.to_model)(&bytes, &forms.model).unwrap();
+            forms.open_rows(&mut plain, Forms::open_body);
+            forms.open_rows(&mut short, Forms::open_body_for_model);
+            if verb == READ_BY_KIND {
+                assert_eq!(plain[0]["row"]["body"], json!(edge));
+            }
+            assert_ne!(plain, short);
+            let json = |value| serde_json::to_vec(&value).unwrap();
+            let expected = json(plain);
+            assert_eq!(json(forms.output(&verb, &bytes).unwrap()), expected);
+            assert_eq!(
+                json(forms.rpc_result_value(&verb, &bytes).unwrap()),
+                expected
+            );
+            assert_eq!(
+                json(forms.model_output(&verb, &bytes).unwrap()),
+                json(short)
+            );
+        }
     }
 
     #[test]

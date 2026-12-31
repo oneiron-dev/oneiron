@@ -34,5 +34,6 @@ postcard = { workspace = true }
 
 [dev-dependencies]
 core-store = { workspace = true }
+proofs-host = { workspace = true }
 proofs-harness = { workspace = true }
 tempfile = { workspace = true }

@@ -3,7 +3,7 @@
 //! before, the act, and the values handed down (step 2, 4.1 rule 2). The same rules run on one
 //! machine with no root, where the rows are the state ([`crate::rows::apply_on_one_machine`]).
 
-use crate::ends::{EndCause, Ended, reached_by, reaches_whole};
+use crate::ends::{EndActMeta, EndCause, Ended, reached_by, reaches_whole};
 use crate::judge::{Basis, holds, is_owner_grant, owner_grant_of, owners};
 use crate::pass::{Pass, PassEndReason, PassId, pass_of_ask};
 use crate::role_table::{RoleTable, powers, roles};
@@ -388,6 +388,10 @@ pub struct GrantPart {
     pub(crate) pacts: BTreeMap<PactId, Pact>,
     /// Each take-back's act and the Grant it ended, by holder (GR-3).
     pub(crate) take_backs: BTreeMap<Holder, Vec<(ActId, GrantId)>>,
+    /// One signed body can end many Grants, including gives folded after the end.
+    /// Keep its display facts once, independently of which end each entry selects.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) end_acts: BTreeMap<ActId, EndActMeta>,
     pub(crate) first_done: bool,
     #[serde(default)]
     pub(crate) circles: crate::circles::CircleBook,
@@ -575,24 +579,26 @@ impl GrantPart {
             id = parent;
         }
     }
+    pub(crate) fn remember_end(&mut self, by: Option<ActId>, meta: Option<EndActMeta>) {
+        if let Some((id, meta)) = by.zip(meta) {
+            self.end_acts.insert(id, meta);
+        }
+    }
+
     /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
     pub fn end_of(&self, id: &GrantId) -> Option<Ended> {
+        let ended = |by: Option<ActId>, cause: Option<EndCause>| Ended {
+            by,
+            cause: cause.unwrap_or(EndCause::TakenBack),
+            meta: by.and_then(|act| self.end_acts.get(&act).copied()),
+        };
         if let Some(e) = self.grants.get(id) {
-            return (e.state == GrantState::Ended).then(|| Ended {
-                by: e.ended_by,
-                cause: e.cause.unwrap_or(EndCause::TakenBack),
-            });
+            return (e.state == GrantState::Ended).then(|| ended(e.ended_by, e.cause));
         }
         if let Some(e) = self.legacy_openings.get(id) {
-            return (e.grant.state == GrantState::Ended).then(|| Ended {
-                by: e.ended_by,
-                cause: e.cause.unwrap_or(EndCause::TakenBack),
-            });
+            return (e.grant.state == GrantState::Ended).then(|| ended(e.ended_by, e.cause));
         }
-        self.legacy_take_backs.get(id).map(|r| Ended {
-            by: r.ended_by,
-            cause: r.cause.unwrap_or(EndCause::TakenBack),
-        })
+        self.legacy_take_backs.get(id).map(|r| ended(r.ended_by, r.cause))
     }
     /// Every Grant with its standing, explicit Grants in id order followed by derived house-room Grants.
     pub fn all(&self) -> impl Iterator<Item = (&Grant, GrantState)> {
@@ -967,6 +973,7 @@ pub fn fold_act_proved_rooted_opened(
         &act.body.payload,
         act.id(),
         act.body.at,
+        Some(EndActMeta::from(&act.body)),
         proves.actor(),
         proves.carries_owning(),
         handed.people,
@@ -992,6 +999,7 @@ pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, p
         &act.payload,
         ActId(act.id),
         act.at,
+        None, // ActParts carries only the signer id, not the key or actor.
         proves.actor(),
         proves.carries_owning(),
         handed.people,
@@ -1021,6 +1029,7 @@ fn fold_signed(
         &act.body.payload,
         act.id(),
         act.body.at,
+        Some(EndActMeta::from(&act.body)),
         signer,
         owning,
         people,
@@ -1040,6 +1049,7 @@ fn fold_decided(
     payload: &[u8],
     id: ActId,
     at: Moment,
+    meta: Option<EndActMeta>,
     signer: Result<PersonId, Refusal>,
     owning: bool,
     people: &PeoplePart,
@@ -1055,7 +1065,9 @@ fn fold_decided(
     };
     let decided = Decided { signer, unsigned, seed: id.0, act_id: Some(id), at, history: History::Ancestors(history), root_holder, owning };
     let mut next = part.clone();
-    apply_opened(&mut next, kind, payload, &decided, people, role_table, chain, pact_opening)?;
+    apply_opened(
+        &mut next, kind, payload, &decided, meta, people, role_table, chain, pact_opening,
+    )?;
     *part = next;
     Ok(())
 }
@@ -1154,7 +1166,7 @@ pub(crate) fn apply(
     role_table: &Value,
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
-    apply_opened(part, kind, bytes, d, people, role_table, chain, || {
+    apply_opened(part, kind, bytes, d, None, people, role_table, chain, || {
         core_decls::grant::GrantBasis::None
     })
 }
@@ -1165,6 +1177,7 @@ fn apply_opened(
     kind: &Name,
     bytes: &[u8],
     d: &Decided,
+    meta: Option<EndActMeta>,
     people: &PeoplePart,
     role_table: &Value,
     chain: &ParentChain,
@@ -1201,9 +1214,9 @@ fn apply_opened(
     } else if *kind == k::NARROW {
         narrow(part, decode(bytes)?, d, people, table, chain)
     } else if *kind == k::TAKE_BACK {
-        take_back(part, decode(bytes)?, d, people, table, chain)
+        take_back(part, decode(bytes)?, d, meta, people, table, chain)
     } else if *kind == k::LAPSE {
-        lapse(part, decode(bytes)?, d)
+        lapse(part, decode(bytes)?, d, meta)
     } else if *kind == k::OWN_DATA_GIVE {
         own_data_give(part, decode(bytes)?, d, people)
     } else if *kind == k::PASS_MAKE {
@@ -1620,6 +1633,13 @@ pub(crate) fn put_outs_unseen(holder: &Holder, people: &PeoplePart, d: &Decided)
     people.erased_by(&PersonId(person)).into_iter().filter(|out| !d.history.knows(out)).collect()
 }
 
+/// Keep the signed put-out even if it precedes all the gives it reaches.
+pub fn holder_went_out_by_act(part: &mut GrantPart, person: PersonId, act: &SignedAct) {
+    let by = act.id();
+    part.end_acts.insert(by, EndActMeta::from(&act.body));
+    holder_went_out(part, person, Some(by));
+}
+
 /// The lead's ruling on a let-back-in: every Grant whose holder `person` was put out or left by
 /// the act `by` is ENDED by it, whatever comes later; a person let back in holds only what is
 /// given after. The Gate calls this in the commit that folds People's put-out or leave; a give
@@ -1954,12 +1974,13 @@ fn take_back(
     part: &mut GrantPart,
     p: TakeBack,
     d: &Decided,
+    meta: Option<EndActMeta>,
     people: &PeoplePart,
     table: Result<&RoleTable, &Refusal>,
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     if part.circles.clauses.contains_key(&p.grant) {
-        return crate::circles::revoke(part, p.grant, d, people, table, chain);
+        return crate::circles::revoke(part, p.grant, d, meta, people, table, chain);
     }
     if let Some((g, state)) = part.own_data.get(&p.grant).cloned() {
         if state == GrantState::Ended {
@@ -1971,6 +1992,7 @@ fn take_back(
         }
         let state = GRANT_LIFE.go(state, GrantMove::TakeBack, GrantState::Ended)?;
         part.own_data.insert(p.grant, (g, state));
+        part.remember_end(d.act_id, meta);
         return Ok(());
     }
     // Card T2: the target is the Grant as it stood at the take-back's own parents (its holder, its
@@ -2030,6 +2052,7 @@ fn take_back(
         entry.record_end(d.act_id, EndCause::TakenBack);
         let record = crate::act_power::LegacyEndRecord::from_entry(entry);
         part.legacy_take_backs.insert(p.grant, record);
+        part.remember_end(d.act_id, meta);
         return Ok(());
     }
     if auth.legacy_take_backs.contains_key(&p.grant) {
@@ -2087,6 +2110,7 @@ fn take_back(
             ended_grants.insert(id);
         }
     }
+    part.remember_end(d.act_id, meta);
     if let Some(act) = d.act_id {
         void_reached_role_powers(part, &ended_grants, act, d);
         // In the order of the acts' ids, so the part is the same in whichever order they were met.
@@ -2151,6 +2175,7 @@ impl GrantPart {
     /// nothing. An entry left with no end stands again, as it does in the order where the act was
     /// refused when met.
     fn undo_end(&mut self, act: ActId) {
+        self.end_acts.remove(&act);
         for e in self.grants.values_mut() {
             if e.ends.remove(&act).is_none() {
                 continue;
@@ -2186,7 +2211,7 @@ fn end_grant(part: &mut GrantPart, id: GrantId, by: Option<ActId>, cause: EndCau
 
 /// "this Grant has lapsed": written by the first live machine whose own clock passed the end, at
 /// `tick` (step 3, 1.8 "run out"). The act's own moment is the signer's clock.
-fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided) -> Result<(), Refusal> {
+fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided, meta: Option<EndActMeta>) -> Result<(), Refusal> {
     let e = part.grants.get_mut(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
     if e.state == GrantState::Ended {
         return Ok(());
@@ -2201,6 +2226,7 @@ fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided) -> Result<(), Refusal> {
     }
     e.state = GRANT_LIFE.go(e.state, GrantMove::RunOut, GrantState::Ended)?;
     e.record_end(d.act_id, EndCause::RanOut);
+    part.remember_end(d.act_id, meta);
     Ok(())
 }
 

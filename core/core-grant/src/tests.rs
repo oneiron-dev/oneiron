@@ -317,6 +317,43 @@ fn gr_5_the_last_owner_can_never_be_removed() {
     assert_eq!(owners(&v.part, &v.people), vec![v.person(first_in_order)]);
 }
 
+#[test]
+fn folded_end_facts_follow_the_selected_act_across_checkpoints() {
+    use core_rows::form::{decode, encode};
+    use core_vault::log;
+    use proofs_host::grant_history::grant_history;
+
+    let vault = grant_history();
+    let part: GrantPart = decode(&encode(&vault.folded).unwrap()).unwrap();
+    let old_bytes = encode(&vault.legacy).unwrap();
+    let old: GrantPart = decode(&old_bytes).unwrap();
+    assert_eq!(part.all().count(), 2_000);
+    let mut ends = 0;
+    for (grant, state) in part.all() {
+        if state == GrantState::Ended {
+            let end = part.end_of(&grant.id).unwrap();
+            let act = log::act(&vault.log, &end.by.unwrap()).unwrap();
+            assert_eq!(end.meta, Some(EndActMeta::from(&act.body)));
+            assert_eq!(old.end_of(&grant.id), Some(Ended { meta: None, ..end }));
+            ends += 1;
+        }
+    }
+    assert_eq!(ends, 1_500);
+    let pair = part.grants.values().find(|e| e.ends.len() == 2).unwrap();
+    let mut known: BTreeSet<_> = pair.ends.keys().copied().collect();
+    known.extend(pair.started_by);
+    for by in pair.ends.keys() {
+        let end = part.as_known(&known).end_of(&pair.grant.id).unwrap();
+        assert_eq!(end.by, Some(*by));
+        let act = log::act(&vault.log, by).unwrap();
+        assert_eq!(end.meta, Some(EndActMeta::from(&act.body)));
+        known.remove(by);
+    }
+    let mut without_meta = part;
+    without_meta.end_acts.clear();
+    assert_eq!(encode(&without_meta).unwrap(), old_bytes);
+}
+
 /// GR21 (old-fix property of brief 11): repeating a take-back writes nothing; the first take-back's act stays the receipt.
 #[test]
 fn gr_6_taking_back_twice_is_the_same_as_once() {

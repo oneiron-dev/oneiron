@@ -21,7 +21,9 @@ use crate::pass::PassId;
 use crate::types::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_vault::{ActId, Ancestry};
+use core_rows::scope::Moment;
+use core_secret::PublicKey;
+use core_vault::{ActBody, ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,11 +153,28 @@ pub enum EndCause {
     HolderWentOut,
 }
 
+/// The signed facts needed to show an end. Who the key speaks for is read at show time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndActMeta {
+    pub at: Moment,
+    pub signer: PublicKey,
+    pub actor: Option<Id>,
+}
+
+impl From<&ActBody> for EndActMeta {
+    fn from(body: &ActBody) -> Self {
+        Self { at: body.at, signer: body.signer, actor: body.actor }
+    }
+}
+
 /// The end of one Grant: the act that ended it (`None` on one machine with no root) and its cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
     pub by: Option<ActId>,
     pub cause: EndCause,
+    /// Absent on old checkpoints and when the fold had only an id, not a signed body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<EndActMeta>,
 }
 
 /// One act as the judgement meets it: its id, its parents, Vault's ancestry of the log held here,

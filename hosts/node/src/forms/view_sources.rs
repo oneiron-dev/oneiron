@@ -18,6 +18,10 @@ const VIEW_FORM: &str = "codemode.form.view";
 const PEEK: &str = "board.frame.peek";
 const RENDER: &str = "lens.render";
 
+pub(super) fn has_sources(verb: &Name) -> bool {
+    matches!(verb.as_str(), VIEW | PEEK | RENDER)
+}
+
 const SAYS: &str = "The `args` of a Question are the JSON that the verb it names takes when it is \
     called by itself, or the bytes of that verb's input form as a list of numbers.";
 
