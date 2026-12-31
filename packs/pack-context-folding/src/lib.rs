@@ -14,6 +14,7 @@ pub mod log_coverage;
 pub mod model_forms;
 pub mod output_decay;
 pub mod pressure;
+pub mod rebase_manifest;
 pub mod request_seal;
 pub mod summary_checks;
 pub mod turn_pieces;
@@ -24,6 +25,10 @@ mod tests;
 
 pub use body::FoldBody;
 pub use declaration::{VERSION, declaration};
+pub use rebase_manifest::{
+    BaseRecord, LiveCheck, OverlayChange, RebaseManifest, RebaseOptions, SupersededRef,
+    build_rebase_manifest, render_rebase_manifest,
+};
 
 use core_pack_api::base::register::Name;
 
