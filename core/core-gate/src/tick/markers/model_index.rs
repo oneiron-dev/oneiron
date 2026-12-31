@@ -86,7 +86,7 @@ pub(crate) struct FeedRecency {
 
 impl FeedRecency {
     /// The feed as the store keeps it now.
-    fn of(gate: &Gate) -> MutexGuard<'_, FeedRecency> {
+    pub(super) fn of(gate: &Gate) -> MutexGuard<'_, FeedRecency> {
         let mut recency = gate
             .index_embedder
             .recency
@@ -478,43 +478,39 @@ pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
         recording: Moment(0),
         authority: Moment(0),
     };
-    let runnable = snap.markers(&WORK_VECTOR).iter().any(|m| {
-        !ready.waits(gate, snap, m, progress)
-            && !matches!(
-                resolve_live_source(gate, snap, m, ready.owner, ready.destination, times, &feed),
-                IndexSourceState::Blocked
-            )
-    });
+    let runnable = snap
+        .markers(&WORK_VECTOR)
+        .iter()
+        .any(|m| ready.runnable(gate, snap, m, progress, times, &feed));
     *looked = Some((look, runnable));
     runnable
 }
 
-/// True when `marker` is actionable (live and not deferred, or nothing-owed) under the current
-/// snapshot of `gate`, for an embedder that has come to `progress`.
-pub(super) fn marker_is_runnable(
-    gate: &Gate,
-    marker: &Marker,
-    ready: &BoundEmbedderReady,
-    progress: u64,
-    times: Times,
-) -> bool {
-    let snap = gate.store.snapshot();
-    if ready.waits(gate, &snap, marker, progress) {
-        return false;
+impl BoundEmbedderReady {
+    /// A blocked or deferred marker takes no step of the tick budget.
+    pub(super) fn runnable(
+        &self,
+        gate: &Gate,
+        snap: &Snapshot,
+        marker: &Marker,
+        progress: u64,
+        times: Times,
+        feed: &FeedRecency,
+    ) -> bool {
+        !self.waits(gate, snap, marker, progress)
+            && !matches!(
+                resolve_live_source(
+                    gate,
+                    snap,
+                    marker,
+                    self.owner,
+                    self.destination,
+                    times,
+                    feed
+                ),
+                IndexSourceState::Blocked
+            )
     }
-    let feed = FeedRecency::of(gate);
-    !matches!(
-        resolve_live_source(
-            gate,
-            &snap,
-            marker,
-            ready.owner,
-            ready.destination,
-            times,
-            &feed
-        ),
-        IndexSourceState::Blocked
-    )
 }
 
 /// Drains one `WORK_VECTOR` marker only through the bound installed embedder, exact live source
@@ -612,6 +608,122 @@ pub(super) fn vector_one_bound(
     let done = land(gate, commit, times)?;
     clear_marker_state(gate, &marker.key);
     Ok(Some(done))
+}
+
+/// A stale commit can be split. Retry only its proposed clears, never a blocked or unanswered
+/// marker, even if the embedder has made progress in the meantime.
+pub(super) enum BatchFailure<'a> {
+    Retry(Vec<&'a Marker>),
+    Refused(Refusal),
+}
+
+/// Prove the channel again and witness all the sources on the same snapshot as the graph update.
+pub(super) fn vector_batch_bound<'a>(
+    gate: &mut Gate,
+    markers: &'a [Marker],
+    embedder: &dyn Embedder,
+    times: Times,
+) -> Result<Option<(CommitDone, usize)>, BatchFailure<'a>> {
+    let Some(installed) = gate.ports.embedder.clone() else {
+        return Ok(None);
+    };
+    if !std::ptr::addr_eq(
+        installed.as_ref() as *const dyn Embedder,
+        embedder as *const dyn Embedder,
+    ) {
+        return Ok(None);
+    }
+    let Some(proved) = prove_embedder_channel(gate, &installed) else {
+        return Ok(None);
+    };
+    let destination = proved.destination;
+    let space = installed.space();
+    let Some(progress) = installed.progress() else {
+        return Ok(None);
+    };
+    let snap = gate.store.snapshot();
+    let feed = FeedRecency::of(gate);
+    let mut cleared = Vec::new();
+    let mut live = Vec::new();
+    for marker in markers {
+        match resolve_live_source(gate, &snap, marker, proved.owner, destination, times, &feed) {
+            IndexSourceState::NothingOwed => cleared.push(marker),
+            IndexSourceState::Blocked => {}
+            IndexSourceState::Live(witness) => live.push((marker, witness)),
+        }
+    }
+    drop(feed);
+
+    let facts = Facts {
+        path: &proved.path,
+        vault: proved.vault,
+        owner: proved.owner,
+        machines: &gate.folded.machine,
+    };
+    let mut work = BTreeMap::new();
+    let Some(mut filled) = proved
+        .registry
+        .with_channel(proved.channel, &facts, |transport, session_gen| {
+            if !transport_admitted(destination, transport) {
+                return None;
+            }
+            let mut live_keys = Vec::with_capacity(live.len());
+            for (marker, witness) in live {
+                let asked = DeferredVectorWork {
+                    binding_gen: proved.binding_gen,
+                    session_gen,
+                    space,
+                    progress,
+                    marker_token: marker.token,
+                    text_version: witness.text_version,
+                    source_version: witness.source_version,
+                };
+                if gate.index_embedder.deferred_no_answer.get(&marker.key) == Some(&asked) {
+                    continue;
+                }
+                live_keys.push(marker.key.clone());
+                work.insert(marker.key.as_slice(), (marker, asked, witness.expects));
+            }
+            Some(core_memory::index::vector_fill_batch(
+                &snap,
+                &live_keys,
+                installed.as_ref(),
+            ))
+        })
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    for key in filled.no_answer {
+        let (_, asked, _) = work.remove(key.as_slice()).expect("a key sent for filling");
+        gate.index_embedder.deferred_no_answer.insert(key, asked);
+    }
+    for key in filled.cleared {
+        let (marker, _, expects) = work.remove(key.as_slice()).expect("a key sent for filling");
+        append_expects(&mut filled.batch, expects);
+        cleared.push(marker);
+    }
+    let Some(first) = cleared.first() else {
+        return Ok(None);
+    };
+    let mut commit = CoreCommit::new(gate, WORK_VECTOR, &first.key).batch(filled.batch);
+    commit.clear.extend(cleared.iter().copied().cloned());
+    match land(gate, commit, times) {
+        Ok(done) => {
+            for marker in &cleared {
+                clear_marker_state(gate, &marker.key);
+            }
+            Ok(Some((done, cleared.len())))
+        }
+        Err(r)
+            if markers.len() > 1
+                && (r.word == crate::words::STALE
+                    || r.word == core_rows::store::words::MARKER_NOT_YOURS) =>
+        {
+            Err(BatchFailure::Retry(cleared))
+        }
+        Err(r) => Err(BatchFailure::Refused(r)),
+    }
 }
 
 fn clear_marker_state(gate: &mut Gate, marker_key: &[u8]) {
@@ -1344,6 +1456,231 @@ mod tests {
         .expect("put_record");
         land_batch(gate, tag.as_bytes(), batch, ms);
         record_key(rid)
+    }
+
+    fn drain_vectors(gate: &mut Gate, ms: u64, budget: usize) -> crate::tick::TickReport {
+        let mut report = crate::tick::TickReport::default();
+        let mut pass = crate::tick::Pass {
+            times: at(ms),
+            budget,
+            used: 0,
+            core_jobs: &[],
+            report: &mut report,
+            stop_after: None,
+            stopped: false,
+            door: None,
+        };
+        super::super::vectors(gate, &mut pass);
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        report
+    }
+
+    #[test]
+    fn batched_vector_drain_commits_up_to_64_markers_in_single_commit() {
+        let questions = proofs_host::long_turns::questions();
+        for count in [20, 70] {
+            let embedder = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+            let mut gate = bound_gate(embedder.clone());
+            for (i, question) in questions.iter().cycle().take(count).enumerate() {
+                let tag = format!("excerpt-{i}");
+                write_record(&mut gate, &tag, question, level::PRIVATE, 20 + i as u64);
+            }
+            let pending = gate.store.markers(&WORK_VECTOR);
+            assert_eq!(pending.len(), count);
+            let before = gate.seq();
+            let report = drain_vectors(&mut gate, 100, count);
+            let commits = count.div_ceil(64);
+            assert_eq!(gate.seq() - before, commits as u64);
+            assert_eq!(report.receipts.len(), commits);
+            assert_eq!(report.drained, count);
+            assert_eq!(embedder.calls().len(), count);
+            let snap = gate.store.snapshot();
+            assert!(!snap.owes(&WORK_VECTOR));
+            for (i, marker) in pending.iter().enumerate() {
+                let row = snap.get(&vector_key(&marker.key)).expect("vector written");
+                assert_eq!(row.stamp.basis, report.receipts[i / 64].id.0);
+            }
+        }
+    }
+
+    #[test]
+    fn batched_vector_drain_yields_between_batches_and_respects_the_remaining_budget() {
+        use std::sync::atomic::AtomicBool;
+
+        let mut gate = bound_gate(SpyEmbedder::new(unnamed_space(), vec![1.0]));
+        let owed = (0..70).fold(Batch::new(), |batch, i| {
+            let id = proofs_host::seats::id(&format!("absent-{i}"));
+            batch.owe(
+                WORK_VECTOR,
+                encode_row_key(&RowKey::by_id(TABLE_ENTITY, id)),
+            )
+        });
+        land_batch(&mut gate, b"missing-texts", owed, 20);
+        gate.yield_to_door(Some(Arc::new(AtomicBool::new(true))));
+        let first = drain_vectors(&mut gate, 21, 70);
+        assert!(first.more);
+        assert_eq!(first.drained, 64);
+        gate.yield_to_door(None);
+        let second = drain_vectors(&mut gate, 22, 4);
+        assert!(second.more);
+        assert_eq!(second.drained, 4);
+        assert_eq!(gate.store.markers(&WORK_VECTOR).len(), 2);
+    }
+
+    #[test]
+    fn batched_vector_drain_mixed_no_answer_blocked_and_nothing_owed() {
+        struct Selective(Arc<SpyEmbedder>);
+        impl Embedder for Selective {
+            fn embed(&self, text: &str) -> Option<Vec<f32>> {
+                self.0
+                    .embed(text)
+                    .filter(|_| text != "waiting for an answer")
+            }
+        }
+
+        let spy = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+        let embedder = Arc::new(Selective(spy.clone()));
+        let (mut gate, generation) = bound_gate_with_kinds(embedder.clone());
+        let vault = gate.folded.vault.vault().unwrap().0;
+        let target = proofs_host::seats::id("remote endpoint");
+        let link = make_external_link(vault, target, generation.clone());
+        assert!(gate.bind_index_embedder(embedder, link));
+        let empty = core_decls::setting::Value::Map(BTreeMap::new());
+        let (routes, _) =
+            model_routes::preview(&empty, &WORK_VECTOR, target, &[(world(), None)], &[])
+                .expect("admit private records only");
+        set_model_routes(&mut gate, routes, b"admitted", 15);
+
+        let good = [("row-a", "blue sky"), ("row-b", "green grass")].map(|(tag, text)| {
+            encode_row_key(&write_record(&mut gate, tag, text, level::PRIVATE, 20))
+        });
+        let unanswered = encode_row_key(&write_record(
+            &mut gate,
+            "pending",
+            "waiting for an answer",
+            level::PRIVATE,
+            21,
+        ));
+        let blocked = encode_row_key(&write_record(
+            &mut gate,
+            "above-floor",
+            "denied by route",
+            level::SENSITIVE,
+            22,
+        ));
+        let absent = RowKey::by_id(TABLE_ENTITY, proofs_host::seats::id("absent entity"));
+        let owed = Batch::new().owe(WORK_VECTOR, encode_row_key(&absent));
+        land_batch(&mut gate, b"no-text", owed, 23);
+        let mut pending = gate.store.markers(&WORK_VECTOR);
+        assert_eq!(pending.len(), 5);
+        pending.retain(|m| m.key == unanswered || m.key == blocked);
+
+        let before = gate.seq();
+        let report = drain_vectors(&mut gate, 24, 4);
+        assert_eq!(report.drained, 3);
+        assert_eq!(report.receipts.len(), 1);
+        assert_eq!(gate.seq(), before + 1);
+        let snap = gate.store.snapshot();
+        assert_eq!(snap.markers(&WORK_VECTOR), pending);
+        for key in good {
+            let row = snap.get(&vector_key(&key)).unwrap();
+            assert_eq!(row.stamp.basis, report.receipts[0].id.0);
+        }
+        assert!(snap.get(&vector_key(&blocked)).is_none());
+        assert!(snap.get(&vector_key(&unanswered)).is_none());
+        let deferred = &gate.index_embedder.deferred_no_answer;
+        assert!(deferred.get(&unanswered).is_some());
+        assert!(deferred.get(&blocked).is_none());
+        let mut calls = spy.calls();
+        calls.sort();
+        assert_eq!(calls, ["blue sky", "green grass", "waiting for an answer"]);
+
+        // An unchanged deferral costs no call. A new session can ask again but still owes no commit.
+        drain_vectors(&mut gate, 25, 4);
+        assert_eq!(spy.calls().len(), 3);
+        *generation.lock().unwrap() = proofs_host::seats::id("next session");
+        let retry = drain_vectors(&mut gate, 26, 4);
+        assert_eq!(spy.calls().len(), 4);
+        assert!(retry.receipts.is_empty());
+        assert_eq!(gate.seq(), before + 1);
+        assert_eq!(gate.store.markers(&WORK_VECTOR), pending);
+    }
+
+    #[test]
+    fn batched_vector_drain_conflict_falls_back_without_stalling_siblings() {
+        use crate::commit::{GroupWriteRequest, SubmitOutcome, WriteClass};
+        use crate::types::{ActHeader, CommitPlan, Origin};
+
+        let embedder = SpyEmbedder::new(unnamed_space(), vec![1.0, 0.0]);
+        let mut gate = bound_gate(embedder.clone());
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut gate, 16);
+        let key = write_record(&mut gate, "racing", "before edit", level::PRIVATE, 20);
+        let racing = gate.store.markers(&WORK_VECTOR);
+        assert_eq!(racing.len(), 1);
+        let siblings =
+            [("peer-a", "first sibling"), ("peer-b", "second sibling")].map(|(tag, text)| {
+                encode_row_key(&write_record(&mut gate, tag, text, level::PRIVATE, 21))
+            });
+
+        // The writer fence in land flushes the queued edit AFTER vector_fill_batch reads the
+        // source. Only the source version changes, not the text row or the marker token.
+        let row = gate.store.snapshot().get(&key).unwrap();
+        let mut edited = row.body::<RecordBody>().unwrap();
+        edited.text = "after edit".into();
+        let draft = core_memory::stored::draft(key.clone(), KIND_RECORD, world(), &edited);
+        let actor = Holder::person(gate.first_person().unwrap());
+        let edit = GroupWriteRequest {
+            logical_write_id: proofs_host::seats::id("queued edit"),
+            request_digest: proofs_host::seats::id("edit request"),
+            write_class: WriteClass::PageData,
+            enqueued_at: at(22),
+            payload_commitment: None,
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"queued-edit"]),
+                    verb: Name::new("gate.test_model_index"),
+                    actor,
+                    for_whom: actor,
+                    place: world(),
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                batch: Batch::new().put(draft),
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+        };
+        assert!(matches!(
+            gate.submit_group_write(edit).unwrap(),
+            SubmitOutcome::QueuedProvisional { .. }
+        ));
+        let report = drain_vectors(&mut gate, 23, 3);
+        assert_eq!(report.receipts.len(), 2);
+        assert_eq!(report.drained, 2);
+        let snap = gate.store.snapshot();
+        assert_ne!(snap.get(&key).unwrap().version(), row.version());
+        assert_eq!(snap.markers(&WORK_VECTOR), racing);
+        assert!(snap.get(&vector_key(&racing[0].key)).is_none());
+        for sibling in siblings {
+            assert!(snap.get(&vector_key(&sibling)).is_some());
+        }
+        let mut calls = embedder.calls();
+        calls.sort();
+        assert_eq!(
+            calls,
+            [
+                "before edit",
+                "first sibling",
+                "first sibling",
+                "second sibling",
+                "second sibling"
+            ]
+        );
     }
 
     #[test]

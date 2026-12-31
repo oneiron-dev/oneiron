@@ -5,9 +5,9 @@
 //! marker cleared in the SAME commit (`CommitPlan.clear`). The clear names the token that was
 //! taken: a marker written again between the read and the commit is no longer the one taken, the
 //! Store refuses the whole commit (`store.marker_not_yours`), and the new marker is left for the
-//! next tick (ST-3). One commit per marker: two of Memory's index batches over one partition must
-//! not be joined (Memory's notes: one `Upkeep` per batch), and a stale one must not take the
-//! others with it.
+//! next tick (ST-3). Two independent index batches over one partition must not be joined
+//! (Memory's notes: one `Upkeep` per batch). Vector fills instead share a single graph update
+//! and retry separately on conflict.
 
 use super::{CoreCommit, Pass, land, words};
 use crate::Gate;
@@ -71,7 +71,7 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
     },
     MarkerDrain {
         work: core_memory::index::WORK_VECTOR,
-        what: "Memory: a vector owed; index::vector_fill through the embedder port",
+        what: "Memory: vectors owed; index::vector_fill_batch through the embedder port",
         drain: vectors,
     },
     MarkerDrain {
@@ -1023,10 +1023,10 @@ fn ask_notifier_fillers(
 // Memory and Replica: the index
 // ---------------------------------------------------------------------------------------------
 
-/// `memory.index.vector`: with no embedder port the markers stay (the port's empty state: no
-/// vectors; the word index and the graph walk answer meanwhile). No write and no read waits for a
-/// fill: it ends where the embedder has all it can work on, and one vector after a line came to
-/// the door.
+const VECTOR_BATCH_MAX: usize = 64;
+
+/// `memory.index.vector`: with no embedder port the markers stay (the word index and the graph
+/// walk answer meanwhile). Budget one step per runnable marker and yield between batches.
 fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
     match model_index::owe_after_bind(gate, pass.times) {
         Ok(Some(done)) => pass.landed(done),
@@ -1038,39 +1038,78 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
     };
     let snap = gate.store.snapshot();
     model_index::prune_marker_state(gate, &snap);
-    // An embedder that tells no progress works on no marker (the loop below ends at its first one): the markers, which
-    // a vault waiting for its embedder holds by the ten thousand, are not read at each tick for that.
+    // Don't read thousands of pending markers while the embedder has all it can work on.
     if ready.embedder.progress().is_none() {
         return;
     }
-    let markers = gate.store.markers(&core_memory::index::WORK_VECTOR);
-    for marker in markers {
+    let mut pending = snap.markers(&core_memory::index::WORK_VECTOR).into_iter();
+    drop(snap);
+    while !pending.as_slice().is_empty() {
         let Some(progress) = ready.embedder.progress() else {
             return;
         };
-        if !model_index::marker_is_runnable(gate, &marker, &ready, progress, pass.times) {
-            continue;
-        }
-        if !pass.take() {
+        let times = pass.times;
+        let chunk: Vec<_> = {
+            let snap = gate.store.snapshot();
+            let feed = FeedRecency::of(gate);
+            pending
+                .by_ref()
+                .filter(|m| ready.runnable(gate, &snap, m, progress, times, &feed))
+                .take(VECTOR_BATCH_MAX)
+                .take_while(|_| pass.take())
+                .collect()
+        };
+        if chunk.is_empty() {
             return;
         }
-        match vector_one(gate, &marker, ready.embedder.as_ref(), pass.times) {
+        match model_index::vector_batch_bound(gate, &chunk, ready.embedder.as_ref(), pass.times) {
+            Ok(Some((done, cleared))) => {
+                pass.landed(done);
+                pass.drained(cleared);
+            }
+            Ok(None) => {}
+            Err(model_index::BatchFailure::Refused(r)) => pass.refuse(r),
+            Err(model_index::BatchFailure::Retry(markers)) => {
+                retry_vectors(gate, pass, markers, ready.embedder.as_ref());
+            }
+        }
+        if vector_door_waits(gate, pass) || chunk.len() < VECTOR_BATCH_MAX {
+            return;
+        }
+    }
+}
+
+/// These markers were already charged to the pass. Recheck each against the new snapshot.
+fn retry_vectors(
+    gate: &mut Gate,
+    pass: &mut Pass<'_>,
+    markers: Vec<&Marker>,
+    embedder: &dyn Embedder,
+) {
+    for marker in markers {
+        if vector_door_waits(gate, pass) {
+            return;
+        }
+        match vector_one(gate, marker, embedder, pass.times) {
             Ok(Some(done)) => {
                 pass.landed(done);
                 pass.drained(1);
-                if gate
-                    .door_waiting
-                    .as_ref()
-                    .is_some_and(|line| line.load(Ordering::SeqCst))
-                {
-                    pass.report.more = true;
-                    return;
-                }
             }
             Ok(None) => {}
             Err(r) => pass.refuse(r),
         }
     }
+}
+
+fn vector_door_waits(gate: &Gate, pass: &mut Pass<'_>) -> bool {
+    let waiting = gate
+        .door_waiting
+        .as_ref()
+        .is_some_and(|line| line.load(Ordering::SeqCst));
+    if waiting {
+        pass.report.more = true;
+    }
+    waiting
 }
 
 /// One vector marker (Memory's notes): `Filled`, the batch and the clear in one commit;
