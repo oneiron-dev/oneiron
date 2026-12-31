@@ -1470,12 +1470,12 @@ fn a_nested_call_leaves_two_receipts_the_inner_naming_the_outer() {
 #[test]
 fn the_verbs_that_need_the_gates_hands_are_routed() {
     let gate = bench();
-    // Part B's fifteen, People's way back in, part A's two listings (join A), the invitee's
-    // own accept (A2), the pack tap's admission (signed with the installer's key), the admission inside a person's
-    // own act (signed with that person's key, need ADEF-NEW-6), and the open asks with the rows each held call names.
-    assert_eq!(hands::ROUTES.len(), 23);
+    // Part B's fifteen, People's way back in and the invitee's own accept, part A's two
+    // listings, both agent admissions, open asks, own held acts and the typed decision.
+    // The additional steps in route_of include the settled ask's join to a held act.
+    assert_eq!(hands::ROUTES.len(), 24);
     let names: BTreeSet<&Name> = hands::ROUTES.iter().map(|r| &r.verb).collect();
-    assert_eq!(names.len(), 23, "each once");
+    assert_eq!(names.len(), 24, "each once");
     for r in hands::ROUTES {
         let row = gate
             .verbs

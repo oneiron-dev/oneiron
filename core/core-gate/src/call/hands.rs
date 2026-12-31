@@ -19,11 +19,12 @@ use super::{BodyOut, Flight};
 use super::{HeldAct, read_held};
 use crate::Gate;
 use crate::core_body::part_a::pack as pack_verbs;
-use crate::core_body::part_b::{self, people, replica, secret};
+use crate::core_body::part_b::{self, checkin, people, replica, secret};
 use crate::effect::{LoginUse, OutsideRequest, RequestFrame};
 use crate::judge::{Judged, ProvedActor};
 use crate::types::{CoreFacts, CoreVerbFn, ReadState, Times};
 use core_base::register::{Name, Refusal};
+use core_checkin::port::TypedAnswer;
 use core_people::{ProofKind, Strength};
 use core_rows::store::{Batch, KindDecl, RowKey, View};
 use core_secret::custody::{
@@ -63,6 +64,8 @@ pub(crate) enum Hands {
     InstallersKey,
     /// The Gate's held acts, for the rows each held call names (need BOUND-KEYS).
     HeldActs,
+    /// The host's optional typed decision model.
+    SureModel,
     /// The direct caller's proved credential, not a signing key of the Gate's.
     CallerProof,
     /// The carrier person's own signing key, specific to `setting.seat_slot`.
@@ -98,6 +101,8 @@ pub(crate) enum Step {
     Answer,
     OpenAsks,
     OwnHeldActs,
+    SettledAsk,
+    Decide,
     SeatSlot,
     Arm,
 }
@@ -307,6 +312,14 @@ pub(crate) const ROUTES: &[HandRoute] = &[
         "nothing: a read",
     ),
     route(
+        "checkin.decide",
+        Hands::SureModel,
+        Step::Decide,
+        false,
+        "checkin::DecideArgs::decided",
+        "nothing: a read",
+    ),
+    route(
         "pack.admit_agent",
         Hands::InstallersKey,
         Step::AdmitAgent,
@@ -323,6 +336,16 @@ pub(crate) const ROUTES: &[HandRoute] = &[
         "nothing: the admission and the give signed by the key of the person whose act it is, appended and folded in the act's commit",
     ),
 ];
+
+// Like the settlement step, the join to a still-held act needs Gate-only data.
+static SETTLED_ASK: HandRoute = route(
+    "checkin.settled_ask",
+    Hands::HeldActs,
+    Step::SettledAsk,
+    false,
+    "checkin::settled_ask_seen",
+    "nothing: a read",
+);
 
 static ARM: HandRoute = route(
     "schedule.arm",
@@ -341,6 +364,7 @@ pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> 
         .chain([
             &handover::ROUTE,
             &settle_handover::ROUTE,
+            &SETTLED_ASK,
             &seat::ROUTE,
             &ARM,
         ])
@@ -1061,6 +1085,56 @@ fn proved_owner_key(actor: &ProvedActor) -> BTreeSet<PublicKey> {
     }
 }
 
+/// Only keys, never the held frame. Even a key frozen at the ask must still
+/// be readable by the current caller and the pack on the way.
+fn draft_refs(
+    view: &crate::view::NarrowedView,
+    facts: &CoreFacts<'_>,
+    judged: &Judged,
+    ask: core_checkin::AskId,
+    id: crate::HeldId,
+) -> Vec<RowKey> {
+    let Some((held, _)) = read_held(view, &id) else {
+        return Vec::new();
+    };
+    if held.id != id || held.ask != ask {
+        return Vec::new();
+    }
+    let origin = &held.origin;
+    let mut keys = BTreeSet::new();
+    origin.bound_rows(&mut keys);
+    if let crate::types::Origin::Nested { read, .. } = origin.thaw() {
+        keys.extend(read.into_iter().map(|(key, _)| key));
+    }
+    keys.extend(origin.named_rows().into_iter().map(|(key, _)| key));
+    if let Some((_, rows)) = origin.callee_rows() {
+        keys.extend(rows.iter().map(|(key, _)| key.clone()));
+    }
+    if let Some(rows) = origin.heard_rows() {
+        keys.extend(rows.iter().map(|(key, _)| key.clone()));
+    }
+    keys.into_iter()
+        .filter(|key| {
+            if let Some(pack) = facts.called_by
+                && !view.admits_key_as_pack_without_recording(pack, key)
+            {
+                return false;
+            }
+            view.get_for_display(key).is_some_and(|row| {
+                core_gate_read::view::version_readable_by(
+                    view,
+                    facts.tables,
+                    &judged.readers,
+                    key,
+                    key,
+                    &row,
+                    None,
+                )
+            })
+        })
+        .collect()
+}
+
 /// The Gate's step in place of the body of a routed verb. No lock is held; the keystore is the
 /// Gate's own, borrowed for the step.
 pub(super) fn run(
@@ -1607,6 +1681,26 @@ pub(super) fn run(
             let me = core_decls::grant::Holder::person(part_b::person_of(&cx)?);
             let seen = super::held::own_waiting(&read.snapshot, &me);
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
+        }
+        Step::SettledAsk => {
+            let seen = checkin::settled_ask_seen(&cx, &view, input, &facts, |ask, id| {
+                draft_refs(&view, &facts, judged, ask, crate::HeldId(id))
+            })?;
+            Ok(plain(part_b::output(&seen), Batch::new(), &view))
+        }
+        Step::Decide => {
+            let args: checkin::DecideArgs = part_b::args(&checkin::DECIDE, input)?;
+            let answer = gate
+                .ports
+                .sure_model
+                .as_deref()
+                .map(|m| m.answer(&args.question))
+                .unwrap_or(TypedAnswer::Abstain);
+            Ok(plain(
+                part_b::output(&args.decided(answer)),
+                Batch::new(),
+                &view,
+            ))
         }
         // The pack tap: the admission the installer's act named, signed with the installer's key kept here; and (need
         // ADEF-NEW-6) the admission inside a person's own act, signed with that person's key kept here.

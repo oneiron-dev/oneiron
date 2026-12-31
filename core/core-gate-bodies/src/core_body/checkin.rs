@@ -11,14 +11,16 @@ use super::{args, effects, output, person_of, read, words, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_checkin::port::{TypedAnswer, TypedQuestion, labels};
 use core_checkin::{
-    Actor, AnswerGiven, AnswererNow, AskId, Candidate, ChangeVerdict, Changer, Here, RowChange,
-    classes, effects as guarded,
+    Actor, AnswerGiven, AnswererNow, AskId, AskState, Candidate, ChangeVerdict, Changer, Here,
+    RowChange, classes, effects as guarded,
 };
 use core_decls::grant::powers;
+use core_grant::{HolderPerson, ReachRule};
 use core_pack_api::{ActContext, Undo};
 use core_people::{PersonId, PersonKind, Strength};
-use core_rows::store::{Batch, View};
+use core_rows::store::{Batch, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -45,6 +47,8 @@ pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
 pub const OPEN_SUDO: Name = Name::new("checkin.open_sudo");
 /// The ruling ERASE-WAIT: the erase entries of the vault's activity, oldest first; an Owner of the vault reads them.
 pub const ERASE_ENTRIES: Name = Name::new("checkin.erase_entries");
+pub const SETTLED_ASK: Name = Name::new("checkin.settled_ask");
+pub const DECIDE: Name = Name::new("checkin.decide");
 
 /// `checkin.open_sudo`: what opened the mode, a fresh login (`ProofKind::FreshLogin`) or a key of the caller's own
 /// (`ProofKind::HolderKey`). A fresh login carries `login`, our host's attestation of it (`Gate::attest_fresh_login`);
@@ -352,6 +356,48 @@ pub enum OwnAskSeen {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledAskArgs {
+    pub ask: AskId,
+}
+
+/// Settlement facts, never the held input, power proposal or hand-over credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledAskSeen {
+    pub ask: AskId,
+    pub state: AskState,
+    pub class: Name,
+    pub asker: PersonId,
+    pub asker_kind: PersonKind,
+    pub place: core_rows::scope::Place,
+    pub reaches: Vec<Name>,
+    pub opened_at: core_rows::scope::Moment,
+    pub settlement: core_checkin::ask::Settlement,
+    pub original_effect: Id,
+    pub settled_effect: Id,
+    pub bound_to: Option<Id>,
+    pub draft_refs: Vec<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideArgs {
+    pub question: TypedQuestion,
+    pub sure_at_permille: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DecideVerdict {
+    Yes,
+    No,
+    Unsure,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideSeen {
+    pub verdict: DecideVerdict,
+    pub answer: TypedAnswer,
+}
+
 /// `checkin.write_mode_row`: put a row, or clear one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModeChange {
@@ -509,6 +555,24 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 WRITE_MODE_ROW,
             ),
             run: write_mode_row,
+        },
+        CoreVerb {
+            decl: read(
+                SETTLED_ASK,
+                "checkin.settled_ask_args",
+                "checkin.settled_ask_seen",
+                powers::READ,
+            ),
+            run: settled_ask,
+        },
+        CoreVerb {
+            decl: read(
+                DECIDE,
+                "checkin.decide_args",
+                "checkin.decide_seen",
+                powers::READ,
+            ),
+            run: decide,
         },
     ]
 }
@@ -810,6 +874,190 @@ fn own_held_acts(
 
 fn no_such_ask() -> Refusal {
     Refusal::new(core_checkin::words::NO_SUCH_ASK, "no ask under this id")
+}
+
+/// The Gate checked READ at the call's place. Recheck it at the ask itself: a
+/// narrower Grant can exclude a child project. A personal exception does not
+/// transfer to a delegate or to the pack making a nested call.
+fn settlement_visible(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    ask: &core_checkin::AskRow,
+    settlement: &core_checkin::ask::Settlement,
+) -> bool {
+    let f = facts.folded;
+    let mut readers = Vec::new();
+    for holder in [cx.actor, cx.for_whom]
+        .into_iter()
+        .chain(facts.called_by.map(core_decls::grant::pack_holder))
+    {
+        let personal = holder.as_person().is_some_and(|person| {
+            person == ask.asker
+                || settlement.by.contains(&person)
+                || core_grant::is_owner(person, &f.grant, &f.people)
+        });
+        if !personal && !readers.contains(&holder) {
+            readers.push(holder);
+        }
+    }
+    if readers.is_empty() {
+        return true;
+    }
+    let place = ask.act.place;
+    let chain = crate::core_body::chain_at(view, &place)
+        .unwrap_or_else(|_| core_scope::ParentChain::alone(place));
+    let reach = core_grant::Reach::At(place);
+    if !core_grant::Reach::At(cx.place).reaches(&reach, &chain) {
+        return false;
+    }
+    let granted = core_gate_read::judge::judge_all_with_table_max_hops_folded(
+        f,
+        &facts.tables.keys,
+        &readers,
+        &powers::READ,
+        &reach,
+        f.role_table(),
+        &chain,
+        facts.times.authority,
+    );
+    let core_grant::Verdict::Yes(allowed) = granted else {
+        return false;
+    };
+    let pause_after = crate::core_body::pause_after_in_force(view, facts.tables, &chain);
+    allowed.under.iter().all(|under| {
+        under
+            .basis
+            .grant()
+            .and_then(|id| f.grant.grant(&id))
+            .is_some_and(|(grant, _)| {
+                !grant.kind.is_proposal()
+                    && core_gate_read::judge::grant_chain_not_paused_with_view(
+                        f,
+                        view,
+                        grant,
+                        &pause_after,
+                        facts.times.recording,
+                    )
+                    .is_ok()
+            })
+    })
+}
+
+/// Only the Gate can resolve row references in a still-held act. Ask for
+/// those keys only after proving this settlement is visible.
+pub fn settled_ask_seen(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+    draft_refs: impl FnOnce(AskId, Id) -> Vec<RowKey>,
+) -> Result<SettledAskSeen, Refusal> {
+    let a: SettledAskArgs = args(&SETTLED_ASK, input)?;
+    let (mut ask, _) = core_checkin::read_ask(view, a.ask).map_err(|_| no_such_ask())?;
+    if ask.id != a.ask
+        || !matches!(
+            ask.state,
+            AskState::Answered
+                | AskState::GoneAhead
+                | AskState::WindowPassed
+                | AskState::Bound
+                | AskState::Spent
+        )
+    {
+        return Err(no_such_ask());
+    }
+    let settlement = ask.settlement.take().ok_or_else(no_such_ask)?;
+    if !settlement_visible(cx, view, facts, &ask, &settlement) {
+        return Err(no_such_ask());
+    }
+    let draft_refs = if ask.is_power_ask() || ask.is_handover() {
+        Vec::new()
+    } else {
+        draft_refs(ask.id, ask.act.held_act)
+    };
+    Ok(SettledAskSeen {
+        ask: ask.id,
+        state: ask.state,
+        class: ask.act.class,
+        asker: ask.asker,
+        asker_kind: ask.asker_kind,
+        place: ask.act.place,
+        reaches: ask.act.reaches.into_iter().collect(),
+        opened_at: ask.opened_at,
+        original_effect: ask.act.effect,
+        settled_effect: settlement.effect,
+        settlement,
+        bound_to: ask.bound_to,
+        draft_refs,
+    })
+}
+
+fn settled_ask(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let seen = settled_ask_seen(cx, view, input, facts, |_, _| Vec::new())?;
+    Ok(CoreAnswer {
+        output: output(&seen),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
+}
+
+impl DecideArgs {
+    /// The model can only choose a label offered by this question. Position
+    /// matters only for a question using neither of the standard labels.
+    fn verdict(&self, answer: &TypedAnswer) -> DecideVerdict {
+        let TypedAnswer::Label {
+            label,
+            chance_permille,
+        } = answer
+        else {
+            return DecideVerdict::Unsure;
+        };
+        let threshold = self.sure_at_permille.unwrap_or(900);
+        let offered = &self.question.labels;
+        if !(threshold..=1000).contains(chance_permille) || !offered.contains(label) {
+            return DecideVerdict::Unsure;
+        }
+        if *label == labels::GO {
+            DecideVerdict::Yes
+        } else if *label == labels::ASK {
+            DecideVerdict::No
+        } else if offered.contains(&labels::GO) || offered.contains(&labels::ASK) {
+            DecideVerdict::Unsure
+        } else if offered.first() == Some(label) {
+            DecideVerdict::Yes
+        } else if offered.get(1) == Some(label) {
+            DecideVerdict::No
+        } else {
+            DecideVerdict::Unsure
+        }
+    }
+
+    pub fn decided(&self, answer: TypedAnswer) -> DecideSeen {
+        DecideSeen {
+            verdict: self.verdict(&answer),
+            answer,
+        }
+    }
+}
+
+fn decide(
+    _cx: &ActContext,
+    _view: &dyn View,
+    input: &[u8],
+    _facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: DecideArgs = args(&DECIDE, input)?;
+    Ok(CoreAnswer {
+        output: output(&a.decided(TypedAnswer::Abstain)),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
 }
 
 fn own_ask_seen(
@@ -1883,5 +2131,9 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Vec<core_checkin::EraseEntry>>(Name::new("checkin.erase_entries"));
     w.form::<OpenSudoArgs>(Name::new("checkin.open_sudo_args"));
     w.form::<ModeChange>(Name::new("checkin.mode_change"));
+    w.form::<SettledAskArgs>(Name::new("checkin.settled_ask_args"));
+    w.form::<SettledAskSeen>(Name::new("checkin.settled_ask_seen"));
+    w.form::<DecideArgs>(Name::new("checkin.decide_args"));
+    w.form::<DecideSeen>(Name::new("checkin.decide_seen"));
     super::opening_request::forms(w);
 }
