@@ -56,10 +56,13 @@
 //! A KEPT JOB (row a-residents-long-command-runs-as-a-kept-job-its-end-wakes-it): a run asked with `job` wakes who
 //! started it when it ends, is read while it runs and may be a step of the build cache; [`verbs::STOP`] ends a run by
 //! its name (the module [`job`]).
+//! WHERE A RUN IS BUILT (row p0-pack-program-clippy-target-cache-and-mem-class-routing): a `cargo clippy` compiles into
+//! a target folder of its own, and a run's request names the memory it needs (the module [`bench`]).
 //! A BUILDER'S OWN PROGRAM (row a-native-builder-acts-by-programs): what a native builder does to its one task is six
 //! verbs that its program calls, each an act of its own, served by the host that runs its turn (the module [`builder`]).
 
 mod ahead;
+pub mod bench;
 mod body;
 pub mod builder;
 pub mod files;

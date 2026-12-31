@@ -1,5 +1,6 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
+use crate::bench::{isolate_clippy_target_env, plan_placement};
 use crate::forms::{
     Differs, HandInArgs, JobSeen, JobStarted, LandArgs, LandSent, LandState, LandingAfter,
     LandingBefore, LandingReceipt, LandingSeen, LiveRequest, ProcessAnswer, ProcessRequest,
@@ -447,7 +448,7 @@ impl ProgramBody {
         Ok(ProcessRequest {
             worktree: asked.worktree.clone(),
             command: asked.command.clone(),
-            env: asked.env.clone(),
+            env: isolate_clippy_target_env(&asked.command, &asked.env),
             keep,
             tree: true,
             owners,
@@ -472,8 +473,8 @@ impl ProgramBody {
             .map_or(before, |(_, _, r)| r.number)
             + 1;
         let request = Self::request(cx, core, &asked)?;
-        let job = match job {
-            None => None,
+        let (job, placement) = match job {
+            None => (None, plan_placement(&asked.command, &[])),
             Some(job) => match job::start(cx, core, &asked, &request, job)? {
                 Start::Served(served) => {
                     let ended = Started {
@@ -489,7 +490,7 @@ impl ProgramBody {
                         ..Answer::default()
                     });
                 }
-                Start::Runs(job) => Some(job),
+                Start::Runs(job, placement) => (Some(job), placement),
             },
         };
         let request = LiveRequest {
@@ -500,7 +501,7 @@ impl ProgramBody {
             host: HOST.into(),
             method: METHOD.into(),
             path: PATH.into(),
-            body: job::process_body(cx, &request),
+            body: job::process_body_with_placement(cx, &request, &placement),
             ..RequestFrame::default()
         };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None)

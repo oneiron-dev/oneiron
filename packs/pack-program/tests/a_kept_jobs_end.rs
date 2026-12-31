@@ -156,16 +156,20 @@ mod build_bench {
     use pack_program::job::{ROOMS, cache};
     use pack_program::{PORT, PORT_DIGEST, PORT_OUTPUT, PORT_RUN, keys};
     use proofs_host::models::{Rows, call_of_a_person, encode, id, stamp};
-    use proofs_host::{decode, frame};
+    use proofs_host::{decode, frame, shows};
     use std::cell::{Cell, RefCell};
 
     const MEMORY: i64 = 256 << 20;
 
+    #[derive(Default)]
     struct Bench {
         blink: Cell<&'static str>,
         spawns: Cell<u32>,
         log: String,
         stored: RefCell<Option<(cache::ReapiDigest, cache::Kept)>>,
+        /// The steps whose key was asked for, and the requests the host was sent, the first first.
+        keyed: RefCell<Vec<cache::Step>>,
+        sent: RefCell<Vec<serde_json::Value>>,
     }
 
     fn key(step: &cache::Step) -> cache::ReapiDigest {
@@ -207,6 +211,7 @@ mod build_bench {
             assert_eq!(run["live"], true);
             assert_eq!(run["admission"]["program.run.memory_bytes"], MEMORY);
             assert!(run.get("program.run.memory_bytes").is_none());
+            self.sent.borrow_mut().push(run);
             self.spawns.set(self.spawns.get() + 1);
             PortAnswer::Journalled(RequestKey {
                 act: if self.spawns.get() == 1 {
@@ -224,7 +229,10 @@ mod build_bench {
             let answer = if verb == &ROOMS {
                 encode(&Vec::<Id>::new())
             } else if verb == &cache::KEY {
-                encode(&key(&decode(args)))
+                let step = decode(args);
+                let digest = key(&step);
+                self.keyed.borrow_mut().push(step);
+                encode(&digest)
             } else if verb == &cache::LOOKUP {
                 let (asked, _, _, log): (
                     cache::ReapiDigest,
@@ -304,6 +312,7 @@ mod build_bench {
             spawns: Cell::new(0),
             log: format!("clean\n{}done\n", "compiling\n".repeat(7000)),
             stored: RefCell::default(),
+            ..Bench::default()
         };
         let mut rows = Rows::default();
         let mut call = |verb: Name, label: &str, args| {
@@ -377,5 +386,68 @@ mod build_bench {
         let third: StartSeen = decode(&call(verbs::RUN, "third", encode(&run)));
         assert_eq!(third.state, State::Running);
         assert_eq!(bench.spawns.get(), 2);
+    }
+
+    /// A kept `cargo clippy` of a heavy crate and a kept test of it, asked over the same inputs in the same environment.
+    #[test]
+    fn bench_cache_mem_kept_job_step_key_and_process_body_carry_lane_isolated_env_and_placement() {
+        let bench = Bench::default();
+        for command in ["cargo clippy -p host-node", "cargo test -p host-node"] {
+            let run = RunAsked {
+                work: "build".into(),
+                worktree: "/wt".into(),
+                command: command.into(),
+                expect: String::new(),
+                env: vec![("CARGO_TARGET_DIR".into(), "/tmp/t".into())],
+                job: Some(JobAsked {
+                    inputs: vec!["hosts/node/src/lib.rs".into()],
+                }),
+            };
+            let mut cx = call_of_a_person(log_place(), 1, Default::default());
+            cx.settings
+                .insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
+            let asked = frame(encode(&run));
+            body()
+                .call(&verbs::RUN, &cx, &Rows::default(), &asked, &bench)
+                .unwrap();
+        }
+
+        let sent = bench.sent.take();
+        shows!(sent[0], {
+            "env": [["CARGO_TARGET_DIR", "/tmp/t-clippy"]],
+            "placement": {
+                "memory_class": "heavy",
+                "min_ram_gib": 24,
+                "target_cache_lane": "clippy",
+                "matched_heavy": ["host-node", "hosts/node/"]
+            }
+        });
+        shows!(sent[1], {
+            "env": [["CARGO_TARGET_DIR", "/tmp/t"]],
+            "placement": {"memory_class": "heavy", "min_ram_gib": 24, "target_cache_lane": "default"}
+        });
+
+        let steps = bench.keyed.take();
+        let (clippy, test) = (&steps[0], &steps[1]);
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(clippy.env, [pair("CARGO_TARGET_DIR", "/tmp/t-clippy")]);
+        assert_eq!(test.env, [pair("CARGO_TARGET_DIR", "/tmp/t")]);
+        for (step, lane) in [(clippy, "clippy"), (test, "default")] {
+            for said in [
+                pair("target_cache_lane", lane),
+                pair("memory_class", "heavy"),
+                pair("min_ram_gib", "24"),
+            ] {
+                assert!(step.platform.contains(&said), "{said:?}");
+            }
+        }
+        assert_eq!(clippy.inputs, test.inputs);
+        assert_ne!(key(clippy), key(test));
+        // Not by the words of their commands alone.
+        let same_words = cache::Step {
+            argv: test.argv.clone(),
+            ..clippy.clone()
+        };
+        assert_ne!(key(&same_words), key(test));
     }
 }

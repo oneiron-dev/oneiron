@@ -12,6 +12,7 @@
 //! THE STOP: [`crate::verbs::STOP`] ends a run's whole group of processes through the host ([`PORT_STOP`]).
 //! What the end cannot do (the wake, the store) never costs the run its end: the receipt names it beside the end.
 
+use crate::bench::{PlacementPlan, plan_placement};
 use crate::body::{last_line, out, receipts, seen, verdict};
 use crate::forms::{
     InputRow, JobAsked, JobRow, OutputSeen, ProcessRequest, ReceiptRow, RunArgs, RunRow, RunSeen,
@@ -40,6 +41,7 @@ pub const WAKE: Name = Name::new("talk.turn.job_end");
 /// The build cache's verbs, and what is sent to them and read of them: its forms, which it says a caller copies.
 pub mod cache {
     use super::{Fence, Id, InputRow, Name, RunArgs, StepRow};
+    use crate::bench::isolate_clippy_target_env;
     use core_pack_api::rows::store::{BlobHash, RowKey};
     use serde::{Deserialize, Serialize};
 
@@ -80,7 +82,7 @@ pub mod cache {
             };
             Step {
                 argv: vec!["sh".into(), "-c".into(), asked.command.clone()],
-                env: asked.env.clone(),
+                env: isolate_clippy_target_env(&asked.command, &asked.env),
                 platform: step.platform.clone(),
                 declared_outputs: Vec::new(),
                 inputs: step.inputs.iter().map(named).collect(),
@@ -146,9 +148,25 @@ fn unread(whose: &str) -> Refusal {
     )
 }
 
+/// The body of a request to the process port that asks for no machine of its own: a landing's.
+pub(crate) fn process_body(cx: &ActContext, request: &impl serde::Serialize) -> Vec<u8> {
+    serde_json::to_vec(&admitted(cx, request)).expect("plain data")
+}
+
+/// The body of a run's request: [`process_body`]'s, and beside it as `placement` what the run needs of its machine.
+pub(crate) fn process_body_with_placement(
+    cx: &ActContext,
+    request: &impl serde::Serialize,
+    placement: &PlacementPlan,
+) -> Vec<u8> {
+    let mut run = admitted(cx, request);
+    run["placement"] = serde_json::to_value(placement).expect("plain data");
+    serde_json::to_vec(&run).expect("plain data")
+}
+
 /// Only the resolved risky settings at the act's place travel to the process port.
 /// Neither job arguments nor the shell environment can supply this envelope.
-pub(crate) fn process_body(cx: &ActContext, request: &impl serde::Serialize) -> Vec<u8> {
+fn admitted(cx: &ActContext, request: &impl serde::Serialize) -> serde_json::Value {
     let mut policy = serde_json::Map::new();
     for key in crate::admission_keys() {
         let value = match cx.settings.get(&key.name).unwrap_or(&key.default) {
@@ -161,13 +179,13 @@ pub(crate) fn process_body(cx: &ActContext, request: &impl serde::Serialize) -> 
     let mut run = serde_json::to_value(request).expect("process request");
     run["admission"] = policy.into();
     run["place"] = serde_json::json!(cx.place);
-    serde_json::to_vec(&run).expect("plain data")
+    run
 }
 
 /// What a job's start came to, before its program is asked for.
 pub(crate) enum Start {
     Served(ServedRun),
-    Runs(JobRow),
+    Runs(JobRow, PlacementPlan),
 }
 
 pub(crate) fn start(
@@ -177,6 +195,8 @@ pub(crate) fn start(
     request: &ProcessRequest,
     job: JobAsked,
 ) -> Result<Start, Refusal> {
+    let paths: Vec<&str> = job.inputs.iter().map(String::as_str).collect();
+    let placement = plan_placement(&asked.command, &paths);
     let step = if job.inputs.is_empty() {
         None
     } else {
@@ -189,6 +209,15 @@ pub(crate) fn start(
         {
             platform.push(("memory_bytes".into(), cap.to_string()));
         }
+        platform.push((
+            "target_cache_lane".into(),
+            placement.target_cache_lane.clone(),
+        ));
+        platform.push((
+            "memory_class".into(),
+            placement.memory_class.as_str().into(),
+        ));
+        platform.push(("min_ram_gib".into(), placement.min_ram_gib.to_string()));
         Some(StepRow { platform, inputs })
     };
     if let Some(step) = &step
@@ -196,11 +225,12 @@ pub(crate) fn start(
     {
         return Ok(Start::Served(kept));
     }
-    Ok(Start::Runs(JobRow {
+    let job = JobRow {
         wakes_in: room_at(core, cx.place)?,
         step,
         ..JobRow::default()
-    }))
+    };
+    Ok(Start::Runs(job, placement))
 }
 
 /// The room of the caller's at `place` that it is in now.
