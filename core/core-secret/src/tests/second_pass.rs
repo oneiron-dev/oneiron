@@ -495,6 +495,29 @@ fn a_file_key_is_found_by_its_name_beside_the_store_before_the_store_opens() {
     assert_eq!(ks.file_key_for_folder(&moved).unwrap_err().word, words::FILE_KEY_NAME_UNREADABLE);
 }
 
+#[test]
+fn sealed_image_fix_hold_keystore_lists_file_key_names() {
+    let keys = tempfile::tempdir().unwrap();
+    let expected = {
+        let mut ks = Keystore::open(keys.path()).unwrap();
+        assert!(ks.file_key_names().is_empty());
+        let (a, _) = ks.new_file_key().unwrap();
+        let (b, _) = ks.new_file_key().unwrap();
+        let (c, _) = ks.new_file_key().unwrap();
+        let mut expected = vec![a, b, c];
+        expected.sort();
+        assert_eq!(ks.file_key_names(), expected);
+        expected
+    };
+    let reopened = Keystore::open(keys.path()).unwrap();
+    assert_eq!(reopened.file_key_names(), expected);
+    for name in &expected {
+        assert!(reopened.file_key_named(name).is_ok());
+    }
+    let read_only = Keystore::read(keys.path()).unwrap();
+    assert_eq!(read_only.file_key_names(), expected);
+}
+
 // ---- item 6: what a use is bound to (gate-g7-11, gate-g7-12) -------------------------------
 
 #[test]

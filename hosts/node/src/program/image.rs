@@ -3,7 +3,7 @@
 use super::{Program, bad};
 use crate::outside::SystemClock;
 use anyhow::{Context, Result, bail, ensure};
-use core_base::{Id, fingerprint::file_hash, hex};
+use core_base::{Id, hex, register::Refusal};
 use core_gate::host::{Clock, ScheduleRules};
 use core_gate::open::{FORMAT_STAMP, PURPOSE_STORAGE_ID};
 use core_gate::tables::{core_decl, open_tables_from};
@@ -18,7 +18,7 @@ use core_store::{
 use core_vault::log;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Value, json};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -138,16 +138,6 @@ fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     result
 }
 
-// A folder key is named by a random FileKeyName, NOT by the storage id inside the
-// journal. Keep only that public name with the keys, indexed by the entire image
-// (including its outer header). The image itself stays exactly SavedImage::to_bytes.
-fn locator(keys: &Path, bytes: &[u8]) -> PathBuf {
-    keys.join(format!(
-        "backup-{}.key-name",
-        hex::encode(&file_hash(bytes))
-    ))
-}
-
 fn key_name(path: &Path) -> Result<FileKeyName> {
     FileKeyName::from_text(&fs::read_to_string(path).context("missing store key name")?)
         .context("invalid store key name")
@@ -159,9 +149,19 @@ fn lock(path: &Path, word: &str) -> Result<File> {
     Ok(file)
 }
 
+fn probe_writer(path: &Path) -> Result<Option<File>> {
+    let file = File::open(path).with_context(|| format!("missing lock: {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(err)) => Err(err).context("store.writer_locked"),
+    }
+}
+
 // second_reader alone still takes the writer lock and rewrites its PID when idle.
-// Hold it without writing, as in run --unit, to force a reader even on a stopped vault.
-fn reader(data: &Path, key: Arc<FileKey>, _lock: &File) -> Result<Store> {
+// Pass Some(lock) when holding the lock on a stopped vault, or None when a live
+// host already holds it, so Store::open_on_as opens cleanly as OpenedAs::Reader.
+fn reader(data: &Path, key: Arc<FileKey>, _lock: Option<&File>) -> Result<Store> {
     let files = Arc::new(FolderFiles::new(data));
     let relaxed = Relaxed {
         second_reader: true,
@@ -208,8 +208,8 @@ fn write_backup(
     );
     let name = key_name(&data.join(FILE_KEY_NAME_FILE))?;
     let key = Arc::new(Keystore::read(keys)?.file_key_named(&name)?);
-    let writer = lock(&data.join(WRITER), "store.writer_locked")?;
-    let store = reader(data, key.clone(), &writer)?;
+    let writer = probe_writer(&data.join(WRITER))?;
+    let store = reader(data, key.clone(), writer.as_ref())?;
     let view = store.snapshot();
     let kinds = kinds(&view, compiled)?;
     let image = copies::seal_image(
@@ -224,12 +224,7 @@ fn write_backup(
         return Err(fault.into());
     }
     let bytes = image.to_bytes();
-    let at = locator(keys, &bytes);
-    atomic_write(&at, name.to_text().as_bytes(), false).context("saving backup key name")?;
-    if let Err(err) = atomic_write(file, &bytes, force) {
-        let _ = fs::remove_file(at);
-        return Err(err.context("writing backup image"));
-    }
+    atomic_write(file, &bytes, force).context("writing backup image")?;
     Ok(json!({
         "form": "Backup", "storage": image.storage.to_hex(), "seq": image.seq,
         "content": image.content.to_hex(), "bytes": bytes.len(), "image": file,
@@ -285,6 +280,38 @@ fn preview(image: &SavedImage, key: &FileKey, stamp: &Stamp) -> Result<Snapshot>
     let opened = copies::land_into_empty(&store.snapshot(), image, key, &facts)?;
     writer.apply(opened.into_change(stamp))?;
     Ok(store.snapshot())
+}
+
+fn open_preview(
+    keystore: &Keystore,
+    image: &SavedImage,
+    stamp: &Stamp,
+    preferred: Option<FileKeyName>,
+) -> Result<(FileKeyName, Arc<FileKey>, Snapshot)> {
+    let mut candidates = Vec::new();
+    if let Some(first) = preferred {
+        candidates.push(first);
+    }
+    for name in keystore.file_key_names() {
+        if Some(name) != preferred {
+            candidates.push(name);
+        }
+    }
+    for name in candidates {
+        let Ok(file_key) = keystore.file_key_named(&name) else {
+            continue;
+        };
+        let key = Arc::new(file_key);
+        match preview(image, &key, stamp) {
+            Ok(source) => return Ok((name, key, source)),
+            Err(err)
+                if err
+                    .downcast_ref::<Refusal>()
+                    .is_some_and(|r| r.word == copies::words::IMAGE_UNREADABLE) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    bail!("replica.image_unreadable: changed image or wrong keys")
 }
 
 fn summary(mode: &str, storage: Id, seq: u64, report: &RestoreReport) -> Value {
@@ -354,9 +381,7 @@ fn restore_backup(
     let image =
         SavedImage::from_bytes(&bytes).context("replica.image_unreadable: invalid backup image")?;
     ensure!(image.form == ImageForm::Backup, "expected a backup image");
-    let at = locator(keys, &bytes);
     drop(bytes);
-    no_links(&at)?;
 
     // Probe both locks before Keystore::open (which can create files and chmod).
     let key_lock = lock(&keys.join(KEY_LOCK), "secret.keystore_locked")?;
@@ -377,16 +402,13 @@ fn restore_backup(
             "replica.not_an_empty_place: pass --over-live to restore over a vault"
         );
     }
-    let name = key_name(&at).context("replica.image_unreadable: changed image or wrong keys")?;
-    if live {
-        ensure!(
-            key_name(&data.join(FILE_KEY_NAME_FILE))? == name,
-            "backup belongs to another store key"
-        );
-    }
     drop(key_lock);
     let keystore = Keystore::open(keys)?;
-    let key = Arc::new(keystore.file_key_named(&name)?);
+    let store_name = if live {
+        Some(key_name(&data.join(FILE_KEY_NAME_FILE))?)
+    } else {
+        None
+    };
     let mut stamp = Stamp {
         who: keystore
             .find_key(|_| true)
@@ -396,7 +418,12 @@ fn restore_backup(
         basis: image.content,
         machine: Id::of(PURPOSE_STORAGE_ID, &[&Keystore::random(32)]),
     };
-    let source = preview(&image, &key, &stamp)?;
+    let (image_name, image_key, source) = open_preview(&keystore, &image, &stamp, store_name)?;
+    let store_key = match store_name {
+        Some(name) if name == image_name => image_key.clone(),
+        Some(name) => Arc::new(keystore.file_key_named(&name)?),
+        None => image_key.clone(),
+    };
     if let Some(first) = log::identity(&source)
         .and_then(|id| id.first)
         .and_then(|id| log::act(&source, &id))
@@ -405,7 +432,7 @@ fn restore_backup(
     }
     let mut custody = KeyCustody::default();
     let target = if let Some(lock) = &guard {
-        let view = reader(data, key.clone(), lock)?.snapshot();
+        let view = reader(data, store_key.clone(), Some(lock))?.snapshot();
         stamp.machine = read_storage_id(&view).context("missing live storage id")?;
         add_custody(&mut custody, &view, &keystore)?;
         Some(view)
@@ -421,7 +448,7 @@ fn restore_backup(
         zones: &ScheduleRules::default().known_zones,
     };
     let Some(before) = target else {
-        return into_empty(data, &name, key, &image, &stamp, &facts);
+        return into_empty(data, &image_name, image_key, &image, &stamp, &facts);
     };
     if let Some(fault) = before.fault() {
         return Err(fault.into());
@@ -429,13 +456,13 @@ fn restore_backup(
     // The keystore remains locked across the handoff. Check that the writer
     // sees the same copy and commit before using the preflight's declarations.
     drop(guard);
-    let (store, mut writer) = Store::open(data, key.clone(), FORMAT_STAMP)?;
+    let (store, mut writer) = Store::open(data, store_key.clone(), FORMAT_STAMP)?;
     let view = store.snapshot();
     ensure!(
         view.seq() == before.seq() && read_storage_id(&view) == Some(stamp.machine),
         "store changed during restore"
     );
-    let restored = copies::restore_over_live(&view, &image, &key, &facts)?;
+    let restored = copies::restore_over_live(&view, &image, &image_key, &facts)?;
     if let Some(fault) = view.fault() {
         return Err(fault.into());
     }
@@ -579,5 +606,192 @@ mod tests {
         assert_eq!(view.get(&lost), before.get(&lost));
         assert!(view.get(&erased).is_none());
         assert!(acts.iter().all(|a| log::in_log(&view, &a.id())));
+    }
+
+    fn copy_folder_files(from: &Path, to: &Path) {
+        fs::create_dir(to).unwrap();
+        for entry in fs::read_dir(from).unwrap().flatten() {
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+
+    fn assert_no_backup_side_files(keys: &Path) {
+        for entry in fs::read_dir(keys).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                !(name.starts_with("backup-") && name.ends_with(".key-name")),
+                "unexpected backup side file in keys: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn sealed_image_fix_hold_restore_from_copied_keys_without_side_files_and_over_live() {
+        let mut vault = Vault::open(Default::default());
+        let records =
+            ["orchard", "harvest"].map(|text| (vault.keep_record(text, log_place()), text));
+        let lost = records[0].0.clone();
+        let original = vault.host().gate().standing().vault;
+        let before = vault.host().gate().store_snapshot();
+        vault.close();
+
+        let (data, keys) = (vault.machine.data(), vault.machine.keys());
+        let folder = vault.machine.folder();
+        {
+            let mut ks = Keystore::open(&keys).unwrap();
+            ks.new_file_key().unwrap();
+            ks.new_file_key().unwrap();
+        }
+        let copied_keys = folder.join("copied_keys");
+        copy_folder_files(&keys, &copied_keys);
+        let sealed_before = fs::read(copied_keys.join("keystore.sealed")).unwrap();
+
+        let file = folder.join("saved");
+        write_backup(&data, &keys, &file, false, &[]).unwrap();
+        assert_no_backup_side_files(&keys);
+        assert_no_backup_side_files(&copied_keys);
+
+        let fresh = folder.join("restored");
+        let empty = restore_backup(&fresh, &copied_keys, &file, false, &[]).unwrap();
+        assert_eq!(empty["mode"], "empty");
+        assert_eq!(
+            fs::read(copied_keys.join("keystore.sealed")).unwrap(),
+            sealed_before
+        );
+        let mut opening = vault.machine.opening();
+        opening.data = fresh;
+        opening.keys = copied_keys.clone();
+        let host = proofs_host::open(opening);
+        assert!(host.gate().standing().rooted);
+        assert_eq!(host.gate().standing().vault, original);
+        let restored_view = host.gate().store_snapshot();
+        for (key, text) in &records {
+            assert_eq!(
+                restored_view
+                    .get(key)
+                    .unwrap()
+                    .read::<RecordBody>()
+                    .unwrap()
+                    .text,
+                *text
+            );
+        }
+        host.close();
+
+        {
+            let (_, mut writer) = vault.machine.closed_store_with_writer();
+            writer
+                .apply(Change {
+                    expects: vec![],
+                    ops: vec![Op::Delete { key: lost.clone() }],
+                })
+                .unwrap();
+        }
+        let unchanged = vault.machine.stored_rows();
+
+        let other = Machine::new();
+        other.open().close();
+        let bad_empty = folder.join("bad_empty");
+        let wrong_empty = restore_backup(&bad_empty, &other.keys(), &file, false, &[]).unwrap_err();
+        assert!(
+            wrong_empty.to_string().contains("replica.image_unreadable"),
+            "{wrong_empty:#}"
+        );
+        assert!(!bad_empty.exists());
+        let wrong_live = restore_backup(&data, &other.keys(), &file, true, &[]).unwrap_err();
+        assert!(
+            wrong_live.to_string().contains("replica.image_unreadable"),
+            "{wrong_live:#}"
+        );
+
+        let mut tampered = fs::read(&file).unwrap();
+        *tampered.last_mut().unwrap() ^= 1;
+        let corrupt = folder.join("corrupt");
+        fs::write(&corrupt, tampered).unwrap();
+        let bad_live = restore_backup(&data, &copied_keys, &corrupt, true, &[]).unwrap_err();
+        assert!(
+            bad_live.to_string().contains("replica.image_unreadable"),
+            "{bad_live:#}"
+        );
+        let bad_corrupt = folder.join("bad_corrupt");
+        let bad_empty_corrupt =
+            restore_backup(&bad_corrupt, &copied_keys, &corrupt, false, &[]).unwrap_err();
+        assert!(
+            bad_empty_corrupt
+                .to_string()
+                .contains("replica.image_unreadable"),
+            "{bad_empty_corrupt:#}"
+        );
+        assert!(!bad_corrupt.exists());
+        assert!(vault.machine.stored_rows() == unchanged);
+
+        let sealed_before_live = fs::read(copied_keys.join("keystore.sealed")).unwrap();
+        let over = restore_backup(&data, &copied_keys, &file, true, &[]).unwrap();
+        assert_eq!(over["mode"], "over_live");
+        assert_eq!(
+            fs::read(copied_keys.join("keystore.sealed")).unwrap(),
+            sealed_before_live
+        );
+        vault.reopen();
+        let live_view = vault.host().gate().store_snapshot();
+        assert_eq!(live_view.get(&lost), before.get(&lost));
+        vault.close();
+    }
+
+    #[test]
+    fn sealed_image_fix_hold_backup_succeeds_beside_live_serving_vault() {
+        let mut vault = Vault::open(Default::default());
+        let records =
+            ["live-one", "live-two"].map(|text| (vault.keep_record(text, log_place()), text));
+        let original = vault.host().gate().standing().vault;
+        let before = vault.host().gate().store_snapshot();
+
+        let (data, keys) = (vault.machine.data(), vault.machine.keys());
+        let folder = vault.machine.folder().to_path_buf();
+        let copied_keys = folder.join("copied_keys");
+        copy_folder_files(&keys, &copied_keys);
+
+        let file = folder.join("live_backup");
+        let backed = write_backup(&data, &keys, &file, false, &[]).unwrap();
+        assert_eq!(backed["form"], "Backup");
+        assert!(backed["seq"].as_u64().unwrap() > 0);
+        assert_no_backup_side_files(&keys);
+
+        let after_backup = vault.keep_record("written-after-backup", log_place());
+        assert!(
+            restore_backup(&data, &keys, &file, true, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("secret.keystore_locked")
+        );
+        assert!(
+            restore_backup(&data, &copied_keys, &file, true, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("store.writer_locked")
+        );
+
+        vault.close();
+        let fresh = folder.join("restored_live");
+        let restored = restore_backup(&fresh, &copied_keys, &file, false, &[]).unwrap();
+        assert_eq!(restored["mode"], "empty");
+        let mut opening = vault.machine.opening();
+        opening.data = fresh;
+        opening.keys = copied_keys;
+        let host = proofs_host::open(opening);
+        assert!(host.gate().standing().rooted);
+        assert_eq!(host.gate().standing().vault, original);
+        let view = host.gate().store_snapshot();
+        for (key, text) in &records {
+            assert_eq!(view.get(key), before.get(key));
+            assert_eq!(
+                view.get(key).unwrap().read::<RecordBody>().unwrap().text,
+                *text
+            );
+        }
+        assert!(view.get(&after_backup).is_none());
+        host.close();
     }
 }

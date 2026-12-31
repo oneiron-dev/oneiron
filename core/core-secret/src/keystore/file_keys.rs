@@ -108,6 +108,12 @@ impl Keystore {
             })
     }
 
+    /// The names of every file key kept in this keystore, in key order.
+    /// A [`FileKeyName`] is a random public identifier, never key material.
+    pub fn file_key_names(&self) -> Vec<FileKeyName> {
+        self.file_keys.keys().copied().map(FileKeyName).collect()
+    }
+
     /// The file key of the store in `folder`, found BEFORE the store opens (step 2, 4.5: "Secret
     /// gets or makes the key for the files. The Store opens"). The name is read from
     /// [`FILE_KEY_NAME_FILE`] in the folder; an empty or absent folder gets a new key, and its name

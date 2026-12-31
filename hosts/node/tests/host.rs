@@ -169,3 +169,77 @@ fn sealed_image_cli_oneiron_binary_backup_and_restore_end_to_end() {
     assert_eq!(status["result"]["vault"], home.status["vault"]);
     home.stop();
 }
+
+#[test]
+fn sealed_image_fix_hold_oneiron_binary_live_backup_and_copied_keys_restore() {
+    use proofs_host::program::{Home, said};
+    use serde_json::{Value, json};
+
+    let (mut home, made) = Home::of_a_making(&[]);
+    assert!(made.contains("made vault ") && home.status["rooted"] == true);
+    let (data, keys, image) = (
+        home.machine.data(),
+        home.machine.keys(),
+        home.file("live-backup"),
+    );
+    let copied_keys = home.file("copied-keys");
+    std::fs::create_dir(&copied_keys).unwrap();
+    for entry in std::fs::read_dir(&keys).unwrap().flatten() {
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), copied_keys.join(entry.file_name())).unwrap();
+        }
+    }
+
+    let backup: Value = {
+        let mut cmd = home.program();
+        let output = output_of(
+            cmd.args(["host", "backup"])
+                .arg(&data)
+                .arg(&keys)
+                .arg(&image),
+        );
+        serde_json::from_str(&said(output)).unwrap()
+    };
+    assert_eq!(backup["form"], "Backup");
+    assert_eq!(backup["image"], json!(image));
+    assert_eq!(backup["bytes"], std::fs::metadata(&image).unwrap().len());
+    assert!(backup["seq"].as_u64().unwrap() > 0);
+    for entry in std::fs::read_dir(&keys).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        assert!(
+            !(name.starts_with("backup-") && name.ends_with(".key-name")),
+            "unexpected backup side file in keys: {name}"
+        );
+    }
+
+    let live_status = home.ask("status", json!({}));
+    assert_eq!(live_status["result"]["vault"], home.status["vault"]);
+
+    home.stop();
+    std::fs::rename(&data, home.file("original-data")).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    std::fs::rename(&keys, home.file("original-keys")).unwrap();
+
+    let restored: Value = {
+        let mut cmd = home.program();
+        let output = output_of(
+            cmd.args(["host", "restore"])
+                .arg(&data)
+                .arg(&copied_keys)
+                .arg(&image),
+        );
+        serde_json::from_str(&said(output)).unwrap()
+    };
+    assert_eq!(restored["mode"], "empty");
+    for count in ["seq", "taken", "acts_added"] {
+        assert!(restored[count].as_u64().unwrap() > 0);
+    }
+    assert_eq!(restored["kept_live"], 0);
+
+    std::fs::rename(&copied_keys, &keys).unwrap();
+    home.open();
+    let status = home.ask("status", json!({}));
+    assert_eq!(status["result"]["rooted"], true);
+    assert_eq!(status["result"]["vault"], home.status["vault"]);
+    home.stop();
+}
