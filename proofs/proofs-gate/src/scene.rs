@@ -4,6 +4,7 @@
 use crate::{GateTwins, Vault, Who, decode, encode, id, line_spec, read_verbs, vault_place};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutEntityInput, PutRecordInput};
+use core_gate::core_body::part_a::project::{self as project_verbs, SetGoalSpecInput};
 use core_gate::core_body::part_a::setting::{self as setting_verbs, Slot, SlotValue};
 use core_gate::core_body::part_a::scope::{self as scope_verbs, History, Nothing, RoomAdd, ThreadAdd};
 use core_checkin::AskId;
@@ -21,7 +22,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Axis, Moment, Place, level};
 use core_people::PersonId;
-use core_project::ProjectId;
+use core_project::{GoalAxisKind, GoalAxisSpec, GoalSpecDraft, ProjectId};
 use core_pack_api::rows::store::RowKey;
 use core_secret::{KeyHandle, Keystore};
 use proofs_test_client::forms::PutArgs;
@@ -175,6 +176,27 @@ fn cap_of(line: LineId, cap: i64) -> Vec<u8> {
     encode(&SlotValue { key: core_line::KEY_CAP, place: core_setting::SettingPlace::Item(line.0), value: Value::Int(cap) })
 }
 
+/// A goal spec of one primary axis for `project`, which has none yet: what `project.read_goal_spec`
+/// answers about.
+fn goal_spec_of(project: ProjectId) -> Vec<u8> {
+    let axis = GoalAxisSpec {
+        name: "harvest".into(),
+        kind: GoalAxisKind::Primary,
+        unit: None,
+        target: None,
+    };
+    encode(&SetGoalSpecInput {
+        project,
+        spec: GoalSpecDraft {
+            summary: "a fuller harvest".into(),
+            why: None,
+            axes: vec![axis],
+            preferences: Vec::new(),
+        },
+        expected_revision: Some(0),
+    })
+}
+
 /// A record of Memory's own kind. Its id comes from its kind and its origin.
 pub fn record(text: &str, origin: &str, level: u8) -> PutRecordInput {
     PutRecordInput {
@@ -241,6 +263,15 @@ impl Scene {
         let line = base.open_line(owner, garden);
         let owners_device = base.enrol_device(&mut devices, owner);
         let project = base.start_project(&devices, &owners_device, owner, "beds", garden.world);
+        // The project's goal spec, in every twin: `project.read_goal_spec` answers about it. It is set at the
+        // project's own place: the Gate edits a project only at a place that holds it.
+        crate::done(base.act(
+            &devices,
+            Who::Owner,
+            &project_verbs::SET_GOAL_SPEC,
+            goal_spec_of(project),
+            core_project::revision::place_of(project, garden.world),
+        ));
         // A cap at the garden's line and an entity in the garden: what the two item reads of Setting and
         // `memory.read_document` answer about.
         crate::done(base.act(&devices, Who::Owner, &setting_verbs::SET, cap_of(line, 100), vault_place()));
@@ -484,7 +515,21 @@ impl Scene {
             }
             // A project is no row of Memory either: the project reads are asked about its id.
             match twins.start_hidden_project(&owners_device, owner, "cellar shelves", cellar.world) {
-                Ok(project) => hidden_project = Some(project),
+                Ok(project) => {
+                    hidden_project = Some(project);
+                    // Its goal spec, set at its own place and in the woven twin only: the reader is told of none.
+                    let set = twins.hidden(
+                        Who::Owner,
+                        &project_verbs::SET_GOAL_SPEC,
+                        goal_spec_of(project),
+                        core_project::revision::place_of(project, cellar.world),
+                    );
+                    if let Err(why) = landed(set) {
+                        not_woven.push(format!(
+                            "a goal spec on a project the reader's Grant does not reach: {why}"
+                        ));
+                    }
+                }
                 Err(why) => not_woven.push(format!("a project of a world the reader's Grant does not reach: {why}")),
             }
             // A value of a family key at an item the reader's Grant does not reach: the hidden line's cap.

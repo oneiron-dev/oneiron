@@ -126,6 +126,7 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         project_verbs::READ_SEATS,
         project_verbs::READ_CHILDREN,
         project_verbs::READ,
+        project_verbs::READ_GOAL_SPEC,
     ]
     .contains(name) {
         // The project of the garden's world, the project that only the woven vault holds, and an id no project has.

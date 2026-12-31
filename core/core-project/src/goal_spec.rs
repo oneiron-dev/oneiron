@@ -80,7 +80,7 @@ impl GoalSpecDraft {
     /// Keep the board's order and spelling. Names must be distinct even ignoring ASCII case,
     /// but a preference must use the declared spelling.
     pub fn normalize_and_validate(mut self) -> Result<Self, Refusal> {
-        trim(&mut self.summary, "summary", 4096)?;
+        trim(&mut self.summary, "goal summary", 4096)?;
         optional(&mut self.why, "why", 4096)?;
         if !(1..=64).contains(&self.axes.len()) || self.preferences.len() > 64 {
             return Err(invalid(
