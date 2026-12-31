@@ -532,3 +532,128 @@ fn vector_i8_batch_upsert_many_last_write_moves_between_active_spaces() {
         );
     }
 }
+
+#[test]
+fn vector_batch_no_answer_repeat_never_places_unanswered_marker_in_cleared_and_calls_embedder_once()
+{
+    use std::cell::RefCell;
+
+    struct Counting {
+        calls: RefCell<BTreeMap<String, usize>>,
+    }
+
+    impl Embedder for Counting {
+        fn embed(&self, text: &str) -> Option<Vec<f32>> {
+            *self.calls.borrow_mut().entry(text.to_string()).or_default() += 1;
+            match text {
+                "none" => None,
+                "empty" => Some(vec![]),
+                "nan" => Some(vec![f32::NAN, 1.0]),
+                "fresh" => Some(vec![0.0, 1.0]),
+                _ => Some(vec![1.0, 0.0]),
+            }
+        }
+    }
+
+    let (store, mut w) = Store::open_in_memory();
+    let space = unnamed_space();
+    let [linked, held, fresh, none, empty, nan] = [
+        ("linked", "1 0"),
+        ("held", "1 0.5"),
+        ("fresh", "fresh"),
+        ("none", "none"),
+        ("empty", "empty"),
+        ("nan", "nan"),
+    ]
+    .map(|(name, text)| {
+        let row = key(&NOTE, name);
+        index(&store, &mut w, &doc(&row, world(), 1, 0, text, &[]));
+        encode_row_key(&row)
+    });
+    let seed = vector_fill_batch(&store.snapshot(), &[linked.clone(), held.clone()], &Written);
+    apply(&mut w, seed.batch).unwrap();
+    apply(&mut w, Batch::new().delete(node_key(&space, &held))).unwrap();
+
+    let corrupt = b"not-a-row-key".to_vec();
+    let markers = vec![
+        none.clone(),
+        none.clone(),
+        empty.clone(),
+        fresh.clone(),
+        empty.clone(),
+        nan.clone(),
+        held.clone(),
+        corrupt.clone(),
+        fresh.clone(),
+        nan.clone(),
+        held.clone(),
+        linked.clone(),
+        linked.clone(),
+        none.clone(),
+    ];
+    let embedder = Counting {
+        calls: RefCell::new(BTreeMap::new()),
+    };
+    let view = store.snapshot();
+    let fill = vector_fill_batch_with_encoding(&view, &markers, &embedder, VectorEncoding::I8);
+
+    assert_eq!(
+        fill.cleared,
+        vec![
+            fresh.clone(),
+            held.clone(),
+            corrupt,
+            fresh.clone(),
+            held.clone(),
+            linked.clone(),
+            linked,
+        ]
+    );
+    assert_eq!(
+        fill.no_answer,
+        vec![
+            none.clone(),
+            none.clone(),
+            empty.clone(),
+            empty.clone(),
+            nan.clone(),
+            nan.clone(),
+            none.clone(),
+        ]
+    );
+    let cleared_set: BTreeSet<&Vec<u8>> = fill.cleared.iter().collect();
+    let no_answer_set: BTreeSet<&Vec<u8>> = fill.no_answer.iter().collect();
+    assert!(cleared_set.is_disjoint(&no_answer_set));
+    assert_eq!(fill.cleared.len() + fill.no_answer.len(), markers.len());
+    for unanswered in [&none, &empty, &nan] {
+        assert!(!cleared_set.contains(unanswered));
+        assert!(no_answer_set.contains(unanswered));
+    }
+
+    assert_eq!(
+        *embedder.calls.borrow(),
+        BTreeMap::from([
+            ("empty".to_string(), 1),
+            ("fresh".to_string(), 1),
+            ("nan".to_string(), 1),
+            ("none".to_string(), 1),
+        ])
+    );
+
+    let mut expected = BTreeSet::new();
+    for guard in &fill.batch.expects {
+        assert!(expected.insert(guard.key.clone()));
+    }
+    assert!(expected.contains(&text_key(&fresh)));
+    assert!(expected.contains(&text_key(&held)));
+    for unanswered in [&none, &empty, &nan] {
+        assert!(!expected.contains(&text_key(unanswered)));
+    }
+    apply(&mut w, fill.batch).unwrap();
+    let after = store.snapshot();
+    assert!(after.get(&vector_key(&fresh)).is_some());
+    assert!(after.get(&node_key(&space, &held)).is_some());
+    for unanswered in [&none, &empty, &nan] {
+        assert!(after.get(&vector_key(unanswered)).is_none());
+    }
+}

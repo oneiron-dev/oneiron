@@ -19,7 +19,7 @@ use core_base::register::Name;
 use core_rows::store::{Batch, Expectation, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, btree_map::Entry};
 use std::rc::Rc;
 
 use super::vector_codec::{PreparedQuery, VectorRow, VectorRowRef};
@@ -222,35 +222,49 @@ pub fn vector_fill_batch_with_encoding(
     encoding: VectorEncoding,
 ) -> VectorFillBatch {
     let mut result = VectorFillBatch::default();
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     let mut updates = Vec::new();
     for marker in marker_keys {
-        let Some(row) = decode_row_key(marker).filter(|row| seen.insert(row.clone())) else {
-            // Even a repeated raw marker must be accounted for, but only the
-            // first occurrence can ask the embedder or expect the text row.
+        let Some(row) = decode_row_key(marker) else {
             result.cleared.push(marker.clone());
             continue;
         };
-        let encoded = encode_row_key(&row);
-        match plan_fill(view, &row, &encoded, embedder, false) {
-            FillPlan::NoAnswer => {
-                result.no_answer.push(marker.clone());
-                continue;
+        let outcome = match seen.entry(row) {
+            Entry::Occupied(slot) => *slot.get(),
+            Entry::Vacant(slot) => {
+                // Only the first occurrence of a row can ask the embedder or
+                // expect the text row; repeats follow its recorded outcome.
+                let encoded = encode_row_key(slot.key());
+                let outcome = match plan_fill(view, slot.key(), &encoded, embedder, false) {
+                    FillPlan::NoAnswer => BatchOutcome::NoAnswer,
+                    FillPlan::NothingOwed => BatchOutcome::Cleared,
+                    FillPlan::Upsert(entry, guard) => {
+                        updates.push((encoded, VectorUpdate::Upsert(entry)));
+                        result.batch.expects.push(guard);
+                        BatchOutcome::Cleared
+                    }
+                    FillPlan::Relink(have, guard) => {
+                        updates.push((encoded, VectorUpdate::Relink(have)));
+                        result.batch.expects.push(guard);
+                        BatchOutcome::Cleared
+                    }
+                };
+                *slot.insert(outcome)
             }
-            FillPlan::NothingOwed => {}
-            FillPlan::Upsert(entry, guard) => {
-                updates.push((encoded, VectorUpdate::Upsert(entry)));
-                result.batch.expects.push(guard);
-            }
-            FillPlan::Relink(have, guard) => {
-                updates.push((encoded, VectorUpdate::Relink(have)));
-                result.batch.expects.push(guard);
-            }
+        };
+        match outcome {
+            BatchOutcome::Cleared => result.cleared.push(marker.clone()),
+            BatchOutcome::NoAnswer => result.no_answer.push(marker.clone()),
         }
-        result.cleared.push(marker.clone());
     }
     result.batch = GraphVectorIndex::new(view).link_many(updates, encoding, result.batch);
     result
+}
+
+#[derive(Clone, Copy)]
+enum BatchOutcome {
+    Cleared,
+    NoAnswer,
 }
 
 enum FillPlan {
