@@ -937,6 +937,21 @@ pub(crate) fn record_output(act: &Act, args: RecordOutputArgs) -> Result<Answer,
     done(&recorded, batch, receipt_words::OUTPUT_RECORDED)
 }
 
+fn load_record_key(origin: &[u8]) -> RowKey {
+    record_key(RecordId::of(&[kinds::LOAD.as_str().as_bytes(), origin]))
+}
+
+fn load_refusal(refusal: Refusal) -> Refusal {
+    match refusal.word.as_str() {
+        "memory.row_erased" => Refusal::new(
+            words::LOAD_ERASED,
+            "this run's load of this version was erased: the erase closed its key for good; \
+             load it in a new run",
+        ),
+        _ => refusal,
+    }
+}
+
 /// `skills.load`: the run is shown exactly the hash it names. A version in use loads; one replaced since loads
 /// for the run that loaded it while it was in use; a stale one does not load.
 pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
@@ -958,16 +973,37 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
         return refuse(words::NOT_IN_USE, format!("a version that is {:?} does not load", version.state.state));
     }
     let loaded = Loaded { run: args.run, skill: version.id, hash: args.hash.clone(), whole: args.whole || before.as_ref().is_some_and(|load| load.whole) };
-    // The first load is the record; a later one changes it only when the whole body is loaded after the line.
+    let narrower = before.is_some() && !row_place.is_inside(&act.cx.place);
     let batch = match before {
         Some(load) if load.whole == loaded.whole => Batch::new(),
         before => {
             let seen = LoadSeen { run: args.run, skill: version.id, hash: args.hash, whole: loaded.whole, at: before.as_ref().map_or(act.cx.at, |load| load.at) };
-            // The Record another pack hears: one for the first load of this run and version, one more when the
-            // whole body is loaded after the line (a Record is written once). Its one field is the load in the
-            // same hex of JSON as a version's field, so no word of it meets a search.
+            let mut origin = [
+                b"load/".as_slice(),
+                &version.id.to_stored(),
+                &args.run.to_stored(),
+                if before.is_some() {
+                    b"/whole".as_slice()
+                } else {
+                    b""
+                },
+            ]
+            .concat();
+            if narrower {
+                // This call cannot update the wider lookup row. Give each narrower place
+                // its own whole record, but also recognize an existing canonical upgrade.
+                let canonical_key = load_record_key(&origin);
+                let place_bytes =
+                    postcard::to_allocvec(&act.cx.place).expect("plain place encodes");
+                origin.push(b'/');
+                origin.extend_from_slice(&place_bytes);
+                let scoped_key = load_record_key(&origin);
+                if act.view.get(&scoped_key).is_some() || act.view.get(&canonical_key).is_some() {
+                    return done(&loaded, Batch::new(), receipt_words::LOADED);
+                }
+            }
+            // The Record's one field is hex of JSON so no word of it meets a search.
             let writer = act.writer();
-            let origin = [b"load/".as_slice(), &version.id.to_stored(), &args.run.to_stored(), if before.is_some() { b"/whole".as_slice() } else { b"" }].concat();
             let field = hex(&serde_json::to_vec(&seen).expect("plain data"));
             let record = NewRecord {
                 place: act.cx.place,
@@ -979,24 +1015,24 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
                 origin,
                 occurred: None,
             };
-            let (RecordId(record), batch) = act.memory().put_record(act.view, act.kind(&kinds::LOAD), &writer, record)?;
-            // A narrower call can record the whole load here, but cannot move or update
-            // the lookup row at the wider place.
-            if !row_place.is_inside(&act.cx.place) {
+            let put = act
+                .memory()
+                .put_record(act.view, act.kind(&kinds::LOAD), &writer, record);
+            if narrower {
+                let (_, batch) = put.map_err(load_refusal)?;
                 return done(&loaded, batch, receipt_words::LOADED);
             }
+            let (record, batch) = put?;
             // The lookup row is written from the version and each Record that updated it,
             // so erasing any of them closes the key for this run and version.
             let mut from = before.as_ref().and_then(|_| act.memory().sources_of(act.view, &key)).map(|seen| seen.shown).unwrap_or_default();
-            for source in [skill_key(version.id), record_key(RecordId(record))] {
+            for source in [skill_key(version.id), record_key(record)] {
                 if !from.contains(&source) {
                     from.push(source);
                 }
             }
-            beside_from(act, batch, &from, key, kinds::LOAD_ROW, row_place, &seen).map_err(|refusal| match refusal.word.as_str() {
-                "memory.row_erased" => Refusal::new(words::LOAD_ERASED, "this run's load of this version was erased: the erase closed its key for good; load it in a new run"),
-                _ => refusal,
-            })?
+            beside_from(act, batch, &from, key, kinds::LOAD_ROW, row_place, &seen)
+                .map_err(load_refusal)?
         }
     };
     done(&loaded, batch, receipt_words::LOADED)

@@ -430,6 +430,78 @@ fn b6b_fix_same_run_loading_world_skill_at_world_then_project_succeeds() {
     assert_eq!(lookup, [(home(), false)]);
 }
 
+fn check_plover_loads(vault: &mut Vault, steps: &[(Place, bool, usize)]) {
+    use pack_skills::kinds;
+
+    let world: Saved = vault.owner(
+        verbs::SAVE,
+        &save_args(skill_file("plover", "Count birds.")),
+        home(),
+    );
+    let mut args = load(&world);
+    let mut world_whole = false;
+    for &(place, whole, expected_records) in steps {
+        args.whole = whole;
+        let loaded: Loaded = vault.owner(verbs::LOAD, &args, place);
+        assert_eq!(loaded.run, args.run);
+        assert_eq!(loaded.skill, world.skill);
+        assert_eq!(loaded.hash, world.hash);
+        assert_eq!(loaded.whole, whole);
+
+        let mut records = 0;
+        let mut lookup = Vec::new();
+        for (_, row) in vault.rows_and_reopen() {
+            if row.kind == kinds::LOAD {
+                records += 1;
+            } else if row.kind == kinds::LOAD_ROW {
+                let seen: LoadSeen = row.read_in_form().unwrap();
+                lookup.push((row.place, seen.whole));
+            }
+        }
+        assert_eq!(
+            records, expected_records,
+            "load at {place:?}, whole={whole}"
+        );
+        world_whole |= place == home() && whole;
+        assert_eq!(lookup, [(home(), world_whole)]);
+    }
+}
+
+#[test]
+fn b6b_load_fix_repeated_narrow_whole_load_is_idempotent_and_writes_no_second_record() {
+    let mut vault = installed();
+    let project_one = vault.start_project("one", home().world);
+    check_plover_loads(
+        &mut vault,
+        &[
+            (home(), false, 1),
+            (project_one, false, 1),
+            (project_one, true, 2),
+            (project_one, true, 2),
+        ],
+    );
+}
+
+#[test]
+fn b6b_load_fix_narrow_whole_load_followed_by_sibling_and_world_whole_loads_never_collides() {
+    let mut vault = installed();
+    let project_one = vault.start_project("one", home().world);
+    let project_two = vault.start_project("two", home().world);
+    check_plover_loads(
+        &mut vault,
+        &[
+            (home(), false, 1),
+            (project_one, true, 2),
+            (project_two, true, 3),
+            (project_two, true, 3),
+            (home(), true, 4),
+            (home(), true, 4),
+            (project_one, true, 4),
+            (project_two, true, 4),
+        ],
+    );
+}
+
 #[test]
 fn no_project_life_move_can_touch_a_world_skill() {
     let mut vault = installed();
