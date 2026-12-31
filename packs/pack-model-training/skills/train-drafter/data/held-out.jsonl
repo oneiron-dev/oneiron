@@ -1,0 +1,7 @@
+{"tokens": [2, 3, 4], "source_family": "mail"}
+{"tokens": [7, 8, 1, 2, 3], "source_family": "mail"}
+{"tokens": [13, 14, 15, 16, 9], "source_family": "diary"}
+{"tokens": [9, 10, 11, 12, 13], "source_family": "meeting"}
+{"tokens": [22, 23, 24, 17, 18], "source_family": "tickets"}
+{"tokens": [18, 19, 20, 21, 22], "source_family": "notes"}
+{"tokens": [29, 30, 31, 25, 26], "source_family": "chat"}

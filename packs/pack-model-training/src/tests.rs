@@ -925,3 +925,286 @@ mod verdict_law {
         }
     }
 }
+
+mod drafter {
+    use crate::drafter::DrafterVerdict::{Better, NotBetter, Unknown};
+    use crate::drafter::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn the_exl3_target_needs_both_exact_pins() {
+        let mut pin = DrafterTarget {
+            model: "vault@1".into(),
+            tokenizer: "tokens@2".into(),
+            runtime: "exl3".into(),
+        };
+        assert!(fits_target(&pin, "vault@1", Some("tokens@2")));
+        assert!(!fits_target(&pin, "vault@2", Some("tokens@2")));
+        assert!(!fits_target(&pin, "vault@1", None));
+        assert!(!fits_target(&pin, "vault@1", Some("tokens@1")));
+        pin.runtime = "other".into();
+        assert!(!fits_target(&pin, "vault@1", Some("tokens@2")));
+        pin.runtime = EXL3_DRAFTER_RUNTIME.into();
+        pin.tokenizer.clear();
+        assert!(!fits_target(&pin, "vault@1", Some("")));
+        pin.tokenizer = "tokens@2".into();
+        pin.model.clear();
+        assert!(!fits_target(&pin, "", Some("tokens@2")));
+    }
+
+    #[test]
+    fn load_names_are_single_plain_files() {
+        assert!(plain_load_file("1-A_b.safetensors"));
+        assert!(plain_load_file(&"a".repeat(255)));
+        assert!(!plain_load_file(&"a".repeat(256)));
+        for bad in ["", "-a", "_a", ".a", "a..b", "a/b", r"a\b", "a b", "aé"] {
+            assert!(!plain_load_file(bad), "{bad}");
+        }
+    }
+
+    fn case(id: &str, source: &str, accepted: f64, quality: f64, divergences: u32) -> DrafterCase {
+        DrafterCase {
+            case_id: id.into(),
+            source_family: source.into(),
+            accepted_tokens: accepted,
+            quality_score: quality,
+            divergences,
+            unknown: false,
+        }
+    }
+
+    #[test]
+    fn families_count_once_and_the_divergence_cap_applies_to_each_turn() {
+        let candidate = [
+            case("a", "book", 2.0, 0.0, 7),
+            case("b", "book", 6.0, 1.0, 1),
+            case("c", "mail", 6.0, 1.0, 5),
+        ];
+        let incumbent = candidate.clone().map(|mut c| {
+            c.accepted_tokens = 1.0;
+            c.quality_score = 0.5;
+            c.divergences = 0;
+            c
+        });
+        // Family gains 3 and 5; quality deltas 0 and 0.5 give a lower bound of -0.25.
+        let mut config = DrafterEvalConfig::default();
+        let NotBetter(mut metrics) = evaluate_drafter_pair(&incumbent, &candidate, &config) else {
+            panic!("the quality bound is below zero");
+        };
+        assert_eq!((metrics.cases, metrics.families), (3, 2));
+        assert_eq!(metrics.mean_accepted_gain, 4.0);
+        assert_eq!(metrics.accepted_gain_noise, 1.0);
+        assert_eq!(metrics.quality_low, -0.25);
+        assert_eq!(
+            (metrics.divergences_seen, metrics.divergences_followed),
+            (13, 13)
+        );
+        assert_eq!(metrics.seed, EVALUATION_SEED);
+        config.not_worse_margin = 0.25;
+        config.followed_divergences_max = Some(2);
+        metrics.divergences_followed = 5;
+        assert_eq!(
+            evaluate_drafter_pair(&incumbent, &candidate, &config),
+            Better(metrics)
+        );
+    }
+
+    #[test]
+    fn a_tie_or_a_gain_no_larger_than_twice_its_noise_does_not_win() {
+        let turns = |a, b| [case("a", "x", a, 1.0, 0), case("b", "y", b, 1.0, 0)];
+        let baseline = turns(0.0, 0.0);
+        for pair in [turns(0.0, 0.0), turns(1.0, 3.0), turns(0.0, 4.0)] {
+            let verdict = evaluate_drafter_pair(&baseline, &pair, &DrafterEvalConfig::default());
+            assert!(matches!(verdict, NotBetter(_)));
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn swapping_a_uniform_gain_with_equal_quality_turns_the_verdict(
+            values in prop::collection::vec((0u16..100, 0u8..100), 2..24),
+            gain in 1u16..100,
+        ) {
+            let before: Vec<_> = values.iter().enumerate().map(|(i, &(tokens, quality))| {
+                let family = if i % 2 == 0 { "x" } else { "y" };
+                case(&i.to_string(), family, tokens.into(), quality.into(), 0)
+            }).collect();
+            let mut after = before.clone();
+            for turn in &mut after {
+                turn.accepted_tokens += f64::from(gain);
+            }
+            let config = DrafterEvalConfig::default();
+            let forward = evaluate_drafter_pair(&before, &after, &config);
+            let reverse = evaluate_drafter_pair(&after, &before, &config);
+            prop_assert!(matches!(forward, Better(_)));
+            prop_assert!(matches!(reverse, NotBetter(_)));
+        }
+    }
+
+    #[test]
+    fn a_missing_pair_or_an_unknown_score_cannot_elect_a_drafter() {
+        let turns = [case("a", "x", 0.0, 1.0, 0), case("b", "y", 0.0, 1.0, 0)];
+        let config = DrafterEvalConfig::default();
+        let unknown = |a: &[DrafterCase], b: &[DrafterCase], cfg: &DrafterEvalConfig| {
+            assert!(matches!(evaluate_drafter_pair(a, b, cfg), Unknown { .. }));
+        };
+        unknown(&[], &[], &config);
+        unknown(&turns, &turns[..1], &config);
+        for fault in [
+            case("b", "x", 0.0, 1.0, 0), // duplicate id
+            case("", "x", 0.0, 1.0, 0),
+            case("a", "", 0.0, 1.0, 0),
+        ] {
+            let pair = [fault, turns[1].clone()];
+            unknown(&pair, &pair, &config);
+        }
+        for fault in [
+            case("c", "x", 3.0, 1.0, 0),
+            case("a", "z", 3.0, 1.0, 0),
+            case("a", "x", f64::NAN, 1.0, 0),
+            case("a", "x", 3.0, f64::INFINITY, 0),
+            DrafterCase {
+                unknown: true,
+                ..turns[0].clone()
+            },
+        ] {
+            let pair = [fault, turns[1].clone()];
+            unknown(&turns, &pair, &config);
+            unknown(&pair, &turns, &config);
+        }
+        let one = [turns[0].clone(), case("b", "x", 0.0, 1.0, 0)];
+        let mut config = DrafterEvalConfig {
+            min_families: 1,
+            ..config
+        };
+        unknown(&one, &one, &config);
+        config.min_families = 3;
+        unknown(&turns, &turns, &config);
+        config.min_families = 2;
+        for margin in [-1.0, f64::NAN, f64::INFINITY] {
+            config.not_worse_margin = margin;
+            unknown(&turns, &turns, &config);
+        }
+    }
+
+    fn switch() -> OfferInput {
+        OfferInput {
+            seat: "drafter".into(),
+            kind: OfferKind::Switch,
+            place: OfferPlace::NamedConnector {
+                connector: "trainshop".into(),
+                destination: "office".into(),
+            },
+            cost: OfferCostInput {
+                incumbent_monthly_usd: Some(15.0),
+                candidate_monthly_usd: Some(10.0),
+                pilot_cost_usd: Some(10.0),
+                migration_cost_usd: Some(3.0),
+                reembed_cost_usd: Some(2.0),
+                candidate_tokenizer_projected: true,
+            },
+            evidence: OfferEvidence {
+                training_rows: 30,
+                held_out_rows: 10,
+                source_families: 2,
+                period_days: 7,
+                verdict_not_worse: true,
+                ..OfferEvidence::default()
+            },
+            incumbent_score: Some(0.75),
+            candidate_score: Some(0.75),
+            ..OfferInput::default()
+        }
+    }
+
+    #[test]
+    fn the_offer_keeps_the_baseline_and_pays_back_only_from_avoidable_savings() {
+        let mut input = switch();
+        let card = summarize_offer(&input);
+        assert_eq!(card.seat, "drafter");
+        assert_eq!(card.place, input.place);
+        assert_eq!((card.training_rows, card.held_out_rows), (30, 10));
+        assert_eq!((card.source_families, card.period_days), (2, 7));
+        assert_eq!(card.do_nothing_baseline.monthly_usd, Some(15.0));
+        assert_eq!(card.do_nothing_baseline.score, Some(0.75));
+        assert_eq!(card.one_off_cost_usd, Some(15.0));
+        assert_eq!(card.monthly_saving_usd, Some(5.0));
+        assert_eq!(card.payback_months, Some(3.0));
+        assert!(!card.can_auto_approve);
+        input.auto_approve_enabled = true;
+        assert!(summarize_offer(&input).can_auto_approve);
+        input.cost.candidate_monthly_usd = Some(15.0);
+        let even = summarize_offer(&input);
+        assert_eq!(even.monthly_saving_usd, Some(0.0));
+        assert_eq!(even.payback_months, None);
+        assert!(even.can_auto_approve);
+        input.cost.candidate_monthly_usd = Some(16.0);
+        let pricier = summarize_offer(&input);
+        assert_eq!(pricier.monthly_saving_usd, Some(-1.0));
+        assert_eq!(pricier.payback_months, None);
+        assert!(!pricier.can_auto_approve);
+    }
+
+    #[test]
+    fn an_unpriced_or_unprojected_offer_never_approves_itself() {
+        let mut input = switch();
+        input.auto_approve_enabled = true;
+        for bad in [None, Some(-1.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            let mut quote = input.clone();
+            quote.cost.migration_cost_usd = bad;
+            let card = summarize_offer(&quote);
+            assert_eq!(card.one_off_cost_usd, None);
+            assert_eq!(card.payback_months, None);
+            assert!(!card.can_auto_approve);
+            let mut quote = input.clone();
+            quote.cost.candidate_monthly_usd = bad;
+            let card = summarize_offer(&quote);
+            assert_eq!(card.candidate_monthly_usd, None);
+            assert_eq!(card.monthly_saving_usd, None);
+            assert_eq!(card.payback_months, None);
+            assert!(!card.can_auto_approve);
+        }
+        input.cost.candidate_tokenizer_projected = false;
+        let card = summarize_offer(&input);
+        assert_eq!(card.monthly_saving_usd, None);
+        assert!(!card.can_auto_approve);
+    }
+
+    #[test]
+    fn training_downloads_and_unverified_switches_always_ask() {
+        let mut input = switch();
+        input.auto_approve_enabled = true;
+        for kind in [OfferKind::TrainOnOneiron, OfferKind::SelfTrain] {
+            let training = OfferInput {
+                kind,
+                ..input.clone()
+            };
+            assert!(!summarize_offer(&training).can_auto_approve);
+        }
+        input.requires_new_download = true;
+        assert!(!summarize_offer(&input).can_auto_approve);
+        input.requires_new_download = false;
+        let verified = input.evidence.clone();
+        for evidence in [
+            OfferEvidence {
+                unknown_cases: 1,
+                ..verified
+            },
+            OfferEvidence {
+                held_out_rows: 0,
+                ..verified
+            },
+            OfferEvidence {
+                source_families: 1,
+                ..verified
+            },
+            OfferEvidence {
+                verdict_not_worse: false,
+                ..verified
+            },
+        ] {
+            input.evidence = evidence;
+            assert!(!summarize_offer(&input).can_auto_approve);
+        }
+    }
+}

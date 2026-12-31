@@ -1,0 +1,12 @@
+{
+  "vocab_size": 32,
+  "target_model": "vault-tiny@1",
+  "target_tokenizer": "tiny-ids@1",
+  "runtime": "exl3",
+  "seed": 220919778,
+  "smoothing": 1.0,
+  "learning_rate": 1.0,
+  "draft_k": 4,
+  "not_worse_margin": 0.0,
+  "followed_divergences_max": 2
+}
