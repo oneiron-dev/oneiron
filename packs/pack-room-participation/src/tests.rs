@@ -582,7 +582,7 @@ fn a_claim_on_a_line_over_its_ceiling_is_refused_with_the_word_of_the_bound_and_
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.6.0 b10414186314cdc88f6f3ad0dd1b09c35ce430ff0262e1f0a74d3b157977ae3d");
+    declaration_pin::holds(&[crate::declaration()], "0.7.0 c24f3e889baa3cd4bdea6d2a72391e3073dd7c768bcfe31f247fbc3d8b7916b2");
 }
 
 #[path = "../../declaration_pin.rs"]
