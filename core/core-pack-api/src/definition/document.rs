@@ -25,7 +25,7 @@ use core_rows::layout::{
     change_of_this_call,
 };
 use core_rows::memory::{
-    EntityId, LayoutOn, MOVE_NOT_MADE, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext,
+    EntityId, LayoutOn, MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext,
 };
 use core_rows::store::{Batch, DocumentForm, KindDecl, RowKey, Shape, View};
 use core_rows::text_diff::{ChangedRun, changed_words};
@@ -980,7 +980,7 @@ impl DefinitionWriter<'_> {
         if changes.is_empty() {
             return Ok((on.cut.clone(), Batch::new()));
         }
-        let (layout, batch) = self.edit_layout(on, &changes)?;
+        let (layout, batch) = self.edit_layout(on, changes)?;
         Ok((
             Cut {
                 line: on.cut.line,
@@ -990,9 +990,9 @@ impl DefinitionWriter<'_> {
         ))
     }
 
-    /// The changes [`Self::write`] makes. `kept`: they are made for [`DefinitionSave`], in one call and with what the
-    /// pack keeps of each block: a new node is named by the change that makes it, words are characters of the block's
-    /// own line, and a second node of a block goes.
+    /// Plans all changes for one call to Memory. For [`DefinitionSave`], `kept` supplies what the
+    /// pack keeps of each block, words are characters of the block's own line, and a second node
+    /// of a block goes.
     fn plan(
         &self,
         on: &Definition,
@@ -1015,7 +1015,7 @@ impl DefinitionWriter<'_> {
         let mut changes: Vec<LayoutChange> = Vec::new();
         let top = BlockId::WHOLE;
         if kinds.contains_key(&top) && !nodes.contains_key(&top) {
-            let node = self.insert(on, &mut changes, root, kept.is_some())?;
+            let node = Self::insert(&mut changes, root);
             nodes.insert(top.clone(), node);
         }
         let zones = wanted
@@ -1038,7 +1038,7 @@ impl DefinitionWriter<'_> {
                 match nodes.get(id) {
                     Some(child) => changes.push(LayoutChange::Move { child: *child, at }),
                     None => {
-                        let node = self.insert(on, &mut changes, parent, kept.is_some())?;
+                        let node = Self::insert(&mut changes, parent);
                         nodes.insert(id.clone(), node);
                     }
                 }
@@ -1153,43 +1153,26 @@ impl DefinitionWriter<'_> {
         Ok(kinds)
     }
 
-    /// Adds to `changes` a new node, first under `parent`, and answers its id. An operation's id is
-    /// a hash of what it says and of the operation before it, so the same changes with more after
-    /// them make the same node: Memory is asked for the changes so far, and only the last answer,
-    /// with all of them, is written. `in_one_call`: the changes go to Memory together and once, and the
-    /// node is named by the change that makes it.
-    fn insert(
-        &self,
-        on: &Definition,
-        changes: &mut Vec<LayoutChange>,
-        parent: ContainerId,
-        in_one_call: bool,
-    ) -> Result<ContainerId, DefinitionError> {
-        let this = change_of_this_call(changes.len());
+    /// Inserts a node first under `parent`. Its name always comes from `change_of_this_call(n)`,
+    /// where `n` is the index of the insert. Later changes can name it without asking Memory for
+    /// a partial batch, so `edit` and `save` call `edit_layout` at most once per act.
+    fn insert(changes: &mut Vec<LayoutChange>, parent: ContainerId) -> ContainerId {
+        let node = ContainerId::made_by(change_of_this_call(changes.len()));
         changes.push(LayoutChange::Insert {
             at: ChildPlace {
                 parent,
                 after: None,
             },
         });
-        if in_one_call {
-            return Ok(ContainerId::made_by(this));
-        }
-        let (version, _) = self.edit_layout(on, changes)?;
-        let made = version.pin().map(ContainerId::made_by);
-        made.ok_or_else(|| {
-            let why = "this Memory does not answer the one operation that made a node";
-            DefinitionError::Memory(Refusal::new(MOVE_NOT_MADE, why))
-        })
+        node
     }
 
     fn edit_layout(
         &self,
         on: &Definition,
-        changes: &[LayoutChange],
+        changes: Vec<LayoutChange>,
     ) -> Result<(Version, Batch), DefinitionError> {
         let (line, at) = (on.cut.line, &on.cut.at.layout);
-        let changes = changes.to_vec();
         self.memory
             .edit_layout(
                 self.view,
@@ -1362,4 +1345,112 @@ fn said_of<'b>(
     blocks
         .get_mut(id)
         .ok_or_else(|| DefinitionError::NoSuchBlock(id.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rows::memory::{Filter, Found, NewRecord, Query, RecordId, Seen, Writer, WriterClass};
+    use core_rows::scope::Moment;
+    use core_rows::store::Row;
+    use std::cell::OnceCell;
+
+    #[derive(Default)]
+    struct LayoutCall(OnceCell<Vec<LayoutChange>>);
+
+    impl MemoryCalls for LayoutCall {
+        fn edit_layout(
+            &self,
+            _: &dyn View,
+            _: &KindDecl,
+            _: &WriteContext,
+            _: DocumentId,
+            _: &Version,
+            changes: Vec<LayoutChange>,
+            _: Source,
+            _: &[RowKey],
+        ) -> Result<(Version, Batch), Refusal> {
+            self.0.set(changes).expect("edit_layout called twice");
+            Ok((Version::of([OpId::of(&[b"head"])]), Batch::new()))
+        }
+
+        fn put_record(
+            &self,
+            _: &dyn View,
+            _: &KindDecl,
+            _: &WriteContext,
+            _: NewRecord,
+        ) -> Result<(RecordId, Batch), Refusal> {
+            unreachable!()
+        }
+        fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
+            unreachable!()
+        }
+        fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
+            unreachable!()
+        }
+        fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
+            unreachable!()
+        }
+        fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
+            unreachable!()
+        }
+    }
+
+    impl View for LayoutCall {
+        fn get(&self, _: &RowKey) -> Option<Row> {
+            unreachable!()
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            unreachable!()
+        }
+        fn seq(&self) -> u64 {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn edit_inserts_nodes_and_sets_their_fields_in_one_layout_call() {
+        let (kind, definition) = crate::shipped_texts(Name::new("test.definition"), &[]);
+        let on = Definition::empty(&kind.name, Cut::of_parts(&kind.name, &[]));
+        let call = LayoutCall::default();
+        let writer = DefinitionWriter {
+            memory: &call,
+            view: &call,
+            kind: &kind,
+            blocks: &definition.blocks,
+            cx: &WriteContext {
+                writer: Writer {
+                    id: Default::default(),
+                    class: WriterClass::Human,
+                },
+                at: Moment(0),
+            },
+            source: Source::UserStated,
+            written_from: &[],
+        };
+        let folded = FieldValue::Folded(true);
+        let text = FieldValue::Text("a note".into());
+        let edits = [
+            Edit::Set {
+                block: BlockId::WHOLE,
+                value: folded.clone(),
+            },
+            Edit::Put {
+                block: Block::new("note", BlockKind::Text).with(text.clone()),
+                after: None,
+            },
+        ];
+        writer.edit(&on, &edits).unwrap();
+
+        let changes = call.0.into_inner().expect("edit_layout not called");
+        for (idx, value) in [folded, text].into_iter().enumerate() {
+            assert!(matches!(changes[idx], LayoutChange::Insert { .. }));
+            assert!(changes[idx + 1..].contains(&LayoutChange::Set {
+                map: ContainerId::made_by(change_of_this_call(idx)),
+                name: value.field().name().into(),
+                value: Some(cell(&Held::Value(value)).unwrap()),
+            }));
+        }
+    }
 }
