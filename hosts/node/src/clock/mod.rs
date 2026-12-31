@@ -3017,6 +3017,185 @@ read -r may <&3
         assert_eq!(heard("nothing due", &won), "ended", "another profile");
     }
 
+    /// An inbox clock hears the same three outcomes as a house clock: a host restart
+    /// (`people.bad_proof`) is `Nothing`, not `Ended`, while a real vault refusal ends it.
+    #[test]
+    fn an_inbox_clock_hears_bad_proof_as_nothing_and_real_refusal_as_ended() {
+        let seat = Seat::new("");
+        let base = &seat.profile;
+        let seats = seat.dir.path().join("inbox-door");
+        let line = Arc::new(Mutex::new(String::new()));
+        let asked_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let listener = UnixListener::bind(&seats).unwrap();
+        let (door_line, door_reads, door_done) = (line.clone(), asked_reads.clone(), done.clone());
+        let (vault, lead, place) = (base.vault.clone(), base.lead.clone(), base.place);
+        let serve = thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                if door_done.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (door_line, door_reads) = (door_line.clone(), door_reads.clone());
+                let (vault, lead) = (vault.clone(), lead.clone());
+                thread::spawn(move || {
+                    let mut out = stream.try_clone().unwrap();
+                    for raw in BufReader::new(stream).lines().map_while(Result::ok) {
+                        let req: Value = serde_json::from_str(&raw).unwrap();
+                        let method = req["method"].as_str().unwrap_or_default();
+                        let params = &req["params"];
+                        let answer_one = |one: &Value| {
+                            if one["verb"] == READ {
+                                door_reads.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let cur = door_line.lock().unwrap().clone();
+                            if let Some(word) = cur.strip_prefix("refused: ") {
+                                return json!({
+                                    "error": {
+                                        "data": {
+                                            "word": word,
+                                            "receipt": {"actor": {"kind": "Person", "id": lead}},
+                                        }
+                                    }
+                                });
+                            }
+                            let name = one["call"].as_str().unwrap_or_default();
+                            let at = SystemTime::now()
+                                .duration_since(SystemTime::UNIX_EPOCH)
+                                .unwrap()
+                                .as_millis() as u64;
+                            let receipt = json!({
+                                "id": test_id(7),
+                                "actor": {"kind": "Person", "id": lead},
+                                "verb": one["verb"],
+                                "place": place,
+                                "call": CallId::of(&[name.as_bytes()]).id().to_hex(),
+                                "at": at,
+                            });
+                            let clock = json!({
+                                "gap_s": 1, "per_hour": 10, "deadline_s": 30,
+                                "stop_revision": "rev-1", "due_token": null,
+                            });
+                            let output = json!({
+                                "line": cur, "taken": false, "takes": 0, "rows": 1, "clock": clock,
+                            });
+                            json!({"result": {"answer": "done", "receipt": receipt, "output": output}})
+                        };
+                        let challenge = json!({"challenge": {
+                            "vault": null, "machine": test_id(0x88), "nonce": vec![7u8; 32], "at": 1,
+                        }});
+                        let mut reply = match (method, params["calls"].as_array()) {
+                            ("status", _) => json!({"result": {"vault": vault}}),
+                            ("challenge", Some(each)) => {
+                                json!({"result": {"challenges": vec![challenge; each.len()]}})
+                            }
+                            ("challenge", None) => json!({"result": challenge}),
+                            ("calls", Some(each)) => {
+                                let answers: Vec<Value> = each.iter().map(answer_one).collect();
+                                json!({"result": {"answers": answers}})
+                            }
+                            ("call", _) if params["verb"].is_string() => answer_one(params),
+                            _ => {
+                                json!({"error": {"data": {"word": "host.door_not_the_owners_side"}}})
+                            }
+                        };
+                        reply["id"] = req["id"].clone();
+                        reply["jsonrpc"] = json!("2.0");
+                        if writeln!(out, "{reply}").is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        struct Guard(PathBuf, Arc<AtomicBool>, Option<thread::JoinHandle<()>>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.1.store(true, Ordering::SeqCst);
+                let _ = std::os::unix::net::UnixStream::connect(&self.0);
+                if let Some(h) = self.2.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+        let _guard = Guard(seats.clone(), done, Some(serve));
+        let mcp_env = json!({
+            "ONEIRON_DOOR": seats,
+            "ONEIRON_PLACE": json!(base.place).to_string(),
+            "ONEIRON_ROOM": base.room,
+            "ONEIRON_HARNESS": "claude-code",
+            "ONEIRON_MODEL": "unknown",
+        });
+        let server = json!({
+            "command": base.program,
+            "args": ["--as", base.lead_key, "mcp"],
+            "env": mcp_env,
+        });
+        fs::write(
+            base.new.join(".mcp.json"),
+            json!({"mcpServers": {"oneiron": server}}).to_string(),
+        )
+        .unwrap();
+        let inbox_raw = json!({
+            "vault": base.vault,
+            "place": base.place,
+            "room": base.room,
+            "lead": base.lead,
+            "inbox": true,
+            "seats": seats,
+            "new": base.new,
+            "lead_key": base.lead_key,
+            "program": base.program,
+            "harness": base.harness,
+            "resume": base.resume,
+        });
+        let inbox_path = seat.dir.path().join("inbox-profile.json");
+        write_private(&inbox_path, &inbox_raw.to_string(), 0o600);
+        let profile = read_profile(&inbox_path).unwrap();
+        assert!(profile.inbox);
+
+        let of_another_stop = Control {
+            stop_revision: "rev-0".into(),
+            ..control(false)
+        };
+        let heard = |said: &str, c: &Control| {
+            *line.lock().unwrap() = said.into();
+            let before = asked_reads.load(Ordering::SeqCst);
+            let asked = Asked::of(&profile).unwrap();
+            loop {
+                let answered = asked_reads.load(Ordering::SeqCst) > before + 1;
+                match asked.heard(c) {
+                    Heard::Stands(..) => return "stands",
+                    Heard::Ended => return "ended",
+                    Heard::Nothing if answered => return "nothing",
+                    Heard::Nothing => {}
+                }
+            }
+        };
+        let won = control(false);
+        for (said, c, wanted) in [
+            ("nothing due", &won, "stands"),
+            ("nothing due", &of_another_stop, "ended"),
+            ("refused: grant.missing_power", &won, "ended"),
+            ("refused: people.bad_proof", &won, "nothing"),
+        ] {
+            assert_eq!(heard(said, c), wanted, "{said}");
+        }
+        assert!(
+            profile
+                .inbox_policy("c1", &json!({"error": {}, "result": {"answer": "done"}}))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            profile
+                .inbox_policy("c2", &json!({"result": {"answer": "pending"}}))
+                .unwrap()
+                .is_none()
+        );
+        write_private(&seat.dir.path().join("lead-P.removed"), "", 0o600);
+        assert_eq!(heard("nothing due", &won), "ended", "removed lead");
+    }
+
     /// A native clock's profile of the seat's house, at the door `seats`.
     fn native_profile(seat: &Seat, seats: &Path) -> Profile {
         let p = &seat.profile;

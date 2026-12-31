@@ -659,6 +659,7 @@ pub struct NativeHost<'a> {
     pub stop: Option<Arc<AtomicBool>>,
     /// The home side's own proof of the profile's people and work; none: the clock's checks stand alone.
     prove: Option<&'a mut Prove<'a>>,
+    release_budget: Option<Duration>,
 }
 
 type Prove<'a> = dyn FnMut(Stage, &NativeBinding) -> bool + 'a;
@@ -669,6 +670,7 @@ impl<'a> NativeHost<'a> {
             deliver,
             stop: None,
             prove: None,
+            release_budget: None,
         }
     }
 
@@ -678,6 +680,12 @@ impl<'a> NativeHost<'a> {
         prove: &'a mut (dyn FnMut(Stage, &NativeBinding) -> bool + 'a),
     ) -> Self {
         self.prove = Some(prove);
+        self
+    }
+
+    /// Override how old the pre-release word may be after `start_with` before closing as `stopped-before-run`.
+    pub fn with_release_budget(mut self, budget: Duration) -> Self {
+        self.release_budget = Some(budget);
         self
     }
 
@@ -702,6 +710,7 @@ impl<'a> NativeHost<'a> {
             deliver,
             stop: Some(stop),
             prove: None,
+            release_budget: None,
         }
     }
 }
@@ -1305,10 +1314,11 @@ impl Question {
         let answers = ask_calls(&p.seats, &self.calls)?;
         let names = &self.names;
         if p.inbox {
+            let wake = p.inbox_policy(&names[0], &answers[0])?;
             return Ok(Shown {
                 at: judged(&answers[0], asked),
-                lead: true,
-                wake: Some(p.inbox_policy(&names[0], &answers[0])?),
+                lead: wake.is_some(),
+                wake,
             });
         }
         if p.native.is_none() {
@@ -1602,6 +1612,7 @@ pub(super) fn run(
     carried_holds: Vec<String>,
     host: &mut NativeHost<'_>,
 ) -> ClockResult<()> {
+    let budget = host.release_budget.unwrap_or(LEASE);
     run_within(
         p,
         store,
@@ -1613,7 +1624,7 @@ pub(super) fn run(
         resolved,
         carried_holds,
         host,
-        LEASE,
+        budget,
     )
 }
 
