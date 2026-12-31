@@ -1005,7 +1005,12 @@ impl Host {
                 self.flush_all_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             }
             self.gate.yield_to_door(yields.then(|| waiting.clone()));
-            let turn = self.turn_yielding(budget, || yields && waiting.load(Ordering::SeqCst));
+            let turn = self.turn_yielding(
+                budget,
+                || yields && waiting.load(Ordering::SeqCst),
+                Some(&read_pool),
+            );
+            read_pool.sync_view(&self.gate);
             if !yields || !waiting.load(Ordering::SeqCst) {
                 whole_at = Instant::now();
             }

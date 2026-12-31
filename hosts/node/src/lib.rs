@@ -2037,13 +2037,18 @@ impl Host {
     /// One turn of the loop: the commits of the plain reads that wait are written when the oldest reached its bound,
     /// what arrived is handed in, one tick, then each machine is handed what it is owed.
     pub fn turn(&mut self, budget: TickBudget) -> Turn {
-        self.turn_yielding(budget, || false)
+        self.turn_yielding(budget, || false, None)
     }
 
     // Each phase of the carriage asks for itself whether a line waits. Then it carries the changes of a
     // few commits and the words alone (`Carry::Few`): what a commit owes another machine leaves in the turn
     // after it, however busy the door is. Bulk is left as it stands for the next whole turn.
-    fn turn_yielding(&mut self, budget: TickBudget, waiting: impl Fn() -> bool) -> Turn {
+    fn turn_yielding(
+        &mut self,
+        budget: TickBudget,
+        waiting: impl Fn() -> bool,
+        read_pool: Option<&door::read_pool::ReadPool>,
+    ) -> Turn {
         let began = Instant::now();
         let carry = || if waiting() { Carry::Few } else { Carry::All };
         // A write that fails stops the Store: every later commit of this host is refused with its word.
@@ -2054,7 +2059,11 @@ impl Host {
             self.iroh_join = Some(desk);
         }
         self.follow_rosters();
-        let received = self.carry_in(carry(), &waiting);
+        let receive = |host: &mut Self| host.carry_in(carry(), &waiting);
+        let received = match read_pool {
+            Some(pool) => pool.publish_receive(self, receive),
+            None => receive(self),
+        };
         let carried_in = Instant::now();
         let _ = self.drive_machine_switch();
         let tick = self.tick(budget);

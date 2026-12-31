@@ -330,6 +330,7 @@ struct RpcJob<T> {
     request: T,
     complete: ws::Complete<ws::Answer>,
     came: Instant,
+    times: Times,
     snapshot: Arc<ReadPoolSnapshot>,
 }
 
@@ -364,6 +365,7 @@ struct LineReadJob {
 
 struct DirectLineReadJob {
     line: LineRead,
+    times: Times,
     owner_bound: BoundKey,
 }
 
@@ -418,6 +420,7 @@ struct PoolShared {
     queue: Mutex<QueueState>,
     available: Condvar,
     slot: SnapshotSlot,
+    receiving: AtomicBool,
     forms: Arc<Forms>,
     clock: Arc<dyn Clock + Send + Sync>,
     place_from_input: BTreeSet<Name>,
@@ -432,6 +435,17 @@ struct PoolShared {
 }
 
 impl PoolShared {
+    // Stamp before checking for a receive, and load the view last. A take that starts
+    // later is after this read's stamp. For an earlier take, either defer to the
+    // writer or acquire the view it published before clearing `receiving`.
+    fn direct_snapshot(&self) -> Option<(Times, Arc<ReadPoolSnapshot>)> {
+        let times = self.clock.now();
+        if self.receiving.load(Ordering::Acquire) {
+            return None;
+        }
+        Some((times, self.slot.load()))
+    }
+
     fn enqueue<T>(&self, job: T, wrap: fn(T) -> PoolJob) -> Result<(), T> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         // Returned work still occupies a slot until the writer takes it back. Otherwise
@@ -541,7 +555,9 @@ impl ReadPoolHandle {
         if needs_writer(&verb) {
             return Err(line);
         }
-        let snapshot = shared.slot.load();
+        let Some((times, snapshot)) = shared.direct_snapshot() else {
+            return Err(line);
+        };
         if !snapshot.view.is_offloadable_read(&verb) {
             return Err(line);
         }
@@ -575,6 +591,7 @@ impl ReadPoolHandle {
                 omit_raw,
                 snapshot,
             },
+            times,
             owner_bound,
         };
         shared.enqueue(job, PoolJob::DirectLine).map_err(|job| {
@@ -630,7 +647,9 @@ impl ReadPoolHandle {
             return Err((request, complete));
         };
         // Check every item against the very view the worker will use.
-        let snapshot = shared.slot.load();
+        let Some((times, snapshot)) = shared.direct_snapshot() else {
+            return Err((request, complete));
+        };
         if !eligible(&request, &snapshot.view) {
             return Err((request, complete));
         }
@@ -638,6 +657,7 @@ impl ReadPoolHandle {
             request,
             complete,
             came,
+            times,
             snapshot,
         };
         shared
@@ -713,6 +733,7 @@ impl ReadPool {
             }),
             available: Condvar::new(),
             slot: SnapshotSlot::new_with_owner(view, owner_bound),
+            receiving: AtomicBool::new(false),
             forms,
             clock,
             place_from_input,
@@ -758,6 +779,20 @@ impl ReadPool {
 
     pub(super) fn queue_capacity(&self) -> usize {
         self.shared.config.queue_capacity
+    }
+
+    /// From the path take through publication, new reads must pass through the writer.
+    /// Reopen direct admission before the rest of the turn, even on a busy door.
+    pub(crate) fn publish_receive<T>(
+        &self,
+        host: &mut Host,
+        receive: impl FnOnce(&mut Host) -> T,
+    ) -> T {
+        self.shared.receiving.store(true, Ordering::SeqCst);
+        let received = receive(host);
+        self.sync_view(&host.gate);
+        self.shared.receiving.store(false, Ordering::Release);
+        received
     }
 
     /// A valid binding or an absent signer needs only atomic checks between publications.
@@ -1110,8 +1145,7 @@ fn execute_direct_line_job(shared: &PoolShared, job: DirectLineReadJob) {
     // A Unix caller isn't authenticated by the connection. Losing the snapshot's
     // binding means the writer must try the original call, not close the stream.
     run_line_read(shared, job.line, None, None, |view, req| {
-        let times = shared.clock.now();
-        match view.eval_pure_read_bound(&job.owner_bound, req, times) {
+        match view.eval_pure_read_bound(&job.owner_bound, req, job.times) {
             PureReadOutcome::Refused {
                 disconnect: true, ..
             } => PureReadOutcome::Fallback,
@@ -1212,9 +1246,9 @@ fn eval_rpc(
     shared: &PoolShared,
     snapshot: &ReadPoolSnapshot,
     call: &Call,
+    times: Times,
 ) -> Option<(Result<Value, ws_rpc::NotDone>, bool)> {
     let req = call.bound_req(&shared.place_from_input);
-    let times = shared.clock.now();
     let (answer, disconnect) = match snapshot.view.eval_pure_read_bound(&call.key, req, times) {
         PureReadOutcome::Done(answer) => (answer, false),
         PureReadOutcome::Refused { answer, disconnect } => (answer, disconnect),
@@ -1267,7 +1301,7 @@ fn execute_rpc_job(shared: &PoolShared, job: RpcReadJob) {
         job.came,
         ws_rpc::METHOD,
         || job.request.verb().to_string(),
-        || eval_rpc(shared, &job.snapshot, &job.request),
+        || eval_rpc(shared, &job.snapshot, &job.request, job.times),
     );
     let Some((value, disconnect)) = outcome else {
         return job.fallback(shared, What::Rpc);
@@ -1294,7 +1328,7 @@ fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
                 let ParsedBatchCall::Ready(call) = item else {
                     return None;
                 };
-                let (value, disconnect) = eval_rpc(shared, &job.snapshot, call)?;
+                let (value, disconnect) = eval_rpc(shared, &job.snapshot, call, job.times)?;
                 results.push(ws_rpc::rpc_item_value(value));
                 if disconnect {
                     aborted = true;
@@ -1555,6 +1589,78 @@ pub(super) mod tests {
         assert!(!pool.shared.waiting.load(Ordering::SeqCst));
         drop(peer);
         served.join().unwrap();
+    }
+
+    #[test]
+    fn unix_direct_read_cannot_postdate_a_newer_view_and_miss_its_write() {
+        // Hold the next clock sample until a write has been published. A worker
+        // stamping an already queued snapshot would now report a late miss.
+        struct ReadClock {
+            clock: Arc<dyn Clock + Send + Sync>,
+            reached: mpsc::Sender<()>,
+            resume: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+        impl Clock for ReadClock {
+            fn now(&self) -> Times {
+                let resume = self.resume.lock().unwrap().take();
+                if let Some(resume) = resume {
+                    self.reached.send(()).unwrap();
+                    resume.recv_timeout(UNIX_WAIT).unwrap();
+                }
+                self.clock.now()
+            }
+        }
+
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (reached, at_clock) = mpsc::channel();
+        let clock = Arc::new(ReadClock {
+            clock: host.clock.clone(),
+            reached,
+            resume: Mutex::new(None),
+        });
+        host.clock = clock.clone();
+        let (pool, _, _asked) = with_pool(&host);
+        let (mut peer, served) = unix_pair(&pool, Side::Owners, None);
+        let (resume, paused) = mpsc::channel();
+        *clock.resume.lock().unwrap() = Some(paused);
+        peer.send(&call_line(records("across publication")));
+        at_clock.recv_timeout(UNIX_WAIT).unwrap();
+
+        machine.later(1);
+        let (_, put) = line_call(&call_line(put_record("published"))).unwrap();
+        let written = host.door_call(put, Side::Owners).unwrap();
+        pool.sync_view(&host.gate);
+        machine.later(1);
+        resume.send(()).unwrap();
+
+        let reply = peer.reply();
+        assert_eq!(reply["result"]["receipt"]["at"], machine.now());
+        let rows = proofs_host::program::output(reply);
+        proofs_host::shows!(rows, [{"key": written["output"]}]);
+        drop(peer);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn unix_direct_reads_defer_to_the_writer_until_receive_is_published() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, _, _asked) = with_pool(&host);
+        let (wire, _peer) = UnixStream::pair().unwrap();
+        let stream = Arc::new(wire);
+        let handle = pool.handle();
+        let submit =
+            |line| handle.try_offload_owner_line(line, Side::Owners, &stream, Instant::now());
+        let line = call_line(records("during receive"));
+        let written = pool.publish_receive(&mut host, |host| {
+            assert_eq!(submit(line.clone()).unwrap_err(), line);
+            let (_, put) = line_call(&call_line(put_record("incoming"))).unwrap();
+            host.door_call(put, Side::Owners).unwrap()
+        });
+        let answer = submit(line).unwrap().recv_timeout(UNIX_WAIT).unwrap();
+        let rows = proofs_host::program::output(serde_json::from_str(&answer.line).unwrap());
+        proofs_host::shows!(rows, [{"key": written["output"]}]);
     }
 
     #[test]
