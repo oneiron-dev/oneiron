@@ -43,6 +43,8 @@ pub struct Assignment {
     pub writable_files: Vec<String>,
     #[serde(default)]
     pub allow_new_files: bool,
+    #[serde(default)]
+    pub allow_delete_files: bool,
     pub done_command: String,
     pub done_expect: String,
     pub work_key: String,
@@ -67,9 +69,34 @@ pub enum ToolAction {
         path: String,
         content: String,
     },
+    DeleteFile {
+        path: String,
+    },
+    EditBatch {
+        changes: Vec<FileChange>,
+    },
     Check,
     HandIn {
         text: String,
+    },
+}
+
+/// A batch contains only file operations, never another batch or a runner step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FileChange {
+    Edit {
+        #[serde(default)]
+        path: Option<String>,
+        before: String,
+        after: String,
+    },
+    CreateFile {
+        path: String,
+        content: String,
+    },
+    DeleteFile {
+        path: String,
     },
 }
 
@@ -92,6 +119,11 @@ pub trait CallerPort {
     /// Whether `call_verb` takes a verb's own bytes and answers with its own. Where not, each call is a program of
     /// code mode with that one import.
     fn is_direct(&self) -> bool {
+        false
+    }
+
+    /// The next run already ended and this port will replay its answer, not start it again.
+    fn replaying_run(&self) -> bool {
         false
     }
 
@@ -325,8 +357,24 @@ impl NativeToolRunner {
                 path,
                 before,
                 after,
-            } => self.edit(port, path.as_deref(), &before, &after),
-            ToolAction::CreateFile { path, content } => self.create_file(port, &path, &content),
+            } => self.commit(
+                port,
+                "edit",
+                vec![FileChange::Edit {
+                    path,
+                    before,
+                    after,
+                }],
+            ),
+            ToolAction::CreateFile { path, content } => self.commit(
+                port,
+                "create_file",
+                vec![FileChange::CreateFile { path, content }],
+            ),
+            ToolAction::DeleteFile { path } => {
+                self.commit(port, "delete_file", vec![FileChange::DeleteFile { path }])
+            }
+            ToolAction::EditBatch { changes } => self.commit(port, "edit_batch", changes),
             ToolAction::Check => self.check(port),
             ToolAction::HandIn { text } => self.hand_in(port, text),
         }
@@ -362,37 +410,12 @@ impl NativeToolRunner {
         Ok((&self.assignment, claim))
     }
 
-    fn edit(
-        &mut self,
-        port: &mut dyn CallerPort,
-        path: Option<&str>,
-        before: &str,
-        after: &str,
-    ) -> Result<ToolOutcome, Refusal> {
-        self.commit(port, "edit", |a, from| {
-            let path = a.resolve_target_path(path, false)?;
-            a.edit_request(from, &path, before, after)
-        })
-    }
-
-    fn create_file(
-        &mut self,
-        port: &mut dyn CallerPort,
-        path: &str,
-        content: &str,
-    ) -> Result<ToolOutcome, Refusal> {
-        self.commit(port, "create_file", |a, from| {
-            let path = a.resolve_target_path(Some(path), true)?;
-            a.create_file_request(from, &path, content)
-        })
-    }
-
     // Every change mends the same commit until a check passes. Never change a head under a running check.
     fn commit(
         &mut self,
         port: &mut dyn CallerPort,
         op: &str,
-        prepare: impl FnOnce(&Assignment, &str) -> Result<RunArgs, Refusal>,
+        changes: Vec<FileChange>,
     ) -> Result<ToolOutcome, Refusal> {
         let (a, claim) = self.current(port)?;
         let from = match &claim.edit {
@@ -407,7 +430,7 @@ impl NativeToolRunner {
                 &edit.head
             }
         };
-        let request = prepare(a, from)?;
+        let request = a.change_request(from, changes, port.replaying_run())?;
         let seen = a.run(port, claim.holder, from, request)?;
         if !runs::passed(&seen) {
             return Err(problem(format!("Edit failed: {}", seen.reads)));

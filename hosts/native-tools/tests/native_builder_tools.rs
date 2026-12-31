@@ -10,7 +10,9 @@ use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::{ActInput, FarAnswer};
-use host_native_tools::{Assignment, CallerPort, NativeToolRunner, ToolAction, ToolOutcome};
+use host_native_tools::{
+    Assignment, CallerPort, FileChange, NativeToolRunner, ToolAction, ToolOutcome,
+};
 use host_node::{forms::Forms, program::fenced_runner_with_forms};
 use pack_code_mode::forms::{self, Execute};
 use pack_code_mode::verbs as code;
@@ -294,6 +296,7 @@ impl Builder {
             writable_file: FILE.into(),
             writable_files: Vec::new(),
             allow_new_files: false,
+            allow_delete_files: false,
             done_command: command.into(),
             done_expect: "green".into(),
             work_key: task.to_hex(),
@@ -558,6 +561,172 @@ fn native_multifile_c6_rejects_traversal_symlink_unauthorized_and_overwrite_on_c
         fs::read_to_string(repo.join(FILE)).unwrap(),
         "answer: change me\n"
     );
+}
+
+#[test]
+fn delete_file_requires_a_grant_and_a_private_tracked_target() {
+    let mut b = Builder::new(GREEN);
+    let repo = b.a.repo_dir.clone();
+    fs::write(repo.join("outside"), "not assigned").unwrap();
+    fs::write(repo.join("src/linked"), "keep").unwrap();
+    fs::hard_link(repo.join("src/linked"), repo.join("src/hard")).unwrap();
+    std::os::unix::fs::symlink("answer.txt", repo.join("src/link")).unwrap();
+    fs::write(repo.join("src/bad\nname"), "keep").unwrap();
+    fs::write(repo.join(".gitignore"), "untracked\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "targets"]);
+    fs::write(repo.join("src/untracked"), "keep").unwrap();
+    b.a.base_commit = git(&repo, &["rev-parse", "HEAD"]);
+    b.a.writable_files = vec!["src/".into(), "src".into()];
+    let mut legacy = json!(b.a);
+    legacy.as_object_mut().unwrap().remove("allow_delete_files");
+    b.a = serde_json::from_value(legacy).unwrap();
+    let delete = |path: &str| ToolAction::DeleteFile { path: path.into() };
+    let (mut b, mut runner) = b.claim();
+    assert!(runner.step(&mut b, delete(FILE)).is_err());
+    b.reassign(b.b.person.into());
+    b.a.allow_delete_files = true;
+    let (mut b, mut runner) = b.claim();
+    for path in [
+        "outside",
+        "src/../outside",
+        "src/untracked",
+        "src/link",
+        "src/hard",
+        "src/bad\nname",
+        "src",
+    ] {
+        assert!(runner.step(&mut b, delete(path)).is_err(), "{path}");
+    }
+    assert_eq!(b.times(program::RUN), 0);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), b.a.base_commit);
+    assert_eq!(fs::read(repo.join("src/untracked")).unwrap(), b"keep");
+    let deleted = runner
+        .run_json(&mut b, r#"{"op":"delete_file","path":"src/answer.txt"}"#)
+        .unwrap();
+    assert_eq!(deleted.commit.unwrap(), git(&repo, &["rev-parse", "HEAD"]));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), b.a.base_commit);
+    assert!(!repo.join(FILE).exists());
+    assert!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
+}
+
+#[test]
+fn edit_batch_checks_and_hands_in_one_commit_for_all_four_files() {
+    let mut b = Builder::new(
+        "grep -qx 'answer: done' src/answer.txt && grep -qx updated src/second && \
+         grep -qx added src/new/third && test ! -e src/obsolete && echo green",
+    );
+    let repo = b.a.repo_dir.clone();
+    fs::write(repo.join("src/second"), "old\n").unwrap();
+    fs::write(repo.join("src/obsolete"), "unused\n").unwrap();
+    git(&repo, &["add", "src"]);
+    git(&repo, &["commit", "-qm", "more files"]);
+    b.a.base_commit = git(&repo, &["rev-parse", "HEAD"]);
+    b.a.writable_files = vec!["src/".into()];
+    b.a.allow_new_files = true;
+    b.a.allow_delete_files = true;
+    let (mut b, mut runner) = b.claim();
+    let batch = r#"{"op":"edit_batch","changes":[
+        {"op":"create_file","path":"src/new/third","content":"added\n"},
+        {"op":"edit","before":"change me","after":"done"},
+        {"op":"delete_file","path":"src/obsolete"},
+        {"op":"edit","path":"src/second","before":"old","after":"updated"}
+    ]}"#;
+    let head = runner.run_json(&mut b, batch).unwrap().commit.unwrap();
+    assert_eq!(b.times(program::RUN), 1);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), b.a.base_commit);
+    assert!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
+    let check = runner.step(&mut b, ToolAction::Check).unwrap();
+    assert_eq!(check.check_passed, Some(true));
+    assert_eq!(check.commit.as_ref(), Some(&head));
+    assert_eq!(runner.step(&mut b, hand_in()).unwrap().commit, Some(head));
+}
+
+#[test]
+fn edit_batch_leaves_no_changes_on_a_bad_match_or_a_failed_git_add() {
+    let mut b = Builder::new(GREEN);
+    let repo = b.a.repo_dir.clone();
+    fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
+    fs::write(repo.join("src/old"), "old\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "ignore one path"]);
+    b.a.base_commit = git(&repo, &["rev-parse", "HEAD"]);
+    b.a.writable_files = vec!["src/".into()];
+    b.a.allow_new_files = true;
+    b.a.allow_delete_files = true;
+    let (mut b, mut runner) = b.claim();
+    for batch in [
+        r#"{"op":"edit_batch","changes":[
+            {"op":"delete_file","path":"src/old"},
+            {"op":"create_file","path":"src/old","content":"replacement"}
+        ]}"#,
+        r#"{"op":"edit_batch","changes":[
+            {"op":"edit","before":"change me","after":"changed"},
+            {"op":"delete_file","path":".gitignore"}
+        ]}"#,
+        r#"{"op":"edit_batch","changes":[
+            {"op":"create_file","path":"src/new/file","content":"new"},
+            {"op":"edit","before":"absent","after":"changed"}
+        ]}"#,
+        r#"{"op":"edit_batch","changes":[
+            {"op":"edit","before":"change me","after":"changed"},
+            {"op":"delete_file","path":"src/old"},
+            {"op":"create_file","path":"src/new/ignored","content":"ignored"}
+        ]}"#,
+    ] {
+        assert!(runner.run_json(&mut b, batch).is_err());
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), b.a.base_commit);
+        assert!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
+        assert!(!repo.join("src/new").exists());
+        assert_eq!(fs::read(repo.join(FILE)).unwrap(), b"answer: change me\n");
+        assert_eq!(fs::read(repo.join("src/old")).unwrap(), b"old\n");
+    }
+    assert_eq!(b.times(program::RUN), 2);
+}
+
+#[test]
+fn edit_batch_enforces_bounds_and_grants_before_running_sequential_edits() {
+    let mut b = Builder::new(GREEN);
+    b.a.writable_files = vec!["src/".into()];
+    let (mut b, mut runner) = b.claim();
+    let mut edits = vec![FileChange::Edit {
+        path: None,
+        before: "change me".into(),
+        after: "1".into(),
+    }];
+    edits.extend((1..33).map(|i| FileChange::Edit {
+        path: Some(FILE.into()),
+        before: i.to_string(),
+        after: (i + 1).to_string(),
+    }));
+    for changes in [
+        vec![],
+        edits.clone(),
+        vec![
+            edits[0].clone(),
+            FileChange::DeleteFile { path: FILE.into() },
+        ],
+        vec![
+            edits[0].clone(),
+            FileChange::CreateFile {
+                path: "src/new".into(),
+                content: "new".into(),
+            },
+        ],
+    ] {
+        assert!(
+            runner
+                .step(&mut b, ToolAction::EditBatch { changes })
+                .is_err()
+        );
+    }
+    assert_eq!(b.times(program::RUN), 0);
+    edits.pop();
+    runner
+        .step(&mut b, ToolAction::EditBatch { changes: edits })
+        .unwrap();
+    assert_eq!(fs::read(b.a.repo_dir.join(FILE)).unwrap(), b"answer: 32\n");
 }
 
 /// The hand-in takes a passed check of this very commit in this very try, and nothing else.

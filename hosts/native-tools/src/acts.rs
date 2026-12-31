@@ -74,14 +74,23 @@ impl NativeToolRunner {
                 ("the plan is kept", None)
             }
             Act::Edit(Change { before, after }) => {
-                let edited = self.step(
-                    port,
+                // The program verb has two strings. An empty match is never a text edit, so it can
+                // carry a structured change without reinterpreting any valid replacement.
+                let action = if before.is_empty() {
+                    match Self::parse_action(&after)? {
+                        action @ (ToolAction::DeleteFile { .. } | ToolAction::EditBatch { .. }) => {
+                            action
+                        }
+                        _ => return Err(problem("Expected delete_file or edit_batch")),
+                    }
+                } else {
                     ToolAction::Edit {
                         path: None,
                         before,
                         after,
-                    },
-                )?;
+                    }
+                };
+                let edited = self.step(port, action)?;
                 ("the edit is committed", edited.commit)
             }
             Act::Check => {
@@ -176,6 +185,10 @@ impl CallerPort for Calls {
         true
     }
 
+    fn replaying_run(&self) -> bool {
+        !self.told.as_slice().is_empty()
+    }
+
     fn run_now(
         &mut self,
         request: &RunArgs,
@@ -261,6 +274,7 @@ mod tests {
                 writable_file: "pears".into(),
                 writable_files: Vec::new(),
                 allow_new_files: false,
+                allow_delete_files: false,
                 done_command: "sh check.sh".into(),
                 done_expect: EXPECT.into(),
                 work_key: id("task").to_hex(),
@@ -470,6 +484,36 @@ mod tests {
         fn is_direct(&self) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn program_edits_replay_the_batch_and_deletion_without_running_them_again() {
+        let (mut desk, mut assignment) = Desk::new();
+        assignment.writable_files.push("plums".into());
+        assignment.allow_new_files = true;
+        assignment.allow_delete_files = true;
+        let base = assignment.base_commit.clone();
+        let runner = NativeToolRunner::new(assignment).unwrap();
+        let laid = runner.lay(id("turn"), 1);
+        let mut stood = None;
+        desk.act(&laid, &mut stood, Act::Claim).unwrap();
+        for after in [
+            r#"{"op":"edit_batch","changes":[{"op":"create_file","path":"plums","content":"1"}]}"#,
+            r#"{"op":"delete_file","path":"pears"}"#,
+        ] {
+            let act = Act::Edit(Change {
+                before: String::new(),
+                after: after.into(),
+            });
+            let done = desk.act(&laid, &mut stood, act).unwrap();
+            assert_eq!(
+                done.commit.unwrap(),
+                git(desk.repo.path(), "rev-parse HEAD")
+            );
+        }
+        assert_eq!(desk.changes, 3);
+        assert_eq!(git(desk.repo.path(), "rev-parse HEAD^"), base);
+        assert_eq!(git(desk.repo.path(), "ls-files"), "plums");
     }
 
     /// How far the work is, as the rules of the acts have it, said here once more in as few words as they take.

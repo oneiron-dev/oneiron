@@ -1,83 +1,122 @@
 //! Read-only checks outside the guest. Only the fixed program below changes the worktree.
-use super::{Assignment, Refusal, problem, runs::run_env};
+use super::{Assignment, FileChange, Refusal, problem, runs::run_env};
 use pack_program::forms::RunArgs;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 
-// Start at the base or amend our one commit. Only undo a creation if the exclusive open succeeded.
+// Start at the base or amend our one commit. Plan all replacements before touching the worktree.
 const CHANGE: &str = r#"set -eu
 export GIT_LITERAL_PATHSPECS=1
 branch=$(git symbolic-ref HEAD)
 head=$(git rev-parse HEAD)
 status=$(git status --porcelain --untracked-files=all)
 test "$branch" = "refs/heads/$BRANCH" && test "$head" = "$FROM" && test -z "$status" || exit 1
-if test "$OP" = edit; then
-    git ls-files --error-unmatch -- "$FILE" >/dev/null
-fi
 python3 -I -c '
-import os, stat
-creating = os.environ["OP"] == "create_file"
-parts = os.environb[b"FILE"].split(b"/")
-folder = os.open(b".", os.O_DIRECTORY | os.O_NOFOLLOW)
-for part in parts[:-1]:
+import json, os, stat, subprocess
+
+def git(*args):
+    return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args])
+
+created_dirs = []
+created_files = []
+
+def open_file(path, flags, creating=False):
+    parts = path.split(b"/")
+    folder = os.open(b".", os.O_DIRECTORY | os.O_NOFOLLOW)
+    for part in parts[:-1]:
+        if creating:
+            try:
+                os.mkdir(part, dir_fd=folder)
+                created_dirs.append((os.dup(folder), part))
+            except FileExistsError:
+                pass
+        child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+        os.close(folder)
+        folder = child
     if creating:
-        try:
-            os.mkdir(part, dir_fd=folder)
-        except FileExistsError:
-            pass
-    child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
-    os.close(folder)
-    folder = child
-if creating:
-    import json
-    data = json.loads(os.environb[b"CONTENT"]).encode("utf-8")
-    fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            if os.fstat(fd).st_nlink != 1:
-                raise OSError("expected a private file")
-            f.write(data)
-    except OSError:
-        os.unlink(parts[-1], dir_fd=folder)
-        raise
-else:
-    before, after = os.environb[b"BEFORE"], os.environb[b"AFTER"]
-    fd = os.open(parts[-1], os.O_RDWR | os.O_NOFOLLOW, dir_fd=folder)
+        flags |= os.O_CREAT | os.O_EXCL
+    fd = os.open(parts[-1], flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=folder)
+    if creating:
+        created_files.append((folder, parts[-1]))
+    else:
+        os.close(folder)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise SystemExit("expected a private regular file")
-    with os.fdopen(fd, "r+b") as f:
-        data = f.read()
+        raise OSError("expected a private regular file")
+    return fd
+
+files = {}
+original = {}
+writes = {}
+deletes = []
+for change in json.loads(os.environb[b"CHANGES"]):
+    path = change["path"].encode()
+    if change["op"] == "create_file":
+        writes[path] = change["content"].encode()
+    elif change["op"] == "delete_file":
+        os.close(open_file(path, os.O_RDONLY))
+        deletes.append(path)
+    else:
+        if path not in writes:
+            files[path] = os.fdopen(open_file(path, os.O_RDWR), "r+b")
+            original[path] = writes[path] = files[path].read()
+        data = writes[path]
+        before, after = change["before"].encode(), change["after"].encode()
         pos = data.find(before)
         if not before or pos < 0 or data.find(before, pos+1) >= 0:
-            raise SystemExit("expected one match")
-        f.seek(pos)
-        f.write(after + data[pos+len(before):])
-        f.truncate()
+            raise ValueError("expected one match")
+        writes[path] = data[:pos] + after + data[pos+len(before):]
+
+if files or deletes:
+    git("ls-files", "--error-unmatch", "--", *files, *deletes)
+
+def replace(f, data):
+    f.seek(0)
+    f.write(data)
+    f.truncate()
+    f.flush()
+
+head = os.environ["FROM"]
+amend = [] if head == os.environ["BASE"] else ["--amend"]
+try:
+    for path, data in writes.items():
+        if path not in files:
+            with os.fdopen(open_file(path, os.O_WRONLY, creating=True), "wb") as f:
+                f.write(data)
+    for path, f in files.items():
+        replace(f, writes[path])
+    if deletes:
+        git("rm", "--", *deletes)
+        if any(os.path.lexists(path) for path in deletes):
+            raise OSError("file was not removed")
+    if writes:
+        git("add", "--", *writes)
+    staged = git("diff", "--cached", "--name-only", "--no-renames", "-z").split(b"\0")[:-1]
+    if not staged or not set(staged).issubset(set(writes).union(deletes)):
+        raise ValueError("expected only the assigned changes")
+    git("-c", "commit.gpgSign=false", "-c", "user.name=Builder", "-c", "user.email=builder@example.invalid",
+        "commit", "-q", *amend, "-m", "Apply assigned edit")
+except BaseException:
+    for folder, name in created_files:
+        os.unlink(name, dir_fd=folder)
+    for folder, name in reversed(created_dirs):
+        os.rmdir(name, dir_fd=folder)
+    for path, f in files.items():
+        replace(f, original[path])
+    if writes:
+        git("reset", "-q", head, "--", *writes)
+    if deletes:
+        git("checkout", "-q", head, "--", *deletes)
+    raise
 '
-mends=
-test "$FROM" = "$BASE" || mends=--amend
-commit() {
-    if test "$OP" = create_file; then
-        git add -- "$FILE" || return 1
-    fi
-    git -c core.hooksPath=/dev/null -c commit.gpgSign=false -c user.name=Builder -c user.email=builder@example.invalid commit -q $mends -m 'Apply assigned edit' --only -- "$FILE"
-}
-commit || {
-    if test "$OP" = create_file; then
-        rm -f -- "$FILE"
-        git reset -q HEAD -- "$FILE"
-    else
-        git -c core.hooksPath=/dev/null checkout -q HEAD -- "$FILE"
-    fi
-    exit 1
-}
 echo edited"#;
 
 fn relative(path: &str) -> bool {
-    !path.contains(['\\', '\0'])
+    !path.contains('\\')
+        && !path.chars().any(char::is_control)
         && path
             .split('/')
             .all(|part| !matches!(part, "" | "." | ".." | ".git"))
@@ -140,6 +179,13 @@ impl Assignment {
             return Err(problem("The file is not assigned for writing"));
         }
         Ok(target.into())
+    }
+
+    fn deletion_target(&self, path: &str) -> Result<String, Refusal> {
+        if !self.allow_delete_files {
+            return Err(problem("The assignment does not allow deletions"));
+        }
+        self.resolve_target_path(Some(path), false)
     }
 
     // No later component can exist if a parent is absent. A dangling link is never absence.
@@ -236,77 +282,91 @@ impl Assignment {
         }
         let mut fields = files.split_terminator('\0');
         while let Some(status) = fields.next() {
-            let creating = match status {
-                "M" => false,
-                "A" => true,
-                _ => return Err(problem("Expected only edits and new files")),
-            };
             let rel = fields
                 .next()
                 .ok_or_else(|| problem("Missing changed path"))?;
-            self.resolve_target_path(Some(rel), creating)?;
-            self.private_file(rel)?;
+            match status {
+                "M" | "A" => {
+                    self.resolve_target_path(Some(rel), status == "A")?;
+                    self.private_file(rel)?;
+                }
+                "D" => {
+                    self.deletion_target(rel)?;
+                    if self.metadata(rel)?.is_some() {
+                        return Err(problem("Expected the deleted file to be absent"));
+                    }
+                }
+                _ => return Err(problem("Unexpected kind of file change")),
+            }
         }
         Ok(())
     }
 
-    // The text travels as two whole environment values, never as script text. An
-    // environment value cannot hold a NUL byte, so neither may the text.
-    pub(super) fn edit_request(
-        &self,
-        from: &str,
-        path: &str,
-        before: &str,
-        after: &str,
-    ) -> Result<RunArgs, Refusal> {
-        if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
-            return Err(problem(
-                "Expected a nonempty match, a change and no NUL byte",
-            ));
+    fn resolve_change(&self, change: &mut FileChange) -> Result<String, Refusal> {
+        match change {
+            FileChange::Edit {
+                path,
+                before,
+                after,
+            } => {
+                if before.is_empty()
+                    || before == after
+                    || before.contains('\0')
+                    || after.contains('\0')
+                {
+                    return Err(problem(
+                        "Expected a nonempty match, a change and no NUL byte",
+                    ));
+                }
+                let target = self.resolve_target_path(path.as_deref(), false)?;
+                *path = Some(target.clone());
+                Ok(target)
+            }
+            FileChange::CreateFile { path, .. } => self.resolve_target_path(Some(path), true),
+            FileChange::DeleteFile { path } => self.deletion_target(path),
         }
-        self.validate_existing_file(path)?;
-        self.change_request(
-            from,
-            path,
-            &[("OP", "edit"), ("BEFORE", before), ("AFTER", after)],
-        )
     }
 
-    pub(super) fn create_file_request(
+    // All changes travel as data, never as command text. JSON preserves even a NUL in a new file.
+    pub(super) fn change_request(
         &self,
         from: &str,
-        path: &str,
-        content: &str,
+        mut changes: Vec<FileChange>,
+        replaying: bool,
     ) -> Result<RunArgs, Refusal> {
-        self.validate_new_file(path)?;
-        // Quote the whole string as data so even a NUL in the new file survives the environment.
-        let content = serde_json::to_string(content).map_err(|e| problem(e.to_string()))?;
-        self.change_request(from, path, &[("OP", "create_file"), ("CONTENT", &content)])
-    }
-
-    fn change_request(
-        &self,
-        from: &str,
-        path: &str,
-        fields: &[(&str, &str)],
-    ) -> Result<RunArgs, Refusal> {
-        let mut env = run_env(vec![
-            ("FILE".into(), path.into()),
-            ("BASE".into(), self.base_commit.clone()),
-            ("FROM".into(), from.into()),
-            ("BRANCH".into(), self.branch.clone()),
-        ]);
-        env.extend(
-            fields
-                .iter()
-                .map(|&(key, value)| (key.into(), value.into())),
-        );
+        if !(1..=32).contains(&changes.len()) {
+            return Err(problem("Expected between 1 and 32 file changes"));
+        }
+        let mut targets = BTreeMap::new();
+        for change in &mut changes {
+            let path = self.resolve_change(change)?;
+            let editing = matches!(change, FileChange::Edit { .. });
+            if let Some(was_edit) = targets.insert(path.clone(), editing) {
+                if editing && was_edit {
+                    continue;
+                }
+                return Err(problem("Conflicting changes to the same path"));
+            }
+            // A program replays the request after the run, when created paths now exist and deleted ones do not.
+            if !replaying {
+                match change {
+                    FileChange::CreateFile { .. } => self.validate_new_file(&path)?,
+                    _ => self.validate_existing_file(&path)?,
+                }
+            }
+        }
+        let data = serde_json::to_string(&changes).map_err(|e| problem(e.to_string()))?;
         Ok(RunArgs {
             work: self.work_key.clone(),
             worktree: self.repo()?.into(),
             command: CHANGE.into(),
             expect: "edited".into(),
-            env,
+            env: run_env(vec![
+                ("CHANGES".into(), data),
+                ("BASE".into(), self.base_commit.clone()),
+                ("FROM".into(), from.into()),
+                ("BRANCH".into(), self.branch.clone()),
+            ]),
         })
     }
 

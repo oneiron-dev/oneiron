@@ -1,4 +1,5 @@
 //! One proposed action for the phase the host has already chosen.
+use host_native_tools::FileChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -28,6 +29,16 @@ pub(crate) enum Action {
     CreateFile {
         path: String,
         content: String,
+        #[serde(default)]
+        more: bool,
+    },
+    DeleteFile {
+        path: String,
+        #[serde(default)]
+        more: bool,
+    },
+    EditBatch {
+        changes: Vec<FileChange>,
         #[serde(default)]
         more: bool,
     },
@@ -65,6 +76,8 @@ pub(crate) fn decode(phase: Phase, input: &str) -> Option<Action> {
         | (Phase::Plan, Action::Plan { .. })
         | (Phase::Edit, Action::Edit { .. })
         | (Phase::Edit, Action::CreateFile { .. })
+        | (Phase::Edit, Action::DeleteFile { .. })
+        | (Phase::Edit, Action::EditBatch { .. })
         | (Phase::Check, Action::Check {})
         | (Phase::HandIn, Action::HandIn { .. })
         | (Phase::End, Action::End { .. }) => Some(action),

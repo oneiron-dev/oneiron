@@ -11,6 +11,14 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
+/// Additional forms of the existing two-string edit call in a program opening.
+pub(super) const PROGRAM_EDITS: &str = r#"
+For a batch or delete call `await program.builder.edit({before:"", after:JSON.stringify(change)})`.
+Use {op:"delete_file",path:"..."} for an assigned tracked file or {op:"edit_batch",changes:[...]}
+for 1 to 32 changes in one commit. Entries are {op:"edit",before:"...",after:"..."} (optional path),
+{op:"create_file",path:"...",content:"..."} or {op:"delete_file",path:"..."}.
+Creation and deletion require explicit permission."#;
+
 pub struct Input<'a> {
     pub program: &'a Path,
     pub door: &'a Path,

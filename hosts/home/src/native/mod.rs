@@ -115,7 +115,9 @@ claim: {"op":"claim"} takes the task as yours.
 plan: {"op":"plan","text":"..."} keeps your plan as a note.
 edit: {"op":"edit","before":"...","after":"..."} replaces `before` (which must occur exactly once) with `after` in the default writable file. Add "path":"src/a.rs" to select an assigned file.
 edit: {"op":"create_file","path":"src/new.rs","content":"..."} creates a new file only where the assignment permits creation.
-On either edit or create_file, add "more": true to stay in edit after success. Omit "more" or set it to false to move to check.
+edit: {"op":"delete_file","path":"src/old.rs"} removes a tracked file only where the assignment permits deletion.
+edit: {"op":"edit_batch","changes":[{"op":"edit","before":"...","after":"..."}]} applies 1 to 32 edit, create_file or delete_file objects in order in one commit. All must succeed.
+On any edit action, add "more": true to the outer object to stay in edit after success. Omit "more" or set it to false to move to check.
 check: {"op":"check"} runs the task's own done command.
 hand_in: {"op":"hand_in","text":"..."} hands your commit in with what you did.
 end: {"op":"end","text":"..."} closes the turn with your last words.
@@ -1190,6 +1192,19 @@ impl Open<'_> {
         Ok(outcome)
     }
 
+    fn edit(
+        &mut self,
+        runner: &mut NativeToolRunner,
+        action: ToolAction,
+        more: bool,
+    ) -> Result<Phase, Stop> {
+        let outcome = self.step(runner, action)?;
+        Ok(phase_after_edit(
+            outcome.ok && outcome.commit.is_some(),
+            more,
+        ))
+    }
+
     /// One look at the web, at the builder's own place and under the Grants it holds there: the phase stays, and the
     /// next ask is told what came back. The newest observation is the last that an ask leaves out, so a look is cut to
     /// what the ask has room for without the older ones.
@@ -1443,7 +1458,9 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
         json!(builder.target.table).to_string(),
     );
     let contract = if by_programs {
-        builder_program::contract(resident.line)
+        let mut contract = builder_program::contract(resident.line);
+        contract.push_str(opening::PROGRAM_EDITS);
+        contract
     } else {
         CONTRACT.to_string()
     };
@@ -1503,6 +1520,7 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
         writable_file: order.work.file.clone(),
         writable_files: Vec::new(),
         allow_new_files: false,
+        allow_delete_files: false,
         done_command: order.work.command.clone(),
         done_expect: order.work.expect.clone(),
         work_key: builder.target.task.to_hex(),
@@ -1572,16 +1590,18 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
                     before,
                     after,
                 };
-                let outcome = open.step(&mut runner, action)?;
-                phase_after_edit(outcome.ok && outcome.commit.is_some(), more)
+                open.edit(&mut runner, action, more)?
             }
             Action::CreateFile {
                 path,
                 content,
                 more,
-            } => {
-                let outcome = open.step(&mut runner, ToolAction::CreateFile { path, content })?;
-                phase_after_edit(outcome.ok && outcome.commit.is_some(), more)
+            } => open.edit(&mut runner, ToolAction::CreateFile { path, content }, more)?,
+            Action::DeleteFile { path, more } => {
+                open.edit(&mut runner, ToolAction::DeleteFile { path }, more)?
+            }
+            Action::EditBatch { changes, more } => {
+                open.edit(&mut runner, ToolAction::EditBatch { changes }, more)?
             }
             Action::Check {} => match open.step(&mut runner, ToolAction::Check)? {
                 outcome if outcome.ok && outcome.check_passed == Some(true) => {
@@ -1846,6 +1866,52 @@ mod tests {
         assert_eq!(phase_after_edit(true, true), Phase::Edit);
         assert_eq!(phase_after_edit(true, false), Phase::Check);
         assert_eq!(phase_after_edit(false, false), Phase::Edit);
+    }
+
+    #[test]
+    fn delete_file_and_edit_batch_keep_more_only_in_the_edit_phase() {
+        use host_native_tools::FileChange;
+
+        for more in [None, Some(false), Some(true)] {
+            let delete = json!({"op":"delete_file", "path":"old"});
+            let batch = json!({"op":"edit_batch", "changes":[delete]});
+            for (mut value, expected) in [
+                (
+                    delete,
+                    Action::DeleteFile {
+                        path: "old".into(),
+                        more: more.unwrap_or_default(),
+                    },
+                ),
+                (
+                    batch,
+                    Action::EditBatch {
+                        changes: vec![FileChange::DeleteFile { path: "old".into() }],
+                        more: more.unwrap_or_default(),
+                    },
+                ),
+            ] {
+                if let Some(flag) = more {
+                    value["more"] = json!(flag);
+                }
+                let input = value.to_string();
+                assert_eq!(action::decode(Phase::Edit, &input), Some(expected));
+                for phase in [
+                    Phase::Claim,
+                    Phase::Plan,
+                    Phase::Check,
+                    Phase::HandIn,
+                    Phase::End,
+                ] {
+                    assert_eq!(action::decode(phase, &input), None, "{phase:?}: {input}");
+                }
+                value["extra"] = json!(true);
+                assert_eq!(action::decode(Phase::Edit, &value.to_string()), None);
+            }
+        }
+        let nested =
+            r#"{"op":"edit_batch","changes":[{"op":"delete_file","path":"old","more":true}]}"#;
+        assert_eq!(action::decode(Phase::Edit, nested), None);
     }
 
     #[test]
