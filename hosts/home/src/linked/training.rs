@@ -100,6 +100,14 @@ fn campaigns<W: FormWalker>(w: &mut W) {
     w.form::<OpenArgs>(names::OPEN_ARGS);
     w.form::<CampaignRef>(names::CAMPAIGN_REF);
     w.form::<CampaignState>(names::CAMPAIGN_STATE);
+    w.form::<BudgetSetArgs>(names::BUDGET_SET_ARGS);
+    w.form::<BudgetState>(names::BUDGET_STATE);
+    w.form::<BudgetShown>(names::BUDGET_SHOWN);
+    w.form::<ArchiveConfigureArgs>(names::ARCHIVE_CONFIGURE_ARGS);
+    w.form::<ArchiveConfigured>(names::ARCHIVE_CONFIGURE_DONE);
+    w.form::<ArchiveRecordArgs>(names::ARCHIVE_RECORD_ARGS);
+    w.form::<ArchiveRecorded>(names::ARCHIVE_RECORDED);
+    w.form::<ArchiveView>(names::ARCHIVE_VIEW);
     w.form::<ForkArgs>(names::FORK_ARGS);
     w.form::<WeaveArgs>(names::WEAVE_ARGS);
     w.form::<CandidateRef>(names::CANDIDATE_REF);

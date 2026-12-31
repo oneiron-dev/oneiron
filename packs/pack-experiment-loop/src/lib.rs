@@ -42,16 +42,26 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("experiment");
 
-/// Its kinds of row. All but one sit in a plain table of their own of the same name and hold ids, hashes, counts,
-/// states and moments: no word of a case, of a candidate or of an output. The one kind that holds words a caller
-/// wrote, [`GOAL_AXES`], is a record of Memory's.
-pub use forms_experiment_loop::kinds;
+/// The published kinds and the campaign's budget, archive pin and receipts. No output body is kept here.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    pub use forms_experiment_loop::kinds::*;
+
+    pub const BUDGET: Name = Name::new("experiment.budget");
+    pub const ARCHIVE_SPEC: Name = Name::new("experiment.archive_spec");
+    pub const ARCHIVE_ENTRY: Name = Name::new("experiment.archive_entry");
+}
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const OPEN: Name = Name::new("experiment.open");
     pub const CLOSE: Name = Name::new("experiment.close");
+    pub const BUDGET_SET: Name = Name::new("experiment.budget.set");
+    pub const BUDGET_GET: Name = Name::new("experiment.budget.get");
+    pub const ARCHIVE_CONFIGURE: Name = Name::new("experiment.archive.configure");
+    pub const ARCHIVE_RECORD: Name = Name::new("experiment.archive.record");
+    pub const ARCHIVE_READ: Name = Name::new("experiment.archive.read");
     pub const FORK: Name = Name::new("experiment.fork");
     pub const WEAVE: Name = Name::new("experiment.weave");
     pub const MEASURE: Name = Name::new("experiment.measure");
@@ -190,6 +200,12 @@ pub mod words {
     pub const NO_SUCH_VERDICT: Name = Name::new("experiment.no_such_verdict");
     /// The campaign is closed: it takes no new candidate, measure, exposure or verdict.
     pub const CAMPAIGN_CLOSED: Name = Name::new("experiment.campaign_closed");
+    pub const BUDGET_INVALID: Name = Name::new("experiment.budget_invalid");
+    pub const EXPLORATION_BUDGET_EXHAUSTED: Name =
+        Name::new("experiment.exploration_budget_exhausted");
+    pub const BUDGET_EXHAUSTED: Name = Name::new("experiment.budget_exhausted");
+    pub const ARCHIVE_INVALID: Name = Name::new("experiment.archive_invalid");
+    pub const ARCHIVE_NOT_CONFIGURED: Name = Name::new("experiment.archive_not_configured");
     /// The goal's axes break a rule of the goal vector (a name, a repeat, no primary axis, too many).
     pub const GOAL_AXES_INVALID: Name = Name::new("experiment.goal_axes_invalid");
     /// A parent named is no candidate of the campaign and not its incumbent.
@@ -259,6 +275,11 @@ pub mod words {
         NO_SUCH_COHORT,
         NO_SUCH_VERDICT,
         CAMPAIGN_CLOSED,
+        BUDGET_INVALID,
+        EXPLORATION_BUDGET_EXHAUSTED,
+        BUDGET_EXHAUSTED,
+        ARCHIVE_INVALID,
+        ARCHIVE_NOT_CONFIGURED,
         GOAL_AXES_INVALID,
         NO_SUCH_PARENT,
         WEAVE_NOT_EARNED,

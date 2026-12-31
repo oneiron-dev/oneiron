@@ -161,13 +161,23 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
     let mut cohorts: Vec<(Id, CohortRow, Place)> = super::cases::cohorts_placed(call)?.into_iter().filter(|(_, cohort, _)| cohort.sealed).collect();
     cohorts.sort_by(|a, b| b.1.cut_at.cmp(&a.1.cut_at).then(a.0.cmp(&b.0)));
     let mut advanced = Advanced::default();
+    let mut batch = Batch::new();
     // The running campaigns whose pin stands, in key order, from the one after the last pass's stop.
     let mut campaigns = Vec::new();
     for (key, row) in walked(call.own_rows(&kinds::CAMPAIGN, &[]), "campaigns")? {
         let (Some(id), Ok(stored_campaign)) = (Id::from_stored(&key), stored::<CampaignRow>(&row, "a campaign's row")) else { continue };
-        // A campaign whose goal moved is served nothing: every step of it would be refused, at every firing.
-        if stored_campaign.state == CampaignStateWord::Running && only.is_none_or(|only| only.contains(&id)) && campaign::pin_stands(call, &stored_campaign).is_ok() {
-            campaigns.push((id, stored_campaign, row.place));
+        if stored_campaign.state == CampaignStateWord::Running
+            && only.is_none_or(|only| only.contains(&id))
+        {
+            if campaign::pin_stands(call, &stored_campaign).is_err() {
+                let closed = CampaignRow {
+                    state: CampaignStateWord::Closed,
+                    ..stored_campaign
+                };
+                batch = batch.and(campaign::put_campaign(call, id, row.place, &closed)?);
+            } else {
+                campaigns.push((id, stored_campaign, row.place));
+            }
         }
     }
     let stopped_at = call.own_row(&rows::pass_key()).and_then(|row| stored::<PassRow>(&row, "the pass's row").ok());
@@ -209,7 +219,6 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
             work.push((*id, *place, Work::Tradeoff { of, verdict, asked }));
         }
     }
-    let mut batch = Batch::new();
     let (mut steps, mut roots) = (0u64, BTreeSet::new());
     let mut last = None;
     // Fresh steps first, in the campaigns' order; then those refused as the rows stand. One that waits is owed.

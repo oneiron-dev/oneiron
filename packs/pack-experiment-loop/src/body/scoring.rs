@@ -7,6 +7,7 @@
 //! unknown axis or too few families is unknown. A paired gain that lacks support also stays unknown;
 //! a supported gain against a loss is a trade-off; else it is better.
 
+use super::campaign::Charge;
 use super::rows::{self, CampaignRow, ExposureRow, PickRow, VerdictRow};
 use super::{Call, Step, campaign, cases, done, draft, stored, unreadable};
 use crate::campaign_verdict::{self, ArmHeldOut, ExperimentVerdict};
@@ -615,6 +616,8 @@ fn cohort_for(
 /// A measure on development cases: the candidate's axes beside the incumbent's, kept on the candidate's row.
 pub(crate) fn measure(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     let (row, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
+    let charge =
+        Charge::Exploration.batch(call, args.candidate.campaign, row.place, &stored_campaign)?;
     let mut candidate = campaign::candidate(call, &args.candidate)?;
     if matches!(
         candidate.state,
@@ -661,7 +664,7 @@ pub(crate) fn measure(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
             cases: scored.cases,
             axes: scored.axes,
         },
-        campaign::put_candidate(args.candidate.campaign, row.place, &candidate)?,
+        campaign::put_candidate(args.candidate.campaign, row.place, &candidate)?.and(charge),
     )
 }
 
@@ -770,6 +773,8 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     let (row, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
     let candidate = campaign::candidate(call, &args.candidate)?;
     not_by_the_writer(call, &candidate)?;
+    let charge =
+        Charge::Confirmation.batch(call, args.candidate.campaign, row.place, &stored_campaign)?;
     let key = rows::verdict_key(args.candidate.campaign, &args.candidate.hash, args.cohort);
     if let Some(standing) = call.own_row(&key) {
         let standing: VerdictRow = stored(&standing, "the verdict's row")?;
@@ -841,7 +846,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         voided: false,
         asked: None,
     };
-    let mut batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
+    let mut batch = charge.put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
     // This verdict settles one outstanding scoring. A held-out cohort that had its servings and has no other one
     // outstanding retires to development now: from here on its cases are shown.
     if cases::served_out(call, &cohort) && cases::outstanding(call, args.cohort)? <= 1 {

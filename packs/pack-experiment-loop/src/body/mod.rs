@@ -2,6 +2,7 @@
 //! with a batch; it judges no permission and starts nothing.
 
 mod advance;
+mod archive;
 mod campaign;
 mod cases;
 pub(crate) mod rows;
@@ -187,6 +188,9 @@ pub(crate) fn draft<T: Serialize>(
 enum Args {
     Open(crate::forms::OpenArgs),
     Campaign(crate::forms::CampaignRef),
+    BudgetSet(crate::forms::BudgetSetArgs),
+    ArchiveConfigure(crate::forms::ArchiveConfigureArgs),
+    ArchiveRecord(crate::forms::ArchiveRecordArgs),
     Fork(crate::forms::ForkArgs),
     Weave(crate::forms::WeaveArgs),
     Candidate(crate::forms::CandidateRef),
@@ -208,8 +212,14 @@ fn decode(name: &Name, bytes: &[u8]) -> Result<Args, Refusal> {
     use verbs::*;
     Ok(if name == &OPEN {
         Args::Open(args(bytes, "the campaign to open")?)
-    } else if name == &CLOSE || name == &SELECT {
+    } else if name == &CLOSE || name == &SELECT || name == &BUDGET_GET || name == &ARCHIVE_READ {
         Args::Campaign(args(bytes, "the campaign")?)
+    } else if name == &BUDGET_SET {
+        Args::BudgetSet(args(bytes, "the campaign's budget")?)
+    } else if name == &ARCHIVE_CONFIGURE {
+        Args::ArchiveConfigure(args(bytes, "the campaign's archive descriptor")?)
+    } else if name == &ARCHIVE_RECORD {
+        Args::ArchiveRecord(args(bytes, "the output's placement and score")?)
     } else if name == &FORK {
         Args::Fork(args(bytes, "the fork")?)
     } else if name == &WEAVE {
@@ -333,6 +343,11 @@ impl CompiledBody for ExperimentBody {
         match decode(name, &bytes)? {
             Args::Open(open) => campaign::open(&call, open),
             Args::Campaign(of) if is(&verbs::CLOSE) => campaign::close(&call, of),
+            Args::Campaign(of) if is(&verbs::BUDGET_GET) => campaign::budget_get(&call, of),
+            Args::Campaign(of) if is(&verbs::ARCHIVE_READ) => archive::read(&call, of),
+            Args::BudgetSet(lease) => campaign::budget_set(&call, lease),
+            Args::ArchiveConfigure(spec) => archive::configure(&call, spec),
+            Args::ArchiveRecord(entry) => archive::record(&call, entry),
             Args::Campaign(of) => done(&campaign::select(&call, of)?, Batch::new()),
             Args::Fork(fork) => {
                 campaign::make(&call, fork.campaign, vec![fork.parent], fork.change)

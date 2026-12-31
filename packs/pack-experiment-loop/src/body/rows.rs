@@ -1,11 +1,12 @@
 //! The pack's stored rows and their keys. A row holds ids, hashes, counts, states and moments; no word of a case,
-//! of a candidate or of an output, and no name of an axis: an axis is kept by the fingerprint of its name
-//! ([`axis_id`]), and the names stand in ONE record of Memory's, written from the campaign. Every row is written in
+//! of a candidate or of an output. A goal axis is kept by the fingerprint of its name ([`axis_id`]); its names
+//! stand in ONE record of Memory's. The archive pins its own descriptor and cell labels. Every row is written in
 //! the stored form by name, so a field can be added later.
 //!
 //! Keys: a campaign and a cohort sit at their own id. What goes with a campaign (candidates, verdicts, picks) and
 //! with a cohort (cases, exposures) is keyed by that id's stored form, then a part that begins with `/`.
 
+use crate::forms::{ArchiveDescriptor, OutputRef, Placement, Score};
 use crate::forms::{AxisFrom, AxisKind, AxisMeasured, CampaignStateWord, CandidateStateWord, CasePurpose, GoalAxis, MarkReason, PartsPerMillion, PickedBy, Scorer, Target, VerdictWord, VersionHash};
 use crate::kinds;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -83,6 +84,26 @@ pub struct CampaignRow {
     /// the live Setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_min_families: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetRow {
+    pub max_units: u64,
+    pub exploration_units: u64,
+    pub total_spent: u64,
+    pub exploration_spent: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveSpecRow {
+    pub pin_version: String,
+    pub descriptor: ArchiveDescriptor,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveEntryRow {
+    pub placement: Placement,
+    pub score: Score,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +319,21 @@ pub fn prefix_under(id: Id, parts: &[&[u8]]) -> Vec<u8> {
 
 pub fn campaign_key(campaign: Id) -> RowKey {
     RowKey::by_id(kinds::CAMPAIGN, campaign)
+}
+
+pub fn budget_key(campaign: Id) -> RowKey {
+    under(kinds::BUDGET, campaign, &[b"/budget"])
+}
+
+pub fn archive_spec_key(campaign: Id) -> RowKey {
+    under(kinds::ARCHIVE_SPEC, campaign, &[b"/archive_spec"])
+}
+
+pub const ARCHIVE_ENTRIES: &[u8] = b"/archive_entry/";
+
+pub fn archive_entry_key(campaign: Id, output: &OutputRef) -> RowKey {
+    let id = Id::of(Purpose::new("experiment.archive_output"), &[&bytes_of(output)]);
+    under(kinds::ARCHIVE_ENTRY, campaign, &[ARCHIVE_ENTRIES, &id.to_stored()])
 }
 
 pub const CANDIDATES: &[u8] = b"/candidate/";

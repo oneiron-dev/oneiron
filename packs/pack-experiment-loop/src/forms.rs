@@ -16,12 +16,24 @@ pub use forms_experiment_loop::{
     VerdictShown, VerdictWord, Verdicts, VersionHash,
 };
 
+pub use crate::output_archive::{
+    ArchiveAxis, ArchiveCell, ArchiveDescriptor, OutputRef, Placement, Score,
+};
+
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
     pub const OPEN_ARGS: Name = Name::new("experiment.form.open_args");
     pub const CAMPAIGN_REF: Name = Name::new("experiment.form.campaign_ref");
     pub const CAMPAIGN_STATE: Name = Name::new("experiment.form.campaign_state");
+    pub const BUDGET_SET_ARGS: Name = Name::new("experiment.form.budget_set_args");
+    pub const BUDGET_STATE: Name = Name::new("experiment.form.budget_state");
+    pub const BUDGET_SHOWN: Name = Name::new("experiment.form.budget_shown");
+    pub const ARCHIVE_CONFIGURE_ARGS: Name = Name::new("experiment.form.archive_configure_args");
+    pub const ARCHIVE_CONFIGURE_DONE: Name = Name::new("experiment.form.archive_configure_done");
+    pub const ARCHIVE_RECORD_ARGS: Name = Name::new("experiment.form.archive_record_args");
+    pub const ARCHIVE_RECORDED: Name = Name::new("experiment.form.archive_recorded");
+    pub const ARCHIVE_VIEW: Name = Name::new("experiment.form.archive_view");
     pub const FORK_ARGS: Name = Name::new("experiment.form.fork_args");
     pub const WEAVE_ARGS: Name = Name::new("experiment.form.weave_args");
     pub const CANDIDATE_REF: Name = Name::new("experiment.form.candidate_ref");
@@ -169,6 +181,108 @@ pub enum CampaignStateWord {
 pub struct CampaignState {
     pub campaign: Id,
     pub state: CampaignStateWord,
+}
+
+/// The lease can change, but the campaign's spending never resets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetSetArgs {
+    pub campaign: Id,
+    pub max_units: u64,
+    pub exploration_units: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetState {
+    pub campaign: Id,
+    pub max_units: u64,
+    pub exploration_units: u64,
+    pub total_spent: u64,
+    pub exploration_spent: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetShown {
+    pub campaign: Id,
+    /// None until a lease is set. Such a campaign has no spending limit.
+    pub budget: Option<BudgetState>,
+}
+
+// The descriptor and cell use internal tags. Postcard cannot read those tags (they
+// need deserialize_any), so carry the named form of these fields in a byte string.
+// At the JSON door the same types keep their ordinary tagged representation.
+mod tagged {
+    use core_pack_api::rows::form;
+    use serde::de::DeserializeOwned;
+    use serde::{Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(value: &T, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            return value.serialize(to);
+        }
+        let bytes = form::encode(value).map_err(serde::ser::Error::custom)?;
+        to.serialize_bytes(&bytes)
+    }
+
+    pub fn deserialize<'de, T, D>(from: D) -> Result<T, D::Error>
+    where
+        T: Serialize + DeserializeOwned,
+        D: Deserializer<'de>,
+    {
+        if from.is_human_readable() {
+            return T::deserialize(from);
+        }
+        let bytes = form::bytes::deserialize(from)?;
+        form::decode(&bytes).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveConfigureArgs {
+    pub campaign: Id,
+    pub pin_version: String,
+    #[serde(with = "tagged")]
+    pub descriptor: ArchiveDescriptor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveConfigured {
+    pub campaign: Id,
+    pub pin_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveRecordArgs {
+    pub campaign: Id,
+    #[serde(with = "tagged")]
+    pub placement: Placement,
+    pub score: Score,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveRecorded {
+    pub campaign: Id,
+    #[serde(with = "tagged")]
+    pub cell: ArchiveCell,
+    pub occupied_cells: u32,
+    pub outputs: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveWinner {
+    #[serde(with = "tagged")]
+    pub cell: ArchiveCell,
+    pub output: OutputRef,
+    pub quality: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveView {
+    pub campaign: Id,
+    pub pin_version: String,
+    pub outputs: u32,
+    pub occupied_cells: u32,
+    pub needs_axes_reproposal: bool,
+    pub best: Vec<ArchiveWinner>,
 }
 
 // ---------------------------------------------------------------------------------------------

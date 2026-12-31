@@ -4,14 +4,15 @@
 //! measure and prune are recorded over the tree; a candidate that lost, was pruned or was invalid is kept and can
 //! be a parent. The candidate itself is made by the target's filler: outside its own rows the loop writes nothing.
 
-use super::rows::{self, AxesNamedRow, AxisPinned, CampaignRow, CandidateRow};
+use super::rows::{self, AxesNamedRow, AxisPinned, BudgetRow, CampaignRow, CandidateRow};
 use super::{Call, Step, done, draft, stored, unreadable};
 use crate::blind_pairs::{self, ReplayResponse};
 use crate::campaign_dominance::{self, CampaignDecision, MetricAxis, MetricDirection};
 use crate::forms::{
-    AxisFrom, CampaignRef, CampaignState, CampaignStateWord, CandidateMark, CandidateRef,
-    CandidateShown, CandidateState, CandidateStateWord, CompareBytes, CompareRequest, GoalAxis,
-    MILLION, Made, MakeRequest, MarkReason, OpenArgs, Selection, VersionHash,
+    AxisFrom, BudgetSetArgs, BudgetShown, BudgetState, CampaignRef, CampaignState,
+    CampaignStateWord, CandidateMark, CandidateRef, CandidateShown, CandidateState,
+    CandidateStateWord, CompareBytes, CompareRequest, GoalAxis, MILLION, Made, MakeRequest,
+    MarkReason, OpenArgs, Selection, VersionHash,
 };
 use crate::goal_vector::{
     AxisKind, AxisSpec, GOAL_AXES_MAX, GoalVectorRefusal, HONESTY_AXIS, validate_goal_axes,
@@ -28,8 +29,8 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{
     NewRecord, RecordBody, RecordId, Source, WriterClass, record_key,
 };
-use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Row, RowKey};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The campaign of that id within reach, with its row (for its place and its version).
@@ -69,19 +70,28 @@ pub(crate) fn candidate(call: &Call, of: &CandidateRef) -> Result<CandidateRow, 
 }
 
 /// The campaign's row again, from the same two sources: it stays shown to the readers of the goal and of the thing.
-fn put_campaign(
+pub(crate) fn put_campaign(
     call: &Call,
     id: Id,
-    place: core_pack_api::rows::scope::Place,
+    place: Place,
     row: &CampaignRow,
 ) -> Result<Batch, Refusal> {
     let drafted = draft(rows::campaign_key(id), kinds::CAMPAIGN, place, row)?;
+    put_from_sources(call, row, drafted)
+}
+
+/// The budget and archive share the campaign's readers and source lineage.
+pub(crate) fn put_from_sources(
+    call: &Call,
+    campaign: &CampaignRow,
+    drafted: Draft,
+) -> Result<Batch, Refusal> {
     call.core.memory().put_table_row(
         call.view,
-        call.kind(&kinds::CAMPAIGN),
+        call.kind(&drafted.kind),
         &call.writer(),
         drafted,
-        &[row.goal.clone(), row.target.thing.clone()],
+        &[campaign.goal.clone(), campaign.target.thing.clone()],
     )
 }
 
@@ -355,6 +365,117 @@ pub(crate) fn close(call: &Call, of: CampaignRef) -> Result<Answer, Refusal> {
     )
 }
 
+fn budget(call: &Call, id: Id) -> Result<Option<BudgetRow>, Refusal> {
+    call.own_row(&rows::budget_key(id))
+        .map(|row| stored(&row, "the campaign's budget"))
+        .transpose()
+}
+
+impl BudgetRow {
+    fn state(&self, campaign: Id) -> BudgetState {
+        BudgetState {
+            campaign,
+            max_units: self.max_units,
+            exploration_units: self.exploration_units,
+            total_spent: self.total_spent,
+            exploration_spent: self.exploration_spent,
+        }
+    }
+
+    fn put(
+        &self,
+        call: &Call,
+        id: Id,
+        place: Place,
+        campaign: &CampaignRow,
+    ) -> Result<Batch, Refusal> {
+        let row = draft(rows::budget_key(id), kinds::BUDGET, place, self)?;
+        put_from_sources(call, campaign, row)
+    }
+}
+
+pub(crate) fn budget_get(call: &Call, of: CampaignRef) -> Result<Answer, Refusal> {
+    load(call, of.campaign)?;
+    let shown = BudgetShown {
+        campaign: of.campaign,
+        budget: budget(call, of.campaign)?.map(|lease| lease.state(of.campaign)),
+    };
+    done(&shown, Batch::new())
+}
+
+pub(crate) fn budget_set(call: &Call, args: BudgetSetArgs) -> Result<Answer, Refusal> {
+    let (row, campaign) = running(call, args.campaign)?;
+    pin_stands(call, &campaign)?;
+    campaign_dominance::validate_lease(args.max_units, args.exploration_units).map_err(
+        |campaign_dominance::CampaignShapeRefusal::Invalid { reason, .. }| {
+            Refusal::new(words::BUDGET_INVALID, reason)
+        },
+    )?;
+    let (total_spent, exploration_spent) =
+        budget(call, args.campaign)?.map_or((0, 0), |old| (old.total_spent, old.exploration_spent));
+    if args.max_units < total_spent || args.exploration_units < exploration_spent {
+        return Err(Refusal::new(
+            words::BUDGET_INVALID,
+            "neither the ceiling nor the exploration share may be less than already spent",
+        ));
+    }
+    let lease = BudgetRow {
+        max_units: args.max_units,
+        exploration_units: args.exploration_units,
+        total_spent,
+        exploration_spent,
+    };
+    done(
+        &lease.state(args.campaign),
+        lease.put(call, args.campaign, row.place, &campaign)?,
+    )
+}
+
+pub(crate) enum Charge {
+    Exploration,
+    Confirmation,
+}
+
+impl Charge {
+    /// Check before any filler runs. Only the batch committing the new candidate,
+    /// measure or verdict takes this draft; waits and replays discard it.
+    pub(crate) fn batch(
+        self,
+        call: &Call,
+        id: Id,
+        place: Place,
+        campaign: &CampaignRow,
+    ) -> Result<Batch, Refusal> {
+        let Some(mut lease) = budget(call, id)? else {
+            return Ok(Batch::new());
+        };
+        let exploring = matches!(self, Self::Exploration);
+        if exploring && lease.exploration_spent >= lease.exploration_units {
+            return Err(Refusal::new(
+                words::EXPLORATION_BUDGET_EXHAUSTED,
+                format!(
+                    "exploration_spent ({}) has reached exploration_units ({})",
+                    lease.exploration_spent, lease.exploration_units
+                ),
+            ));
+        }
+        if lease.total_spent >= lease.max_units {
+            return Err(Refusal::new(
+                words::BUDGET_EXHAUSTED,
+                format!(
+                    "total_spent ({}) has reached max_units ({})",
+                    lease.total_spent, lease.max_units
+                ),
+            ));
+        }
+        lease.total_spent += 1;
+        if exploring {
+            lease.exploration_spent += 1;
+        }
+        lease.put(call, id, place, campaign)
+    }
+}
+
 /// The rules of a weave (old `autoreason_campaign/research/recording.rs`, `record_weave`): two distinct parents,
 /// each the incumbent or a candidate that was measured, is not invalid and is unpruned in its whole lineage; and
 /// merge crossover stays off until a held-out win in this campaign, here a standing verdict "better". (Every
@@ -416,6 +537,7 @@ pub(crate) fn make(
     change: Option<RowKey>,
 ) -> Result<Answer, Refusal> {
     let (row, stored_campaign) = running(call, campaign)?;
+    let charge = Charge::Exploration.batch(call, campaign, row.place, &stored_campaign)?;
     let mut found = Vec::new();
     for parent in &parents {
         let of_the_campaign = call.own_row(&rows::candidate_key(campaign, parent));
@@ -515,7 +637,7 @@ pub(crate) fn make(
             candidate: of,
             state: CandidateStateWord::Made,
         },
-        put_candidate(campaign, row.place, &candidate)?,
+        put_candidate(campaign, row.place, &candidate)?.and(charge),
     )
 }
 

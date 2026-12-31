@@ -120,6 +120,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     let mut campaign = table(kinds::CAMPAIGN).read_by(ReaderRule::ReadersOfSources);
     campaign.erased_with = vec![
+        kinds::BUDGET,
+        kinds::ARCHIVE_SPEC,
+        kinds::ARCHIVE_ENTRY,
         kinds::CANDIDATE,
         kinds::VERDICT,
         kinds::WAITING,
@@ -141,6 +144,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let from_sources = |kind: Name| table(kind).read_by(ReaderRule::ReadersOfSources);
     vec![
         campaign.both_stand(),
+        from_sources(kinds::BUDGET),
+        from_sources(kinds::ARCHIVE_SPEC),
+        from_sources(kinds::ARCHIVE_ENTRY),
         goal_axes,
         table(kinds::GOAL_AXES_AT),
         heard(kinds::CANDIDATE),
@@ -161,6 +167,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let campaign_rows = [effects::CAMPAIGN_ROWS];
     let case_rows = [effects::CASE_ROWS];
     let verdict_rows = [effects::VERDICT_ROWS];
+    let pass_rows = [
+        effects::CASE_ROWS,
+        effects::VERDICT_ROWS,
+        effects::CAMPAIGN_ROWS,
+    ];
     let by = |verb: Name| Undo::ByVerb { verb };
     let makes = |verb: VerbDecl| {
         verb.calling(target::PORT, target::MAKE)
@@ -188,6 +199,32 @@ fn declared_verbs() -> Vec<VerbDecl> {
             by(verbs::OPEN),
             &campaign_rows,
         ),
+        VerbDecl::write(
+            verbs::BUDGET_SET,
+            form::BUDGET_SET_ARGS,
+            form::BUDGET_STATE,
+            REVERSIBLE_WORK,
+            by(verbs::BUDGET_SET),
+            &campaign_rows,
+        ),
+        VerbDecl::read(verbs::BUDGET_GET, form::CAMPAIGN_REF, form::BUDGET_SHOWN),
+        VerbDecl::write(
+            verbs::ARCHIVE_CONFIGURE,
+            form::ARCHIVE_CONFIGURE_ARGS,
+            form::ARCHIVE_CONFIGURE_DONE,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &campaign_rows,
+        ),
+        VerbDecl::write(
+            verbs::ARCHIVE_RECORD,
+            form::ARCHIVE_RECORD_ARGS,
+            form::ARCHIVE_RECORDED,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &campaign_rows,
+        ),
+        VerbDecl::read(verbs::ARCHIVE_READ, form::CAMPAIGN_REF, form::ARCHIVE_VIEW),
         makes(VerbDecl::write(
             verbs::FORK,
             form::FORK_ARGS,
@@ -252,7 +289,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::CONFIRMED,
             REVERSIBLE_WORK,
             by(verbs::VERDICT_VOID),
-            &verdict_rows,
+            &[effects::VERDICT_ROWS, effects::CAMPAIGN_ROWS],
         )),
         // A later row voids one verdict and the first stays. Nothing takes a void back: a confirm said again
         // answers the void verdict, and one on a fresh cohort writes another verdict beside it.
@@ -331,7 +368,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::ADVANCED,
             REVERSIBLE_WORK,
             Undo::Unstated,
-            &[effects::CASE_ROWS, effects::VERDICT_ROWS],
+            &pass_rows,
         ),
         // The entry that hears: only the core calls it, under the pack's own Grant.
         VerbDecl {
@@ -342,7 +379,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
                 form::ADVANCED,
                 STANDING_GRANT_WORK,
                 Undo::Unstated,
-                &[effects::CASE_ROWS, effects::VERDICT_ROWS],
+                &pass_rows,
             )
         },
     ]
@@ -415,13 +452,22 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A steward holds the campaign's work and the cases; an admin also exposes, confirms and voids, and reads what a
 /// cut's audit computed across the seal. Every holder reads.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::VERDICT_GET, verbs::CASES_GET, verbs::SELECT];
+    let reads = [
+        verbs::VERDICT_GET,
+        verbs::CASES_GET,
+        verbs::SELECT,
+        verbs::BUDGET_GET,
+        verbs::ARCHIVE_READ,
+    ];
     let steward: Vec<Name> = reads
         .iter()
         .cloned()
         .chain([
             verbs::OPEN,
             verbs::CLOSE,
+            verbs::BUDGET_SET,
+            verbs::ARCHIVE_CONFIGURE,
+            verbs::ARCHIVE_RECORD,
             verbs::FORK,
             verbs::WEAVE,
             verbs::MEASURE,
