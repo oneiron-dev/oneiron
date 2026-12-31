@@ -124,26 +124,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// Recall reads show their inputs at the start. Unnamed branches show names alone.
+/// List names alone until a setting asks for more detail on a branch.
 fn setup_detail() -> KeyDecl {
-    let reads = [
-        "recall.ask",
-        "recall.step",
-        "notes.find",
-        "notes.list",
-        "notes.brief.view",
-        "notes.pad.recall",
-        "talk.read",
-        "memory.search",
-        "memory.read_document",
-        "memory.read_document_at",
-    ];
-    let preset = Value::Map(
-        reads
-            .into_iter()
-            .map(|name| (name.into(), Value::Text("full".into())))
-            .collect(),
-    );
+    let preset = Value::Map(Default::default());
     KeyDecl::new(
         keys::SETUP_DETAIL,
         preset,

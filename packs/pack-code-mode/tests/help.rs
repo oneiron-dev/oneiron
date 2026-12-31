@@ -407,7 +407,7 @@ fn help_shows_a_program_the_grants_of_its_caller_and_the_detail_in_force() {
 
         // How much of each verb is shown is the setting in force, not what the declaration presets.
         let before = door.program(NOTES, "await help()").unwrap();
-        assert!(before.contains("\nnotes.find (reads): "), "{before}");
+        assert!(before.contains("\nnotes.find\n"), "{before}");
         let detail =
             json!({"Map": {"codemode": {"Text": "lines"}, "notes.find": {"Text": "names"}}});
         door.set(keys::SETUP_DETAIL, detail);

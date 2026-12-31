@@ -96,8 +96,6 @@ pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurfac
     build_caller_surface(&decode_list_verbs(bytes)?)
 }
 
-/// Keep the strict builder for callers that need the entire catalogue. A guest can still
-/// use every valid binding when an unrelated verb has a reserved or hyphenated segment.
 fn is_setting_proposal_verb(verb: &CatalogVerb) -> bool {
     verb.owner.as_str() == "core"
         && matches!(
@@ -128,7 +126,11 @@ pub(crate) fn guest_surface_and_placed(
     }
     let built = match surface_with(&verbs, ids, imports, want_dts) {
         Err(SurfaceError::InvalidIdentifier(_)) => {
-            verbs.retain(|verb| verb.name.as_str().split('.').all(identifier));
+            // Only the root becomes a binding; the rest are quoted property keys.
+            verbs.retain(|verb| {
+                identifier(verb.name.first_segment())
+                    && verb.name.as_str().split('.').all(member_segment)
+            });
             surface_with(&verbs, ids, imports, want_dts)
         }
         result => result,
@@ -190,8 +192,7 @@ struct Node<'a> {
     children: Namespace<'a>,
 }
 
-// Name already guarantees nonempty segments of [a-z0-9_-]. A property name must
-// also be usable as a binding in the corresponding ambient declaration.
+// A Name segment that can stand alone as a binding in strict JavaScript.
 fn identifier(s: &str) -> bool {
     const RESERVED: &[&str] = &[
         "arguments",
@@ -246,16 +247,26 @@ fn identifier(s: &str) -> bool {
     !s.starts_with(|c: char| c.is_ascii_digit()) && !s.contains('-') && !RESERVED.contains(&s)
 }
 
-fn insert<'a>(mut space: &mut Namespace<'a>, path: &'a Name) -> Result<(), SurfaceError> {
+fn member_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+fn insert<'a>(space: &mut Namespace<'a>, path: &'a Name) -> Result<(), SurfaceError> {
     let mut parts = path.as_str().split('.');
-    if let Some(bad) = parts.clone().find(|s| !identifier(s)) {
-        return Err(SurfaceError::InvalidIdentifier(bad.into()));
+    let first = parts.next().expect("a Name has at least one segment");
+    if !identifier(first) {
+        return Err(SurfaceError::InvalidIdentifier(first.into()));
     }
-    let leaf = parts.next_back().expect("a Name has at least one segment");
+    let mut node = space.entry(first).or_default();
     for part in parts {
-        space = &mut space.entry(part).or_default().children;
+        if !member_segment(part) {
+            return Err(SurfaceError::InvalidIdentifier(part.into()));
+        }
+        node = node.children.entry(part).or_default();
     }
-    space.entry(leaf).or_default().verb = Some(path);
+    node.verb = Some(path);
     Ok(())
 }
 
@@ -317,6 +328,14 @@ fn emit_dts_node(key: &str, node: &Node<'_>, indent: &str, d: &mut String) {
     } else {
         indent
     };
+    // A namespace needs binding names. Switch just this subtree to an object type
+    // if any child needs a quoted property instead.
+    if node.children.keys().any(|child| !identifier(child)) {
+        let _ = write!(d, "{prefix}const {key}: ");
+        emit_dts_type(node, indent, d);
+        d.push_str(";\n");
+        return;
+    }
     // In TypeScript, a merged function declaration must precede its namespace (TS2434).
     if node.verb.is_some() {
         let _ = writeln!(
@@ -332,6 +351,24 @@ fn emit_dts_node(key: &str, node: &Node<'_>, indent: &str, d: &mut String) {
         }
         let _ = writeln!(d, "{indent}}}");
     }
+}
+
+fn emit_dts_type(node: &Node<'_>, indent: &str, d: &mut String) {
+    if node.children.is_empty() {
+        d.push_str("(input: unknown) => Promise<unknown>");
+        return;
+    }
+    let next = format!("{indent}  ");
+    d.push_str("{\n");
+    if node.verb.is_some() {
+        let _ = writeln!(d, "{next}(input: unknown): Promise<unknown>;");
+    }
+    for (key, child) in &node.children {
+        let _ = write!(d, "{next}readonly \"{key}\": ");
+        emit_dts_type(child, &next, d);
+        d.push_str(";\n");
+    }
+    let _ = write!(d, "{indent}}}");
 }
 
 #[cfg(test)]
@@ -468,8 +505,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn guest_surface_binds_overlapping_verbs_alongside_invalid_identifiers() {
+    fn listing(entries: &[&str]) -> Vec<u8> {
         let make = |name: &str| {
             let parsed = Name::parse(name).unwrap();
             let mut entry = verb(0, true, true);
@@ -494,17 +530,6 @@ mod tests {
             spends: bool,
             place: PlaceFrom,
         }
-        let entries = [
-            "notes.find",
-            "talk.session.ingest",
-            "talk.session.ingest.keep",
-            "tasks.ask",
-            "tasks.ask.withdraw",
-            "tasks.cancel",
-            "tasks.cancel.force",
-            "linux-scope.outcome",
-            "loop.try",
-        ];
         let wire: Vec<WireVerb> = entries
             .iter()
             .map(|name| {
@@ -527,7 +552,88 @@ mod tests {
                 }
             })
             .collect();
-        let bytes = postcard::to_allocvec(&wire).unwrap();
+        postcard::to_allocvec(&wire).unwrap()
+    }
+
+    #[test]
+    fn cm5_bind_and_defaults_binds_reserved_member_segments_and_rejects_reserved_top_level() {
+        use core_pack_api::runner::GuestStep;
+        use oxc_allocator::Allocator;
+        use oxc_parser::Parser;
+        use oxc_span::SourceType;
+
+        let mut entries = vec![
+            "memory.delete",
+            "artifacts.export",
+            "lens.export",
+            "loop.try",
+            "loop.try.step-1.2",
+        ];
+        let verbs = decode_list_verbs(&listing(&entries)).unwrap();
+        let surface = build_caller_surface(&verbs).unwrap();
+        for name in &entries {
+            assert!(surface.paths.contains(&Name::parse(name).unwrap()));
+        }
+
+        let mut program = surface.js_globals.clone();
+        program.push_str(
+            r#"
+globalThis.__callVerb = name => name;
+const calls = [memory.delete(), artifacts.export(), lens.export(), loop.try(),
+               loop.try["step-1"]["2"]()];
+if (!calls.every(call => call instanceof Promise)) throw new Error("not async");
+finish((await Promise.all(calls)).join(","));
+"#,
+        );
+        let mut guest = proofs_host::javascript::guest(&program);
+        assert_eq!(
+            guest.step(None, &mut 0),
+            GuestStep::Done {
+                output: entries.join(",").into_bytes(),
+            }
+        );
+
+        let dts = &surface.declarations_dts;
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, dts, SourceType::d_ts()).parse();
+        assert!(!parsed.diagnostics.has_errors(), "{dts}");
+        for key in ["delete", "export", "try", "step-1", "2"] {
+            assert!(dts.contains(&format!("readonly \"{key}\":")), "{dts}");
+            assert!(!dts.contains(&format!("function {key}(")), "{dts}");
+        }
+
+        for name in ["import.git", "linux-scope.outcome", "2fa.read"] {
+            let invalid = decode_list_verbs(&listing(&[name])).unwrap();
+            let first = invalid[0].name.first_segment();
+            assert_eq!(
+                build_caller_surface(&invalid),
+                Err(SurfaceError::InvalidIdentifier(first.into()))
+            );
+            entries.push(name);
+        }
+        let bytes = listing(&entries);
+        let (js, dts, _) = guest_surface_and_placed(&bytes, IdView::Whole, None, &[], true);
+        assert_eq!(js, surface.js_globals);
+        assert_eq!(dts, Some(surface.declarations_dts));
+    }
+
+    #[test]
+    fn guest_surface_binds_overlapping_verbs_alongside_invalid_identifiers() {
+        let entries = [
+            "notes.find",
+            "talk.session.ingest",
+            "talk.session.ingest.keep",
+            "tasks.ask",
+            "tasks.ask.withdraw",
+            "tasks.cancel",
+            "tasks.cancel.force",
+            "linux-scope.outcome",
+            "import.git",
+            "loop.try",
+            "memory.delete",
+            "artifacts.export",
+        ];
+        let bytes = listing(&entries);
         let (js, dts, _) = guest_surface_and_placed(&bytes, IdView::Model, None, &[], true);
         let dts = dts.expect("declarations_dts emitted");
         for kept in [
@@ -538,13 +644,16 @@ mod tests {
             "tasks.ask.withdraw",
             "tasks.cancel",
             "tasks.cancel.force",
+            "loop.try",
+            "memory.delete",
+            "artifacts.export",
         ] {
             assert!(
                 js.contains(&format!("\"{kept}\", input, \"model\"")),
                 "missing {kept} in {js}"
             );
         }
-        for dropped in ["linux-scope.outcome", "loop.try"] {
+        for dropped in ["linux-scope.outcome", "import.git"] {
             assert!(
                 !js.contains(dropped),
                 "invalid identifier {dropped} leaked into {js}"

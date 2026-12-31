@@ -88,6 +88,49 @@ fn check_note(surface: &CallerSurface, name: Name, present: bool) {
 }
 
 #[test]
+fn cm5_bind_and_defaults_setup_detail_default_is_empty_and_reserved_members_bind() {
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::{BodyForm, Declaration, VerbDecl, Version};
+    use proofs_host::{Steered, Steps, calling_pack};
+
+    let setup = pack_code_mode::declaration()
+        .keys
+        .into_iter()
+        .find(|key| key.name == pack_code_mode::keys::SETUP_DETAIL)
+        .unwrap();
+    assert_eq!(setup.default, Value::Map(Default::default()));
+
+    // The core supplies memory.delete. Install a one-verb fixture for the export listing.
+    const EXPORT: Name = Name::new("artifacts.export");
+    let mut artifacts = Declaration::new(Name::new("artifacts"), Version::new(0, 1, 0));
+    artifacts.body = BodyForm::Compiled;
+    artifacts.verbs.push(VerbDecl::read(
+        EXPORT,
+        Name::new("artifacts.form.version_asked"),
+        Name::new("artifacts.form.uploaded"),
+    ));
+    let body = Steered::pinned(
+        artifacts.pin(),
+        calling_pack::calling_any([]).1,
+        Steps::default(),
+    );
+    let mut vault = Vault::open(Build::default().with_pack(artifacts.clone(), body));
+    vault.install(&artifacts);
+    let caller = vault.let_in("surface-exports-0001", None);
+    vault.give(
+        Holder::person(caller.person),
+        None,
+        &[powers::READ, powers::DELETE, EXPORT],
+        Reach::At(home()),
+    );
+    let surface = build_caller_surface_from_list_verbs(&list(&mut vault, caller)).unwrap();
+    for name in [Name::new("memory.delete"), EXPORT] {
+        assert!(surface.paths.contains(&name));
+        assert!(surface.js_globals.contains(&format!("\"{name}\"")));
+    }
+}
+
+#[test]
 fn a_retained_name_gives_no_authority_after_the_write_grant_is_taken_back() {
     let mut vault = vault();
     let caller = reader(&mut vault, "surface-revoked-0001");

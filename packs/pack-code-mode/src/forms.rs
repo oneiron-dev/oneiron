@@ -35,8 +35,9 @@ pub mod names {
 /// handed in with the call, outside code whatever the label says (`Outside` keeps where it came from on the run); they
 /// run only after a review while `codemode.outside_code.review` is on. `Record { record }` names a record the body
 /// reads itself: only a record of the Owner's own hand, written from no other row, runs with no review.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeSource {
+    #[default]
     Vault,
     Outside {
         origin: String,
@@ -58,9 +59,13 @@ pub enum CodeSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Execute {
     pub code: String,
+    #[serde(default)]
     pub input: Vec<u8>,
+    #[serde(default)]
     pub imports: Vec<Name>,
+    #[serde(default)]
     pub source: CodeSource,
+    #[serde(default)]
     pub framed: Vec<Name>,
     #[serde(default = "default_language")]
     pub language: ProgramLanguage,
@@ -77,9 +82,13 @@ fn default_language() -> ProgramLanguage {
 #[serde(rename = "Execute")]
 pub struct ExecuteInput {
     pub code: String,
+    #[serde(default)]
     pub input: Vec<u8>,
+    #[serde(default)]
     pub imports: Vec<Name>,
+    #[serde(default)]
     pub source: CodeSource,
+    #[serde(default)]
     pub framed: Vec<Name>,
     #[serde(default = "default_language")]
     pub language: ProgramLanguage,
@@ -350,4 +359,42 @@ pub fn read<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 
 pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a form of this pack is plain data")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cm5_bind_and_defaults_execute_json_minimal_defaults_and_postcard_compat() {
+        let json = r#"{"code":"finish(1)"}"#;
+        let execute = serde_json::from_str::<Execute>(json).unwrap();
+        let mut input = serde_json::from_str::<ExecuteInput>(json).unwrap();
+        assert_eq!(input.code, "finish(1)");
+        assert!(input.input.is_empty());
+        assert!(input.imports.is_empty());
+        assert_eq!(input.source, CodeSource::Vault);
+        assert!(input.framed.is_empty());
+        assert_eq!(input.language, ProgramLanguage::TypeScript);
+        assert!(!input.model_ids);
+
+        // The six fields in their original postcard order, then only the optional true tag.
+        let mut bytes = encode(&(
+            &input.code,
+            &input.input,
+            &input.imports,
+            &input.source,
+            &input.framed,
+            input.language,
+        ));
+        assert_eq!(encode(&execute), bytes);
+        assert_eq!(read::<Execute>(&bytes), Some(execute));
+        assert_eq!(encode(&input), bytes);
+        assert_eq!(read::<ExecuteInput>(&bytes).unwrap(), input);
+
+        input.model_ids = true;
+        bytes.push(1);
+        assert_eq!(encode(&input), bytes);
+        assert_eq!(read::<ExecuteInput>(&bytes).unwrap(), input);
+    }
 }
