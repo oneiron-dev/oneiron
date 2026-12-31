@@ -5,7 +5,7 @@ use crate::forms::{AskArgs, PrewarmArgs, Reply};
 use core_pack_api::ActContext;
 use core_pack_api::base::Id;
 use core_pack_api::base::fingerprint::file_hash;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, ScopeValue};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -114,7 +114,22 @@ pub fn scope_key(
     room: Option<Id>,
     thread: Option<Id>,
 ) -> ScopeKey {
-    let reader = (&cx.actor, &cx.for_whom, cx.place, &cx.scope, room, thread);
+    // Exhaustively destructure ScopeValue so any future field must be explicitly handled;
+    // `at` is omitted because TTL is enforced separately against `cx.at`.
+    let ScopeValue {
+        reader: scope_reader,
+        at: _,
+        sights,
+    } = &cx.scope;
+    let reader = (
+        &cx.actor,
+        &cx.for_whom,
+        cx.place,
+        *scope_reader,
+        sights,
+        room,
+        thread,
+    );
     // Settings also determine the effective budget, places and ranking. Run capture alone
     // is decided anew by the live ask and has no bearing on the search.
     let settings: Vec<_> = cx
@@ -344,5 +359,146 @@ mod tests {
         assert!(gate.try_acquire().is_none());
         drop(held.pop());
         assert!(gate.try_acquire().is_some());
+    }
+
+    #[test]
+    fn b17_fix_hold_scope_key_ignores_scope_at_but_binds_sights_and_reader() {
+        use core_pack_api::base::fingerprint::Purpose;
+        use core_pack_api::decls::grant::Holder;
+        use core_pack_api::decls::setting::Value;
+        use core_pack_api::rows::scope::{Axis, Place, Sight, Window};
+
+        let id = |label: &[u8]| Id::of(Purpose::new("recall.prewarm_scope_key_test"), &[label]);
+        let world_a = Place::whole_world(id(b"world-a"));
+        let facet_a = Place {
+            facet: Axis::One(id(b"facet-a")),
+            ..world_a
+        };
+        let facet_b = Place {
+            facet: Axis::One(id(b"facet-b")),
+            ..world_a
+        };
+        let actor_a = Holder::person(id(b"actor-a"));
+        let sight = Sight {
+            place: facet_a,
+            window: Window {
+                from: Some(Moment(100)),
+                until: Some(Moment(900)),
+            },
+            floor: 1,
+        };
+        let base_cx = ActContext {
+            actor: actor_a,
+            for_whom: actor_a,
+            place: world_a,
+            settings: Default::default(),
+            at: Moment(1_000),
+            act: id(b"act-1"),
+            scope: ScopeValue {
+                reader: actor_a.id,
+                at: Moment(1_000),
+                sights: vec![sight],
+            },
+        };
+        let base_args = AskArgs {
+            question: "find curlew notes along the marsh".into(),
+            effort: Some("light".into()),
+            ..AskArgs::default()
+        };
+        let room = Some(id(b"room-1"));
+        let thread = Some(id(b"thread-1"));
+        let base = scope_key(&base_cx, &base_args, room, thread);
+
+        // Advancing scope.at (or cx.at / cx.act) must keep the exact same ScopeKey.
+        let mut later_scope_at = base_cx.clone();
+        later_scope_at.scope.at = Moment(1_001);
+        assert_eq!(scope_key(&later_scope_at, &base_args, room, thread), base);
+
+        let mut later_tick = base_cx.clone();
+        later_tick.at = Moment(11_000);
+        later_tick.act = id(b"act-2");
+        later_tick.scope.at = Moment(11_000);
+        assert_eq!(scope_key(&later_tick, &base_args, room, thread), base);
+
+        // Changing scope.reader must change ScopeKey.
+        let mut diff_reader = base_cx.clone();
+        diff_reader.scope.reader = id(b"reader-b");
+        assert_ne!(scope_key(&diff_reader, &base_args, room, thread), base);
+
+        // Changing any Sight field (place, window, floor) or sight set must change ScopeKey.
+        let mut diff_sight_place = base_cx.clone();
+        diff_sight_place.scope.sights[0].place = facet_b;
+        assert_ne!(scope_key(&diff_sight_place, &base_args, room, thread), base);
+
+        let mut diff_sight_window_from = base_cx.clone();
+        diff_sight_window_from.scope.sights[0].window.from = Some(Moment(101));
+        assert_ne!(
+            scope_key(&diff_sight_window_from, &base_args, room, thread),
+            base
+        );
+
+        let mut diff_sight_window_until = base_cx.clone();
+        diff_sight_window_until.scope.sights[0].window.until = None;
+        assert_ne!(
+            scope_key(&diff_sight_window_until, &base_args, room, thread),
+            base
+        );
+
+        let mut diff_sight_floor = base_cx.clone();
+        diff_sight_floor.scope.sights[0].floor = 2;
+        assert_ne!(scope_key(&diff_sight_floor, &base_args, room, thread), base);
+
+        let mut extra_sight = base_cx.clone();
+        extra_sight.scope.sights.push(Sight {
+            place: world_a,
+            window: Window::ALWAYS,
+            floor: 0,
+        });
+        assert_ne!(scope_key(&extra_sight, &base_args, room, thread), base);
+
+        let mut empty_sights = base_cx.clone();
+        empty_sights.scope.sights.clear();
+        assert_ne!(scope_key(&empty_sights, &base_args, room, thread), base);
+
+        // Changing actor, for_whom, act place, room, thread, ask shape, or non-capture setting
+        // must still isolate ScopeKey; capture_runs alone remains excluded.
+        let mut diff_actor = base_cx.clone();
+        diff_actor.actor = Holder::person(id(b"actor-b"));
+        assert_ne!(scope_key(&diff_actor, &base_args, room, thread), base);
+
+        let mut diff_for_whom = base_cx.clone();
+        diff_for_whom.for_whom = Holder::person(id(b"for-whom-b"));
+        assert_ne!(scope_key(&diff_for_whom, &base_args, room, thread), base);
+
+        let mut diff_place = base_cx.clone();
+        diff_place.place = facet_a;
+        assert_ne!(scope_key(&diff_place, &base_args, room, thread), base);
+
+        assert_ne!(
+            scope_key(&base_cx, &base_args, Some(id(b"room-2")), thread),
+            base
+        );
+        assert_ne!(scope_key(&base_cx, &base_args, None, thread), base);
+        assert_ne!(
+            scope_key(&base_cx, &base_args, room, Some(id(b"thread-2"))),
+            base
+        );
+        assert_ne!(scope_key(&base_cx, &base_args, room, None), base);
+
+        let mut diff_shape = base_args.clone();
+        diff_shape.rows = Some(5);
+        assert_ne!(scope_key(&base_cx, &diff_shape, room, thread), base);
+
+        let mut diff_setting = base_cx.clone();
+        diff_setting
+            .settings
+            .insert(crate::keys::ROWS_DEFAULT, Value::Int(5));
+        assert_ne!(scope_key(&diff_setting, &base_args, room, thread), base);
+
+        let mut capture_setting = base_cx.clone();
+        capture_setting
+            .settings
+            .insert(crate::keys::CAPTURE_RUNS, Value::Bool(true));
+        assert_eq!(scope_key(&capture_setting, &base_args, room, thread), base);
     }
 }
