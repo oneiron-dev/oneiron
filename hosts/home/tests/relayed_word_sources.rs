@@ -63,6 +63,9 @@ impl Vault {
         v.owner = status["first_person"].clone();
         v.run(&["install", "notes"]);
         v.run(&["install", "talk"]);
+        // The wake is read right after a turn, on the real clock: no burst of turns settles first.
+        let at_once = json!({"key":"talk.wake.debounce_ms", "place":"Vault", "value":{"Int":0}});
+        v.done(OWNER, "setting.set", at_once);
         v.at = serde_json::from_slice(&v.run(&["id"])).unwrap();
         v.room = v.done(OWNER, "scope.make_room", Value::Null);
         v
