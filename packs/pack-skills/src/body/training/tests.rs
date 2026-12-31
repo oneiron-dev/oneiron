@@ -653,6 +653,7 @@ fn version(n: u8, parent: Option<u8>, tier: Option<bool>) -> Version {
         before: None,
         hits: 0,
         gone_seen: 0,
+        replaced_by: None,
     };
     let meta = Meta {
         version: n.to_string(),
@@ -669,6 +670,7 @@ fn version(n: u8, parent: Option<u8>, tier: Option<bool>) -> Version {
         protected: tier,
         call: None,
         fit: String::new(),
+        also: None,
     };
     Version {
         id: of(n),

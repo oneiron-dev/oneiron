@@ -258,6 +258,7 @@ fn a_service_is_sent_what_the_reopened_run_pinned() {
         version: version.into(),
         file: None,
         files: Some(vec![script(program)]),
+        also: None,
     };
     let program = at_rate("DEFAULT_RATE = 0.5");
     assert_ne!(program, DECISION_PROGRAM);

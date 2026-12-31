@@ -176,6 +176,7 @@ struct Birth {
     mark: Option<bool>,
     origin: Origin,
     parent: Option<Id>,
+    also: Option<Id>,
     standing_scan: Option<StaticScan>,
     advisory_ids: Vec<String>,
     expected: Option<ExpectedPackage>,
@@ -212,6 +213,7 @@ pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
             mark: (args.protected && act.by_a_person()).then_some(true),
             origin,
             parent: None,
+            also: None,
             standing_scan: None,
             advisory_ids: Vec::new(),
             expected: None,
@@ -225,6 +227,12 @@ pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
 /// declared again in it.
 pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let parent = act.version(args.parent).ok_or_else(no_such_skill)?;
+    if let Some(second_id) = args.also {
+        if second_id == args.parent {
+            return refuse(words::INPUT_UNREADABLE, "a fork cannot name the same parent twice");
+        }
+        act.stored(second_id).ok_or_else(no_such_skill)?;
+    }
     if args.name == parent.name {
         return refuse(words::FORK_KEEPS_NAME, "a fork takes a name of its own; the parent keeps its name");
     }
@@ -248,6 +256,7 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
             mark: parent.tier,
             origin: Origin::Written,
             parent: Some(parent.id),
+            also: args.also,
             standing_scan: None,
             advisory_ids: Vec::new(),
             expected: None,
@@ -285,6 +294,7 @@ pub(crate) fn take_fetched(act: &Act, args: Fetched) -> Result<Answer, Refusal> 
             mark: None,
             origin: Origin::FromHub { hub_ref: args.hub_ref },
             parent: None,
+            also: None,
             standing_scan: args.scan,
             advisory_ids: args.advisory_ids,
             expected: args.expected,
@@ -423,6 +433,7 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
         description: file.description.clone(),
         hash: hash.clone(),
         parent: born.parent.map(|parent| hex(&parent.to_stored())),
+        also: born.also.map(|id| hex(&id.to_stored())),
         role: match file.role {
             FileRole::Knowledge => Role::Knowledge,
             FileRole::Workflow => Role::Workflow,
@@ -451,11 +462,20 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
         written_from: born.written_from,
     };
     let (EntityId(id), mut batch) = act.memory().put_entity(act.view, act.kind(&kinds::SKILL), &writer, new)?;
-    let mut standing = StateRow { state, since: cx.at, by: cx.actor.id, earlier: None, before: None, hits, gone_seen: 0 };
+    let mut standing = StateRow {
+        state,
+        since: cx.at,
+        by: cx.actor.id,
+        earlier: None,
+        before: None,
+        hits,
+        gone_seen: 0,
+        replaced_by: None,
+    };
     if state == SkillState::InUse {
         if let Some(head) = head {
             standing.earlier = Some(head.id);
-            batch = moved(act, batch, head, Move::Replace, None)?;
+            batch = moved(act, batch, head, Move::Replace, None, None)?;
         }
         batch = rivals_step_back(act, batch, &versions, &meta_name, &cx.place, &head.map(|head| head.id).into_iter().collect::<Vec<_>>())?;
     }
@@ -501,12 +521,28 @@ fn version_kept() -> Refusal {
 }
 
 /// `batch` with the move of `version` by `by` in the life, written only while its state row is the one read.
-fn moved(act: &Act, batch: Batch, version: &Version, by: Move, earlier: Option<Id>) -> Result<Batch, Refusal> {
+fn moved(
+    act: &Act,
+    batch: Batch,
+    version: &Version,
+    by: Move,
+    earlier: Option<Id>,
+    replaced_by: Option<String>,
+) -> Result<Batch, Refusal> {
     let Some(state) = life::next(version.state.state, by) else {
         return refuse(words::NOT_IN_LIFE, format!("a version that is {:?} is not moved by {by:?}", version.state.state));
     };
     let keeps_before = matches!(by, Move::Archive | Move::Reject | Move::MarkStale).then_some(version.state.state);
-    let standing = StateRow { state, since: act.cx.at, by: act.cx.actor.id, earlier: earlier.or(version.state.earlier.filter(|_| by != Move::Admit)), before: keeps_before, hits: version.state.hits, gone_seen: version.state.gone_seen };
+    let standing = StateRow {
+        state,
+        since: act.cx.at,
+        by: act.cx.actor.id,
+        earlier: earlier.or(version.state.earlier.filter(|_| by != Move::Admit)),
+        before: keeps_before,
+        hits: version.state.hits,
+        gone_seen: version.state.gone_seen,
+        replaced_by,
+    };
     let key = state_key(version.id);
     beside(act, batch.expect(key.clone(), Expected::Version(version.state_row.version())), version.id, key, kinds::STATE, version.state_row.place, &standing)
 }
@@ -515,7 +551,16 @@ fn moved(act: &Act, batch: Batch, version: &Version, by: Move, earlier: Option<I
 /// one it replaces: each steps back to a candidate in the same batch, so the rows hold one version in use again.
 fn rivals_step_back(act: &Act, mut batch: Batch, versions: &[Version], name: &str, place: &Place, but: &[Id]) -> Result<Batch, Refusal> {
     for rival in versions.iter().filter(|rival| rival.stored == SkillState::InUse && rival.name == name && &rival.row.place == place && !but.contains(&rival.id)) {
-        let standing = StateRow { state: SkillState::Candidate, since: act.cx.at, by: act.cx.actor.id, earlier: rival.state.earlier, before: None, hits: rival.state.hits, gone_seen: rival.state.gone_seen };
+        let standing = StateRow {
+            state: SkillState::Candidate,
+            since: act.cx.at,
+            by: act.cx.actor.id,
+            earlier: rival.state.earlier,
+            before: None,
+            hits: rival.state.hits,
+            gone_seen: rival.state.gone_seen,
+            replaced_by: None,
+        };
         let key = state_key(rival.id);
         batch = beside(act, batch.expect(key.clone(), Expected::Version(rival.state_row.version())), rival.id, key, kinds::STATE, rival.state_row.place, &standing)?;
     }
@@ -534,6 +579,18 @@ fn source_gone(act: &Act, version: &Version) -> bool {
 
 /// `skills.admit`, `reject`, `revert`, `archive`, `restore` and `mark_stale`.
 pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Answer, Refusal> {
+    let replaced_by = if let Some(name) = args.replaced_by {
+        if verb != &verbs::ARCHIVE {
+            return refuse(words::INPUT_UNREADABLE, "only archive takes replaced_by");
+        }
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return refuse(words::INPUT_UNREADABLE, "expected a nonblank replacement skill name");
+        }
+        Some(name.to_owned())
+    } else {
+        None
+    };
     let version = act.version(args.skill).ok_or_else(no_such_skill)?;
     let versions = act.versions();
     let head = in_use(&versions, &version.name, &version.row.place).filter(|head| head.id != version.id);
@@ -552,9 +609,11 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
         if head.is_some_and(|head| head.meta.version == version.meta.version) {
             return Err(version_kept());
         }
-        let mut batch = moved(act, Batch::new(), &version, Move::Admit, head.map(|head| head.id))?;
+        let mut batch = moved(
+            act, Batch::new(), &version, Move::Admit, head.map(|head| head.id), None,
+        )?;
         if let Some(head) = head {
-            batch = moved(act, batch, head, Move::Replace, None)?;
+            batch = moved(act, batch, head, Move::Replace, None, None)?;
         }
         let but: Vec<Id> = head.map(|head| head.id).into_iter().chain([version.id]).collect();
         batch = rivals_step_back(act, batch, &versions, &version.name, &version.row.place, &but)?;
@@ -568,17 +627,19 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
         let Some(earlier) = earlier.filter(|earlier| earlier.state.state == SkillState::Replaced) else {
             return refuse(words::NOTHING_EARLIER, "this version replaced no version that can come back");
         };
-        let batch = moved(act, moved(act, Batch::new(), &version, Move::Revert, None)?, earlier, Move::ComeBack, None)?;
+        let batch = moved(act, Batch::new(), &version, Move::Revert, None, None)?;
+        let batch = moved(act, batch, earlier, Move::ComeBack, None, None)?;
         done(&answer(SkillState::Candidate, Some(earlier.id)), batch, receipt_words::REVERTED)
     } else if verb == &verbs::REJECT {
-        done(&answer(SkillState::Rejected, None), moved(act, Batch::new(), &version, Move::Reject, None)?, receipt_words::REJECTED)
+        let batch = moved(act, Batch::new(), &version, Move::Reject, None, None)?;
+        done(&answer(SkillState::Rejected, None), batch, receipt_words::REJECTED)
     } else if verb == &verbs::ARCHIVE {
         // The undo of a save: a version in use that replaced another gives the name back to that one.
         let earlier = (version.state.state == SkillState::InUse).then_some(version.state.earlier).flatten();
         let earlier = earlier.and_then(|earlier| versions.iter().find(|other| other.id == earlier && other.state.state == SkillState::Replaced));
-        let mut batch = moved(act, Batch::new(), &version, Move::Archive, None)?;
+        let mut batch = moved(act, Batch::new(), &version, Move::Archive, None, replaced_by)?;
         if let Some(earlier) = earlier {
-            batch = moved(act, batch, earlier, Move::ComeBack, None)?;
+            batch = moved(act, batch, earlier, Move::ComeBack, None, None)?;
         }
         done(&answer(SkillState::Archived, earlier.map(|earlier| earlier.id)), batch, receipt_words::ARCHIVED)
     } else if verb == &verbs::MARK_STALE {
@@ -586,7 +647,8 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
         if !source_gone(act, &version) {
             return refuse(words::NOT_IN_LIFE, "no source of this version is gone: it is not stale");
         }
-        done(&answer(SkillState::Stale, None), moved(act, Batch::new(), &version, Move::MarkStale, None)?, receipt_words::STALE)
+        let batch = moved(act, Batch::new(), &version, Move::MarkStale, None, None)?;
+        done(&answer(SkillState::Stale, None), batch, receipt_words::STALE)
     } else {
         let Some(state) = life::restored(version.state.state, version.state.before, head.is_some()) else {
             return refuse(words::NOT_IN_LIFE, format!("a version that is {:?} is not restored", version.state.state));
@@ -600,7 +662,16 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
             return refuse(words::SOURCE_GONE, "a source this version was made from is still gone: a person restores it");
         }
         let gone_seen = if stale { gone_now.max(version.state.gone_seen) } else { version.state.gone_seen };
-        let standing = StateRow { state, since: act.cx.at, by: act.cx.actor.id, earlier: None, before: None, hits: version.state.hits, gone_seen };
+        let standing = StateRow {
+            state,
+            since: act.cx.at,
+            by: act.cx.actor.id,
+            earlier: None,
+            before: None,
+            hits: version.state.hits,
+            gone_seen,
+            replaced_by: None,
+        };
         let key = state_key(version.id);
         let batch = beside(act, Batch::new().expect(key.clone(), Expected::Version(version.state_row.version())), version.id, key, kinds::STATE, version.state_row.place, &standing)?;
         done(&answer(state, None), batch, receipt_words::RESTORED)

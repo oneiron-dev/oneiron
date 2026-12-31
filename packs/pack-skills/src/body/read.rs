@@ -72,6 +72,8 @@ pub(crate) fn get(act: &Act, args: GetArgs) -> Result<Answer, Refusal> {
     let (text, files) = whole.map(PinnedFiles::into_parts).unzip();
     read(&Got {
         seen: version.seen(),
+        also: version.also(),
+        replaced_by: version.state.replaced_by.clone(),
         text,
         files: files.unwrap_or_default(),
         intent: version.meta.intent,

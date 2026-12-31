@@ -961,7 +961,10 @@ mod watch_support {
                 self.vault
                     .done_by(Some(key), pack_skills::verbs::SAVE, &save, self.desk);
             if saved.state != forms_skills::SkillState::InUse {
-                let admit = VersionArgs { skill: saved.skill };
+                let admit = VersionArgs {
+                    skill: saved.skill,
+                    replaced_by: None,
+                };
                 let ans = self
                     .vault
                     .owner_answer(pack_skills::verbs::ADMIT, &admit, self.desk);

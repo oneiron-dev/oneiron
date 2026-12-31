@@ -22,16 +22,18 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, Answer, InnerCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::iter::successors;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// A fork names its parent, a save the version it continues. Only one is set at birth.
-/// Admission and revert can move the head, but never change this link.
-fn predecessor(version: &Version) -> Option<Id> {
-    version.parent().or(version.meta.continues)
+/// The links at birth. Admission and revert can move the head but never change these.
+fn predecessors(version: &Version) -> Vec<Id> {
+    [version.parent(), version.also(), version.meta.continues]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
-/// A version of the campaign's skill: its thing, or a descendant. A skill a person marked protected is
-/// no target, whichever of the two bears the mark and whenever it was made.
+/// The campaign's skill or a descendant. Even after reaching the root, check every
+/// branch for a protected ancestor, including versions marked after the fork.
 // CHOICE[skills-target]: `life::is_optimizer_target` also keeps out a skill no mark and no birth calls standard. Today
 // every skill is such a one (no verb writes the mark or the birth it asks for), and a campaign brings nothing into use:
 // its verdict waits for an admit. That half of the rule is owed where a verdict would admit without a person.
@@ -44,23 +46,31 @@ fn one_of<'a>(
         .iter()
         .find(|version| &skill_key(version.id) == thing)
         .ok_or_else(no_such_skill)?;
-    let parent = |version: &&'a Version| {
-        let parent = predecessor(version)?;
-        versions.iter().find(|one| one.id == parent)
-    };
-    let descends = |version: &'a Version| {
-        let mut line = successors(Some(version), parent).take(versions.len());
-        line.any(|one| one.id == root.id)
-    };
-    let found = versions
-        .iter()
-        .find(|version| is_it(version) && descends(version))
-        .ok_or_else(no_such_skill)?;
-    if [root, found].iter().any(|one| one.tier == Some(true)) {
+    let protected = || {
         let why = "a skill marked protected is no target of a campaign";
-        return refuse(words::PROTECTED, why);
+        Refusal::new(words::PROTECTED, why)
+    };
+    if root.tier == Some(true) {
+        return Err(protected());
     }
-    Ok(found)
+    let by_id: BTreeMap<_, _> = versions.iter().map(|one| (one.id, one)).collect();
+    for found in versions.iter().filter(|one| is_it(one)) {
+        let mut visited = BTreeSet::new();
+        let mut pending = vec![found.id];
+        let mut marked = false;
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let one = by_id.get(&id).ok_or_else(no_such_skill)?;
+            marked |= one.tier == Some(true);
+            pending.extend(predecessors(one));
+        }
+        if visited.contains(&root.id) {
+            return if marked { Err(protected()) } else { Ok(found) };
+        }
+    }
+    Err(no_such_skill())
 }
 
 fn by_hash(hash: VersionHash) -> impl Fn(&Version) -> bool {
@@ -81,10 +91,17 @@ fn linked(versions: &[Version], args: &MakeRequest) -> Result<(VersionHash, RowK
         .as_ref()
         .ok_or_else(|| not_a_fork("name the row of the fork or continuation as the change"))?;
     let candidate = one_of(versions, &args.thing, |one| &skill_key(one.id) == change)?;
-    let parent = predecessor(candidate)
-        .ok_or_else(|| not_a_fork("the version named as the change has no predecessor"))?;
-    let parent = one_of(versions, &args.thing, |one| one.id == parent)?;
-    if !hash_bytes(&parent.meta.hash).is_some_and(|hash| args.parents.contains(&hash)) {
+    let parents = predecessors(candidate);
+    if parents.is_empty() {
+        return Err(not_a_fork(
+            "the version named as the change has no predecessor",
+        ));
+    }
+    let matches = versions.iter().any(|one| {
+        parents.contains(&one.id)
+            && hash_bytes(&one.meta.hash).is_some_and(|hash| args.parents.contains(&hash))
+    });
+    if !matches {
         return Err(not_a_fork(
             "the change follows another version than the parent the campaign names",
         ));

@@ -7,6 +7,7 @@ use core_pack_api::base::register::Name;
 pub use core_pack_api::declaration::ExpectedPackage;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 
 use forms_skills::tail;
@@ -154,7 +155,7 @@ pub struct SaveArgs {
 
 /// `skills.fork`: a new version made from `parent` under a name and a version of its own. `file`: the changed
 /// `SKILL.md`; `None` copies the parent's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ForkArgs {
     pub parent: Id,
     pub name: String,
@@ -162,12 +163,31 @@ pub struct ForkArgs {
     pub file: Option<String>,
     /// The files beside the fork's `SKILL.md`, in place of the parent's whole tree: an empty list is a tree with
     /// no file. `None` inherits the parent's. (Added at the end: a form that ends at `file` reads as `None`.)
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "tail"
-    )]
+    #[serde(default, deserialize_with = "tail")]
     pub files: Option<Vec<FilePart>>,
+    /// A second parent for lineage. The first still supplies the default files.
+    #[serde(default, deserialize_with = "tail")]
+    pub also: Option<Id>,
+}
+
+impl Serialize for ForkArgs {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        // Even an inherited tree needs its place in front of a second parent.
+        let files = self.files.is_some() || self.also.is_some();
+        let fields = 4 + usize::from(files) + usize::from(self.also.is_some());
+        let mut form = to.serialize_struct("ForkArgs", fields)?;
+        form.serialize_field("parent", &self.parent)?;
+        form.serialize_field("name", &self.name)?;
+        form.serialize_field("version", &self.version)?;
+        form.serialize_field("file", &self.file)?;
+        if files {
+            form.serialize_field("files", &self.files)?;
+        }
+        if self.also.is_some() {
+            form.serialize_field("also", &self.also)?;
+        }
+        form.end()
+    }
 }
 
 /// What `save` and `fork` answer: ids, a state and counts, no word of the skill.
@@ -186,9 +206,24 @@ pub struct Saved {
 }
 
 /// The input of `admit`, `reject`, `revert`, `archive`, `restore` and `mark_stale`: one version.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct VersionArgs {
     pub skill: Id,
+    /// Only for `archive`: the name of the skill taking its place.
+    #[serde(default, deserialize_with = "tail")]
+    pub replaced_by: Option<String>,
+}
+
+impl Serialize for VersionArgs {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let fields = 1 + usize::from(self.replaced_by.is_some());
+        let mut form = to.serialize_struct("VersionArgs", fields)?;
+        form.serialize_field("skill", &self.skill)?;
+        if self.replaced_by.is_some() {
+            form.serialize_field("replaced_by", &self.replaced_by)?;
+        }
+        form.end()
+    }
 }
 
 /// What a move of the life answers.
@@ -203,7 +238,7 @@ pub struct Moved {
 /// The most versions one call of `skills.rank.score` is handed, and the most `find` and `list` answer.
 pub const RANK_CANDIDATES_AT_MOST: usize = 256;
 
-/// The stored form of a `skills.state` row: ids, a state and moments, no word of the skill.
+/// The stored form of a `skills.state` row: the life of a version, not its contents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateRow {
     pub state: SkillState,
@@ -223,6 +258,9 @@ pub struct StateRow {
     /// when more are gone.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub gone_seen: u32,
+    /// The replacement named at archive, cleared on restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

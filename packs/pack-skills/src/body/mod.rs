@@ -86,6 +86,9 @@ pub(crate) struct Meta {
     /// The fit step's analysis at its birth, cut to `skills.fit.analysis_bytes` where it is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fit: String,
+    /// The stored id of a fork's second parent, in hex like `parent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also: Option<String>,
 }
 
 /// One version as this act's view gives it: its row, what it says, where it stands.
@@ -108,6 +111,9 @@ impl Version {
     /// The version it was forked from.
     pub fn parent(&self) -> Option<Id> {
         self.meta.parent.as_deref().and_then(unhex).and_then(|bytes| Id::from_stored(&bytes))
+    }
+    pub fn also(&self) -> Option<Id> {
+        self.meta.also.as_deref().and_then(unhex).and_then(|bytes| Id::from_stored(&bytes))
     }
     pub fn seen(&self) -> SkillSeen {
         SkillSeen {

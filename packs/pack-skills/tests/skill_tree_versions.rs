@@ -62,6 +62,7 @@ fn fork(parent: Id, name: &str, file: Option<&str>, files: Option<Vec<FilePart>>
         version: "2.0.0".into(),
         file: file.map(Into::into),
         files,
+        also: None,
     }
 }
 
@@ -123,7 +124,10 @@ fn skill_tree_versions() {
         state,
         other: Some(second.skill),
     };
-    let version = VersionArgs { skill: forked };
+    let version = VersionArgs {
+        skill: forked,
+        replaced_by: None,
+    };
     assert_eq!(standing(&mut v, "sum", SkillState::InUse), [second.skill]);
     let admitted: Moved = v.owner(verbs::ADMIT, &version, place());
     assert_eq!(admitted, moved(SkillState::InUse));

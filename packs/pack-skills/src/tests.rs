@@ -75,6 +75,55 @@ fn up1_skills_a_call_has_one_target_and_a_verb_must_be_a_name() {
     }
 }
 
+#[test]
+fn up7_fork_and_archive_forms_decode_legacy_bytes_and_new_tail_fields() {
+    use crate::forms::{ForkArgs, VersionArgs};
+    use proofs_host::decode;
+    use proofs_host::models::{encode, id};
+
+    let parent = id("first");
+    let mut fork = ForkArgs {
+        parent,
+        name: "sort".into(),
+        version: "1".into(),
+        file: None,
+        files: None,
+        also: None,
+    };
+    let first_four = (parent, "sort", "1", None::<String>);
+    let old = encode(&first_four);
+    assert_eq!(decode::<ForkArgs>(&old), fork);
+    assert_eq!(encode(&fork), old);
+
+    fork.files = Some(vec![FilePart {
+        path: "rules.txt".into(),
+        bytes: b"urgent first".to_vec(),
+    }]);
+    let with_files = encode(&(&first_four, &fork.files));
+    assert_eq!(decode::<ForkArgs>(&with_files), fork);
+    assert_eq!(encode(&fork), with_files);
+
+    fork.also = Some(id("second"));
+    for files in [fork.files.take(), None] {
+        fork.files = files;
+        let both = encode(&(&first_four, &fork.files, fork.also));
+        assert_eq!(encode(&fork), both);
+        assert_eq!(decode::<ForkArgs>(&both), fork);
+    }
+
+    let mut archive = VersionArgs {
+        skill: parent,
+        replaced_by: None,
+    };
+    let old = encode(&(parent,));
+    assert_eq!(decode::<VersionArgs>(&old), archive);
+    assert_eq!(encode(&archive), old);
+    archive.replaced_by = Some("sort".into());
+    let named = encode(&(parent, Some("sort")));
+    assert_eq!(encode(&archive), named);
+    assert_eq!(decode::<VersionArgs>(&named), archive);
+}
+
 proptest::proptest! {
     #[test]
     fn skills_save_args_without_trailing_written_from_decodes_empty(
@@ -225,10 +274,20 @@ mod hook_bench {
             protected: None,
             call: None,
             fit: String::new(),
+            also: None,
         };
         let entity = EntityBody::new(kinds::SKILL, name).with(FIELD, crate::body::field_of(&meta));
         rows.0.insert(skill_key(id), Row::new(kinds::SKILL, place(), stamp, postcard::to_allocvec(&entity).expect("plain data")));
-        let standing = StateRow { state, since: Moment(1), by: id, earlier, before: None, hits: 0, gone_seen: 0 };
+        let standing = StateRow {
+            state,
+            since: Moment(1),
+            by: id,
+            earlier,
+            before: None,
+            hits: 0,
+            gone_seen: 0,
+            replaced_by: None,
+        };
         let (key, row) = Draft::in_form(state_key(id), kinds::STATE, place(), &standing).expect("the stored form").stamped(&stamp);
         rows.0.insert(key, row);
         id
@@ -247,7 +306,15 @@ mod hook_bench {
         };
         let cx = ActContext { actor: agent, for_whom: agent, place: place(), settings, at: Moment(2), act: Id::of(TEST, &[b"an act"]), scope: ScopeValue::nothing(agent.id, Moment(2)) };
         // The Gate hands a hook the call's whole input frame.
-        let frame = ActInput { args: postcard::to_allocvec(&VersionArgs { skill: candidate }).expect("plain data"), ..ActInput::default() }.encode();
+        let frame = ActInput {
+            args: postcard::to_allocvec(&VersionArgs {
+                skill: candidate,
+                replaced_by: None,
+            })
+            .expect("plain data"),
+            ..ActInput::default()
+        }
+        .encode();
         let point = HookPoint { verb: verbs::ADMIT, phase: Phase::Before, args: frame, result: None };
         let outcomes = body().hook(&HOOK_ASK_ON_MORE_NEEDS, &cx, rows, &point).expect("the hook answers");
         let declared = declaration().hooks.into_iter().find(|hook| hook.name == HOOK_ASK_ON_MORE_NEEDS).expect("the hook is declared");

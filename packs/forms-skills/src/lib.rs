@@ -128,18 +128,27 @@ pub struct Got {
     /// The version in use under this name when this version was saved, not a fork parent.
     #[serde(default, deserialize_with = "tail")]
     pub continues: Option<Id>,
+    /// The other parent of a two-parent fork.
+    #[serde(default, deserialize_with = "tail")]
+    pub also: Option<Id>,
+    /// The replacement named when this version was archived.
+    #[serde(default, deserialize_with = "tail")]
+    pub replaced_by: Option<String>,
 }
 
 /// Keep both earlier forms byte-for-byte when there is no metadata. A positional tail may
 /// end early, but never have a gap: even an empty `files` precedes the metadata.
 impl Serialize for Got {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let metadata = self.intent.is_some()
+        let provenance = self.also.is_some() || self.replaced_by.is_some();
+        let metadata = provenance
+            || self.intent.is_some()
             || self.goal_key.is_some()
             || self.goal_revision.is_some()
             || self.continues.is_some();
         let files = metadata || !self.files.is_empty();
-        let fields = 2 + usize::from(files) + 4 * usize::from(metadata);
+        let fields =
+            2 + usize::from(files) + 4 * usize::from(metadata) + 2 * usize::from(provenance);
         let mut form = to.serialize_struct("Got", fields)?;
         form.serialize_field("seen", &self.seen)?;
         form.serialize_field("text", &self.text)?;
@@ -151,6 +160,10 @@ impl Serialize for Got {
             form.serialize_field("goal_key", &self.goal_key)?;
             form.serialize_field("goal_revision", &self.goal_revision)?;
             form.serialize_field("continues", &self.continues)?;
+        }
+        if provenance {
+            form.serialize_field("also", &self.also)?;
+            form.serialize_field("replaced_by", &self.replaced_by)?;
         }
         form.end()
     }

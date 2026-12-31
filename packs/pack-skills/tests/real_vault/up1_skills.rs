@@ -71,7 +71,15 @@ fn up1_skills_delegate_resident_finds_and_saves_without_admit_power() {
         (verbs::REVERT, saved.skill),
         (verbs::MARK_STALE, saved.skill),
     ] {
-        let answer = vault.call_as(&resident.key, verb, &VersionArgs { skill }, home());
+        let answer = vault.call_as(
+            &resident.key,
+            verb,
+            &VersionArgs {
+                skill,
+                replaced_by: None,
+            },
+            home(),
+        );
         assert_eq!(refused(answer).word, MISSING_POWER);
     }
 }
@@ -110,7 +118,14 @@ fn up1_skills_save_inherits_intent_and_preserves_lineage_for_training_cases() {
     assert_eq!(first.goal_revision, Some(revision));
     assert_eq!(first.continues, None);
     let admit = |vault: &mut proofs_host::Vault, skill| {
-        let moved: Moved = vault.owner(verbs::ADMIT, &VersionArgs { skill }, home());
+        let moved: Moved = vault.owner(
+            verbs::ADMIT,
+            &VersionArgs {
+                skill,
+                replaced_by: None,
+            },
+            home(),
+        );
         assert_eq!(moved.state, SkillState::InUse);
     };
     admit(&mut vault, v1.skill);
@@ -132,6 +147,7 @@ fn up1_skills_save_inherits_intent_and_preserves_lineage_for_training_cases() {
         version: "1".into(),
         file: None,
         files: None,
+        also: None,
     };
     let branch: Saved = vault.done_by(Some(author.key), verbs::FORK, &fork, home());
 
@@ -188,7 +204,10 @@ fn up1_skills_verb_tier_graduation_admit_revert_and_legacy_got_wire_compat() {
     assert!(got.files.is_empty());
     assert_eq!(got.intent.as_deref(), Some("Report the daily total."));
     assert_eq!(got.continues, Some(reference.skill));
-    let version = VersionArgs { skill: verb.skill };
+    let version = VersionArgs {
+        skill: verb.skill,
+        replaced_by: None,
+    };
     let admitted: Moved = vault.owner(verbs::ADMIT, &version, home());
     assert_eq!(admitted.other, Some(reference.skill));
     let call = |saved: &Saved| CallArgs {

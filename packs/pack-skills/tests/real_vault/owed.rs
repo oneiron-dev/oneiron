@@ -123,7 +123,10 @@ fn archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evide
     use pack_skills::forms::{FilePart, Moved, SaveArgs, VersionArgs};
     let mut vault = installed();
     let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
-    let version = VersionArgs { skill: saved.skill };
+    let version = VersionArgs {
+        skill: saved.skill,
+        replaced_by: None,
+    };
     let archived: Moved = vault.owner(verbs::ARCHIVE, &version, home());
     assert_eq!(archived.state, SkillState::Archived);
     assert!(list(&mut vault, &[]).is_empty(), "an archived version is not in use");
@@ -134,17 +137,38 @@ fn archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evide
 
     // The undo of a save that replaced a version: the archive gives the name back to the version it replaced.
     let later: Saved = vault.owner(verbs::SAVE, &save_args(crate::gate::skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
-    let undone: Moved = vault.owner(verbs::ARCHIVE, &VersionArgs { skill: later.skill }, home());
+    let undone: Moved = vault.owner(
+        verbs::ARCHIVE,
+        &VersionArgs {
+            skill: later.skill,
+            replaced_by: None,
+        },
+        home(),
+    );
     assert_eq!((undone.state, undone.other), (SkillState::Archived, Some(saved.skill)));
     assert_eq!(list(&mut vault, &[]).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [saved.skill], "the earlier version is in use again");
 
     crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file("sort-piles", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
-    let rejected: Moved = vault.owner(verbs::REJECT, &VersionArgs { skill: candidate.skill }, home());
+    let rejected: Moved = vault.owner(
+        verbs::REJECT,
+        &VersionArgs {
+            skill: candidate.skill,
+            replaced_by: None,
+        },
+        home(),
+    );
     assert_eq!(rejected.state, SkillState::Rejected);
     assert_eq!(get(&mut vault, candidate.skill).seen.state, SkillState::Rejected, "the row is kept");
-    let back: Moved = vault.owner(verbs::RESTORE, &VersionArgs { skill: candidate.skill }, home());
+    let back: Moved = vault.owner(
+        verbs::RESTORE,
+        &VersionArgs {
+            skill: candidate.skill,
+            replaced_by: None,
+        },
+        home(),
+    );
     assert_eq!(back.state, SkillState::Candidate);
 }
 

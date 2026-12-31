@@ -165,11 +165,25 @@ fn an_admit_a_body_makes_inside_a_persons_act_is_no_persons_decision() {
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(crate::gate::skill_file_at("triage-inbox", "1.0.0", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     assert_eq!(candidate.state, pack_skills::forms::SkillState::Candidate, "held code is a candidate");
-    let answer = vault.owner_answer(RELAY_ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    let answer = vault.owner_answer(
+        RELAY_ADMIT,
+        &VersionArgs {
+            skill: candidate.skill,
+            replaced_by: None,
+        },
+        home(),
+    );
     let refusal = crate::gate::ended(&mut vault, answer).expect_err("a nested admit is no person's decision");
     assert_eq!(refusal.word, pack_skills::words::WRITER_ADMITS, "{refusal:?}");
     assert_eq!(crate::gate::get(&mut vault, candidate.skill).seen.state, pack_skills::forms::SkillState::Candidate, "the nested admit landed nothing");
-    let admitted: Moved = vault.owner(verbs::ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    let admitted: Moved = vault.owner(
+        verbs::ADMIT,
+        &VersionArgs {
+            skill: candidate.skill,
+            replaced_by: None,
+        },
+        home(),
+    );
     assert_eq!(admitted.state, pack_skills::forms::SkillState::InUse, "the owner's own admit lands");
 }
 

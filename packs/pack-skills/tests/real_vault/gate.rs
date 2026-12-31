@@ -91,7 +91,10 @@ fn skills_save_records_written_from_and_mark_stale_transitions_when_source_gone(
     };
     let saved: Saved = vault.owner(verbs::SAVE, &args, home());
     assert_eq!(saved.state, SkillState::InUse);
-    let version = VersionArgs { skill: saved.skill };
+    let version = VersionArgs {
+        skill: saved.skill,
+        replaced_by: None,
+    };
     let live = vault.owner_answer(verbs::MARK_STALE, &version, home());
     assert_eq!(refused(live).word, words::NOT_IN_LIFE);
 
@@ -159,6 +162,7 @@ fn a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_t
         version: "1".to_owned(),
         file: None,
         files: None,
+        also: None,
     };
     assert_eq!(refused(vault.owner_answer(verbs::FORK, &fork("triage-inbox"), home())).word, words::FORK_KEEPS_NAME);
     let forked: Saved = vault.owner(verbs::FORK, &fork("triage-inbox-mine"), home());
@@ -197,7 +201,15 @@ fn an_agents_admit_of_a_protected_skill_is_refused() {
     assert!(candidate.state == SkillState::Candidate && get(&mut vault, candidate.skill).seen.protected, "a later version of a protected name is a protected candidate");
     let judge = vault.let_in_agent("Judge", Some(home()));
     vault.give(Holder::person(judge.person), None, &[verbs::ADMIT], Reach::At(home()));
-    let answer = vault.call_as(&judge.key, verbs::ADMIT, &VersionArgs { skill: candidate.skill }, home());
+    let answer = vault.call_as(
+        &judge.key,
+        verbs::ADMIT,
+        &VersionArgs {
+            skill: candidate.skill,
+            replaced_by: None,
+        },
+        home(),
+    );
     let refusal = ended(&mut vault, answer).expect_err("an agent does not admit a protected skill");
     assert_eq!(refusal.word, words::PROTECTED);
     assert!(refusal.why.contains("skills.protected.agent_or_verdict_admit"), "the refusal names the setting: {}", refusal.why);
@@ -263,6 +275,7 @@ fn fork_unchanged_skill_with_metadata_requires_round_trips_without_duplicate_cap
             version: "2.0.0".to_owned(),
             file: None,
             files: None,
+            also: None,
         };
         let forked: Saved = vault.owner(verbs::FORK, &fork_args, home());
         let forked_got = get(&mut vault, forked.skill);
