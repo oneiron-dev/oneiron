@@ -30,15 +30,16 @@ pub const WEIGHTS_FILE_PATH: &str = "/*/*/resolve/*/**";
 pub const FETCH_RETRY_FIRST_SECS: i64 = 5;
 pub const FETCH_RETRY_LONGEST_SECS: i64 = 60;
 
-/// NEEDS[G32]: the organ's build is pinned by `OrganRecipe::hash` (core-pack's `organ.rs`), which `core-pack-api`
-/// does not give a pack, and no build of the organ exists before the organ host is joined. Until then the
-/// declaration pins this all-zero hash, which no build has: it says "no build", and nothing starts from it.
+/// No standalone organ build exists yet. This sentinel is not a pin: replacing the compiled
+/// host entry requires an organ speaking `OrganRequest`/`OrganReply` with a real, non-zero
+/// `OrganRecipe::hash`.
 pub const ORGAN_BUILD_NOT_BUILT: ContentHash = ContentHash([0; 32]);
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
-    // One supervised process on each machine (the owner's ruling of 3 Nov 2026).
-    d.body = BodyForm::Organ { build: ORGAN_BUILD_NOT_BUILT };
+    // The Gate calls the compiled `LocalInferenceBody`. It supervises the pinned device worker
+    // through `NativeSupervisor`; that worker is not itself a standalone Gate organ.
+    d.body = BodyForm::Compiled;
     // What is wanted, present or failed is a fact of one machine: it does not travel. It holds no word of the vault.
     d.kinds = vec![KindDecl::new(kinds::WEIGHTS, kinds::WEIGHTS, Shape::Table).stays_on_one_machine("what is wanted, present or failed on the machine that fetches it")];
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::FILE_FETCHED, guarded: false }];

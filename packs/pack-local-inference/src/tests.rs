@@ -9,6 +9,14 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(d.pin(), declaration().pin());
 }
 
+#[test]
+fn local_inference_declares_compiled_body_for_host_entry() {
+    assert!(matches!(
+        declaration().body,
+        core_pack_api::BodyForm::Compiled
+    ));
+}
+
 /// The names the pack declares are under its own name, every key is NORMAL (ruling (a)), every word is declared.
 #[test]
 fn every_name_is_the_packs_own_and_every_key_is_normal() {

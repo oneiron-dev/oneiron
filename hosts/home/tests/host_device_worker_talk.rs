@@ -73,12 +73,10 @@ fn put(vault: &mut Vault, verb: Name, row: &impl Serialize) {
     let _: RowsChanged = vault.owner(verb, row, place());
 }
 
-/// A vault whose local models are `runtime`'s. The model of each talk is the one offer of a role of its name, and the
-/// role `any` has them all in this order.
-fn home(runtime: &Arc<LocalModelRuntime>, talks: &[&Exchange]) -> Vault {
+fn with_local_provider(runtime: Arc<LocalModelRuntime>) -> (Vault, Provider) {
     let routing = pack_model_routing::declaration();
     let local = pack_local_inference::declaration();
-    let entry = LocalInferenceBody::new(Some(runtime.clone()));
+    let entry = LocalInferenceBody::new(Some(runtime));
     let build = Build::default()
         .with_pack(routing.clone(), pack_model_routing::body())
         .with_pack(local.clone(), entry);
@@ -100,6 +98,13 @@ fn home(runtime: &Arc<LocalModelRuntime>, talks: &[&Exchange]) -> Vault {
         max_output_tokens: 0,
     };
     put(&mut vault, verbs::PROVIDER_PUT, &provider);
+    (vault, provider)
+}
+
+/// A vault whose local models are `runtime`'s. The model of each talk is the one offer of a role of its name, and the
+/// role `any` has them all in this order.
+fn home(runtime: &Arc<LocalModelRuntime>, talks: &[&Exchange]) -> Vault {
+    let (mut vault, provider) = with_local_provider(runtime.clone());
     let names: Vec<String> = talks.iter().map(|talk| held(talk).handle).collect();
     let mut roles = BTreeMap::from([("any".to_string(), names.clone())]);
     for name in names {
@@ -317,6 +322,40 @@ fn an_unknown_model_falls_through_to_the_next_offer_of_the_same_worker() {
     let handles = [&refused, &talk].map(|talk| held(talk).handle);
     assert!(asked.eq(&handles));
     assert_eq!(runtime.stats().device.starts, 1);
+}
+
+#[test]
+fn local_inference_pack_activates_and_reports_ready_through_gate() {
+    use pack_local_inference::forms::WeightsStatus;
+    use pack_model_routing::forms::Here;
+
+    // Describing a handle needs no worker frames: the pool starts the worker on the first talk.
+    let hello = Exchange {
+        request: Value::Null,
+        file: Value::Null,
+        said: Vec::new(),
+        cancel: None,
+    };
+    let worker = RecordedWorker::new(&hello, &[]);
+    let model = "made";
+    let runtime = worker.runtime(vec![DeviceHandle {
+        handle: model.into(),
+        encoding: InputEncoding::TextJson,
+    }]);
+    let (mut vault, _) = with_local_provider(runtime);
+    let status: WeightsStatus = vault.owner(pack_local_inference::verbs::STATUS, &(), place());
+    assert!(status.rows.is_empty());
+
+    let changed: RowsChanged = vault.owner(verbs::HERE_REPORT, &(), place());
+    assert!(changed.put >= 1);
+    let (_, row) = vault
+        .stored_rows()
+        .into_iter()
+        .find(|(_, row)| row.kind == pack_model_routing::kinds::HERE)
+        .expect("a model.here row");
+    let here: Here = row.read_in_form().expect("the local filler report");
+    assert_eq!(here.filler, pack_local_inference::PACK);
+    assert!(here.models.iter().any(|m| m.model == model && m.ready));
 }
 
 /// A stream that is right but for one thing ends as a failure of the closed list that says what it was. The tokens it
