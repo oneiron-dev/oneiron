@@ -1336,6 +1336,72 @@ mod hold_defect_unit_tests {
     const SEAT_B: Name = Name::new("seat.b");
 
     #[test]
+    fn talk_edit_b15_room_wake_accepts_new_text_but_checks_the_posted_message() {
+        use crate::room::{RoomProofOutcome, message_row_key, prove_room_wake, turn_row_key};
+        use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE};
+        use core_pack_api::rows::form;
+        use forms_talk::{MessageKept, TurnRead};
+
+        let f = Fixture::new("edited");
+        let cx = f.cx(f.place_p, f.act1);
+        let (room, turn) = (id("room"), id("turn"));
+        let mut view = UnitView::default();
+        let mut core = UnitCore::new(f.agent, f.live_seen());
+        f.room_head(&mut view, &mut core, room, turn);
+        let verb = outside::TALK_READ_TURN;
+        let mut read: TurnRead = proofs_host::decode(&core.reads[&verb]);
+        let part = &mut read.turn.as_mut().unwrap().messages[0];
+        let key = message_row_key(room, turn, part.message);
+        let posted: MessageBody = view.0[&key].read_in_form().unwrap();
+        assert_ne!(posted.text, "edited");
+        part.text = Some("edited".into());
+        core.reads.insert(verb.clone(), encode(&read));
+        let prove =
+            |view: &UnitView, core: &UnitCore| prove_room_wake(&cx, view, core, room, turn, true);
+        let RoomProofOutcome::Proved(wake) = prove(&view, &core).unwrap() else {
+            panic!("an edited wake should not be held");
+        };
+        assert_eq!(wake.sources, [turn_row_key(room, turn), key.clone()]);
+
+        // Keep Talk's chain valid: each mismatch must be caught against memory.message.
+        let kept: MessageKept = form::decode(&posted.kept).unwrap();
+        for (order, parent, end) in [
+            (1, None, kept.end),
+            (0, Some(turn), kept.end),
+            (0, None, None),
+        ] {
+            let mut wrong = view.clone();
+            let mut body = posted.clone();
+            body.order = order;
+            let meta = MessageKept {
+                parent,
+                end,
+                ..kept.clone()
+            };
+            body.kept = form::encode(&meta).unwrap();
+            f.insert_in_form(&mut wrong, key.clone(), TABLE_MESSAGE, f.place_p, &body);
+            assert_eq!(
+                prove(&wrong, &core).err().unwrap().word,
+                words::AMBIGUOUS_FACT
+            );
+        }
+        let mut wrong = view.clone();
+        wrong.0.get_mut(&key).unwrap().place = f.place_q;
+        assert_eq!(prove(&wrong, &core).err().unwrap().word, words::NOT_HOLDER);
+        wrong.0.remove(&key);
+        assert_eq!(prove(&wrong, &core).err().unwrap().word, words::NOT_HOLDER);
+
+        for (text, word) in [
+            (None, words::NOT_HOLDER),
+            (Some("  "), words::STALE_ATTEMPT),
+        ] {
+            read.turn.as_mut().unwrap().messages[0].text = text.map(str::to_owned);
+            core.reads.insert(verb.clone(), encode(&read));
+            assert_eq!(prove(&view, &core).err().unwrap().word, word);
+        }
+    }
+
+    #[test]
     fn reserved_advance_settles_when_definition_turned_off_or_retired() {
         let f = Fixture::new("disabled");
         for wake in f.wakes() {

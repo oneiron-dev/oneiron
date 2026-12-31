@@ -83,6 +83,12 @@ pub mod names {
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
     pub const ROOM_STANDING_ASK: Name = Name::new("talk.form.room_standing_ask");
     pub const ROOM_STANDING_ANSWER: Name = Name::new("talk.form.room_standing_answer");
+    pub const EDIT_ARGS: Name = Name::new("talk.form.edit_args");
+    pub const EDITED: Name = Name::new("talk.form.edited");
+    pub const EDIT_HISTORY_ARGS: Name = Name::new("talk.form.edit_history_args");
+    pub const EDIT_HISTORY_SEEN: Name = Name::new("talk.form.edit_history_seen");
+    pub const EDIT_PURGE_ARGS: Name = Name::new("talk.form.edit_purge_args");
+    pub const EDIT_PURGED: Name = Name::new("talk.form.edit_purged");
 }
 
 /// Extended input for a bound `talk.turn.job_end`: plain `PostArgs` followed by the four bound ids.
@@ -343,6 +349,75 @@ pub struct Reacted {
     pub stands: bool,
     /// This act wrote the entry that says so. `false`: it stood as asked before, and nothing was written.
     pub written: bool,
+}
+
+/// `talk.edit`: new words for one message of `turn`. Who edits it is no word of the input: it is the act's proved
+/// actor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditArgs {
+    pub turn: Id,
+    /// The message's place among the turn's, from 0; `None`: the first.
+    #[serde(default)]
+    pub message_index: Option<u32>,
+    pub text: String,
+}
+
+/// The edit as it is kept: the version the new words are, from 1 (the posted words are version 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edited {
+    pub turn: Id,
+    pub message_index: u32,
+    pub version: u32,
+    pub edited_at: Moment,
+}
+
+/// `talk.edit.history`: the versions of the words of one message of `turn`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditHistoryArgs {
+    pub turn: Id,
+    /// As in [`EditArgs`].
+    #[serde(default)]
+    pub message_index: Option<u32>,
+}
+
+/// One version of a message's words. Version 0 is what was posted: its editor is the turn's author, and its moment
+/// the turn's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditVersionSeen {
+    pub version: u32,
+    pub text: String,
+    pub editor: Id,
+    pub edited_at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditHistorySeen {
+    pub turn: Id,
+    pub message_index: u32,
+    /// The words that stand, as `talk.read.turn` gives them: the last version's.
+    pub current_text: String,
+    /// An Owner purged the versions before the first one here.
+    pub history_purged: bool,
+    /// The oldest first.
+    pub versions: Vec<EditVersionSeen>,
+}
+
+/// `talk.edit.purge`: every version of a message's words but the one that stands is dropped for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPurgeArgs {
+    pub turn: Id,
+    /// As in [`EditArgs`].
+    #[serde(default)]
+    pub message_index: Option<u32>,
+}
+
+/// `talk.edit.purge`: the message and the version the Owner kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPurged {
+    pub turn: Id,
+    pub message_index: u32,
+    /// The version that stands, which the purge kept.
+    pub version: u32,
 }
 
 /// One mark that stands on a turn or on a message: one mark, however many put it.
@@ -2352,6 +2427,12 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
     w.form::<RoomStandingAsk>(names::ROOM_STANDING_ASK);
     w.form::<RoomStandingAnswer>(names::ROOM_STANDING_ANSWER);
+    w.form::<EditArgs>(names::EDIT_ARGS);
+    w.form::<Edited>(names::EDITED);
+    w.form::<EditHistoryArgs>(names::EDIT_HISTORY_ARGS);
+    w.form::<EditHistorySeen>(names::EDIT_HISTORY_SEEN);
+    w.form::<EditPurgeArgs>(names::EDIT_PURGE_ARGS);
+    w.form::<EditPurged>(names::EDIT_PURGED);
 }
 
 /// Request of `talk.room.standing`: a room and a person at the caller's place.

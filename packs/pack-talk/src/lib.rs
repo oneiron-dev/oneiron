@@ -126,6 +126,12 @@ pub mod kinds {
     pub const TURN_FILE: Name = Name::new("talk.turn.file");
     /// Inert presentation of a message, erased with its turn.
     pub const TURN_VIEW: Name = Name::new("talk.turn.view");
+    /// One edit of a message (`body::edits`): the words that stand in place of the posted ones from then on, who wrote
+    /// them and when. Keyed under the message's turn, by the message's place in it and the version, so each version is
+    /// a row of its own and none is written over. It goes with the turn's erase; the message stays as it was posted.
+    pub const TURN_EDIT: Name = Name::new("talk.turn.edit");
+    /// An Owner's purge of a message's earlier words: the version its words are told from. It holds no word of them.
+    pub const TURN_EDIT_PURGE: Name = Name::new("talk.turn.edit.purge");
 }
 
 /// Its verbs.
@@ -137,6 +143,12 @@ pub mod verbs {
     /// Write: a turn no longer shows one of its file parts, by its author or an Owner; the file stays where it is kept.
     /// `turn_files::FileNamed` to the same.
     pub const TURN_FILE_TAKE_OUT: Name = Name::new("talk.turn.file.take_out");
+    /// Write: one message of a turn is given new words, by the turn's author or an Owner. The posted message stays as it
+    /// is, and every read that gives the turn gives the new words. `forms::EditArgs` to `forms::Edited`.
+    pub const EDIT: Name = Name::new("talk.edit");
+    /// Write: an Owner drops for good every version of a message's words but the one that stands.
+    /// `forms::EditPurgeArgs` to `forms::EditPurged`.
+    pub const EDIT_PURGE: Name = Name::new("talk.edit.purge");
     /// Write: asks the author of a turn to go on with it or to make it again; a turn with no text.
     pub const TURN_ASK_AGAIN: Name = Name::new("talk.turn.ask_again");
     /// Write: the caller's mark on a turn or on one message of it. `forms::ReactionArgs` to `forms::Reacted`. A mark
@@ -179,6 +191,9 @@ pub mod verbs {
     pub const READ_REPLIES: Name = Name::new("talk.read.replies");
     /// Read: one turn, with the same visible answer link as on its header.
     pub const READ_TURN: Name = Name::new("talk.read.turn");
+    /// Read: every version of one message's words, the posted ones first. `forms::EditHistoryArgs` to
+    /// `forms::EditHistorySeen`.
+    pub const EDIT_HISTORY: Name = Name::new("talk.edit.history");
     /// Read: a stretch of the bytes of one file part of a turn. `turn_files::ReadFileArgs` to `turn_files::FileRead`.
     pub const READ_TURN_FILE: Name = Name::new("talk.read.turn_file");
     /// Read: a span between two turns.
@@ -397,6 +412,8 @@ pub mod words {
     /// A file part that cannot be posted, read or taken out: its pin names no kept version or not that version's bytes,
     /// or its file is withheld from the reader, erased or archived (the text says which).
     pub const FILE_REFUSED: Name = Name::new("talk.file_refused");
+    /// A message that is not the caller's to edit or to purge, or none that this caller is shown (the text says which).
+    pub const EDIT_REFUSED: Name = Name::new("talk.edit_refused");
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
@@ -421,6 +438,7 @@ pub mod words {
         MARK_REFUSED,
         NO_REACTION,
         FILE_REFUSED,
+        EDIT_REFUSED,
         RELAY_DENIED,
         RELAY_BAD_SOURCE,
         RELAY_SOURCE_CONFLICT,

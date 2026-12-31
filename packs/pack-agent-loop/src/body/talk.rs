@@ -307,10 +307,10 @@ fn validate_complete_turn(
         }
         let m_body: MessageBody = m_row.read_in_form().ok()?;
         let m_kept: TalkMessageKept = decode_stored_form(&m_body.kept).ok()?;
+        // Talk supplies the current text; memory.message keeps the text as posted.
         if m_body.conversation != conv
             || m_body.turn != TurnId(turn)
             || m_body.order != m.row.order
-            || m_body.text != part_text
             || m_kept.end != m.row.end
             || m_kept.parent != expected_parent
         {

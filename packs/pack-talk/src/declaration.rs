@@ -66,6 +66,8 @@ pub fn declaration() -> Declaration {
     d.kinds.push(
         KindDecl::new(kinds::TURN_VIEW, kinds::TURN_VIEW, Shape::Table).goes_with(&[kinds::TURN]),
     );
+    d.kinds.push(turn_edit());
+    d.kinds.push(turn_edit_purge());
     // A file part's name, media type and bytes are the kept version's own. This pack is given that row where every
     // reader of its act may read the file, and nowhere else: the artifacts pack declares who reads it.
     d.hears = vec![forms_artifacts::kinds::VERSION];
@@ -248,6 +250,23 @@ fn turn_file() -> KindDecl {
     KindDecl::new(kinds::TURN_FILE, kinds::TURN_FILE, Shape::Table).goes_with(&[kinds::TURN])
 }
 
+/// One edit of a message (`body::edits`), keyed under its turn: it travels with the turn and goes with its erase. The
+/// message is its source, so only the message's readers read the new words. Of one version that two machines each wrote
+/// apart, both stand until it is settled: neither's words are dropped.
+fn turn_edit() -> KindDecl {
+    KindDecl::new(kinds::TURN_EDIT, kinds::TURN_EDIT, Shape::Table)
+        .goes_with(&[kinds::TURN])
+        .read_by(ReaderRule::ReadersOfSources)
+        .both_stand()
+}
+
+/// An Owner's purge of a message's earlier words (`body::edits`). It holds a number and declares no reader: this
+/// pack's body reads it for whoever reads the message, so no reader is told a version the purge dropped.
+fn turn_edit_purge() -> KindDecl {
+    KindDecl::new(kinds::TURN_EDIT_PURGE, kinds::TURN_EDIT_PURGE, Shape::Table)
+        .goes_with(&[kinds::TURN])
+}
+
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, power: Name| VerbDecl {
         power,
@@ -327,6 +346,27 @@ fn declared_verbs() -> Vec<VerbDecl> {
             verbs::TURN_FILE_TAKE_OUT,
             form::TURN_FILE_NAMED,
             form::TURN_FILE_NAMED,
+            Undo::Unstated,
+            powers::POST,
+        )),
+        // A message's new words, and an Owner's purge of the versions before the ones that stand. Both are under the
+        // power to post, so no preset is widened: whose message it is, and that a purge is an Owner's own act, is the
+        // body's rule. They show to their caller alone, as a mark does: the message is the new words' source, so only
+        // its readers read them.
+        at_the_room(write(
+            verbs::EDIT,
+            form::EDIT_ARGS,
+            form::EDITED,
+            Undo::Unstated,
+            powers::POST,
+        )),
+        // Nothing brings a purged version back. No undo is stated, as for a closed session: declared one-way, the call
+        // of an agent with no role would be held for an ask, and no yes carries a purge that is not an Owner's own
+        // act. So every such call is refused by the body, at once.
+        at_the_room(write(
+            verbs::EDIT_PURGE,
+            form::EDIT_PURGE_ARGS,
+            form::EDIT_PURGED,
             Undo::Unstated,
             powers::POST,
         )),
@@ -456,6 +496,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::REPLIES_PAGE,
         ),
         read(verbs::READ_TURN, form::READ_TURN_ARGS, form::TURN_READ),
+        read(
+            verbs::EDIT_HISTORY,
+            form::EDIT_HISTORY_ARGS,
+            form::EDIT_HISTORY_SEEN,
+        ),
         read(verbs::READ_SPAN, form::READ_SPAN_ARGS, form::SPAN_READ),
         read(
             verbs::READ_TURN_FILE,

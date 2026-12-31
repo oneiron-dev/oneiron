@@ -748,7 +748,7 @@ fn roster_now(call: &Call<'_>, room: Id, labels: bool) -> Result<People, Refusal
         .unwrap_or_default())
 }
 
-fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
+pub(super) fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
     let cx = call.cx;
     Ok(Limits {
         split_at: usize::try_from(call.body.int(cx, &keys::MESSAGE_SPLIT_AT)?)
@@ -764,6 +764,11 @@ fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
 /// The rows of a conversation, read and written.
 pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     house_access::guard(call, ask, keep_inner)
+}
+
+/// By-id edits and history must respect the same conversation ownership as a turn read.
+pub(super) fn matches_room(call: &Call<'_>, room: Id) -> bool {
+    house_access::conversation_match(call, room) != house_access::ConversationMatch::Mismatch
 }
 
 /// This room's visible head for internal callers (`carrier`, `inward`, `job_end`) without
@@ -1866,6 +1871,20 @@ struct Freshness {
     fresh_for_ms: u64,
 }
 
+/// Apply edits only to the reader's messages, before deriving headers, views or exchanges.
+fn finish_turns(call: &Call<'_>, turns: &mut [TurnSeen]) -> Vec<crate::turn_files::TurnFiles> {
+    super::edits::lay_over(call, turns);
+    super::reactions::mark(call, turns);
+    super::turn_files::beside(call, turns)
+}
+
+/// The single-turn read adds marks, files and relay evidence in `inward::read`.
+fn read_turn(call: &Call<'_>, mut turn: Option<TurnSeen>) -> (Answer, bool) {
+    super::edits::lay_over(call, turn.as_mut_slice());
+    let empty = turn.is_none();
+    (super::inward::read(call, turn), empty)
+}
+
 /// Both the indexed read and the whole-room read have now cut the page to the
 /// reader's view. Judge its sources before discarding any of the bodies.
 fn room_page(
@@ -1878,8 +1897,7 @@ fn room_page(
 ) -> Answer {
     super::imported::link_page(call, &mut turns);
     // Before the cut to headers and the exchanges: each form of the page is made from these turns.
-    super::reactions::mark(call, &mut turns);
-    let turn_files = super::turn_files::beside(call, &turns);
+    let turn_files = finish_turns(call, &mut turns);
     let word_sources = owner_words::sources(call, call.cx.actor.id, &turns);
     let include_exchange = args.exchange && args.limit.is_none();
     let exchanges = crate::exchange::of_page(&mut turns, args.speech_only, include_exchange);
@@ -2003,8 +2021,7 @@ fn answer_read(
                 })
                 .collect();
             let (mut turns, next_after) = page(&list, args.after)?;
-            super::reactions::mark(call, &mut turns);
-            let turn_files = super::turn_files::beside(call, &turns);
+            let turn_files = finish_turns(call, &mut turns);
             let live = list
                 .last()
                 .is_some_and(|t| fresh.now.0.saturating_sub(t.row.at.0) <= fresh.fresh_for_ms);
@@ -2031,8 +2048,7 @@ fn answer_read(
                 .filter(|t| shown(args.turn) && t.row.follows == Some(args.turn))
                 .collect();
             let (mut replies, next_after) = page(&list, args.after)?;
-            super::reactions::mark(call, &mut replies);
-            let turn_files = super::turn_files::beside(call, &replies);
+            let turn_files = finish_turns(call, &mut replies);
             // From the rows as stored: a served row's quote of a message not shown is cleared, its strip says Withheld.
             let strips = replies
                 .iter()
@@ -2063,8 +2079,7 @@ fn answer_read(
                 .shown
                 .get(&args.turn)
                 .map(|&i| seen_by(read, &read.messages, &read.standing.turns[i]));
-            let empty = turn.is_none();
-            (super::inward::read(call, turn), empty)
+            read_turn(call, turn)
         }
         ReadAsk::Span(args) => {
             if !shown(args.after) || !shown(args.through) {
@@ -2079,8 +2094,7 @@ fn answer_read(
                 .iter()
                 .map(|t| seen_by(read, &read.messages, t))
                 .collect();
-            super::reactions::mark(call, &mut turns);
-            let turn_files = super::turn_files::beside(call, &turns);
+            let turn_files = finish_turns(call, &mut turns);
             let empty = turns.is_empty();
             (done(&SpanRead { turns, turn_files }, Batch::new()), empty)
         }

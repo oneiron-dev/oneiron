@@ -1525,8 +1525,7 @@ pub(super) fn read(
                 .turn(args.turn)
                 .map(|turn| points.standing(args.turn, turn, &mut texts));
             let shown = turn.map(|t| seen_by(&points, &texts, &t));
-            let empty = shown.is_none();
-            (crate::body::inward::read(call, shown), empty)
+            super::read_turn(call, shown)
         }
         ReadAsk::Room(args) => {
             let f = match args.order.unwrap_or_default() {
@@ -1615,8 +1614,7 @@ pub(super) fn read(
                 .map(|(id, turn)| points.standing(id, turn, &mut texts))
                 .collect();
             let mut turns: Vec<_> = turns.iter().map(|t| seen_by(&points, &texts, t)).collect();
-            crate::body::reactions::mark(call, &mut turns);
-            let turn_files = crate::body::turn_files::beside(call, &turns);
+            let turn_files = super::finish_turns(call, &mut turns);
             let empty = turns.is_empty();
             (
                 done(&crate::forms::SpanRead { turns, turn_files }, Batch::new()),
@@ -1698,8 +1696,7 @@ pub(super) fn read(
                 })
                 .collect();
             let mut turns: Vec<_> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
-            crate::body::reactions::mark(call, &mut turns);
-            let turn_files = crate::body::turn_files::beside(call, &turns);
+            let turn_files = super::finish_turns(call, &mut turns);
             let live = last_at.is_some_and(|at| call.cx.at.0.saturating_sub(at.0) <= fresh_for_ms);
             let empty = turns.is_empty();
             (
@@ -1771,8 +1768,7 @@ pub(super) fn read(
                 .map(|(id, turn)| points.standing(id, turn, &mut texts))
                 .collect();
             let mut replies: Vec<_> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
-            crate::body::reactions::mark(call, &mut replies);
-            let turn_files = crate::body::turn_files::beside(call, &replies);
+            let turn_files = super::finish_turns(call, &mut replies);
             let mut quote_cache = BTreeMap::new();
             let strips = replies
                 .iter()

@@ -13,6 +13,7 @@ mod person_aliases;
 mod reactions;
 mod relay_binding_ceiling;
 mod room_read_exchanges;
+mod talk_edit_history_and_purge;
 mod talk_last_activity;
 mod thread_reply_with_no_head;
 mod tool_event_wake;

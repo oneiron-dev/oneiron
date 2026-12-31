@@ -337,10 +337,10 @@ fn validate_complete_wake_turn(
                 "a kept memory.message row carries unreadable Talk metadata",
             )
         })?;
+        // Talk supplies the current text; memory.message keeps the text as posted.
         if m_body.conversation != conv
             || m_body.turn != TurnId(turn)
             || m_body.order != m.row.order
-            || m_body.text != part_text
             || m_kept.end != m.row.end
             || m_kept.parent != expected_parent
         {

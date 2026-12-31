@@ -745,6 +745,69 @@ mod talk_cause_and_branch_rules {
     }
 
     #[test]
+    fn talk_edit_b15_room_wake_uses_new_text_but_checks_the_posted_message() {
+        use core_pack_api::rows::form::decode;
+        use proofs_host::models::id;
+
+        let (room, turn, message) = (id("room"), id("turn"), id("message"));
+        let place = place_of(b"room");
+        let mut view = MockView::default();
+        let mut core = MockTalkCore::new();
+        let mut seen = insert_turn(
+            &mut view,
+            &mut core,
+            place,
+            room,
+            turn,
+            id("session"),
+            None,
+            None,
+            TalkEnd::Complete,
+            &[(message, "posted")],
+        );
+        seen.messages[0].text = Some("edited".into());
+        core.turns.insert((room, turn), seen.clone());
+        let cause = turn_row_key(room, turn);
+        let key = message_row_key(room, turn, message);
+        let wake =
+            |view: &MockView, core: &MockTalkCore| read_cause_turn(Some(place), view, core, &cause);
+        let validated = wake(&view, &core).expect("edited turn").wake;
+        assert_eq!(validated.text, "edited");
+        assert_eq!(validated.message_keys, [key.clone()]);
+
+        let posted: MessageBody = view.get(&key).unwrap().read_in_form().unwrap();
+        let kept: TalkMessageKept = decode(&posted.kept).unwrap();
+        // Change only what is stored so Talk's own order, parent and end still pass.
+        for (order, parent, end) in [
+            (1, None, kept.end),
+            (0, Some(turn), kept.end),
+            (0, None, None),
+        ] {
+            let mut body = posted.clone();
+            body.order = order;
+            let meta = TalkMessageKept {
+                parent,
+                end,
+                ..kept.clone()
+            };
+            body.kept = encode_stored_form(&meta).unwrap();
+            view.put_in_form(key.clone(), TABLE_MESSAGE, place, &body);
+            assert!(wake(&view, &core).is_none());
+        }
+        view.put_in_form(key.clone(), TABLE_MESSAGE, place_of(b"other"), &posted);
+        assert!(wake(&view, &core).is_none());
+        view.remove(&key);
+        assert!(wake(&view, &core).is_none());
+
+        view.put_in_form(key, TABLE_MESSAGE, place, &posted);
+        for text in [None, Some("  ")] {
+            seen.messages[0].text = text.map(str::to_owned);
+            core.turns.insert((room, turn), seen.clone());
+            assert!(wake(&view, &core).is_none());
+        }
+    }
+
+    #[test]
     fn missing_body_incomplete_order_gap_and_wrong_place_fail_closed() {
         let place = place_of(b"w");
         let other_place = place_of(b"other");

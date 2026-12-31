@@ -3,6 +3,7 @@
 
 mod carrier;
 mod choice;
+mod edits;
 mod imported;
 mod inward;
 mod job_end;
@@ -303,6 +304,10 @@ impl CompiledBody for TalkBody {
             turn_files::post(&call, self.args(name, cx, input)?)
         } else if is(&verbs::TURN_FILE_TAKE_OUT) {
             kept::keep(&call, Ask::TakeOut(self.args(name, cx, input)?))
+        } else if is(&verbs::EDIT) {
+            edits::edit(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::EDIT_PURGE) {
+            edits::purge(&call, self.args(name, cx, input)?)
         } else if is(&verbs::TURN_JOB_END) {
             job_end::call(&call, &self.raw_args(name, cx, input)?)
         } else if is(&verbs::TURN_ASK_AGAIN) {
@@ -390,6 +395,8 @@ impl CompiledBody for TalkBody {
                     1,
                 ),
             )
+        } else if is(&verbs::EDIT_HISTORY) {
+            edits::history(&call, self.args(name, cx, input)?)
         } else if is(&verbs::READ_SPAN) {
             kept::keep(
                 &call,
