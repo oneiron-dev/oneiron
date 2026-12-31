@@ -4,8 +4,8 @@
 
 use super::ask::{
     Skip, ask_with_rows_past_budget, check_places, check_required_places, cut_of_the_gate,
-    effective_places_asked, empty_of, is_by, passes_status_gate, said_of_cuts, status_gate,
-    times_of, vectors_of, words_of,
+    document_versions_of, effective_places_asked, empty_of, is_by, passes_status_gate, said_of_cuts,
+    status_gate, times_of, vectors_of, words_and_document_version_of,
 };
 use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
@@ -19,7 +19,10 @@ use crate::plan::{Plan, PlanAsked, PlanRan};
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
-use core_pack_api::rows::memory::{EntityId, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriterClass};
+use core_pack_api::document::DocumentId;
+use core_pack_api::rows::memory::{
+    EntityBody, EntityId, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriterClass,
+};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -346,22 +349,27 @@ fn open_reference(
     let row = row.filter(|_| is_by(writers, core, view, key));
     let row = row.filter(|row| passes_status_gate(key, row, &mut gated));
     let mut served_as = None;
+    let mut document_versions = None;
     let open = |row: Row| {
-        let text = if document {
+        let (text, version) = if document {
             let entity = EntityId(Id::from_stored(&key.key)?);
-            let text = core
-                .memory()
-                .read_document(view, entity)
-                .filter(|s| !s.is_empty())?;
-            let (text, whole) = document_text(reference, text).ok()?;
-            served_as = whole.map(|whole| ServedAs {
-                texts: vec![ServedText::Passage { whole }],
-                spread_stretches: None,
-            });
-            text
+            let read = core.memory().read_at(view, DocumentId::head(entity), None);
+            if let Some(read) = read.filter(|r| !r.text.is_empty() || !r.version.heads.is_empty()) {
+                let (text, whole) = document_text(reference, read.text).ok()?;
+                served_as = whole.map(|whole| ServedAs {
+                    texts: vec![ServedText::Passage { whole }],
+                    spread_stretches: None,
+                });
+                let version = (!read.version.heads.is_empty()).then_some(read.version);
+                (text, version)
+            } else {
+                // A withheld document and one without operations show only the visible label.
+                (row.read::<EntityBody>()?.label, None)
+            }
         } else {
-            words_of(core, view, key, &row)
+            words_and_document_version_of(core, view, key, &row)
         };
+        document_versions = version.map(|v| vec![Some(v)]);
         Some(Served {
             text,
             ..unranked(view, core, key, &row)
@@ -390,6 +398,7 @@ fn open_reference(
         handle,
         replaced_by,
         vectors,
+        document_versions,
         served_as,
         ..Reply::default()
     })
@@ -455,8 +464,22 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
     let (cut, replaced_by) = said_of_cuts(cut_of_the_gate(gated));
     let vectors = vectors_of(h.include_vectors, core, view, &rows);
+    // Drill serves no words. Ask for just the visible head, without folding the text.
+    let document_versions = document_versions_of(&rows, |key| {
+        let entity = EntityId(Id::from_stored(&key.key)?);
+        memory.head_edited(view, entity).0.filter(|v| !v.heads.is_empty())
+    });
     let handle = Some(encode(&h)?);
-    Ok(Reply { rows, cut, reads, handle, replaced_by, vectors, ..Reply::default() })
+    Ok(Reply {
+        rows,
+        cut,
+        reads,
+        handle,
+        replaced_by,
+        vectors,
+        document_versions,
+        ..Reply::default()
+    })
 }
 
 fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {

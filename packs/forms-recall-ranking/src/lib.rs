@@ -357,6 +357,11 @@ then {
     /// none. `None` (not written): they were not asked for (`AskArgs::include_vectors`), or no row is served.
     /// [`Reply::stored_vector_of`] reads it.
     pub vectors: Option<Vec<Option<StoredVector>>>,
+    /// For each of `Reply::rows`, in their order: the current visible document version (`heads`) of a served
+    /// entity row whose document has operations and is shown whole to this viewer, `None` for non-document rows
+    /// or entities whose document is not shown. `None` (not written): no served row has a visible document head.
+    /// [`Reply::document_version_of`] reads it.
+    pub document_versions: Option<Vec<Option<core_pack_api::document::Version>>>,
 }
 }
 
@@ -371,6 +376,17 @@ impl Reply {
     pub fn stored_vector_of(&self, key: &RowKey) -> Option<&StoredVector> {
         let at = self.rows.iter().position(|row| row.key == *key)?;
         self.vectors.as_ref()?.get(at)?.as_ref()
+    }
+
+    /// The document heads shown for this row, distinct from the row's own `Served::version`.
+    pub fn document_version_of(&self, key: &RowKey) -> Option<&core_pack_api::document::Version> {
+        let at = self.rows.iter().position(|row| row.key == *key)?;
+        self.document_versions.as_ref()?.get(at)?.as_ref()
+    }
+
+    /// The document's pin where this reply shows exactly one head.
+    pub fn document_pin_of(&self, key: &RowKey) -> Option<core_pack_api::document::OpId> {
+        self.document_version_of(key).and_then(|v| v.pin())
     }
 }
 
@@ -1116,4 +1132,30 @@ where
         }
     }
     from.deserialize_tuple(2, Tail(std::marker::PhantomData))
+}
+
+#[test]
+fn doc_heads_search_reply_tail_wire_compat() {
+    use core_pack_api::document::{OpId, Version};
+
+    let (hex, json) = include_str!("../kept_bytes.tsv")
+        .lines()
+        .find_map(|line| line.strip_prefix("Reply, with `replaced_by` and `vectors`\t"))
+        .expect("the previous tail")
+        .split_once('\t')
+        .unwrap();
+    let bytes = core_pack_api::base::hex::decode_vec(hex).unwrap();
+    let mut reply: Reply = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(reply.document_versions, None);
+    assert_eq!(postcard::to_allocvec(&reply).unwrap(), bytes);
+    assert_eq!(serde_json::from_str::<Reply>(json).unwrap(), reply);
+    assert_eq!(serde_json::to_string(&reply).unwrap(), json);
+
+    let heads = Version::of([OpId::of(&[b"left"]), OpId::of(&[b"right"])]);
+    reply.document_versions = Some(vec![Some(heads)]);
+    let extended = postcard::to_allocvec(&reply).unwrap();
+    assert!(extended.starts_with(&bytes));
+    assert_eq!(postcard::from_bytes::<Reply>(&extended).unwrap(), reply);
+    let json = serde_json::to_string(&reply).unwrap();
+    assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
 }

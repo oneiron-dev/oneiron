@@ -2,18 +2,23 @@
 //! a row's two clocks.
 
 use crate::set_up::*;
+use core_gate::core_body::part_a::memory::{
+    self, DocumentAt, DocumentEditForm, DocumentEdited, DocumentSeen, PutEntityInput,
+};
 use core_gate::types::CallAnswer;
 use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
+use core_pack_api::base::Id;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Moment, Window};
-use core_pack_api::rows::store::{Row, RowKey};
+use core_pack_api::document::{DocumentId, OpId, Version};
+use core_pack_api::rows::memory::{EntityId, Source, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Moment, Window, level};
+use core_pack_api::rows::store::{Row, RowKey, View};
 use pack_recall_ranking::forms::{
     AskArgs, Clock, Cut, CutWhy, Mark, Read, Reply, Signal, Step, TimeWindow,
 };
 use pack_recall_ranking::keys;
-use proofs_host::decode;
 use proofs_host::linking_pack::{link, node};
+use proofs_host::{Build, Vault, decode, done};
 use std::collections::BTreeMap;
 
 /// The start of 2019 and of 2020, and a day of December 2026, in milliseconds since the epoch.
@@ -361,4 +366,214 @@ fn a_withdrawn_or_replaced_claim_is_never_served_and_the_claim_that_replaced_it_
     let by_time = ask(&mut vault, &AskArgs { window: Some(window), kinds: vec![KIND_CLAIM], ..light("") });
     assert_eq!(served(&by_time), vec![&newer], "the read by time keeps them out too: {:?}", by_time.rows);
     assert_eq!(sorted(by_time.cut), sorted(expected_cut));
+}
+
+/// A task's brief is an indexed entity document, separate from its label.
+fn task() -> (Vault, RowKey, EntityId) {
+    let build = Build::default()
+        .with_pack(pack_recall_ranking::declaration(), pack_recall_ranking::body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_recall_ranking::declaration());
+    vault.install(&pack_tasks::declaration());
+    let task = PutEntityInput {
+        kind: pack_tasks::kinds::TASK,
+        origin: b"survey".to_vec(),
+        label: "Survey".into(),
+        fields: Default::default(),
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+    };
+    let key: RowKey = vault.owner_at(memory::PUT_ENTITY, &task, home());
+    let entity = EntityId(Id::from_stored(&key.key).unwrap());
+    (vault, key, entity)
+}
+
+fn brief(text: &str) -> (Vault, RowKey, EntityId, OpId) {
+    let (mut vault, key, entity) = task();
+    let edit = replace_brief(&mut vault, entity, Version::default(), text);
+    (vault, key, entity, edit.pin.unwrap())
+}
+
+fn replace_brief(vault: &mut Vault, entity: EntityId, at: Version, text: &str) -> DocumentEdited {
+    let change =
+        DocumentEditForm::replace(entity, text.into(), Some(at), Source::UserStated, vec![]);
+    vault.owner_at(memory::EDIT_DOCUMENT, &change, home())
+}
+
+fn read_brief(vault: &mut Vault, entity: EntityId, pin: Option<OpId>) -> DocumentSeen {
+    let args = DocumentAt {
+        document: DocumentId::head(entity),
+        at: pin.map(|p| Version::of([p])),
+    };
+    let read: Option<DocumentSeen> = vault.owner(memory::READ_DOCUMENT_AT, &args, home());
+    read.expect("the cited text is still readable")
+}
+
+#[test]
+fn doc_heads_search_only_an_edited_empty_document_has_a_head() {
+    let (mut vault, key, entity) = task();
+    let query = light("survey");
+    let before = ask(&mut vault, &query);
+    assert_eq!(served(&before), [&key]);
+    assert_eq!(before.document_versions, None);
+
+    let first = replace_brief(&mut vault, entity, Version::default(), "draft");
+    let cleared = replace_brief(&mut vault, entity, first.version.unwrap(), "");
+    let pin = cleared.pin.unwrap();
+    let after = ask(&mut vault, &query);
+    assert_eq!(after.rows[0].text, "Survey");
+    assert_eq!(after.document_pin_of(&key), Some(pin));
+    let whole = Step::Expand {
+        reference: format!("doc-text:{}", entity.0.to_hex()),
+    };
+    let opened = step(&mut vault, None, whole);
+    assert_eq!(opened.rows[0].text, "");
+    assert_eq!(opened.document_pin_of(&key), Some(pin));
+}
+
+#[test]
+fn doc_heads_search_sequential_edits_advance_head_and_preserve_historical_pin() {
+    let (mut vault, key, entity, birth) = brief("willow before");
+    let created = vault.host().gate().store_snapshot().get(&key).unwrap().version();
+    let middle = replace_brief(&mut vault, entity, Version::of([birth]), "willow middle");
+    let middle = middle.pin.unwrap();
+
+    // Only the record matches both words on page one. The next page must read the edited brief.
+    let record = derived(&mut vault, "digest", "willow digest", &key);
+    let page = AskArgs {
+        rows: Some(1),
+        ..light("willow digest")
+    };
+    let first = step(&mut vault, None, Step::Search(page));
+    assert_eq!(served(&first), [&record]);
+    assert_eq!(first.document_versions, None);
+    let latest = replace_brief(&mut vault, entity, Version::of([middle]), "willow latest");
+    let latest = latest.pin.unwrap();
+    let current = Version::of([latest]);
+    let check = |reply: &Reply| {
+        let row = reply.rows.iter().find(|row| row.key == key).unwrap();
+        assert_eq!(row.version, created);
+        assert_eq!(reply.document_version_of(&key), Some(&current));
+        assert_eq!(reply.document_pin_of(&key), Some(latest));
+        assert_eq!(reply.document_versions.as_ref().unwrap().len(), reply.rows.len());
+        assert_eq!(reply.document_version_of(&record), None);
+    };
+    check(&ask(&mut vault, &light("willow")));
+    let search = step(&mut vault, None, Step::Search(light("willow")));
+    check(&search);
+    let next = step(&mut vault, first.handle.clone(), Step::Continue);
+    check(&next);
+    assert_eq!(next.rows[0].text, "Survey\nwillow latest");
+    check(&step(&mut vault, first.handle.clone(), Step::Widen));
+    let drill = Step::Drill { row: record.clone() };
+    check(&step(&mut vault, first.handle, drill));
+    check(&step(&mut vault, next.handle, expand(&key)));
+    let whole = Step::Expand {
+        reference: format!("doc-text:{}", entity.0.to_hex()),
+    };
+    let opened = step(&mut vault, None, whole);
+    check(&opened);
+    assert_eq!(opened.rows[0].text, "willow latest");
+
+    for (at, pin, text) in [
+        (None, latest, "willow latest"),
+        (Some(birth), birth, "willow before"),
+        (Some(middle), middle, "willow middle"),
+    ] {
+        let read = read_brief(&mut vault, entity, at);
+        assert_eq!(read.version, Version::of([pin]));
+        assert_eq!(read.text, text);
+    }
+}
+
+#[test]
+fn doc_heads_search_concurrent_edits_expose_multi_head_frontier_without_single_pin() {
+    let (mut vault, key, entity, birth) = brief("willow");
+    let base = Version::of([birth]);
+    let mut append =
+        DocumentEditForm::splice(entity, 6, 0, " south".into(), Source::UserStated, vec![]);
+    append.at = Some(base.clone());
+    let left: DocumentEdited = vault.owner_at(memory::EDIT_DOCUMENT, &append, home());
+    let left = left.pin.unwrap();
+    // Replace at the same birth pin, not at the head the append left behind.
+    let merged = replace_brief(&mut vault, entity, base, "north willow");
+    let heads = merged.version.unwrap().heads;
+    let right = heads.into_iter().find(|head| *head != left).unwrap();
+    assert_eq!(read_brief(&mut vault, entity, Some(right)).text, "north willow");
+    let reply = ask(&mut vault, &light("willow"));
+    let version = reply.document_version_of(&key).unwrap();
+    assert_eq!(version, &Version::of([left, right]));
+    assert_eq!(reply.document_pin_of(&key), None);
+    assert_eq!(reply.rows[0].text, "Survey\nnorth willow south");
+    assert_eq!(read_brief(&mut vault, entity, None).text, "north willow south");
+}
+
+#[test]
+fn doc_heads_search_dependent_summary_tracks_current_changed_and_inaccessible_sources() {
+    let (mut vault, key, entity, birth) = brief("willow nesting");
+    let cited = Version::of([birth]);
+    let review = |reply: &Reply| reply.document_version_of(&key) != Some(&cited);
+    let query = light("willow");
+    assert!(!review(&ask(&mut vault, &query)));
+    let changed = replace_brief(&mut vault, entity, cited.clone(), "willow hatchlings");
+    let latest = changed.pin.unwrap();
+    let visible = ask(&mut vault, &query);
+    assert_eq!(visible.document_pin_of(&key), Some(latest));
+    assert!(review(&visible));
+
+    let reader = vault.let_in("Reader", Some(elsewhere()));
+    let answer = ask_answer(&mut vault, Some(reader.key), &query, elsewhere());
+    let (bytes, _) = done(answer, &pack_recall_ranking::verbs::ASK);
+    let hidden: Reply = decode(&bytes);
+    assert!(hidden.rows.iter().all(|row| row.key != key));
+    assert_eq!(hidden.document_version_of(&key), None);
+    assert!(review(&hidden));
+    for secret in [
+        b"hatchlings".as_slice(),
+        &birth.0.to_stored(),
+        &latest.0.to_stored(),
+    ] {
+        assert!(!bytes.windows(secret.len()).any(|part| part == secret));
+    }
+}
+
+/// A reader stopping at vectors can still read mixed hits. Only the aligned versions follow.
+#[test]
+fn doc_heads_search_reply_tail_wire_compat() {
+    use forms_recall_ranking::{Empty, PlanRan, ReadMade, Served, ServedAs, StoredVector, Why};
+
+    type Before = (
+        Mark,
+        Vec<Why>,
+        String,
+        Vec<Served>,
+        Vec<Cut>,
+        u32,
+        Option<Empty>,
+        Vec<ReadMade>,
+        Option<Id>,
+        Option<String>,
+        Option<Vec<u8>>,
+        Option<ServedAs>,
+        Option<PlanRan>,
+        Option<Id>,
+        Option<Vec<Option<RowKey>>>,
+        Option<Vec<Option<StoredVector>>>,
+    );
+    let (mut vault, key, _, pin) = brief("willow");
+    let record = derived(&mut vault, "digest", "willow digest", &key);
+    let query = AskArgs {
+        include_vectors: Some(true),
+        ..light("willow digest")
+    };
+    let answer = ask_answer(&mut vault, None, &query, home());
+    let (bytes, _) = done(answer, &pack_recall_ranking::verbs::ASK);
+    let ((_, _, _, rows, .., vectors), tail) = postcard::take_from_bytes::<Before>(&bytes).unwrap();
+    let keys: Vec<_> = rows.iter().map(|row| &row.key).collect();
+    assert_eq!(keys, [&record, &key]);
+    assert_eq!(vectors, Some(vec![None, None]));
+    let expected = Some(vec![None, Some(Version::of([pin]))]);
+    assert_eq!(tail, postcard::to_allocvec(&expected).unwrap());
+    assert_eq!(decode::<Reply>(&bytes).document_versions, expected);
 }

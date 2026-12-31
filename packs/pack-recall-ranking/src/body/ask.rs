@@ -27,6 +27,7 @@ use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_message
 use crate::words;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::document::{DocumentId, Version};
 use crate::claim_decay::{AgingPolicies, access_factor};
 use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody,
@@ -1014,6 +1015,22 @@ pub(super) fn vectors_of(
     asked.then(|| rows.iter().map(stored).collect())
 }
 
+/// Align the heads with the final row order. Allocate the tail only at the first visible head.
+pub(super) fn document_versions_of(
+    rows: &[Served],
+    mut version_of: impl FnMut(&RowKey) -> Option<Version>,
+) -> Option<Vec<Option<Version>>> {
+    let mut versions = None;
+    for (at, row) in rows.iter().enumerate() {
+        if row.key.table == TABLE_ENTITY
+            && let Some(version) = version_of(&row.key)
+        {
+            versions.get_or_insert_with(|| vec![None; rows.len()])[at] = Some(version);
+        }
+    }
+    versions
+}
+
 /// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
 /// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
 /// message whose turn the reader is not given, or the kinds, the places, the `fields` or the writers asked do not admit,
@@ -1345,29 +1362,43 @@ pub(super) fn served_row_with(
 /// passage by `serve_in_budget` when long, and opened whole by `Step::Expand`); an entity without
 /// a document (or whose document is not shown) stays its label.
 pub(super) fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> String {
-    if key.table == TABLE_RECORD {
-        return row.read::<RecordBody>().map(|r| r.text).unwrap_or_default();
-    }
-    if key.table == TABLE_CLAIM {
-        return row
-            .read::<ClaimBody>()
-            .map(|c| format!("{} {}", c.predicate, c.value))
-            .unwrap_or_default();
-    }
+    words_and_document_version_of(core, view, key, row).0
+}
+
+/// Keep the version from the very read that supplied the words, never the entity's stored pin.
+pub(super) fn words_and_document_version_of(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    key: &RowKey,
+    row: &Row,
+) -> (String, Option<Version>) {
     if key.table == TABLE_ENTITY {
         let Some(entity) = row.read::<EntityBody>() else {
-            return String::new();
+            return (String::new(), None);
         };
-        let document = Id::from_stored(&key.key)
-            .and_then(|id| core.memory().read_document(view, EntityId(id)))
-            .filter(|text| !text.is_empty());
-        return match (entity.label.is_empty(), document) {
-            (false, Some(body)) => format!("{}\n{body}", entity.label),
-            (true, Some(body)) => body,
-            (_, None) => entity.label,
+        let Some(read) = Id::from_stored(&key.key)
+            .and_then(|id| core.memory().read_at(view, DocumentId::head(EntityId(id)), None))
+        else {
+            return (entity.label, None);
         };
+        let words = match (entity.label.is_empty(), read.text.is_empty()) {
+            (_, true) => entity.label,
+            (true, false) => read.text,
+            (false, false) => format!("{}\n{}", entity.label, read.text),
+        };
+        let version = (!read.version.heads.is_empty()).then_some(read.version);
+        return (words, version);
     }
-    String::new()
+    let words = if key.table == TABLE_RECORD {
+        row.read::<RecordBody>().map(|r| r.text).unwrap_or_default()
+    } else if key.table == TABLE_CLAIM {
+        row.read::<ClaimBody>()
+            .map(|c| format!("{} {}", c.predicate, c.value))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    (words, None)
 }
 
 pub(super) fn empty_of(reason: EmptyReason, dropped: Option<DroppedFor>) -> Empty {

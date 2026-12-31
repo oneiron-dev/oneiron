@@ -10,8 +10,9 @@ mod operations;
 use super::arms::{Listed, Made, Own};
 use super::ask::{
     Candidate, Gated, Hits, List, PER_SCAN_CAP_FACTOR, TIME_READ_ROWS_AT_MOST, TO_ANSWER_MS,
-    cut_of_the_gate, empty_of, fold_into_turns, is_by, kinds_asked, late_and_named, past_deadline,
-    rows_under_ceiling, said_of, said_of_cuts, turn_of, turn_to_fold_into, vectors_of, words_of,
+    cut_of_the_gate, document_versions_of, empty_of, fold_into_turns, is_by, kinds_asked,
+    late_and_named, past_deadline, rows_under_ceiling, said_of, said_of_cuts, turn_of,
+    turn_to_fold_into, vectors_of, words_and_document_version_of,
 };
 use super::{Keys, render};
 use crate::effort_plan::Effort;
@@ -27,6 +28,7 @@ use crate::turn_fold::{AskedKinds, FoldMode, MESSAGE};
 use crate::words;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::document::Version;
 use core_pack_api::rows::memory::{SourcesOf, WordCorpusStats, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey, View};
@@ -292,7 +294,7 @@ pub(super) struct Run<'a> {
     pub(super) reads: Vec<ReadMade>,
     /// Per-run immutable-view caches eliminating redundant CRDT folds, `sources_of` lookups, and
     /// `word_corpus_stats` scans across rounds, `rows_shown`, `Order::fits`, `links`, and `make_ready`.
-    words_cache: RefCell<HashMap<RowKey, String>>,
+    words_cache: RefCell<HashMap<RowKey, (String, Option<Version>)>>,
     sources_cache: RefCell<HashMap<RowKey, SourcesOf>>,
     corpus_stats_cache: RefCell<HashMap<Vec<String>, Option<WordCorpusStats>>>,
 }
@@ -372,12 +374,12 @@ impl<'a> Run<'a> {
         row: &Row,
         use_words: impl FnOnce(&str) -> R,
     ) -> R {
-        if let Some(cached) = self.words_cache.borrow().get(key) {
-            return use_words(cached);
+        if let Some((text, _)) = self.words_cache.borrow().get(key) {
+            return use_words(text);
         }
-        let text = words_of(self.asked.core, self.asked.view, key, row);
-        let out = use_words(&text);
-        self.words_cache.borrow_mut().insert(key.clone(), text);
+        let read = words_and_document_version_of(self.asked.core, self.asked.view, key, row);
+        let out = use_words(&read.0);
+        self.words_cache.borrow_mut().insert(key.clone(), read);
         out
     }
 
@@ -771,6 +773,8 @@ impl<'a> Run<'a> {
         }
         let served = placed.into_iter().filter_map(|placed| placed.served);
         let (rows, texts): (Vec<Served>, Vec<ServedText>) = served.unzip();
+        let words = self.words_cache.get_mut();
+        let document_versions = document_versions_of(&rows, |key| words.get_mut(key)?.1.take());
         let at_most = MAX_SEARCH_LIMIT as u32;
         let ceiling = Why::RowsCeiling { at_most };
         if self.by_budget && rows.len() >= MAX_SEARCH_LIMIT && !self.why.contains(&ceiling) {
@@ -825,6 +829,7 @@ impl<'a> Run<'a> {
             reads: self.reads,
             replaced_by,
             vectors,
+            document_versions,
             ..Reply::default()
         };
         Ok((reply, self.past_budget))

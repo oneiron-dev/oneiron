@@ -11,6 +11,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::document::{DocumentId, DocumentRead, Version};
 use core_pack_api::rows::memory::ByClocks;
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext};
@@ -151,6 +152,20 @@ impl MemoryCalls for Records {
     }
     fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
         self.document.clone()
+    }
+    fn read_at(
+        &self,
+        _view: &dyn View,
+        _document: DocumentId,
+        _at: Option<&Version>,
+    ) -> Option<DocumentRead> {
+        self.document.clone().map(|text| DocumentRead {
+            text,
+            version: Version::default(),
+            places: Vec::new(),
+            skipped: Vec::new(),
+            waiting: Vec::new(),
+        })
     }
     fn sources_of(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesOf> {
         self.made_ready.set(self.made_ready.get() + 1);

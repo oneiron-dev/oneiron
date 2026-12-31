@@ -19,6 +19,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::document::{DocumentId, DocumentRead, Version};
 use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ByClocks, ClaimBody, ClaimId, EntityId, Filter, Found, Hit,
     MemoryCalls, NewRecord, Query, RecordBody, RecordId, Seen, Source, SourcesOf, TABLE_ENTITY,
@@ -450,6 +451,22 @@ impl MemoryCalls for Vault {
         let key = RowKey::by_id(TABLE_ENTITY, entity.0);
         self.keep("document of".into(), [key.clone()]);
         self.documents.get(&key).map(|text| (*text).to_owned())
+    }
+    fn read_at(
+        &self,
+        _view: &dyn View,
+        document: DocumentId,
+        _at: Option<&Version>,
+    ) -> Option<DocumentRead> {
+        let key = RowKey::by_id(TABLE_ENTITY, document.entity.0);
+        self.keep("document of".into(), [key.clone()]);
+        self.documents.get(&key).map(|text| DocumentRead {
+            text: (*text).to_owned(),
+            version: Version::default(),
+            places: Vec::new(),
+            skipped: Vec::new(),
+            waiting: Vec::new(),
+        })
     }
     fn graph_walk(&self, _view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
         let from = seeds.iter().map(|seed| RowKey::by_id(TABLE_ENTITY, *seed));
