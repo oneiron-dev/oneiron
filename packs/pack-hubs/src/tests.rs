@@ -535,7 +535,7 @@ mod shipped {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.5.0 c28cf2f83042c65303b0e6ec0c6220984f1cc9a798c0cf7d885fe4581101fcaa");
+    declaration_pin::holds(&[crate::declaration()], "0.6.0 16c911341068e4575348b72f03c48202bdff0575bd90cfa474ff8f2ce1cf1473");
 }
 
 #[path = "../../declaration_pin.rs"]
