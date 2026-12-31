@@ -3,6 +3,7 @@
 use super::super::words;
 use super::*;
 use crate::types::CoreVerbFn;
+use core_base::fingerprint::Purpose;
 use core_gate_read::overlay::Overlay;
 use core_memory::WriterClass;
 use core_pack_api::ActInput;
@@ -15,6 +16,7 @@ pub const VAULT_COMMIT: Name = Name::new("vault.commit");
 const F_ARGS: Name = Name::new("vault.commit_args");
 const F_KEYS: Name = Name::new("vault.commit_keys");
 const MAX_COMMIT_ITEMS: usize = 256;
+const PURPOSE_COMMIT_ITEM: Purpose = Purpose::new("memory.vault_commit.item");
 
 pub(super) fn verb() -> CoreVerb {
     CoreVerb {
@@ -176,6 +178,21 @@ impl KeyRef {
     }
 }
 
+// Every item runs under the batch's single act id; an empty origin gets a
+// deterministic per-item id so siblings cannot collide in the staged overlay.
+fn item_origin(act: Id, index: usize, origin: Vec<u8>) -> Vec<u8> {
+    if origin.is_empty() {
+        Id::of(
+            PURPOSE_COMMIT_ITEM,
+            &[&act.to_stored(), &(index as u64).to_be_bytes()],
+        )
+        .to_stored()
+        .to_vec()
+    } else {
+        origin
+    }
+}
+
 // Run the original bodies, not nested Gate calls. They judge the resolved
 // inputs exactly as for a single write, under this act's place and writer.
 fn step(
@@ -184,6 +201,7 @@ fn step(
     facts: &CoreFacts<'_>,
     writer: WriterClass,
     keys: &[RowKey],
+    index: usize,
     item: CommitItem,
 ) -> Result<(RowKey, Batch), Refusal> {
     let source_of = |source| match writer {
@@ -214,7 +232,7 @@ fn step(
             stake: c.stake,
             level: c.level,
             written_from: sources(c.written_from)?,
-            origin: c.origin,
+            origin: item_origin(cx.act, index, c.origin),
         })
     };
     let result = match item {
@@ -229,7 +247,7 @@ fn step(
                     source: source_of(r.source),
                     level: r.level,
                     written_from: sources(r.written_from)?,
-                    origin: r.origin,
+                    origin: item_origin(cx.act, index, r.origin),
                     occurred: r.occurred,
                 }),
             )
@@ -240,7 +258,7 @@ fn step(
                 put_entity,
                 encode(&PutEntityInput {
                     kind: e.kind,
-                    origin: e.origin,
+                    origin: item_origin(cx.act, index, e.origin),
                     label: e.label,
                     fields: e.fields,
                     level: e.level,
@@ -370,7 +388,7 @@ fn commit(
     let mut written = BTreeSet::new();
     for (i, item) in items.into_iter().enumerate() {
         let (key, mut part) =
-            step(cx, &staged, facts, writer.class, &keys, item).map_err(|r| at(i, r))?;
+            step(cx, &staged, facts, writer.class, &keys, i, item).map_err(|r| at(i, r))?;
         // Expectations on staged rows were already judged against this prefix,
         // not against the store. Stage with the real writer and recording time
         // so later visibility checks and source marks see the same stamp.

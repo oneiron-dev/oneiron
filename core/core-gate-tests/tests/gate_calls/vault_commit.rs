@@ -15,6 +15,7 @@ use core_memory::{
     claim_id, claim_key, edge_key, entity_id, entity_key, lineage_of, record_id, record_key,
 };
 use core_pack_api::forms::FormWalker;
+use core_rows::memory::claim_of_key;
 use core_rows::scope::{Axis, Place, Window, level};
 use core_rows::store::{RowKey, View};
 use laboratory::*;
@@ -226,4 +227,178 @@ fn cm9_vault_commit_rejects_empty_and_oversized_batches() {
         assert_eq!(refusal.word, words::INPUT_UNREADABLE);
         assert!(refusal.why.contains("256"), "{refusal}");
     }
+}
+
+#[test]
+fn cm9_fix_hold_empty_origin_entities_records_and_claims_get_distinct_keys() {
+    let mut lab = Lab::rooted();
+    let empty_entity = |label: &str| {
+        json!({"put_entity": {
+            "kind": KIND_CONTACT, "origin": [], "label": label,
+            "fields": {}, "level": level::PUBLIC, "written_from": []
+        }})
+    };
+    let empty_record = |text: &str| {
+        json!({"put_record": {
+            "kind": KIND_RECORD, "origin": [], "text": text, "fields": {},
+            "level": level::PUBLIC, "source": Source::UserStated, "written_from": []
+        }})
+    };
+    let empty_claim = |subject: Value, city: &str| {
+        json!({
+            "kind": KIND_CLAIM, "subject": subject, "predicate": LIVES_IN, "value": city,
+            "holds": Window::ALWAYS, "source": Source::UserStated, "stake": Stake::Ordinary,
+            "level": level::PUBLIC, "written_from": [], "origin": []
+        })
+    };
+    let mut replacement = empty_claim(json!({"item": 1}), "Bergen");
+    replacement["replaces"] = json!({"item": 7});
+
+    let items = vec![
+        empty_entity("Ana"),
+        empty_entity("Bo"),
+        edge(1),
+        empty_record("first arrival"),
+        empty_record("second arrival"),
+        json!({"state_claim": empty_claim(json!({"item": 0}), "Lisbon")}),
+        json!({"state_claim": empty_claim(json!({"item": 0}), "Madrid")}),
+        json!({"state_claim": empty_claim(json!({"item": 1}), "Oslo")}),
+        json!({"supersede_claim": replacement}),
+    ];
+
+    let (output, receipt) = done(commit(&mut lab, OWNER, vault_place(), items));
+    let keys: Vec<RowKey> = decode(&output);
+    assert_eq!(keys.len(), 9);
+
+    let rows = lab.rows();
+    let act_origin = receipt.id.0.to_stored();
+    for key in &keys {
+        assert!(receipt.changed.contains(key));
+        assert_eq!(rows.get(key).unwrap().stamp.basis, receipt.id.0);
+    }
+
+    assert_ne!(keys[0], keys[1]);
+    let single_verb_entity = entity_key(entity_id(&KIND_CONTACT, &act_origin));
+    assert_ne!(keys[0], single_verb_entity);
+    assert_ne!(keys[1], single_verb_entity);
+    let ana = entity_of(&keys[0]);
+    let bo = entity_of(&keys[1]);
+    assert_ne!(ana, bo);
+    assert_eq!(
+        rows.get(&keys[0])
+            .unwrap()
+            .read::<EntityBody>()
+            .unwrap()
+            .label,
+        "Ana"
+    );
+    assert_eq!(
+        rows.get(&keys[1])
+            .unwrap()
+            .read::<EntityBody>()
+            .unwrap()
+            .label,
+        "Bo"
+    );
+
+    assert_eq!(keys[2], edge_key(ana, bo, &KNOWS));
+    let link: EdgeBody = rows.get(&keys[2]).unwrap().read().unwrap();
+    assert_eq!((link.from, link.to), (ana, bo));
+
+    assert_ne!(keys[3], keys[4]);
+    let single_verb_record = record_key(record_id(&KIND_RECORD, &act_origin));
+    assert_ne!(keys[3], single_verb_record);
+    assert_ne!(keys[4], single_verb_record);
+    assert_eq!(
+        rows.get(&keys[3])
+            .unwrap()
+            .read::<RecordBody>()
+            .unwrap()
+            .text,
+        "first arrival"
+    );
+    assert_eq!(
+        rows.get(&keys[4])
+            .unwrap()
+            .read::<RecordBody>()
+            .unwrap()
+            .text,
+        "second arrival"
+    );
+
+    assert_ne!(keys[5], keys[6]);
+    let single_verb_claim = claim_key(ana, claim_id(ana, &LIVES_IN, &act_origin));
+    assert_ne!(keys[5], single_verb_claim);
+    assert_ne!(keys[6], single_verb_claim);
+    let claim_a: ClaimBody = rows.get(&keys[5]).unwrap().read().unwrap();
+    let claim_b: ClaimBody = rows.get(&keys[6]).unwrap().read().unwrap();
+    assert_eq!(claim_a.subject, ana);
+    assert_eq!(claim_b.subject, ana);
+    assert_eq!(claim_a.value, "Lisbon");
+    assert_eq!(claim_b.value, "Madrid");
+    assert_eq!(claim_a.belief, BeliefState::Believed);
+    assert_eq!(claim_b.belief, BeliefState::Believed);
+
+    assert_ne!(keys[7], keys[8]);
+    let (old_subject, old_id) = claim_of_key(&keys[7]).unwrap();
+    let (new_subject, new_id) = claim_of_key(&keys[8]).unwrap();
+    assert_eq!(old_subject, bo);
+    assert_eq!(new_subject, bo);
+    assert_ne!(old_id, new_id);
+    let superseded: ClaimBody = rows.get(&keys[7]).unwrap().read().unwrap();
+    let current: ClaimBody = rows.get(&keys[8]).unwrap().read().unwrap();
+    assert_eq!(superseded.value, "Oslo");
+    assert_eq!(superseded.belief, BeliefState::Replaced);
+    assert_eq!(superseded.replaced_by, Some(new_id));
+    assert_eq!(current.value, "Bergen");
+    assert_eq!(current.belief, BeliefState::Believed);
+    assert_eq!(current.supersedes, Some(old_id));
+}
+
+#[test]
+fn cm9_fix_hold_explicit_non_empty_origin_stays_unchanged() {
+    let mut lab = Lab::rooted();
+    let mut newer = claim(json!({"item": 0}), 44, "Porto");
+    newer["replaces"] = json!({"item": 2});
+    let items = vec![
+        entity(11, "Ana"),
+        record(22),
+        json!({"state_claim": claim(json!({"item": 0}), 33, "Lisbon")}),
+        json!({"supersede_claim": newer}),
+    ];
+    let (output, _) = done(commit(&mut lab, OWNER, vault_place(), items));
+    let keys: Vec<RowKey> = decode(&output);
+
+    let ana = entity_id(&KIND_CONTACT, &[11]);
+    let expected = [
+        entity_key(ana),
+        record_key(record_id(&KIND_RECORD, &[22])),
+        claim_key(ana, claim_id(ana, &LIVES_IN, &[33])),
+        claim_key(ana, claim_id(ana, &LIVES_IN, &[44])),
+    ];
+    assert_eq!(keys, expected);
+
+    let rows = lab.rows();
+    assert_eq!(
+        rows.get(&keys[0])
+            .unwrap()
+            .read::<EntityBody>()
+            .unwrap()
+            .label,
+        "Ana"
+    );
+    assert_eq!(
+        rows.get(&keys[1])
+            .unwrap()
+            .read::<RecordBody>()
+            .unwrap()
+            .text,
+        "arrival"
+    );
+    let old: ClaimBody = rows.get(&keys[2]).unwrap().read().unwrap();
+    let new: ClaimBody = rows.get(&keys[3]).unwrap().read().unwrap();
+    assert_eq!(old.belief, BeliefState::Replaced);
+    assert_eq!(old.value, "Lisbon");
+    assert_eq!(new.belief, BeliefState::Believed);
+    assert_eq!(new.value, "Porto");
 }
