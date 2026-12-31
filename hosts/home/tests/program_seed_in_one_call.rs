@@ -74,10 +74,10 @@ fn a_view_call_replayed_tells_each_program_what_its_first_run_was_told() {
 fn a_run_kept_before_this_row_replays_with_the_seed_kept_with_it() {
     let name = "a_run_kept_before_this_row_replays_with_the_seed_kept_with_it";
     in_a_vault(name, |home| {
-        // It fails behind its call. A resume is refused the answer to that call, and so comes past it.
+        // Only the live read on resume sees the note made between the two attempts.
         let code = "const drew = JSON.stringify(Array.from(oneiron.random.bytes(16))); \
-            const call = globalThis.__callVerb('notes.list', { kind: 'observation' }); \
-            if (await call.catch(() => null)) throw new Error(drew); \
+            const call = globalThis.__callVerb('notes.list', { tag: 'seed-replay' }); \
+            if ((await call).length === 0) throw new Error(drew); \
             finish(drew);";
         let program = json!({
             "code": code, "language": "javascript", "input": [], "imports": ["notes.list"],
@@ -93,11 +93,13 @@ fn a_run_kept_before_this_row_replays_with_the_seed_kept_with_it() {
         let of_the_act = Id::of(RUN_SEED, &[&act.to_stored()]);
         assert_eq!(kept.fields["seed"], hex::encode(of_the_act.as_bytes()));
 
+        assert_eq!(run["calls"], 1);
+        home.note("observation", "Seed replay", "Now finish", &["seed-replay"]);
         let resumed = home.owner("codemode.resume", json!({"run": run["run"]}));
         shows!(resumed, {"state": "Finished"});
         assert_eq!(
             said(run),
-            format!("Error: {} (at line 1:187)", said(&resumed))
+            format!("Error: {} (at line 1:183)", said(&resumed))
         );
     });
 }

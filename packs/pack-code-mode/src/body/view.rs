@@ -44,6 +44,7 @@ impl CodeModeBody {
             imports,
             source,
             language,
+            model_ids,
         } = block;
         let sources = RefCell::new(BTreeMap::new());
         let note = |link: ServedLink| {
@@ -60,7 +61,14 @@ impl CodeModeBody {
                 let mut program = program_of(cx, view, core, &source, &code)?;
                 program.record.take().into_iter().for_each(note);
                 // As at an opening: a program that would be refused does not wait for a review either.
-                let screened = prepare(language, &program.code, &imports, &input)?;
+                let screened = prepare(
+                    core,
+                    Attempt::View(&read),
+                    language,
+                    &program.code,
+                    &imports,
+                    &input,
+                )?;
                 (program, screened)
             };
             // In the form the runner's path takes a run. No record holds this one: its id is this act's.
@@ -71,7 +79,7 @@ impl CodeModeBody {
                 starter: cx.actor.id,
                 code: program.code,
                 language,
-                ids: IdView::asked(false),
+                ids: IdView::asked(model_ids),
                 vault_own: program.lane == Lane::Free,
                 imports,
                 framed: Vec::new(),
@@ -82,7 +90,7 @@ impl CodeModeBody {
                 },
             };
             if !block.vault_own && review_waits(cx) {
-                return Ok(Ran::stopped(RunState::AwaitingReview, Vec::new()));
+                return Ok(Ran::stopped(RunState::AwaitingReview, Settled::default()));
             }
             let (ran, _) =
                 self.run_program(cx, view, core, &block, Attempt::View(&read), Some(screened))?;

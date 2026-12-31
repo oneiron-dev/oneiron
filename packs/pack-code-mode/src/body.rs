@@ -113,7 +113,7 @@ impl<'a> Attempt<'a> {
     /// The verbs the guest is handed functions of, when they are not all its caller's. A block of a view is made ready
     /// anew at each look, and its imports are all it can call.
     fn only(self, imports: &[Name]) -> Option<&[Name]> {
-        matches!(self, Self::View(_)).then_some(imports)
+        (matches!(self, Self::View(_)) && !imports.is_empty()).then_some(imports)
     }
 
     fn journal(self) -> &'a [JournalEntry] {
@@ -123,17 +123,21 @@ impl<'a> Attempt<'a> {
         }
     }
 
+    fn list_verbs(self, core: &dyn CoreCalls) -> InnerCall {
+        let _span = core.guest_span(GuestPhase::ListVerbs);
+        self.call(
+            core,
+            &Name::new("pack.list_verbs"),
+            &ActInput::default().encode(),
+        )
+    }
+
     /// The program's own error that ended the run before this resume, where the end row has its text.
-    fn first_failure(self) -> Option<Ran> {
+    fn first_failure(self) -> Option<&'a RunEnd> {
         let Self::Resume(_, Some(end)) = self else {
             return None;
         };
-        let told = matches!(end.state, RunState::Failed { .. }) && !end.output.is_empty();
-        told.then(|| Ran {
-            state: end.state.clone(),
-            output: end.output.clone(),
-            calls: Vec::new(),
-        })
+        (matches!(end.state, RunState::Failed { .. }) && !end.output.is_empty()).then_some(end)
     }
 
     fn diagnostics(
@@ -153,27 +157,140 @@ impl<'a> Attempt<'a> {
     }
 }
 
+/// Only new calls go into the journal. Write answers, indexed by the same absolute numbers,
+/// travel separately across failed attempts. A read contributes no bytes to either store.
+#[derive(Default)]
+struct Settled {
+    entries: Vec<JournalEntry>,
+    writes: BTreeMap<u64, Vec<u8>>,
+}
+
+impl Settled {
+    /// A failed run's blob is for recovery, not a finished result. Only resume, after the
+    /// starter check, opens it. Finishing or cancelling replaces the end without this blob.
+    fn resume(
+        attempt: Attempt<'_>,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        run: Id,
+    ) -> Result<Self, Refusal> {
+        let mut calls = Self::default();
+        if let Attempt::Resume(
+            _,
+            Some(RunEnd {
+                state: RunState::Failed { .. },
+                kept: Some((hash, len)),
+                ..
+            }),
+        ) = attempt
+        {
+            let bytes =
+                core.read_blob(view, &end_key(run), hash, ByteRange { from: 0, len: *len })?;
+            calls.writes =
+                forms::read(&bytes).ok_or_else(|| unreadable("the run's write answers"))?;
+        }
+        Ok(calls)
+    }
+
+    /// Only a known read of the live catalogue can turn a marker into a live call (None).
+    fn replayed(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        run: Id,
+        number: u64,
+        answer: &CallAnswer,
+        writes: Option<bool>,
+    ) -> Result<Option<ImportAnswer>, Refusal> {
+        Ok(Some(match answer {
+            CallAnswer::Held => ImportAnswer::held(),
+            CallAnswer::Inline(output) => ImportAnswer::Answered {
+                output: output.clone(),
+            },
+            CallAnswer::Kept { handle, len } => {
+                let hash = hex::decode::<32>(handle).map(BlobHash).ok_or_else(|| {
+                    Refusal::new(
+                        words::PROGRAM_FAILED,
+                        "a kept answer's handle does not read",
+                    )
+                })?;
+                ImportAnswer::Answered {
+                    output: core.read_blob(
+                        view,
+                        &call_key(run, number),
+                        &hash,
+                        ByteRange { from: 0, len: *len },
+                    )?,
+                }
+            }
+            CallAnswer::VerbRefused { word }
+            | CallAnswer::GateRefused { word }
+            | CallAnswer::Failed { word } => ImportAnswer::Refused {
+                word: name_of(word),
+            },
+            CallAnswer::NotAtHand { word } => ImportAnswer::DoneNotAtHand {
+                word: name_of(word),
+            },
+            CallAnswer::AnswerWithheld => match self.writes.get(&number) {
+                Some(output) => ImportAnswer::Answered {
+                    output: output.clone(),
+                },
+                None if writes == Some(false) => return Ok(None),
+                // A legacy write or an unavailable verb: no safe way to recover its answer.
+                None => ImportAnswer::DoneNotAtHand {
+                    word: runner::ANSWER_WITHHELD,
+                },
+            },
+            CallAnswer::Erased => {
+                return Err(Refusal::new(
+                    words::PROGRAM_FAILED,
+                    "a journalled answer was erased",
+                ));
+            }
+        }))
+    }
+
+    fn record(
+        &mut self,
+        number: u64,
+        at: u64,
+        import: &Name,
+        writes: bool,
+        answer: &ImportAnswer,
+        held: bool,
+    ) -> Result<(), Refusal> {
+        let marker = if held {
+            CallAnswer::Held
+        } else {
+            journal_marker(import, answer)
+        };
+        let entry =
+            JournalEntry::record(number, import.as_str(), at, at, marker).map_err(|fault| {
+                Refusal::new(words::PROGRAM_FAILED, format!("cannot journal: {fault:?}"))
+            })?;
+        self.entries.push(entry);
+        if writes && let ImportAnswer::Answered { output } = answer {
+            self.writes.insert(number, output.clone());
+        }
+        Ok(())
+    }
+}
+
 /// A short program always settles. A hold belongs to the inner act alone. The output is a finished
 /// program's own, or what a failed one's uncaught error said.
 struct Ran {
     state: RunState,
     output: Vec<u8>,
-    calls: Vec<JournalEntry>,
+    calls: Settled,
 }
 
 impl Ran {
-    fn stopped(state: RunState, calls: Vec<JournalEntry>) -> Self {
+    fn stopped(state: RunState, calls: Settled) -> Self {
         Self {
             state,
             output: Vec::new(),
             calls,
         }
-    }
-
-    /// Whether a re-run came no further than `first`: failed with its word, with no call past the
-    /// journal. What it says may be of the replay (a marker in an answer's place), not of the run.
-    fn failed_again_as(&self, first: &Ran) -> bool {
-        self.state == first.state && self.calls.is_empty()
     }
 }
 
@@ -278,7 +395,14 @@ impl CodeModeBody {
             args.framed.clear();
         }
         // Before anything is written: a script that would be refused is not kept for a review either.
-        let screened = prepare(args.language, &code, &args.imports, &args.input)?;
+        let screened = prepare(
+            core,
+            Attempt::Execute,
+            args.language,
+            &code,
+            &args.imports,
+            &args.input,
+        )?;
         drop(prep_span);
         let seed = seed_of(cx.act, None);
         let guest_input = GuestInput {
@@ -399,8 +523,8 @@ impl CodeModeBody {
         ))
     }
 
-    /// `codemode.resume`: the stored program run again; every call the journal holds is answered from it (a read
-    /// and a write alike: the write is not done again), the first call past it is live, and a call that differs
+    /// `codemode.resume`: the stored program run again. Re-read through the Gate, recover a write's answer
+    /// without repeating its effect, and journal only calls past the old end. A call that differs
     /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]). A resume reads the review key as
     /// an opening does: while it is on, a run with no reviewer's yes stored on it is parked for review, never run,
     /// whatever the key was when the run was opened (the reading of code-mode-4). A run that its
@@ -469,20 +593,19 @@ impl CodeModeBody {
         let long = state == RunState::Finished && output.len() as u64 > inline_bytes(cx);
         let kept = if long {
             Some((core.stage_blob(&output)?, output.len() as u64))
+        } else if matches!(state, RunState::Failed { .. }) && !calls.writes.is_empty() {
+            let bytes = forms::encode(&calls.writes);
+            Some((core.stage_blob(&bytes)?, bytes.len() as u64))
         } else {
             None
         };
         let end = RunEnd {
             state: state.clone(),
-            output: if kept.is_some() {
-                Vec::new()
-            } else {
-                output.clone()
-            },
+            output: if long { Vec::new() } else { output.clone() },
             kept,
         };
-        let total = journal.len() as u64 + calls.len() as u64;
-        let batch = self.end_rows(view, core, cx, stored, &calls, &end, batch)?;
+        let total = journal.len() as u64 + calls.entries.len() as u64;
+        let batch = self.end_rows(view, core, cx, stored, &calls.entries, &end, batch)?;
         let state = state.visible_to(core);
         let diagnostics = attempt.diagnostics(cx, core, stored, declarations_dts);
         Ok(run_answer(
@@ -513,7 +636,7 @@ impl CodeModeBody {
             }
             StagedGuest::Held(id) => {
                 let state = RunState::EndedOnHeld { held: Some(id) };
-                Ok((Ran::stopped(state, vec![]), None))
+                Ok((Ran::stopped(state, Settled::default()), None))
             }
         };
         match deadline_ms(cx) {
@@ -574,8 +697,8 @@ impl CodeModeBody {
         Ok(batch.and(rows).expect(key, end_was))
     }
 
-    /// The guest started on the stored program and run to its end. Import `n` (from 0) is answered from the journal
-    /// while it holds an entry `n`; past it, by a live call under the caller's Grant, journalled. A live call of a
+    /// The guest started on the stored program and run to its end. Match each old import before deciding
+    /// whether to re-read it. Only new calls extend the journal. A live call of a
     /// verb that reads its place from its input is made at the run's place, as the node's door makes it at the call's.
     /// The program's `help(...)` is no call: it is answered at once, on a replay too, and neither journalled nor counted.
     fn run_guest(
@@ -585,11 +708,11 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         stored: &StoredRun,
         attempt: Attempt<'_>,
-        mut guest: ReadyGuest,
+        guest: ReadyGuest,
     ) -> Result<Ran, Refusal> {
         let journal = attempt.journal();
         let mut cursor = JournalCursor::new(journal).answering_failed_calls();
-        let mut calls = Vec::new();
+        let mut calls = Settled::resume(attempt, view, core, stored.run)?;
         if runner::run_expired() {
             return Ok(Ran::stopped(RunState::Expired, calls));
         }
@@ -621,61 +744,68 @@ impl CodeModeBody {
                 if guest.preamble_lines != 0 && matches!(ran.state, RunState::Failed { .. }) {
                     original_location(&mut ran.output, guest.preamble_lines, stored);
                 }
-                let first = attempt.first_failure();
-                let stands = first.filter(|first| ran.failed_again_as(first));
-                return Ok(stands.unwrap_or(ran));
+                if let Some(first) = attempt.first_failure()
+                    && ran.state == first.state
+                    && ran.calls.entries.is_empty()
+                {
+                    ran.output.clone_from(&first.output);
+                }
+                return Ok(ran);
             };
-            let answer = if *import == runner::HELP && !matches!(guest.help, GuestHelp::Absent) {
-                match &guest.help {
-                    GuestHelp::Ready(help) => help.clone(),
-                    GuestHelp::Deferred => {
-                        let list_verbs = Name::new("pack.list_verbs");
-                        let listed = {
-                            let _span = core.guest_span(GuestPhase::ListVerbs);
-                            attempt.call(core, &list_verbs, &ActInput::default().encode())
-                        };
-                        match ImportAnswer::from_inner_call(listed) {
-                            Ok(listed) => {
-                                let answer = help_answer(cx, core, &listed);
-                                guest.help = GuestHelp::Ready(answer.clone());
-                                answer
-                            }
-                            Err(held_id) => {
-                                drop_guest(core, instance);
-                                return Ok(Ran::stopped(
-                                    RunState::EndedOnHeld {
-                                        held: Some(held_id.0),
-                                    },
+            let answer = if *import == runner::HELP
+                && let Some(help) = &guest.help
+            {
+                help.clone()
+            } else {
+                let number = cursor.consumed() + calls.entries.len() as u64;
+                let new = cursor.is_complete();
+                let writes = guest.writes.get(import).copied();
+                let saved = if new {
+                    None
+                } else {
+                    match cursor.replay_next(import.as_str()) {
+                        Ok(saved) => {
+                            calls.replayed(view, core, stored.run, number, saved, writes)?
+                        }
+                        Err(stop) => {
+                            drop_guest(core, instance);
+                            if matches!(stop, ReplayStop::GateRefused { .. })
+                                && let Some(first) = attempt.first_failure()
+                            {
+                                return Ok(Ran {
+                                    state: first.state.clone(),
+                                    output: first.output.clone(),
                                     calls,
-                                ));
+                                });
                             }
+                            return Err(replay_error(stop));
                         }
                     }
-                    GuestHelp::Absent => unreachable!("checked above"),
-                }
-            } else if cursor.is_complete() {
-                let place = guest.placed_by_input.contains(import).then_some(cx.place);
-                let by_a_body = core.called_by_a_body();
-                let frame = frame_at(place, import, args, &stored.framed, by_a_body);
-                if runner::run_expired() {
-                    drop_guest(core, instance);
-                    return Ok(Ran::stopped(RunState::Expired, calls));
-                }
-                let number = journal.len() as u64 + calls.len() as u64;
-                let (answer, act, entry) = live_import(cx, core, attempt, number, import, &frame)?;
-                calls.push(entry);
-                held = act;
-                answer
-            } else {
-                let saved = match (cursor.replay_next(import.as_str()), attempt.first_failure()) {
-                    // No replay goes past the Gate's refusal: the program's own error stands.
-                    (Err(ReplayStop::GateRefused { .. }), Some(first)) => {
-                        drop_guest(core, instance);
-                        return Ok(first);
-                    }
-                    (saved, _) => saved.map_err(replay_error)?,
                 };
-                self.replayed(view, core, stored.run, cursor.consumed() - 1, saved)?
+                if let Some(answer) = saved {
+                    answer
+                } else {
+                    let place = guest.placed_by_input.contains(import).then_some(cx.place);
+                    let frame =
+                        frame_at(place, import, args, &stored.framed, core.called_by_a_body());
+                    if runner::run_expired() {
+                        drop_guest(core, instance);
+                        return Ok(Ran::stopped(RunState::Expired, calls));
+                    }
+                    let (answer, act) = live_import(core, attempt, import, &frame);
+                    held = act;
+                    if new && !matches!(attempt, Attempt::View(_)) {
+                        calls.record(
+                            number,
+                            cx.at.0,
+                            import,
+                            writes == Some(true),
+                            &answer,
+                            act.is_some(),
+                        )?;
+                    }
+                    answer
+                }
             };
             // Keep the call's actual outcome, even when it used the last of the budget.
             if runner::run_expired() {
@@ -687,59 +817,6 @@ impl CodeModeBody {
                 .expect("the step waits on an import");
             step = runner_step(core, runner::RESUME, resume.encode());
         }
-    }
-
-    /// A journalled answer, as the guest is handed it again.
-    fn replayed(
-        &self,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        run: Id,
-        number: u64,
-        answer: &CallAnswer,
-    ) -> Result<ImportAnswer, Refusal> {
-        Ok(match answer {
-            CallAnswer::Held => ImportAnswer::held(),
-            CallAnswer::Inline(output) => ImportAnswer::Answered {
-                output: output.clone(),
-            },
-            CallAnswer::Kept { handle, len } => {
-                let hash = hex::decode::<32>(handle).map(BlobHash).ok_or_else(|| {
-                    Refusal::new(
-                        words::PROGRAM_FAILED,
-                        "a kept answer's handle does not read",
-                    )
-                })?;
-                ImportAnswer::Answered {
-                    output: core.read_blob(
-                        view,
-                        &call_key(run, number),
-                        &hash,
-                        ByteRange { from: 0, len: *len },
-                    )?,
-                }
-            }
-            CallAnswer::VerbRefused { word }
-            | CallAnswer::GateRefused { word }
-            | CallAnswer::Failed { word } => ImportAnswer::Refused {
-                word: name_of(word),
-            },
-            CallAnswer::NotAtHand { word } => ImportAnswer::DoneNotAtHand {
-                word: name_of(word),
-            },
-            // NEEDS[CMODE-NESTED-ANSWER, CMODE-READ-OR-WRITE]: a read's answer would be asked again through the Gate
-            // under the resuming caller's view, and a write's given by the Gate; today the body cannot tell the two
-            // apart, so neither is asked again (a write is never done twice) and the guest is told it is not at hand.
-            CallAnswer::AnswerWithheld => ImportAnswer::DoneNotAtHand {
-                word: runner::ANSWER_WITHHELD,
-            },
-            CallAnswer::Erased => {
-                return Err(Refusal::new(
-                    words::PROGRAM_FAILED,
-                    "a journalled answer was erased",
-                ));
-            }
-        })
     }
 
     /// `codemode.cancel`: a run that has not finished or been cancelled ends cancelled, by its starter.
@@ -867,18 +944,28 @@ fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
 
 /// Check before keeping even a parked program, and again on every start from storage.
 enum Screened {
-    Python(String),
+    // An empty Python allowlist must be resolved before the screen. Reuse its listing at START.
+    Python(String, Option<InnerCall>),
     JavaScript(String),
 }
 
 fn prepare(
+    core: &dyn CoreCalls,
+    attempt: Attempt<'_>,
     language: ProgramLanguage,
     code: &str,
     imports: &[Name],
     input: &[u8],
 ) -> Result<Screened, Refusal> {
     match language {
-        ProgramLanguage::Python => screen(code, imports),
+        ProgramLanguage::Python => {
+            let listed = imports.is_empty().then(|| attempt.list_verbs(core));
+            match &listed {
+                Some(InnerCall::Done(bytes)) => screen(code, &granted(&catalogue(bytes)))?,
+                _ => screen(code, imports)?,
+            }
+            Ok(Screened::Python(code.to_owned(), listed))
+        }
         ProgramLanguage::JavaScript | ProgramLanguage::TypeScript => {
             std::str::from_utf8(input).map_err(|_| unreadable("the JavaScript input"))?;
             let source = typed_prepare::prepare_js_source_cached(language, code)
@@ -888,24 +975,27 @@ fn prepare(
     }
 }
 
-/// How a guest's built-in `help(...)` import is answered.
-enum GuestHelp {
-    /// The program language has no built-in `help(...)` function (Python); `"help"` is a normal import.
-    Absent,
-    /// JavaScript/TypeScript `codemode.view` with no imports skipped eager `pack.list_verbs`; fetch lazily on demand.
-    Deferred,
-    /// JavaScript/TypeScript `help(...)` answer already built from `pack.list_verbs`.
-    Ready(ImportAnswer),
+fn catalogue(bytes: &[u8]) -> Vec<caller_surface::CatalogVerb> {
+    caller_surface::decode_list_verbs(bytes).unwrap_or_default()
 }
 
-/// A guest ready to start, and which verbs read their place from their input (`PlaceFrom::Input`).
+fn granted(verbs: &[caller_surface::CatalogVerb]) -> Vec<Name> {
+    verbs
+        .iter()
+        .filter(|v| v.granted && v.not_here.is_none())
+        .map(|v| v.name.clone())
+        .collect()
+}
+
+/// A guest ready to start with the caller's live catalogue.
 struct ReadyGuest {
     start: RunnerStart,
     /// Generated bindings and the async wrapper before the prepared program.
     preamble_lines: u32,
     placed_by_input: BTreeSet<Name>,
-    /// How `help(...)` is answered ([`help_answer`]); [`GuestHelp::Absent`] where the program has no such function.
-    help: GuestHelp,
+    writes: BTreeMap<Name, bool>,
+    /// Python has no built-in `help(...)`: `help` there is an ordinary import.
+    help: Option<ImportAnswer>,
 }
 
 enum StagedGuest {
@@ -938,31 +1028,37 @@ fn stage_guest(
     prepared: Option<Screened>,
 ) -> Result<StagedGuest, Refusal> {
     let input = &stored.guest_input.input;
-    let screened = match prepared {
+    let mut screened = match prepared {
         Some(screened) => screened,
         None => {
             let _span = core.guest_span(GuestPhase::Prepare);
-            prepare(stored.language, &stored.code, &stored.imports, input)?
+            prepare(
+                core,
+                attempt,
+                stored.language,
+                &stored.code,
+                &stored.imports,
+                input,
+            )?
         }
     };
-    // One listing, read as the caller: the JavaScript lane's surface and `help` are made of it, and it says of each
-    // verb the program calls with args where its place is read from. A `codemode.view` block with no imports needs no
-    // verb bindings and no `.d.ts`; if it calls `help(...)`, `run_guest` fetches the listing lazily on demand.
-    let by_a_body = core.called_by_a_body();
-    let by_args = |import: &Name| !is_whole_frame(import, &stored.framed, by_a_body);
-    let view_without_imports = matches!(attempt, Attempt::View(_)) && stored.imports.is_empty();
-    let reads_listing = (!view_without_imports && matches!(screened, Screened::JavaScript(_)))
-        || stored.imports.iter().any(by_args);
-    let listed = if reads_listing {
-        let _span = core.guest_span(GuestPhase::ListVerbs);
-        let list_verbs = Name::new("pack.list_verbs");
-        let listed = attempt.call(core, &list_verbs, &ActInput::default().encode());
-        match ImportAnswer::from_inner_call(listed) {
-            Ok(listed) => Some(listed),
-            Err(held) => return Ok(StagedGuest::Held(held.0)),
+    // Even a whole-frame verb needs a read/write classification for replay. A framed Python
+    // `help` is not a catalogue verb and needs neither that classification nor a place.
+    let listing = match &mut screened {
+        Screened::Python(_, listed @ Some(_)) => listed.take(),
+        Screened::Python(..)
+            if stored.imports.iter().all(|name| {
+                *name == runner::HELP
+                    && is_whole_frame(name, &stored.framed, core.called_by_a_body())
+            }) =>
+        {
+            None
         }
-    } else {
-        None
+        _ => Some(attempt.list_verbs(core)),
+    };
+    let listed = match listing.map(ImportAnswer::from_inner_call).transpose() {
+        Ok(listed) => listed,
+        Err(held) => return Ok(StagedGuest::Held(held.0)),
     };
     let _surface_span = core.guest_span(GuestPhase::Surface);
     let listing = match &listed {
@@ -970,16 +1066,27 @@ fn stage_guest(
         _ => None,
     };
     let mut imports = stored.imports.clone();
+    let mut writes = BTreeMap::new();
+    let journalled = !matches!(attempt, Attempt::View(_));
+    if imports.is_empty() || journalled {
+        let verbs = listing.map(catalogue).unwrap_or_default();
+        if imports.is_empty() {
+            imports = granted(&verbs);
+        }
+        if journalled {
+            writes.extend(verbs.into_iter().map(|v| (v.name, v.writes)));
+        }
+    }
     let mut preamble_lines = 0;
     let (program, input, declarations_dts, placed_by_input, help) = match screened {
-        Screened::Python(code) => (
+        Screened::Python(code, _) => (
             code.into_bytes(),
             forms::encode(&stored.guest_input),
             None,
             listing
                 .map(caller_surface::placed_by_input)
                 .unwrap_or_default(),
-            GuestHelp::Absent,
+            None,
         ),
         Screened::JavaScript(source) => {
             let only = attempt.only(&stored.imports);
@@ -997,10 +1104,7 @@ fn stage_guest(
                 .unwrap_or_default();
             let declarations_dts = declarations_dts.map(|verbs| HELP_DTS.to_owned() + &verbs);
             imports.push(runner::HELP);
-            let help = match listed.as_ref() {
-                Some(listed) => GuestHelp::Ready(help_answer(cx, core, listed)),
-                None => GuestHelp::Deferred,
-            };
+            let help = listed.as_ref().map(|listed| help_answer(cx, core, listed));
             // `var` makes the count visible in the fence's catch block. The last
             // preamble line opens the program's own scope, where it can shadow any binding.
             let mut runnable = format!("{HELP_JS}{prelude}\n");
@@ -1031,6 +1135,7 @@ fn stage_guest(
         start,
         preamble_lines,
         placed_by_input,
+        writes,
         help,
     };
     Ok(StagedGuest::Ready(ready, declarations_dts))
@@ -1042,13 +1147,13 @@ const GUEST_SCRIPT: &str = "program.py";
 /// `script_policy.rs`; the lead's rulings 1 and 2 of the third mend): a coding declaration, a first line naming
 /// another interpreter, eval, exec, a dynamic flow, and a call the closed profile does not resolve are refused. The
 /// calls it may resolve are the run's imports.
-fn screen(code: &str, imports: &[Name]) -> Result<Screened, Refusal> {
+fn screen(code: &str, imports: &[Name]) -> Result<(), Refusal> {
     let allowed = imports
         .iter()
         .map(|name| name.as_str().to_owned())
         .collect();
     match crate::python_screen::screen_program(GUEST_SCRIPT, code, &allowed) {
-        Ok(()) => Ok(Screened::Python(code.to_owned())),
+        Ok(()) => Ok(()),
         Err(why) => Err(Refusal::new(
             words::SCRIPT_REFUSED,
             format!("the program does not clear the screen: {why}"),
@@ -1423,7 +1528,7 @@ fn finish(
     step: RunnerStep,
     said: Option<TrapText>,
     held: Option<Id>,
-    calls: Vec<JournalEntry>,
+    calls: Settled,
 ) -> Result<Ran, Refusal> {
     let state = match step {
         RunnerStep::Done { output } => {
@@ -1468,25 +1573,15 @@ fn replay_error(stop: ReplayStop) -> Refusal {
 // Only the most recent hold can escape the guest. Its id never goes into the
 // runner protocol or the call row; approval is the Gate's business alone.
 fn live_import(
-    cx: &ActContext,
     core: &dyn CoreCalls,
     attempt: Attempt<'_>,
-    number: u64,
     import: &Name,
     frame: &[u8],
-) -> Result<(ImportAnswer, Option<Id>, JournalEntry), Refusal> {
-    let result = attempt.call(core, import, frame);
-    let (answer, held, marker) = match ImportAnswer::from_inner_call(result) {
-        Ok(answer) => {
-            let marker = journal_marker(import, &answer);
-            (answer, None, marker)
-        }
-        Err(act) => (ImportAnswer::held(), Some(act.0), CallAnswer::Held),
-    };
-    let entry = JournalEntry::record(number, import.as_str(), cx.at.0, cx.at.0, marker).map_err(
-        |fault| Refusal::new(words::PROGRAM_FAILED, format!("cannot journal: {fault:?}")),
-    )?;
-    Ok((answer, held, entry))
+) -> (ImportAnswer, Option<Id>) {
+    match ImportAnswer::from_inner_call(attempt.call(core, import, frame)) {
+        Ok(answer) => (answer, None),
+        Err(act) => (ImportAnswer::held(), Some(act.0)),
+    }
 }
 
 // Neither the answer nor a digest of it or the arguments is visible in the journal:

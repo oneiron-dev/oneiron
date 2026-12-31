@@ -2,7 +2,7 @@
 // PORTED FROM crates/oneiron/src/code_run/replay/bridge.rs @ fc850abbb26
 // PORTED FROM crates/oneiron/src/code_run/replay/position.rs @ fc850abbb26
 //! The journal of a run's settled calls and its strict replay (CMODE-I2, CMODE-I3). Each call meets the entry at its
-//! own number, by number and verb, and is answered with the stored answer, never a live effect. An entry keeps no
+//! own number, by number and verb, before the bridge can re-read it or recover a write. An entry keeps no
 //! digest of the call's args: one a reader of the run can compute again confirms a guessed secret in them (the
 //! lead's ruling 4 of the third mend). The check of the args waits on CODEH-N9 (a salt the run's erase takes).
 //! A call that differs stops the replay with `codemode.diverged`. The key of an entry is the run and the call's
@@ -35,9 +35,8 @@ pub enum CallAnswer {
     /// runner's word: replayed as that same answer, never as a refusal or an empty output.
     NotAtHand { word: String },
     /// The verb answered, and the row keeps only this marker: neither the answer's bytes nor any digest of them (a
-    /// reader of the run could test a guess against a digest). The bytes were handed to the guest in the act that
-    /// asked and are not at hand to a replay (the lead's ruling until G100). Added at the end, so the stored forms
-    /// above stay.
+    /// reader of the run could test a guess against a digest). The bridge re-reads through the Gate or recovers
+    /// a completed write from the failed run's end, never from the call row.
     AnswerWithheld,
     /// Still with the Gate. The act's identity is never journalled.
     Held,

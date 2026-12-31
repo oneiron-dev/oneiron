@@ -6,6 +6,7 @@ mod caller_surface;
 mod run_id_view;
 mod stored_ends;
 mod calls_read;
+mod cm6;
 mod gate;
 mod mend;
 mod mend_two;
@@ -107,6 +108,12 @@ impl InProgramGuest for ScriptGuest {
         while let Some(line) = self.lines.get(self.next).cloned() {
             self.next += 1;
             let (op, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+            if op == "fuel" {
+                if self.stopping {
+                    return GuestStep::OutOfFuel;
+                }
+                continue;
+            }
             if op == "stop" {
                 if self.stopping {
                     return GuestStep::Trapped { word: Name::new("test.stopped") };

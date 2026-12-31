@@ -185,11 +185,15 @@ any digest of them.
 ## Choices and departures, marked in the code
 - CHOICE[CMODE-1]: execute and resume run the caller's own code; no model writes it.
 - CHOICE[CMODE-2]: no Grant of its own (and so, today, every nested call is refused: G34).
-- CHOICE[CMODE-3]: a resume answers EVERY journalled call from the journal, a read and a write alike, with the
-  marker that its answer is not at hand (the row keeps only the marker). A resume is a new act, so the Gate's kept
-  answers of the first act do not reach it; asking the Gate again for a write would do it again, and the body cannot
-  tell a read from a write (CMODE-READ-OR-WRITE). Inside one act's re-run (after a hold) the Gate answers an applied inner act `DoneNotAtHand` by itself, and
-  `runner::REPLAY_DIVERGED` ends the act as `codemode.diverged`.
+- CHOICE[CMODE-3] (CM-6, superseding the earlier replay notes): match number and verb first. A mismatch or
+  `runner::REPLAY_DIVERGED` stops the act as `codemode.diverged`. A call row still holds `AnswerWithheld` alone
+  for a success. Only a read identified by the current `pack.list_verbs` is called again, with today's arguments
+  under the resuming caller's Grant. A failed run's end may keep a sealed blob of completed write answers by
+  call number. Only the starter's resume opens it; a legacy write without one stays withheld. A finished end's
+  blob holds only the program result. This does not close the gap between a nested commit and its journal row.
+- An empty import list means all granted verbs available here, resolved at each start. Explicit lists still narrow
+  the runner. Each block of `codemode.view` can request `model_ids` like `codemode.execute`. In a postcard list,
+  a block with the optional true byte uses a distinct source tag so an old block never consumes the next tag.
 - CHOICE[CMODE-4]: the yes before outside code runs is Check-in's ask, stored on that run; until G171 the run is kept
   `AwaitingReview` and nothing releases it (not the key turned off); its starter may cancel it.
 - CHOICE[CMODE-LANE] (the lead's ruling 2 of run 3): a named record is the Owner's own when its writer is a human
@@ -234,7 +238,7 @@ any digest of them.
   them yet (the type check and the search of a kept result are not built).
 - `python_screen` runs on every program (run 4); `script_program`'s budget is not yet joined to the review: it waits
   on the ask (G171) and the runner's names. Of `reach_evidence` only `lane_for` stays (run 4).
-- No call answer is kept any more (`CallAnswer::Kept` stays in the stored form, written by no code; its replay reads
+- No call answer is kept in a call row (`CallAnswer::Kept` stays in the stored form, written by no code; its replay reads
   through the resuming reader's view).
 - `step_checkpoints` and `result_names` left the crate until a caller needs them (PORTED.md keeps their rules).
 - `CodeSource::Vault` stays in the form for the packs that lean on it; it buys no lane (outside code).

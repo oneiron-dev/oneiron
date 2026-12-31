@@ -275,6 +275,7 @@ pub struct CallsSlice {
 /// `codemode.view`: the sources to read for the caller, each answered by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewArgs {
+    #[serde(with = "view_sources")]
     pub sources: Vec<ViewSource>,
 }
 
@@ -298,6 +299,78 @@ pub struct Block {
     pub source: CodeSource,
     #[serde(default = "default_language")]
     pub language: ProgramLanguage,
+    #[serde(
+        default,
+        deserialize_with = "read_model_ids",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub model_ids: bool,
+}
+
+// Postcard has no field boundaries. Inside a list the next source's tag (0 or 1) is not
+// the optional byte of this Block. Keep both old tags byte-for-byte and distinguish an
+// extended block before reading it. Standalone blocks and JSON need no such framing.
+mod view_sources {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    enum Source<Q, B, M> {
+        Question(Q),
+        Code(B),
+        Model(M),
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        sources: &[ViewSource],
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            return sources.serialize(to);
+        }
+        to.collect_seq(sources.iter().map(|source| match source {
+            ViewSource::Question(q) => Source::Question(q),
+            ViewSource::Code(b) if b.model_ids => Source::Model(b),
+            ViewSource::Code(b) => Source::Code(b),
+        }))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<ViewSource>, D::Error> {
+        if from.is_human_readable() {
+            return Vec::deserialize(from);
+        }
+        type Legacy = (
+            String,
+            String,
+            Vec<u8>,
+            Vec<Name>,
+            CodeSource,
+            ProgramLanguage,
+        );
+        type Wire = Source<Question, Legacy, Block>;
+        Vec::<Wire>::deserialize(from)?
+            .into_iter()
+            .map(|source| {
+                Ok(match source {
+                    Wire::Question(q) => ViewSource::Question(q),
+                    Wire::Code((handle, code, input, imports, source, language)) => {
+                        ViewSource::Code(Block {
+                            handle,
+                            code,
+                            input,
+                            imports,
+                            source,
+                            language,
+                            model_ids: false,
+                        })
+                    }
+                    Wire::Model(block) if block.model_ids => ViewSource::Code(block),
+                    Wire::Model(_) => return Err(D::Error::custom("missing model_ids tag")),
+                })
+            })
+            .collect()
+    }
 }
 
 /// The answer of `codemode.view`: one for each source, in the order asked.
