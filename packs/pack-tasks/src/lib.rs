@@ -150,6 +150,9 @@ pub mod jobs {
     /// Armed for one watcher task at its due time: writes the watcher's result. Armed beside a result that waits for
     /// its reviewer, at the time the task names: accepts it when no word came.
     pub const WATCH: Name = Name::new("tasks.watch");
+    /// Armed for one task that is no watcher, at its due moment: while the task has not ended, wakes the partner the
+    /// task keeps, or with none the one it is assigned to.
+    pub const DUE: Name = Name::new("tasks.due");
     /// Hears the pack's own kinds: wakes the reviewer a result was put to, and tells the tracker's filler of each
     /// changed task.
     pub const TRACKER_TELL: Name = Name::new("tasks.tracker.tell");

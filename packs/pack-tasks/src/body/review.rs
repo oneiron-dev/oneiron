@@ -223,14 +223,17 @@ impl Act<'_> {
         self.reviewer_only(task)?;
         let batch = self.accepted(task, waiting)?;
         let ended = self.moved(task.id, TaskState::Done, waiting.attempt, batch)?;
-        Ok(ended.ending_in(receipts::DONE))
+        Ok(task.with_due_disarmed(ended).ending_in(receipts::DONE))
     }
 
     /// The job `tasks.watch` on a result that waits: the rule the task names accepts it once its time has passed.
     pub(super) fn accept_by_rule(&self, task: &Loaded) -> Result<Answer, Refusal> {
         let passed = task.accepted_at().is_some_and(|at| at <= self.cx.at);
         match task.in_review().filter(|_| passed) {
-            Some((_, waiting)) => done(&true, self.accepted(task, waiting)?),
+            Some((_, waiting)) => {
+                let ended = done(&true, self.accepted(task, waiting)?)?;
+                Ok(task.with_due_disarmed(ended))
+            }
             None => done(&false, Batch::new()),
         }
     }

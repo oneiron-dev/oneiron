@@ -49,6 +49,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![
         JobDecl::new(jobs::ASK_CUTOFF, When::PerArming).at_its_subject().under_power(jobs::ASK_CUTOFF),
         JobDecl::new(jobs::WATCH, When::PerArming).at_its_subject().under_power(jobs::WATCH),
+        JobDecl::new(jobs::DUE, When::PerArming).at_its_subject().under_power(jobs::DUE),
         // The one job that hears: the pack's own kinds, for the tracker's filler, and its reports for the reviewers.
         JobDecl::hearing(jobs::TRACKER_TELL).under_power(jobs::TRACKER_TELL),
     ];
@@ -60,12 +61,14 @@ pub fn declaration() -> Declaration {
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant the pack asks for itself: its three jobs, its entry for the board, and the read of the rows they read.
+    // The Grant the pack asks for itself: its four jobs, its entry for the board, and the read of the rows they read.
     d.ports_filled = vec![ports::BOARD_SECTION];
     d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ, crate::HAND_IN_CUT].into_iter().collect() };
+    d.grant_asked.powers.insert(jobs::DUE);
     // The companion of the task's maker is the default partner.
     d.grant_asked.powers.insert(Name::new("people.read"));
-    // A reviewer's wake is the pack's own act; held, it is asked of the holders of the power, then of the Owners.
+    // A wake, a reviewer's or the one at a task's due moment, is the pack's own act: held, it is asked of the
+    // holders of the power, then of the Owners.
     d.grant_asked.powers.insert(crate::DISPATCH_WAKE);
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // A task names its parent task by its id in hex (`Meta::fields`): Memory's delete and erase of a parent take
@@ -171,6 +174,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),
         write(jobs::WATCH, form::ARMED, form::JOB_DONE, Undo::Unstated),
+        write(jobs::DUE, form::ARMED, form::JOB_DONE, Undo::Unstated),
         // The entry that hears: only the core calls it, it is never held and reaches no guarded effect. It may call
         // the tracker's filler.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::TRACKER_TELL, form::HEARD, form::JOB_DONE, classes::STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) }.calling(ports::TRACKER, ports::TRACKER_CHANGED),

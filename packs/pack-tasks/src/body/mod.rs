@@ -299,6 +299,7 @@ impl TasksBody {
             v if v == &verbs::BY_ORIGIN => act.by_origin(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),
+            v if v == &jobs::DUE => act.due_wake(input),
             v if v == &jobs::TRACKER_TELL => act.tracker_tell(input),
             v if v == &verbs::BOARD_SECTION => act.board_section(input),
             _ => Err(refuse(

@@ -1,6 +1,7 @@
 //! The moves of a task: create, assign, accept, take, decline, report, wait, give back, refuse, finish, redo, fail,
 //! cancel, a habit's check-in and the watcher's job. Each writes the fact, the report or the result of its row in
-//! the design's table of moves, and nothing else; the state is read, never written.
+//! the design's table of moves, and nothing else; the state is read, never written. The job of a task's due moment
+//! stands beside them: it writes no row of the pack's own and has someone woken.
 // PORTED FROM crates/oneiron/src/task_verb/highway.rs, highway_accept.rs, highway_block.rs, highway_post.rs,
 // highway_redo.rs, highway_report.rs, highway_status.rs, lifecycle_facade.rs, cancel_settlement.rs and
 // watch_task.rs @ fc850abbb26 (the rules; the queue, the lease and the receipts around them are the core's)
@@ -16,14 +17,15 @@ use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArg
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
-use crate::{PACK, jobs, keys, kinds, purposes, receipts, revisions, verbs, words};
+use crate::{DISPATCH_WAKE, PACK, jobs, keys, kinds, purposes, receipts, revisions, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
-use core_pack_api::{Answer, armed_about};
+use core_pack_api::{ActInput, Answer, InnerCall, armed_about};
+use forms_dispatch::{Cause, WakeArgs};
 
 /// A day on the recording clock, for a habit's streak.
 const DAY_MS: u64 = 86_400_000;
@@ -39,6 +41,17 @@ impl Manager {
             Self::Owner(by) => Fact::Assigned { to, by, replaces, sets_aside },
             Self::Lead(by) => Fact::LeadAssigned { to, by, replaces, sets_aside },
         }
+    }
+}
+
+impl Loaded {
+    /// The answer of a move that ends the task: the job of its due moment is armed no more. A watcher's due moment is
+    /// `tasks.watch`'s, and this leaves it alone.
+    pub(super) fn with_due_disarmed(&self, answer: Answer) -> Answer {
+        if self.meta.watch || self.meta.due.is_none() {
+            return answer;
+        }
+        answer.disarming(jobs::DUE, task_key(self.id))
     }
 }
 
@@ -359,6 +372,9 @@ impl Act<'_> {
         let answer = done(&created, batch)?;
         Ok(match (watch, due) {
             (true, Some(due)) if !created.already_stood => answer.arming(jobs::WATCH, task_key(task), due),
+            (false, Some(due)) if !created.already_stood => {
+                answer.arming(jobs::DUE, task_key(task), due)
+            }
             _ => answer,
         })
     }
@@ -1367,7 +1383,8 @@ impl Act<'_> {
         }
         let (own, draft) = self.result(task.id, task.place, Some(holder.attempt), Outcome::Done, args.result.clone(), Some(&args))?;
         let batch = Batch::new().expect(id_key(&kinds::RESULT, task.id, own), Expected::Absent).put(draft);
-        self.moved(task.id, TaskState::Done, Some(holder.attempt), batch)
+        let ended = self.moved(task.id, TaskState::Done, Some(holder.attempt), batch)?;
+        Ok(task.with_due_disarmed(ended))
     }
 
     /// `tasks.redo`: the owner sets the result aside and assigns again; the old result stays as a row. While a result
@@ -1408,7 +1425,15 @@ impl Act<'_> {
         if !args.text.is_empty() {
             batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);
         }
-        self.moved(task.id, TaskState::Assigned, None, batch)
+        let answer = self.moved(task.id, TaskState::Assigned, None, batch)?;
+        // A result the owner sets aside had ended the task and disarmed its due moment: one still ahead is armed again.
+        // A result its reviewer sends back had ended nothing: what the create armed still stands.
+        Ok(match task.meta.due {
+            Some(due) if task.state == TaskState::Done && !task.meta.watch && due > self.cx.at => {
+                answer.arming(jobs::DUE, task_key(task.id), due)
+            }
+            _ => answer,
+        })
     }
 
     /// `tasks.fail`: the owner closes the task as failed. The result names no try.
@@ -1418,7 +1443,8 @@ impl Act<'_> {
         self.owner_only(&task)?;
         self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;
         let (_, draft) = self.result(task.id, task.place, None, Outcome::Failed, args.text, None)?;
-        self.moved(task.id, TaskState::Failed, None, Batch::new().put(draft))
+        let ended = self.moved(task.id, TaskState::Failed, None, Batch::new().put(draft))?;
+        Ok(task.with_due_disarmed(ended))
     }
 
     /// `tasks.cancel`: the Cancelled fact. A cancel wins over an assign or an accept that did not see it.
@@ -1445,6 +1471,7 @@ impl Act<'_> {
         Ok(match (task.meta.role, task.meta.watch) {
             (Role::Ask, _) if task.meta.ask.as_ref().is_some_and(|spec| spec.until.is_some()) => answer.disarming(jobs::ASK_CUTOFF, task_key(task.id)),
             (_, true) if task.meta.due.is_some() => answer.disarming(jobs::WATCH, task_key(task.id)),
+            (_, false) if task.meta.due.is_some() => answer.disarming(jobs::DUE, task_key(task.id)),
             _ => answer,
         })
     }
@@ -1491,6 +1518,46 @@ impl Act<'_> {
         let key = id_key(&kinds::RESULT, task.id, Id::of(purposes::ROW, &[&task.id.to_stored(), b"watch"]));
         let row = ResultRow { task: task.id, attempt: None, outcome: Outcome::Done, text: String::new(), by: self.me(), behind: None, judged: None };
         done(&true, Batch::new().expect(key.clone(), Expected::Absent).put(self.draft(&kinds::RESULT, key, task.place, &row)?))
+    }
+
+    /// The job `tasks.due`, armed for one task that is no watcher, at its due moment. While the task has not ended it
+    /// wakes the partner the task keeps, or with none the one the task is assigned to, ONCE: `dispatch.wake` keeps one
+    /// wake for a person and a cause, and the cause is the task. The wake is the pack's own act, as a reviewer's is.
+    /// Held, it stands, asked of the holders of the power first and of the Owners then, and one yes runs it; refused
+    /// (no installed pack keeps wakes), it wakes nobody. The job is done either way.
+    pub fn due_wake(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        let task = ready!(self.own_job_task(&jobs::DUE, input));
+        let Some(task) = task.filter(|task| {
+            !task.meta.watch
+                && !task.state.is_end()
+                && task.meta.due.is_some_and(|due| due <= self.cx.at)
+        }) else {
+            return done(&false, Batch::new());
+        };
+        let Some(who) = task.meta.partner.or(task.standing.assignee) else {
+            return done(&false, Batch::new());
+        };
+        let wake = WakeArgs {
+            agent: who,
+            cause: Cause {
+                kind: kinds::TASK,
+                row: task_key(task.id),
+            },
+            line: None,
+            class: None,
+            job: None,
+            from: Some(task_key(task.id)),
+        };
+        let input = ActInput {
+            place: Some(task.place),
+            args: postcard::to_allocvec(&wake).expect("a wake encodes: plain data"),
+            ..ActInput::default()
+        };
+        let woken = match self.core.call_verb(&DISPATCH_WAKE, &input.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => true,
+            InnerCall::Refused(_) => false,
+        };
+        done(&woken, Batch::new())
     }
 
     /// The task a firing of one of the pack's armed jobs is about: it is armed about the task's row, or about a row
