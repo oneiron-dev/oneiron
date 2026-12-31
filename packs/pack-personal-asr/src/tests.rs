@@ -10,6 +10,10 @@ use crate::{declaration, keys, kinds, other, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::store::BlobHash;
+use crate::{
+    LocalLmPolicy, PostEditFallback, PostEditOptions, PostEditRoute, build_local_post_edit_prompt,
+    post_edit_deterministic, post_edit_with_local_lm, verify_local_post_edit_reply,
+};
 use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("asr.pure_test");
@@ -165,6 +169,243 @@ fn personal_asr_form_walker_covers_every_declared_verb() {
     let mut probe = core_pack_api::FormNames::default();
     crate::forms(&mut probe);
     probe.against(&crate::declaration()).unwrap();
+}
+
+#[test]
+fn false_starts_drop_out_but_an_ordinary_stutter_keeps_one_word() {
+    let options = PostEditOptions::default();
+    let raw = "um the the uh Blink build";
+    let edit = post_edit_deterministic(raw, &[], &options);
+    assert_eq!(edit.raw_text, raw);
+    assert_eq!(edit.edited_text, "Blink build");
+    assert_eq!(edit.fillers_removed, 4);
+    assert!(edit.changed && !edit.used_local_lm && edit.fallback_reason.is_none());
+
+    let raw = "erm, take the THE umbrella, UHM, go go ahead ah with `uh_var`";
+    let edit = post_edit_deterministic(raw, &[], &options);
+    assert_eq!(
+        edit.edited_text,
+        "Take the umbrella, go ahead with `uh_var`"
+    );
+    assert_eq!(edit.fillers_removed, 5);
+}
+
+#[test]
+fn literals_are_opaque_to_filler_glossary_spacing_and_case_edits() {
+    let raw = "`um  blink , uh` and http://um/blink https://uh/blink?a=ah /blink/um `uh_var`";
+    let edit = post_edit_deterministic(raw, &["Blink".into()], &PostEditOptions::default());
+    assert_eq!(edit.edited_text, raw);
+    assert!(!edit.changed);
+    assert_eq!(edit.fillers_removed, 0);
+    assert!(edit.glossary_hits.is_empty());
+}
+
+#[test]
+fn dictation_spacing_and_sentence_case_preserve_line_breaks_and_identifiers() {
+    let raw = "  hello\t there , friends  ! how  are you ?\n\nmy_var  : ok ; done .\nfoo.rs";
+    let edit = post_edit_deterministic(raw, &[], &PostEditOptions::default());
+    assert_eq!(
+        edit.edited_text,
+        "Hello there, friends! How are you?\n\nmy_var: ok; done.\nfoo.rs"
+    );
+}
+
+#[test]
+fn hotwords_match_whole_words_and_longest_first_regardless_of_vault_order() {
+    let mut names = [
+        "Tiny",
+        "TinyLID",
+        "Oneiron",
+        "Hegel",
+        "Anneal",
+        "Blink",
+        "Blink Team",
+        "TinyLID",
+    ]
+    .map(String::from);
+    let options = PostEditOptions::default();
+    let raw = "tiny lid and oneiron with hegel and anneal";
+    let edit = post_edit_deterministic(raw, &names, &options);
+    assert_eq!(
+        edit.edited_text,
+        "TinyLID and Oneiron with Hegel and Anneal"
+    );
+    assert_eq!(
+        edit.glossary_hits,
+        ["Anneal", "Hegel", "Oneiron", "TinyLID"]
+    );
+
+    let raw = "the blink team blinked at tinyLID, tinylid and unblink, not blink_2";
+    let edit = post_edit_deterministic(raw, &names, &options);
+    assert_eq!(
+        edit.edited_text,
+        "The Blink Team blinked at TinyLID, TinyLID and unblink, not blink_2"
+    );
+    assert_eq!(edit.glossary_hits, ["Blink Team", "TinyLID"]);
+    names.reverse();
+    assert_eq!(post_edit_deterministic(raw, &names, &options), edit);
+}
+
+#[test]
+fn cleanup_switches_can_leave_a_transcript_alone() {
+    let raw = "\tuh hi hi  oneiron !\n";
+    let options = PostEditOptions {
+        remove_fillers: false,
+        normalize_glossary: false,
+        clean_punctuation: false,
+        ..Default::default()
+    };
+    let edit = post_edit_deterministic(raw, &["Oneiron".into()], &options);
+    assert_eq!(edit.edited_text, raw);
+    assert!(edit.glossary_hits.is_empty());
+    assert_eq!(edit.fillers_removed, 0);
+}
+
+proptest! {
+    #[test]
+    fn an_outside_route_by_default_never_receives_a_prompt(s in any::<String>()) {
+        let raw = format!("\t um oneiron {s}\r\n");
+        let names = ["Oneiron".into()];
+        let options = PostEditOptions::default();
+        let mut calls = 0;
+        let edit = post_edit_with_local_lm(
+            &raw,
+            &names,
+            &options,
+            PostEditRoute::OutsideCloud,
+            LocalLmPolicy::default(),
+            |_| {
+                calls += 1;
+                Some("outside".into())
+            },
+        );
+        prop_assert_eq!(calls, 0);
+        prop_assert_eq!(edit.raw_text.as_bytes(), raw.as_bytes());
+        prop_assert_eq!(edit.changed, edit.edited_text != raw);
+        prop_assert!(!edit.used_local_lm);
+        let mut expected = post_edit_deterministic(&raw, &names, &options);
+        expected.fallback_reason = Some(PostEditFallback::OutsideRouteRefused);
+        prop_assert_eq!(edit, expected);
+    }
+}
+
+#[test]
+fn the_prompt_limits_are_bytes_and_term_count_and_precede_invocation() {
+    let options = PostEditOptions {
+        max_input_bytes: 4,
+        max_glossary_terms: 1,
+        ..Default::default()
+    };
+    assert!(build_local_post_edit_prompt("éé", &["Name".into()], &options).is_ok());
+    assert!(build_local_post_edit_prompt("a", &["A".into(), "B".into()], &options).is_err());
+    assert!(build_local_post_edit_prompt("a", &["Oversized".into()], &options).is_err());
+    let raw = "éé!";
+    let edit = post_edit_with_local_lm(
+        raw,
+        &[],
+        &options,
+        PostEditRoute::LocalOnThisMachine,
+        LocalLmPolicy::default(),
+        |_| panic!("an over-limit transcript reached the model"),
+    );
+    assert_eq!(edit.fallback_reason, Some(PostEditFallback::PromptTooLarge));
+    assert_eq!(edit.raw_text.as_bytes(), raw.as_bytes());
+    assert!(!edit.used_local_lm);
+}
+
+#[test]
+fn a_verified_edit_gets_vault_spelling_and_spacing_but_undo_is_the_original() {
+    let raw = "\t um, tiny lid are ready for café\r\n";
+    let edit = post_edit_with_local_lm(
+        raw,
+        &["TinyLID".into()],
+        &PostEditOptions::default(),
+        PostEditRoute::LocalOnThisMachine,
+        LocalLmPolicy::default(),
+        |prompt| {
+            assert!(prompt.contains(raw) && prompt.contains("TinyLID"));
+            Some("tiny  lid is\t ready for café .".into())
+        },
+    );
+    assert_eq!(edit.raw_text.as_bytes(), raw.as_bytes());
+    assert_eq!(edit.edited_text, "TinyLID is ready for café.");
+    assert_eq!(edit.glossary_hits, ["TinyLID"]);
+    assert!(edit.changed && edit.used_local_lm);
+    assert_eq!(edit.fallback_reason, None);
+}
+
+#[test]
+fn only_explicit_opt_in_permits_an_outside_attempt() {
+    let raw = "No change.";
+    let edit = post_edit_with_local_lm(
+        raw,
+        &[],
+        &PostEditOptions::default(),
+        PostEditRoute::OutsideCloud,
+        LocalLmPolicy {
+            allow_outside: true,
+        },
+        |_| Some(raw.to_owned()),
+    );
+    assert!(edit.used_local_lm && !edit.changed);
+    assert_eq!(edit.raw_text, raw);
+    assert_eq!(edit.fallback_reason, None);
+}
+
+#[test]
+fn every_failed_attempt_keeps_undo_and_reports_why_it_used_deterministic_cleanup() {
+    use PostEditFallback::*;
+    let raw = " um, please send the café notes to oneiron before lunch today\n";
+    let options = PostEditOptions::default();
+    let names = ["Oneiron".into()];
+    let expansion = "é".repeat(150);
+    for (reply, reason) in [
+        (None, ModelUnavailable),
+        (Some(" \n\t"), EmptyReply),
+        (Some(" Sure, here you go"), MetaChatterRejected),
+        (Some("Here is the cleaned transcript:"), MetaChatterRejected),
+        (Some("I cannot help"), MetaChatterRejected),
+        (Some("AS AN AI ..."), MetaChatterRejected),
+        (Some("```text\nnotes\n```"), MetaChatterRejected),
+        (Some(expansion.as_str()), HallucinatedExpansion),
+        (Some("Send notes"), TruncatedReply),
+        (
+            Some("Send the café notes to /tmp before lunch today"),
+            ProtectedSpanChanged,
+        ),
+    ] {
+        let edit = post_edit_with_local_lm(
+            raw,
+            &names,
+            &options,
+            PostEditRoute::LocalOnThisMachine,
+            LocalLmPolicy::default(),
+            |_| reply.map(String::from),
+        );
+        assert_eq!(edit.fallback_reason, Some(reason));
+        assert_eq!(edit.raw_text.as_bytes(), raw.as_bytes());
+        assert!(!edit.used_local_lm);
+        assert_eq!(
+            edit.edited_text,
+            "Please send the café notes to Oneiron before lunch today\n"
+        );
+    }
+}
+
+#[test]
+fn reply_limits_count_characters_not_bytes_and_discount_filler_words() {
+    let raw = "um um um uh uh uh erm ah um uh uh ah café now";
+    let reply = "Café now";
+    assert_eq!(
+        verify_local_post_edit_reply(raw, reply).as_deref(),
+        Ok(reply)
+    );
+    let edge = "é".repeat(61);
+    assert!(verify_local_post_edit_reply(&"a".repeat(20), &edge).is_ok());
+    assert_eq!(
+        verify_local_post_edit_reply(&"é".repeat(20), &(edge + "!")),
+        Err(PostEditFallback::HallucinatedExpansion)
+    );
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

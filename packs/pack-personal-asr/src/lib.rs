@@ -11,6 +11,7 @@ mod body;
 mod declaration;
 pub mod forms;
 pub mod gpu_forms;
+pub mod post_edit;
 pub mod rows;
 pub mod scoring;
 pub mod slot_forms;
@@ -20,6 +21,11 @@ mod tests;
 
 pub use body::AsrBody;
 pub use declaration::declaration;
+pub use post_edit::{
+    LocalLmPolicy, PostEditError, PostEditFallback, PostEditOptions, PostEditResult, PostEditRoute,
+    build_local_post_edit_prompt, post_edit_deterministic, post_edit_with_local_lm,
+    verify_local_post_edit_reply,
+};
 
 use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
