@@ -4,8 +4,8 @@ use crate::experiment_forms as target;
 use crate::forms::names as form;
 use crate::training_forms;
 use crate::{
-    EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, HUB_TAKER, HUB_TAKER_TAKE, NO_FILLER, PACK,
-    fit_kinds, keys, kinds, port, receipt_words, verbs, words,
+    EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, HUB_TAKER, HUB_TAKER_TAKE, KIND_TRIAL_OUTPUT,
+    NO_FILLER, PACK, fit_kinds, keys, kinds, port, receipt_words, verbs, words,
 };
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
@@ -68,15 +68,22 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// One version is an Entity of Memory with a text document, found by the core's search by its words; the three
+/// One version is an Entity of Memory with an indexed text document. The four
 /// tables of the pack's own hold ids, states, moments and a file's path, and each row goes with its version: its
-/// key starts with the version's stored id, and the version's kind names the three as erased with it.
+/// key starts with the version's stored id, and the version's kind names all four as erased with it.
 /// Each row is read by the readers of the version's Entity: it names the version as its source (put in the same
 /// batch at a birth). A load is also a Record of Memory's, written from the version: the kind another pack hears.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut skill = KindDecl::new(kinds::SKILL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     skill.indexed.words = true;
-    skill.erased_with = vec![kinds::STATE, kinds::LOAD_ROW, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    skill.erased_with = vec![
+        kinds::STATE,
+        kinds::LOAD_ROW,
+        kinds::FILE,
+        KIND_TRIAL_OUTPUT,
+        KIND_LINEAGE,
+        KIND_ARCHIVE_MARK,
+    ];
     let beside = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let load = KindDecl::new(kinds::LOAD, TABLE_RECORD, Shape::Record);
     vec![
@@ -85,6 +92,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         beside(kinds::STATE).both_stand(),
         beside(kinds::LOAD_ROW),
         beside(kinds::FILE),
+        beside(KIND_TRIAL_OUTPUT),
     ]
 }
 
@@ -106,10 +114,28 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::TARGET_MAKE, target::names::MAKE_REQUEST, target::names::MADE).filling(target::PORT, target::MAKE),
         VerbDecl::read(verbs::TARGET_RUN, target::names::RUN_REQUEST, target::names::RAN).filling(target::PORT, target::RUN),
         VerbDecl::read(verbs::TARGET_COMPARE, target::names::COMPARE_REQUEST, target::names::COMPARE_BYTES).filling(target::PORT, target::COMPARE),
-        // A load records what a run was shown: no verb takes that back. The three answers name the content hash, a
+        // A load records what a run was shown: no verb takes that back. These answers name the content hash, a
         // fingerprint of the text: they are not kept for a repeat of the call, so an erase leaves none behind.
         VerbDecl { answer_not_kept: true, ..write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay) },
         VerbDecl { answer_not_kept: true, ..write(verbs::SAVE, form::SAVE_ARGS, form::SAVED, by(verbs::ARCHIVE)) },
+        VerbDecl {
+            answer_not_kept: true,
+            ..write(
+                verbs::FROM_TALK,
+                form::FROM_TALK_ARGS,
+                form::FROM_TALK_SAVED,
+                by(verbs::ARCHIVE),
+            )
+        },
+        VerbDecl {
+            answer_not_kept: true,
+            ..write(
+                verbs::RECORD_OUTPUT,
+                form::RECORD_OUTPUT_ARGS,
+                form::OUTPUT_RECORDED,
+                Undo::OneWay,
+            )
+        },
         VerbDecl { answer_not_kept: true, ..write(verbs::FORK, form::FORK_ARGS, form::SAVED, by(verbs::ARCHIVE)) },
         // The entry that fills `hubs.taker` / `hubs.taker.take` for fetched skills.
         write(
@@ -191,7 +217,20 @@ fn ask_on_more_needs_hook() -> HookDecl {
 /// (the brief gives `skills.mark_stale` to no member: it is the pack's own act on a deleted source, and until the
 /// pack hears that delete a person who administers the place calls it).
 fn role_presets() -> Vec<RolePreset> {
-    let member = [verbs::GET, verbs::LIST, verbs::FIND, verbs::LOADS, verbs::CALL, verbs::LOAD, verbs::SAVE, verbs::FORK, verbs::ARCHIVE, verbs::RESTORE];
+    let member = [
+        verbs::GET,
+        verbs::LIST,
+        verbs::FIND,
+        verbs::LOADS,
+        verbs::CALL,
+        verbs::LOAD,
+        verbs::SAVE,
+        verbs::FROM_TALK,
+        verbs::RECORD_OUTPUT,
+        verbs::FORK,
+        verbs::ARCHIVE,
+        verbs::RESTORE,
+    ];
     let admin = [verbs::ADMIT, verbs::REJECT, verbs::REVERT, verbs::MARK_STALE];
     vec![
         RolePreset { role: roles::MEMBER, powers: member.to_vec() },

@@ -34,6 +34,10 @@ pub mod names {
     pub const LOAD_ARGS: Name = Name::new("skills.form.load_args");
     pub const LOADED: Name = Name::new("skills.form.loaded");
     pub const SAVE_ARGS: Name = Name::new("skills.form.save_args");
+    pub const FROM_TALK_ARGS: Name = Name::new("skills.form.from_talk_args");
+    pub const FROM_TALK_SAVED: Name = Name::new("skills.form.from_talk_saved");
+    pub const RECORD_OUTPUT_ARGS: Name = Name::new("skills.form.record_output_args");
+    pub const OUTPUT_RECORDED: Name = Name::new("skills.form.output_recorded");
     pub const FORK_ARGS: Name = Name::new("skills.form.fork_args");
     pub const SAVED: Name = Name::new("skills.form.saved");
     pub const VERSION_ARGS: Name = Name::new("skills.form.version_args");
@@ -151,6 +155,53 @@ pub struct SaveArgs {
         deserialize_with = "tail"
     )]
     pub written_from: Vec<RowKey>,
+}
+
+/// `skills.from_talk`: cite the selection in order, supplying a file or naming one to extract.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromTalkArgs {
+    pub messages: Vec<RowKey>,
+    pub file: Option<String>,
+    pub name: Option<String>,
+    pub hint: Option<String>,
+    pub files: Vec<FilePart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromTalkSaved {
+    pub saved: Saved,
+    pub cited: Vec<RowKey>,
+    pub neighbours: Vec<Id>,
+}
+
+/// `skills.record_output`: the first answer to one occurrence of a campaign case.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordOutputArgs {
+    pub campaign: Id,
+    pub skill: Id,
+    pub case: RowKey,
+    pub output: RowKey,
+    pub measures: Vec<crate::experiment_forms::RunMeasure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputRecorded {
+    pub campaign: Id,
+    pub skill: Id,
+    pub hash: String,
+    pub case: RowKey,
+    pub output: RowKey,
+}
+
+/// The occurrence pins both the case key and its row version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrialOutputRow {
+    pub campaign: Id,
+    pub skill: Id,
+    pub hash: String,
+    pub occurrence: Id,
+    pub output: RowKey,
+    pub measures: Vec<crate::experiment_forms::RunMeasure>,
 }
 
 /// `skills.fork`: a new version made from `parent` under a name and a version of its own. `file`: the changed

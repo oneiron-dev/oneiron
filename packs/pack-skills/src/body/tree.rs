@@ -2,7 +2,7 @@
 //! as the content hash names them.
 
 use super::read::file_bytes;
-use super::{Act, Version, content_hash, files_at, no_such_skill, refuse};
+use super::{Act, Version, content_hash, files_visible_at, no_such_skill, refuse};
 use crate::forms::FilePart;
 use crate::words;
 use core_pack_api::base::register::Refusal;
@@ -20,7 +20,7 @@ impl PinnedFiles {
         let text = text(act, version)?;
         let mut files = Vec::new();
         // In key order: a file's number is its place in the byte order of the version's paths.
-        for (number, file) in files_at(act.view, &act.cx.place, version.id) {
+        for (number, file) in files_visible_at(act.view, &act.cx.place, version.id) {
             let bytes = file_bytes(act, version.id, number, &file)?;
             files.push(FilePart {
                 path: file.path,

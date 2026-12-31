@@ -1,17 +1,17 @@
-//! The three entries that fill the experiment loop's port `experiment.target` for a skill a model is trained by. The
+//! The three entries that fill the experiment loop's port `experiment.target` for a skill. The
 //! campaign's thing is one version of the skill, by its row. Its versions include descendants by both forks and
 //! same-name saves, each by its content hash. None of the three writes: the candidate was saved before, and
-//! `train.test` measured both versions. The loop reads the output's row itself and scores it.
+//! `skills.record_output` or `train.test` measured both versions. The loop reads the output's row itself and scores it.
 
 use super::read::{hash_bytes, read as answer};
 use super::tree::PinnedFiles;
-use super::{Act, Version, decode, encode, no_such_skill, refuse, skill_key};
+use super::{Act, Version, decode, encode, no_such_skill, refuse, skill_key, trial_output_key};
 use crate::experiment_forms::{
     CompareBytes, CompareRequest, Made, MakeRequest, OCCUPIED_MS, Ran, RunMeasure, RunRequest,
     VersionHash,
 };
 use crate::fork_identity::fork_instruction_text;
-use crate::forms::FilePart;
+use crate::forms::{FilePart, TrialOutputRow};
 use crate::needs::CapabilitySurface;
 use crate::training_forms::{self as training, Outcome, RunSeen, Runs, Test, occurrence};
 use crate::words;
@@ -34,9 +34,8 @@ fn predecessors(version: &Version) -> Vec<Id> {
 
 /// The campaign's skill or a descendant. Even after reaching the root, check every
 /// branch for a protected ancestor, including versions marked after the fork.
-// CHOICE[skills-target]: `life::is_optimizer_target` also keeps out a skill no mark and no birth calls standard. Today
-// every skill is such a one (no verb writes the mark or the birth it asks for), and a campaign brings nothing into use:
-// its verdict waits for an admit. That half of the rule is owed where a verdict would admit without a person.
+// CHOICE[skills-target]: a campaign brings nothing into use. Unlike automatic admission,
+// measurement can include an unmarked written skill, but never a protected one.
 fn one_of<'a>(
     versions: &'a [Version],
     thing: &RowKey,
@@ -81,7 +80,7 @@ fn by_hash(hash: VersionHash) -> impl Fn(&Version) -> bool {
 
 /// `experiment.target.make`: the candidate is the version the change names.
 pub(crate) fn make(act: &Act, args: MakeRequest) -> Result<Answer, Refusal> {
-    let (hash, version) = linked(&act.versions(), &args)?;
+    let (hash, version) = linked(&act.versions_visible(), &args)?;
     answer(&Made { hash, version })
 }
 
@@ -114,7 +113,7 @@ fn linked(versions: &[Version], args: &MakeRequest) -> Result<(VersionHash, RowK
 
 /// `experiment.target.compare`: the text and the program of a version.
 pub(crate) fn compare(act: &Act, args: CompareRequest) -> Result<Answer, Refusal> {
-    let versions = act.versions();
+    let versions = act.versions_visible();
     let version = one_of(&versions, &args.thing, by_hash(args.version))?;
     let (text, files) = PinnedFiles::read(act, version)?.into_parts();
     let bytes = comparable(&text, files, &version.surface())?;
@@ -139,13 +138,33 @@ fn comparable(
 /// followed the version. The digest is the loop's to make, from the output's own row: this entry is not given that row,
 /// which is sealed, and says none.
 pub(crate) fn run(act: &Act, args: RunRequest) -> Result<Answer, Refusal> {
-    let versions = act.versions();
+    let versions = act.versions_visible();
     let version = one_of(&versions, &args.thing, by_hash(args.version))?;
-    let case = act.view.get(&args.case).ok_or_else(|| {
+    let case = act.visible_row(&args.case).ok_or_else(|| {
         let why = "the row of the case is not shown at this place";
         Refusal::new(words::NOT_MEASURED, why)
     })?;
     let case = occurrence(&args.case, case.version());
+    let key = trial_output_key(version.id, args.campaign, case);
+    if let Some(row) = act.visible_row(&key) {
+        let trial = row.read_in_form::<TrialOutputRow>().ok().filter(|trial| {
+            trial.campaign == args.campaign
+                && trial.skill == version.id
+                && trial.hash == version.meta.hash
+                && trial.occurrence == case
+        });
+        let Some(trial) = trial else {
+            return refuse(
+                words::NOT_MEASURED,
+                "the trial does not match this version and case",
+            );
+        };
+        return answer(&Ran {
+            output: trial.output,
+            digest: [0; 32],
+            measures: trial.measures,
+        });
+    }
     let Runs { runs } = asked(act, &training::LIST, &())?;
     let runs = runs
         .into_iter()

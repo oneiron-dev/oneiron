@@ -25,6 +25,10 @@ pub(super) fn skills<W: FormWalker>(w: &mut W) {
     w.form::<LoadArgs>(names::LOAD_ARGS);
     w.form::<Loaded>(names::LOADED);
     w.form::<SaveArgs>(names::SAVE_ARGS);
+    w.form::<FromTalkArgs>(names::FROM_TALK_ARGS);
+    w.form::<FromTalkSaved>(names::FROM_TALK_SAVED);
+    w.form::<RecordOutputArgs>(names::RECORD_OUTPUT_ARGS);
+    w.form::<OutputRecorded>(names::OUTPUT_RECORDED);
     w.form::<ForkArgs>(names::FORK_ARGS);
     w.form::<Saved>(names::SAVED);
     w.form::<VersionArgs>(names::VERSION_ARGS);

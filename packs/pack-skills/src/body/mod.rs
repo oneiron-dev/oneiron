@@ -167,19 +167,65 @@ pub(crate) fn load_key(id: Id, run: Id) -> RowKey {
     under(kinds::LOAD_ROW, id, &[b"/load/", &run.to_stored()])
 }
 
+pub(crate) fn trial_output_key(skill: Id, campaign: Id, case_occurrence: Id) -> RowKey {
+    under(
+        crate::KIND_TRIAL_OUTPUT,
+        skill,
+        &[
+            b"/trial/",
+            &campaign.to_stored(),
+            b"/",
+            &case_occurrence.to_stored(),
+        ],
+    )
+}
+
 /// The key of a version's file: its place among the version's files in path order. A path is a name its author
 /// chose, and a key outlives its row (a receipt and an erase mark keep it): no word of content sits in a key.
 pub(crate) fn file_key(id: Id, number: u32) -> RowKey {
     under(kinds::FILE, id, &[b"/file/", &number.to_be_bytes()])
 }
 
+/// Rows in the call's scope and at its enclosing scopes are visible, subject to the act's view.
+/// Sibling projects and other worlds are not. Life changes use only the first direction.
+pub(crate) fn visible_at(row_place: &Place, call_place: &Place) -> bool {
+    row_place.is_inside(call_place) || call_place.is_inside(row_place)
+}
+
 /// The files of a version, as `view` gives them inside `place`, in key order: each with its number.
 pub(crate) fn files_at(view: &dyn View, place: &Place, id: Id) -> Vec<(u32, crate::forms::FileRow)> {
-    view.scan(&kinds::FILE, &[id.to_stored().as_slice(), b"/file/"].concat())
-        .into_iter()
-        .filter(|(_, row)| row.place.is_inside(place))
-        .filter_map(|(key, row)| Some((u32::from_be_bytes(key.get(key.len().checked_sub(4)?..)?.try_into().ok()?), row.read_in_form().ok()?)))
-        .collect()
+    files_matching(view, id, |row| row.place.is_inside(place))
+}
+
+pub(crate) fn files_visible_at(
+    view: &dyn View,
+    place: &Place,
+    id: Id,
+) -> Vec<(u32, crate::forms::FileRow)> {
+    if *place == Place::whole_world(place.world) {
+        return files_at(view, place, id);
+    }
+    files_matching(view, id, |row| visible_at(&row.place, place))
+}
+
+fn files_matching(
+    view: &dyn View,
+    id: Id,
+    matches: impl Fn(&Row) -> bool,
+) -> Vec<(u32, crate::forms::FileRow)> {
+    view.scan(
+        &kinds::FILE,
+        &[id.to_stored().as_slice(), b"/file/"].concat(),
+    )
+    .into_iter()
+    .filter(|(_, row)| matches(row))
+    .filter_map(|(key, row)| {
+        Some((
+            u32::from_be_bytes(key.get(key.len().checked_sub(4)?..)?.try_into().ok()?),
+            row.read_in_form().ok()?,
+        ))
+    })
+    .collect()
 }
 
 pub(crate) fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
@@ -247,6 +293,12 @@ impl Act<'_> {
         self.setting(key).and_then(|value| value.as_name().cloned())
     }
 
+    pub fn visible_row(&self, key: &RowKey) -> Option<Row> {
+        self.view
+            .get(key)
+            .filter(|row| visible_at(&row.place, &self.cx.place))
+    }
+
     /// A version by its id, as this act's view gives it and inside the call's place.
     pub fn version(&self, id: Id) -> Option<Version> {
         version_at(self.view, &self.cx.place, id)
@@ -254,8 +306,16 @@ impl Act<'_> {
 
     /// A version by its id as its own rows hold it, with no look at the other versions of its name: for a check
     /// that it is shown, and for what a version says of itself (its parent, its origin).
-    pub fn stored(&self, id: Id) -> Option<Version> {
-        stored_version_at(self.view, &self.cx.place, id)
+    pub fn stored_visible(&self, id: Id) -> Option<Version> {
+        stored_version_visible_at(self.view, &self.cx.place, id)
+    }
+
+    pub fn version_visible(&self, id: Id) -> Option<Version> {
+        version_visible_at(self, id)
+    }
+
+    pub fn versions_visible(&self) -> Vec<Version> {
+        versions_visible_at(self.view, &self.cx.place)
     }
 
     /// The proved writer of this act and its moment, for every row the act writes.
@@ -293,10 +353,27 @@ pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Versi
 }
 
 fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
-    let row = view.get(&skill_key(id)).filter(|row| row.kind == kinds::SKILL && row.place.is_inside(place))?;
+    read_version(view, id, |at| at.is_inside(place))
+}
+
+fn version_visible_at(act: &Act, id: Id) -> Option<Version> {
+    act.stored_visible(id)?;
+    act.versions_visible().into_iter().find(|v| v.id == id)
+}
+
+fn stored_version_visible_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
+    read_version(view, id, |at| visible_at(at, place))
+}
+
+fn read_version(view: &dyn View, id: Id, includes: impl Fn(&Place) -> bool) -> Option<Version> {
+    let row = view
+        .get(&skill_key(id))
+        .filter(|row| row.kind == kinds::SKILL && includes(&row.place))?;
     let body = row.read::<EntityBody>()?;
     let meta = meta_of(body.fields.get(FIELD)?)?;
-    let state_row = view.get(&state_key(id)).filter(|state| state.place.is_inside(place))?;
+    let state_row = view
+        .get(&state_key(id))
+        .filter(|state| includes(&state.place))?;
     let state = state_row.read_in_form::<StateRow>().ok()?;
     Some(Version { id, row, name: body.label, tier: meta.protected, meta, state_row, stored: state.state, state })
 }
@@ -304,10 +381,18 @@ fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> 
 /// Every version `view` gives inside `place`, in key order: one state row stands for each version, and its key
 /// begins with the version's stored id.
 pub(crate) fn versions_at(view: &dyn View, place: &Place) -> Vec<Version> {
+    settled_versions(view, |id| stored_version_at(view, place, id))
+}
+
+pub(crate) fn versions_visible_at(view: &dyn View, place: &Place) -> Vec<Version> {
+    settled_versions(view, |id| stored_version_visible_at(view, place, id))
+}
+
+fn settled_versions(view: &dyn View, read: impl Fn(Id) -> Option<Version>) -> Vec<Version> {
     let mut versions: Vec<Version> = view
         .scan(&kinds::STATE, &[])
         .into_iter()
-        .filter_map(|(key, _)| stored_version_at(view, place, Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
+        .filter_map(|(key, _)| read(Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
         .collect();
     settle(&mut versions);
     fold_tier(&mut versions);
@@ -396,6 +481,13 @@ impl CompiledBody for SkillsBody {
             write::load(&act, decode(&args, "the arguments of skills.load")?)
         } else if name == &verbs::SAVE {
             write::save(&act, decode(&args, "the arguments of skills.save")?)
+        } else if name == &verbs::FROM_TALK {
+            write::from_talk(&act, decode(&args, "the arguments of skills.from_talk")?)
+        } else if name == &verbs::RECORD_OUTPUT {
+            write::record_output(
+                &act,
+                decode(&args, "the arguments of skills.record_output")?,
+            )
         } else if name == &verbs::FORK {
             write::fork(&act, decode(&args, "the arguments of skills.fork")?)
         } else if name == &verbs::TAKE_FETCHED {

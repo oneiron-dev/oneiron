@@ -43,6 +43,9 @@ pub const PACK: Name = Name::new("skills");
 /// Its kinds of row.
 pub use forms_skills::kinds;
 
+/// The first recorded output of one skill version on one campaign case.
+pub const KIND_TRIAL_OUTPUT: Name = Name::new("skills.trial_output");
+
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
@@ -54,6 +57,8 @@ pub mod verbs {
     /// It writes the kind of row of this name.
     pub const LOAD: Name = super::kinds::LOAD;
     pub const SAVE: Name = Name::new("skills.save");
+    pub const FROM_TALK: Name = Name::new("skills.from_talk");
+    pub const RECORD_OUTPUT: Name = Name::new("skills.record_output");
     pub const FORK: Name = Name::new("skills.fork");
     pub const ADMIT: Name = Name::new("skills.admit");
     pub const REJECT: Name = Name::new("skills.reject");
@@ -64,7 +69,7 @@ pub mod verbs {
     /// The entry that fills the context board's port `board.section`: the skills a turn's message finds. Only the
     /// core calls it.
     pub const BOARD_SECTION: Name = Name::new("skills.board_section");
-    /// The three entries that fill the experiment loop's port `experiment.target` for a skill a model is trained by.
+    /// The three entries that fill the experiment loop's port `experiment.target` for a skill.
     /// Only that loop calls them.
     pub const TARGET_MAKE: Name = Name::new("skills.target.make");
     pub const TARGET_RUN: Name = Name::new("skills.target.run");
@@ -149,7 +154,22 @@ pub mod receipt_words {
     pub const RESTORED: Name = Name::new("skills.restored");
     pub const LOADED: Name = Name::new("skills.loaded");
 
-    pub const ALL: &[Name] = &[ADMITTED, CODE_NOT_TESTED_YET, CANDIDATE, CANDIDATE_ON_HIT, DUPLICATE, STALE, REVERTED, REJECTED, ARCHIVED, RESTORED, LOADED];
+    pub const OUTPUT_RECORDED: Name = Name::new("skills.output_recorded");
+
+    pub const ALL: &[Name] = &[
+        ADMITTED,
+        CODE_NOT_TESTED_YET,
+        CANDIDATE,
+        CANDIDATE_ON_HIT,
+        DUPLICATE,
+        STALE,
+        REVERTED,
+        REJECTED,
+        ARCHIVED,
+        RESTORED,
+        LOADED,
+        OUTPUT_RECORDED,
+    ];
 }
 
 /// The words a refusal of this pack can end in.
@@ -193,6 +213,8 @@ pub mod words {
     pub const NOT_A_FORK: Name = Name::new("skills.not_a_fork");
     /// No test of the campaign that the caller is shown holds an answer of that version to that case.
     pub const NOT_MEASURED: Name = Name::new("skills.not_measured");
+    /// This campaign already holds the first output for the skill and case occurrence.
+    pub const ALREADY_MEASURED: Name = Name::new("skills.already_measured");
     /// The campaign's tests asked one case by more than one plan.
     pub const SEVERAL_PLANS: Name = Name::new("skills.several_plans");
 
@@ -216,6 +238,7 @@ pub mod words {
         LOAD_ERASED,
         NOT_A_FORK,
         NOT_MEASURED,
+        ALREADY_MEASURED,
         SEVERAL_PLANS,
     ];
 }

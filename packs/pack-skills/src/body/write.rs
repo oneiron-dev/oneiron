@@ -7,22 +7,31 @@
 //! of the bytes decides nothing: the proved writer of the act and the fit step decide the state at birth.
 
 use super::tree::{self, PinnedFiles};
-use super::{Act, Meta, Version, encode, file_key, hex, in_use, load_key, no_such_skill, refuse, skill_key, state_key, surface_of, version_at, versions_at};
+use super::{
+    Act, Meta, Version, encode, file_key, hex, in_use, load_key, no_such_skill, refuse, skill_key,
+    state_key, surface_of, trial_output_key, version_at, versions_at,
+};
 use crate::fit_rule::{FitInput, FitKind, FitOutcome, ScanGovernance, ScanRisk, ScanVerdict, StaticScan, fit_package};
 use crate::fork_identity::fork_instruction_text;
 use crate::forms::{
-    ExpectedPackage, Fetched, FilePart, FileRow, ForkArgs, LoadArgs, LoadSeen, Loaded, Moved,
-    Needs, Origin, Role, SAVE_SOURCES_AT_MOST, SaveArgs, Saved, SkillState, StateRow, Taken,
+    ExpectedPackage, Fetched, FilePart, FileRow, ForkArgs, FromTalkArgs, FromTalkSaved, LoadArgs,
+    LoadSeen, Loaded, Moved, Needs, Origin, OutputRecorded, RecordOutputArgs, Role,
+    SAVE_SOURCES_AT_MOST, SaveArgs, Saved, SkillState, StateRow, Taken, TrialOutputRow,
     VersionArgs,
 };
 use crate::life::{self, Move};
 use crate::needs::{admit_widens_needs, permission_labels};
 use crate::skill_file::{CallTarget, FileRole, read_skill_file};
-use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
+use crate::{
+    KIND_TRIAL_OUTPUT, fit_kinds, keys, kinds, receipt_words, talk_selection, verbs, words,
+};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::pack::warnings::CODE_NOT_TESTED_YET as NOT_TESTED_YET;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
+use core_pack_api::rows::memory::{
+    EntityBody, EntityId, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY,
+    WriteContext, WriterClass, record_key,
+};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{
@@ -175,6 +184,7 @@ struct Birth {
     /// The tier mark this birth brings: a person's `protected: true` at a save, or the tier of a fork's parents.
     mark: Option<bool>,
     origin: Origin,
+    force_candidate: bool,
     parent: Option<Id>,
     also: Option<Id>,
     standing_scan: Option<StaticScan>,
@@ -182,17 +192,22 @@ struct Birth {
     expected: Option<ExpectedPackage>,
 }
 
-/// `skills.save`.
-pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
-    if args.written_from.len() > SAVE_SOURCES_AT_MOST {
+fn check_sources(sources: &[RowKey]) -> Result<(), Refusal> {
+    if sources.len() > SAVE_SOURCES_AT_MOST {
         return refuse(
             words::PAST_CEILING,
             format!("a skill names at most {SAVE_SOURCES_AT_MOST} source rows"),
         );
     }
-    if args.written_from.iter().any(|source| source.key.is_empty()) {
+    if sources.iter().any(|source| source.key.is_empty()) {
         return refuse(words::INPUT_UNREADABLE, "a source row needs a nonempty key");
     }
+    Ok(())
+}
+
+/// `skills.save`.
+pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
+    check_sources(&args.written_from)?;
     // Memory checks that the writer is shown each named source when it puts the Entity.
     args.written_from.sort_unstable();
     args.written_from.dedup();
@@ -207,6 +222,7 @@ pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
     let (saved, batch, word) = birth(
         act,
         Birth {
+            force_candidate: false,
             text: args.file,
             files: args.files,
             written_from: args.written_from,
@@ -222,11 +238,167 @@ pub(crate) fn save(act: &Act, mut args: SaveArgs) -> Result<Answer, Refusal> {
     done(&saved, batch, word)
 }
 
+/// Read through the same scoped view for extraction and for neighbour selection. Even a supplied
+/// file must cite only rows shown to the caller.
+fn message_text(act: &Act, key: &RowKey) -> Result<String, Refusal> {
+    let Some(row) = act.visible_row(key) else {
+        return refuse(
+            words::INPUT_UNREADABLE,
+            "a selected message is not shown here",
+        );
+    };
+    if let Some(record) = row.read::<RecordBody>() {
+        if !record.text.is_empty() {
+            return Ok(record.text);
+        }
+        let fields: Vec<_> = record
+            .fields
+            .into_values()
+            .filter(|s| !s.is_empty())
+            .collect();
+        return Ok(fields.join("\n"));
+    }
+    if let Some(mut entity) = row.read::<EntityBody>() {
+        if key.table == TABLE_ENTITY
+            && let Some(id) = Id::from_stored(&key.key)
+            && let Some(text) = act.memory().read_document(act.view, EntityId(id))
+        {
+            entity.label.push('\n');
+            entity.label.push_str(&text);
+        }
+        return Ok(entity.label);
+    }
+    Ok(String::from_utf8(row.body).unwrap_or_default())
+}
+
+fn neighbours(act: &Act, said: &[&str], hint: Option<&str>) -> Vec<Id> {
+    let versions = act.versions_visible();
+    let candidates = versions
+        .iter()
+        .filter(|v| {
+            !matches!(
+                v.state.state,
+                SkillState::Replaced | SkillState::Archived | SkillState::Rejected
+            )
+        })
+        .map(|v| talk_selection::NeighbourCandidate {
+            key: v.id,
+            name: &v.name,
+            description: &v.meta.description,
+            replaced: false,
+        });
+    talk_selection::nearest_skills(
+        said,
+        hint,
+        candidates,
+        talk_selection::SCAN_LIMIT_DEFAULT,
+        talk_selection::NEIGHBOURS_DEFAULT,
+    )
+}
+
+/// Keep the talk in the body. Quote its one-line summary as a JSON scalar so punctuation in
+/// conversation can never introduce a frontmatter field.
+fn talk_file(
+    name: Option<&str>,
+    hint: Option<&str>,
+    said: &[&str],
+    cited: &[RowKey],
+) -> Result<String, Refusal> {
+    let name = name.unwrap_or_default().trim();
+    let breaks_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if name.is_empty() || name.chars().any(breaks_line) {
+        return refuse(
+            words::FILE_UNREADABLE,
+            "a skill extracted from talk needs a one-line name",
+        );
+    }
+    let hint = hint.map(str::trim);
+    let summary = hint.or_else(|| {
+        said.iter()
+            .flat_map(|s| s.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+    });
+    let mut summary = summary.unwrap_or_default().replace(breaks_line, " ");
+    summary.truncate(summary.floor_char_boundary(crate::skill_file::DESCRIPTION_MAX_BYTES));
+    let description = if summary.trim().is_empty() {
+        "Extracted from conversation."
+    } else {
+        summary.trim()
+    };
+    let mut body = String::from("# From conversation\n");
+    for text in hint.into_iter().chain(said.iter().copied()) {
+        body.push('\n');
+        body.push_str(text);
+        body.push('\n');
+    }
+    let seed_hash = hex(&ContentHash::of(&encode(&(&body, cited))).0);
+    let version = talk_selection::talk_version(&seed_hash);
+    let name = serde_json::to_string(name).expect("a string encodes");
+    let description = serde_json::to_string(description).expect("a string encodes");
+    Ok(format!(
+        "---\nname: {name}\ndescription: {description}\nversion: {version}\n---\n{body}"
+    ))
+}
+
+/// `skills.from_talk`: the selection is evidence for a candidate, not an admission decision.
+pub(crate) fn from_talk(act: &Act, args: FromTalkArgs) -> Result<Answer, Refusal> {
+    check_sources(&args.messages)?;
+    let hint = args.hint.as_deref();
+    talk_selection::check_selection(&args.messages, hint, talk_selection::HINT_MAX_BYTES_DEFAULT)
+        .map_err(|fault| {
+            use talk_selection::SelectionFault::*;
+            let why = match fault {
+                NoMessage => "select at least one message",
+                MessageTwice => "a message was selected twice",
+                HintBlankOrLong => "the extraction hint is blank or too long",
+            };
+            Refusal::new(words::INPUT_UNREADABLE, why)
+        })?;
+    let said = args
+        .messages
+        .iter()
+        .map(|key| message_text(act, key))
+        .collect::<Result<Vec<_>, _>>()?;
+    let snippets: Vec<_> = said.iter().map(String::as_str).collect();
+    let neighbours = neighbours(act, &snippets, hint);
+    let cited = talk_selection::cited_sources(&args.messages);
+    let text = match args.file {
+        Some(file) => file,
+        None => talk_file(args.name.as_deref(), hint, &snippets, &cited)?,
+    };
+    let (saved, batch, word) = birth(
+        act,
+        Birth {
+            text,
+            files: args.files,
+            written_from: cited.clone(),
+            mark: None,
+            origin: Origin::FromTalk,
+            force_candidate: true,
+            parent: None,
+            also: None,
+            standing_scan: None,
+            advisory_ids: Vec::new(),
+            expected: None,
+        },
+    )?;
+    done(
+        &FromTalkSaved {
+            saved,
+            cited,
+            neighbours,
+        },
+        batch,
+        word,
+    )
+}
+
 /// `skills.fork`: the parent's pinned files, or the ones handed in for them, under a name and a version of the
 /// fork's own. The identity is changed in `SKILL.md` before the tree is hashed, and the parent's stored needs are
 /// declared again in it.
 pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
-    let parent = act.version(args.parent).ok_or_else(no_such_skill)?;
+    let parent = act.version_visible(args.parent).ok_or_else(no_such_skill)?;
     let second = match args.also {
         Some(second_id) if second_id == args.parent => {
             return refuse(
@@ -234,7 +406,8 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
                 "a fork cannot name the same parent twice",
             );
         }
-        Some(second_id) => Some(act.version(second_id).ok_or_else(no_such_skill)?),
+        // version_visible checks stored_visible and folds later marks on the second name too.
+        Some(second_id) => Some(act.version_visible(second_id).ok_or_else(no_such_skill)?),
         None => None,
     };
     if args.name == parent.name {
@@ -261,6 +434,7 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let (saved, batch, word) = birth(
         act,
         Birth {
+            force_candidate: false,
             text,
             files,
             written_from: Vec::new(),
@@ -299,6 +473,7 @@ pub(crate) fn take_fetched(act: &Act, args: Fetched) -> Result<Answer, Refusal> 
     let (saved, batch, word) = birth(
         act,
         Birth {
+            force_candidate: false,
             text,
             files,
             written_from: Vec::new(),
@@ -408,7 +583,7 @@ fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     // no call lets a body check its bytes against the file its pack's declaration pins (SKILLS-SHIPPED-PIN).
     let shipped = matches!(born.origin, Origin::Shipped { .. });
     let a_body_may = act.in_a_persons_act() && !shipped && !code && (protected != Some(true) || act.flag(&keys::PROTECTED_AGENT_ADMIT));
-    let state = life::born(by_a_person || a_body_may, ready);
+    let state = life::born(!born.force_candidate && (by_a_person || a_body_may), ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
     let analysis = if scan_hit && fit.outcome == FitOutcome::Ready {
@@ -689,10 +864,83 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
     }
 }
 
+fn check_measures(measures: &[crate::experiment_forms::RunMeasure]) -> Result<(), Refusal> {
+    if measures.len() > 64 {
+        return refuse(words::PAST_CEILING, "one trial has at most 64 measures");
+    }
+    let mut axes = std::collections::BTreeSet::new();
+    for measure in measures {
+        let axis = &measure.axis;
+        if axis.is_empty() || axis.len() > 128 || axis.chars().any(char::is_control) {
+            return refuse(
+                words::INPUT_UNREADABLE,
+                "an axis is 1 to 128 bytes without controls",
+            );
+        }
+        if !axes.insert(axis) {
+            return refuse(words::INPUT_UNREADABLE, "a trial names an axis twice");
+        }
+    }
+    Ok(())
+}
+
+/// `skills.record_output`: the first answer stands, including across competing commits.
+pub(crate) fn record_output(act: &Act, args: RecordOutputArgs) -> Result<Answer, Refusal> {
+    let version = act.version_visible(args.skill).ok_or_else(no_such_skill)?;
+    let Some(case) = act.visible_row(&args.case) else {
+        return refuse(words::INPUT_UNREADABLE, "the trial case is not shown here");
+    };
+    if act.visible_row(&args.output).is_none() {
+        return refuse(
+            words::INPUT_UNREADABLE,
+            "the trial output is not shown here",
+        );
+    }
+    check_measures(&args.measures)?;
+    let occurrence = crate::training_forms::occurrence(&args.case, case.version());
+    let key = trial_output_key(version.id, args.campaign, occurrence);
+    if act.visible_row(&key).is_some() {
+        return refuse(
+            words::ALREADY_MEASURED,
+            "this campaign already holds the first trial",
+        );
+    }
+    let trial = TrialOutputRow {
+        campaign: args.campaign,
+        skill: version.id,
+        hash: version.meta.hash,
+        occurrence,
+        output: args.output,
+        measures: args.measures,
+    };
+    let sources = [
+        skill_key(version.id),
+        args.case.clone(),
+        trial.output.clone(),
+    ];
+    let batch = beside_from(
+        act,
+        Batch::new().expect(key.clone(), Expected::Absent),
+        &sources,
+        key,
+        KIND_TRIAL_OUTPUT,
+        act.cx.place,
+        &trial,
+    )?;
+    let recorded = OutputRecorded {
+        campaign: trial.campaign,
+        skill: trial.skill,
+        hash: trial.hash,
+        case: args.case,
+        output: trial.output,
+    };
+    done(&recorded, batch, receipt_words::OUTPUT_RECORDED)
+}
+
 /// `skills.load`: the run is shown exactly the hash it names. A version in use loads; one replaced since loads
 /// for the run that loaded it while it was in use; a stale one does not load.
 pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
-    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    let version = act.version_visible(args.skill).ok_or_else(no_such_skill)?;
     if version.meta.hash != args.hash {
         return refuse(words::HASH_MOVED, "the hash named is not the hash of this version");
     }
@@ -717,7 +965,7 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
             let origin = [b"load/".as_slice(), &version.id.to_stored(), &args.run.to_stored(), if before.is_some() { b"/whole".as_slice() } else { b"" }].concat();
             let field = hex(&serde_json::to_vec(&seen).expect("plain data"));
             let record = NewRecord {
-                place: version.row.place,
+                place: act.cx.place,
                 text: String::new(),
                 fields: [(super::FIELD_LOAD.to_owned(), field)].into(),
                 source: source_of(&writer),
@@ -736,7 +984,7 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
                     from.push(source);
                 }
             }
-            beside_from(act, batch, &from, key, kinds::LOAD_ROW, version.row.place, &seen).map_err(|refusal| match refusal.word.as_str() {
+            beside_from(act, batch, &from, key, kinds::LOAD_ROW, act.cx.place, &seen).map_err(|refusal| match refusal.word.as_str() {
                 "memory.row_erased" => Refusal::new(words::LOAD_ERASED, "this run's load of this version was erased: the erase closed its key for good; load it in a new run"),
                 _ => refusal,
             })?
@@ -762,5 +1010,22 @@ pub(crate) fn ask_on_more_needs(decl: &Declaration, cx: &ActContext, view: &dyn 
         HookOutcome::Ask { question: "skills.admit.ask_on_more_needs: this candidate names more needs than the version in use".to_owned() }
     } else {
         HookOutcome::Continue
+    }
+}
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn extracted_words_cannot_add_fields_or_break_utf8_at_the_description_limit(
+        prefix in "(?s).{0,100}",
+        padding in 1320..1380usize,
+    ) {
+        let text = format!("{prefix}{}\nrole: callable", "雀".repeat(padding));
+        let cited = [RowKey::new(TABLE_ENTITY, vec![1])];
+        let file = talk_file(Some("one: #1"), None, &[&text], &cited).unwrap();
+        let parsed = read_skill_file(&file).unwrap();
+        proptest::prop_assert_eq!(parsed.name, "one: #1");
+        proptest::prop_assert_eq!(parsed.role, FileRole::Knowledge);
+        proptest::prop_assert!(file.contains(&text));
     }
 }

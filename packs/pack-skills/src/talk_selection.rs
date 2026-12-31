@@ -19,8 +19,8 @@ pub const RATIONALE_MAX_BYTES: usize = 1024;
 /// nothing.
 const TOKEN_MIN_CHARS: usize = 3;
 /// The prefix of a version made from talk, and the hex characters of the content hash it carries.
-const TALK_VERSION_PREFIX: &str = "convert-";
-const TALK_VERSION_HASH_HEX: usize = 16;
+const TALK_VERSION_PREFIX: &str = "talk-";
+const TALK_VERSION_HASH_HEX: usize = 12;
 
 /// Why a selection is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub fn cited_sources<K: Ord + Clone>(sources: &[K]) -> Vec<K> {
     sources.iter().filter(|source| seen.insert(*source)).cloned().collect()
 }
 
-/// The version of a skill made from talk names its content: `convert-` and the first 16 hex characters of its
+/// The version of a skill made from talk names its content: `talk-` and the first 12 hex characters of its
 /// content hash. Two contents give two versions with no counter to read.
 pub fn talk_version(content_hash_hex: &str) -> String {
     let cut = content_hash_hex.len().min(TALK_VERSION_HASH_HEX);

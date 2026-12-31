@@ -52,7 +52,9 @@ pub(crate) fn file_bytes(act: &Act, id: Id, number: u32, file: &FileRow) -> Resu
 
 /// The bytes of the file of a version at `path`; `None`: the version has no such file.
 fn file_at(act: &Act, id: Id, path: &str) -> Option<Result<Vec<u8>, Refusal>> {
-    let (number, file) = super::files_at(act.view, &act.cx.place, id).into_iter().find(|(_, file)| file.path == path)?;
+    let (number, file) = super::files_visible_at(act.view, &act.cx.place, id)
+        .into_iter()
+        .find(|(_, file)| file.path == path)?;
     Some(file_bytes(act, id, number, &file))
 }
 
@@ -67,7 +69,7 @@ fn within(text: &str, max: usize, what: &str) -> Result<(), Refusal> {
 
 /// `skills.get`; with `text`, the version's pinned files whole.
 pub(crate) fn get(act: &Act, args: GetArgs) -> Result<Answer, Refusal> {
-    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    let version = act.version_visible(args.skill).ok_or_else(no_such_skill)?;
     let whole = args.text.then(|| PinnedFiles::read(act, &version)).transpose()?;
     let (text, files) = whole.map(PinnedFiles::into_parts).unzip();
     read(&Got {
@@ -89,7 +91,13 @@ pub(crate) fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         args.name.as_ref().is_none_or(|name| &version.name == name)
             && if args.states.is_empty() { version.state.state == SkillState::InUse } else { args.states.contains(&version.state.state) }
     };
-    let seen: Vec<_> = act.versions().iter().filter(|version| wanted(version)).take(at_most(args.count)).map(Version::seen).collect();
+    let seen: Vec<_> = act
+        .versions_visible()
+        .iter()
+        .filter(|version| wanted(version))
+        .take(at_most(args.count))
+        .map(Version::seen)
+        .collect();
     read(&seen)
 }
 
@@ -121,7 +129,24 @@ pub(crate) fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
 /// The versions in use that the core's search finds by `words`, in the search's own order (by score, then by
 /// key); with no word, every version in use, in key order. The cut is the body's, after hits of other kinds dropped.
 fn in_use_by_words(act: &Act, words: &str) -> Vec<Version> {
-    let mut in_use: BTreeMap<Id, Version> = act.versions().into_iter().filter(|version| version.state.state == SkillState::InUse).map(|version| (version.id, version)).collect();
+    let mut in_use = BTreeMap::new();
+    let mut places = BTreeMap::<_, Vec<_>>::new();
+    for version in act.versions_visible() {
+        if version.state.state == SkillState::InUse {
+            places
+                .entry(version.name.clone())
+                .or_default()
+                .push(version.row.place);
+            in_use.insert(version.id, version);
+        }
+    }
+    // Shadow before matching words: a hit on the wider version alone cannot bypass an override.
+    in_use.retain(|_, version| {
+        let here = &version.row.place;
+        !places[&version.name]
+            .iter()
+            .any(|at| at != here && at.is_inside(here))
+    });
     if words.trim().is_empty() {
         return in_use.into_values().collect();
     }
@@ -212,7 +237,7 @@ pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
         .filter_map(|(_, row)| row.read_in_form::<LoadSeen>().ok())
         .filter(|load| args.run.is_none_or(|run| load.run == run))
         // A load names its version's hash: it is given only to a reader who is shown the version.
-        .filter(|load| act.stored(load.skill).is_some())
+        .filter(|load| act.stored_visible(load.skill).is_some())
         .take(LOADS_AT_MOST)
         .collect();
     read(&seen)
@@ -222,7 +247,7 @@ pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
 /// its sandbox tier. Nothing is run here: the runner makes the program's calls as its caller's own acts.
 pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     within(&args.arguments, ARGUMENTS_MAX_BYTES, "the arguments of a call")?;
-    let version = act.version(args.skill).ok_or_else(no_such_skill)?;
+    let version = act.version_visible(args.skill).ok_or_else(no_such_skill)?;
     if version.meta.hash != args.hash {
         return refuse(words::HASH_MOVED, "the hash named is not the hash of this version");
     }
@@ -253,8 +278,13 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
         parent: version.parent(),
         also: version.also(),
     };
-    let tier = callable_tier(&version.id, ancestor(&version), |id| act.stored(*id).map(|parent| ancestor(&parent)))
-        .map_err(|fault| Refusal::new(words::NOT_CALLABLE, format!("the ancestry of this callable does not read: {fault:?}")))?;
+    let tier = callable_tier(&version.id, ancestor(&version), |id| {
+        act.stored_visible(*id).map(|parent| ancestor(&parent))
+    })
+    .map_err(|fault| {
+        let why = format!("the ancestry of this callable does not read: {fault:?}");
+        Refusal::new(words::NOT_CALLABLE, why)
+    })?;
     let tier = if tier == GuestTier::Foreign { Tier::Foreign } else { Tier::Native };
     read(&Resolved {
         skill: version.id,
