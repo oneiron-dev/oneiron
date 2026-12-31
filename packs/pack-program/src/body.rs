@@ -1,6 +1,6 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::bench::{isolate_clippy_target_env, plan_placement};
+use crate::bench::{isolate_clippy_target_env, plan_placement_with_env};
 use crate::forms::{
     Differs, HandInArgs, JobSeen, JobStarted, LandArgs, LandSent, LandState, LandingAfter,
     LandingBefore, LandingReceipt, LandingSeen, LiveRequest, ProcessAnswer, ProcessRequest,
@@ -474,7 +474,10 @@ impl ProgramBody {
             + 1;
         let request = Self::request(cx, core, &asked)?;
         let (job, placement) = match job {
-            None => (None, plan_placement(&asked.command, &[])),
+            None => {
+                let placement = plan_placement_with_env(&asked.command, &[], &asked.env);
+                (None, placement)
+            }
             Some(job) => match job::start(cx, core, &asked, &request, job)? {
                 Start::Served(served) => {
                     let ended = Started {

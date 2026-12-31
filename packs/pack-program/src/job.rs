@@ -12,7 +12,7 @@
 //! THE STOP: [`crate::verbs::STOP`] ends a run's whole group of processes through the host ([`PORT_STOP`]).
 //! What the end cannot do (the wake, the store) never costs the run its end: the receipt names it beside the end.
 
-use crate::bench::{PlacementPlan, plan_placement};
+use crate::bench::{PlacementPlan, plan_placement_with_env};
 use crate::body::{last_line, out, receipts, seen, verdict};
 use crate::forms::{
     InputRow, JobAsked, JobRow, OutputSeen, ProcessRequest, ReceiptRow, RunArgs, RunRow, RunSeen,
@@ -196,7 +196,7 @@ pub(crate) fn start(
     job: JobAsked,
 ) -> Result<Start, Refusal> {
     let paths: Vec<&str> = job.inputs.iter().map(String::as_str).collect();
-    let placement = plan_placement(&asked.command, &paths);
+    let placement = plan_placement_with_env(&asked.command, &paths, &asked.env);
     let step = if job.inputs.is_empty() {
         None
     } else {
@@ -218,6 +218,12 @@ pub(crate) fn start(
             placement.memory_class.as_str().into(),
         ));
         platform.push(("min_ram_gib".into(), placement.min_ram_gib.to_string()));
+        if let Some(key) = &placement.clippy_selection_key {
+            platform.push(("clippy_selection_key".into(), key.clone()));
+        }
+        if placement.clippy_clean_target_required {
+            platform.push(("clippy_clean_target_required".into(), "true".into()));
+        }
         Some(StepRow { platform, inputs })
     };
     if let Some(step) = &step

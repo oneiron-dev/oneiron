@@ -3,6 +3,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::pack_holder;
+use pack_program::bench::plan_placement;
 use pack_program::forms::{JobAsked, ProcessAnswer, RunAsked, RunRead, RunSeen, StartSeen, State};
 use pack_program::{HOST, PACK, PATH, body, declaration, verbs};
 use pack_talk::forms::{ReadRoomArgs, RoomPage, TurnMark};
@@ -16,7 +17,7 @@ struct Home {
     steps: Steps,
     resident: LetIn,
     room: Id,
-    _programs: Service,
+    programs: Service,
 }
 
 impl Home {
@@ -50,7 +51,7 @@ impl Home {
             steps,
             resident,
             room,
-            _programs: programs,
+            programs,
         }
     }
 
@@ -139,6 +140,37 @@ fn what_an_end_asks_the_owner_for_is_done_at_his_yes() {
     let (_, refused) = home.vault.confirm_every_open_ask();
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(home.wakes(), [[home.resident.person.0]]);
+}
+
+/// A run that is no kept job is placed by its environment too: what lints in it is in the selection that both its
+/// target folder and its placement name.
+#[test]
+fn bench_cache_a_plain_clippy_run_is_placed_by_the_environment_it_is_asked_with() {
+    let mut home = Home::new();
+    home.vault.never_ask_for_reversible_work();
+    let asked = RunAsked {
+        work: "lint".into(),
+        worktree: "/wt".into(),
+        command: "cargo clippy --no-deps -p pack-a".into(),
+        expect: String::new(),
+        env: vec![
+            ("CARGO_TARGET_DIR".into(), "/tmp/t".into()),
+            ("RUSTFLAGS".into(), "-Dwarnings".into()),
+        ],
+        job: None,
+    };
+    let resident = Some(home.resident.key);
+    let _: StartSeen = home
+        .vault
+        .done_by(resident, verbs::RUN, &asked, log_place());
+    home.vault.ticks(8);
+    let sent = &home.programs.seen()[0];
+    let sent: serde_json::Value = serde_json::from_slice(&sent.body).expect("a run's request");
+    let key = sent["placement"]["clippy_selection_key"].as_str();
+    let key = key.expect("one selection");
+    assert_eq!(sent["env"][0][1], format!("/tmp/t-clippy/{key}"));
+    let without = plan_placement(&asked.command, &[]).clippy_selection_key;
+    assert_ne!(without.as_deref(), Some(key));
 }
 
 mod build_bench {
@@ -388,17 +420,23 @@ mod build_bench {
         assert_eq!(bench.spawns.get(), 2);
     }
 
-    /// A kept `cargo clippy` of a heavy crate and a kept test of it, asked over the same inputs in the same environment.
-    #[test]
-    fn bench_cache_mem_kept_job_step_key_and_process_body_carry_lane_isolated_env_and_placement() {
+    fn pair(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
+    /// Kept runs over the same inputs in the same environment: what the host was sent for each command, and its step.
+    fn kept_runs(
+        commands: &[&str],
+        env: &[(String, String)],
+    ) -> (Vec<serde_json::Value>, Vec<cache::Step>) {
         let bench = Bench::default();
-        for command in ["cargo clippy -p host-node", "cargo test -p host-node"] {
+        for command in commands {
             let run = RunAsked {
                 work: "build".into(),
                 worktree: "/wt".into(),
-                command: command.into(),
+                command: command.to_string(),
                 expect: String::new(),
-                env: vec![("CARGO_TARGET_DIR".into(), "/tmp/t".into())],
+                env: env.to_vec(),
                 job: Some(JobAsked {
                     inputs: vec!["hosts/node/src/lib.rs".into()],
                 }),
@@ -411,15 +449,26 @@ mod build_bench {
                 .call(&verbs::RUN, &cx, &Rows::default(), &asked, &bench)
                 .unwrap();
         }
+        (bench.sent.take(), bench.keyed.take())
+    }
 
-        let sent = bench.sent.take();
+    /// A kept `cargo clippy` of a heavy crate and a kept test of it.
+    #[test]
+    fn bench_cache_mem_kept_job_step_key_and_process_body_carry_lane_isolated_env_and_placement() {
+        let commands = ["cargo clippy -p host-node", "cargo test -p host-node"];
+        let (sent, steps) = kept_runs(&commands, &[pair("CARGO_TARGET_DIR", "/tmp/t")]);
+        let selection = plan_placement(commands[0], &[]).clippy_selection_key;
+        let selection = selection.expect("one selection");
+        let of_its_own = format!("/tmp/t-clippy/{selection}");
         shows!(sent[0], {
-            "env": [["CARGO_TARGET_DIR", "/tmp/t-clippy"]],
+            "env": [["CARGO_TARGET_DIR", of_its_own]],
             "placement": {
                 "memory_class": "heavy",
                 "min_ram_gib": 24,
                 "target_cache_lane": "clippy",
-                "matched_heavy": ["host-node", "hosts/node/"]
+                "matched_heavy": ["host-node", "hosts/node/"],
+                "clippy_selection_key": selection,
+                "clippy_clean_target_required": false
             }
         });
         shows!(sent[1], {
@@ -427,10 +476,8 @@ mod build_bench {
             "placement": {"memory_class": "heavy", "min_ram_gib": 24, "target_cache_lane": "default"}
         });
 
-        let steps = bench.keyed.take();
         let (clippy, test) = (&steps[0], &steps[1]);
-        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
-        assert_eq!(clippy.env, [pair("CARGO_TARGET_DIR", "/tmp/t-clippy")]);
+        assert_eq!(clippy.env, [pair("CARGO_TARGET_DIR", &of_its_own)]);
         assert_eq!(test.env, [pair("CARGO_TARGET_DIR", "/tmp/t")]);
         for (step, lane) in [(clippy, "clippy"), (test, "default")] {
             for said in [
@@ -449,5 +496,54 @@ mod build_bench {
             ..clippy.clone()
         };
         assert_ne!(key(&same_words), key(test));
+    }
+
+    /// Two kept runs of `cargo clippy --no-deps` that lint two packages have no target folder, no selection and no step
+    /// in common. One that lints them in turn has a third of each, and asks for a clean folder in the place of a
+    /// selection.
+    #[test]
+    fn bench_cache_kept_clippy_runs_of_two_packages_share_no_target_dir_no_selection_and_no_step() {
+        let of_a = "cargo clippy --no-deps -p pack-a";
+        let of_b = "cargo clippy --no-deps -p pack-b";
+        let in_turn = format!("{of_a} && {of_b}");
+        let env = [pair("CARGO_TARGET_DIR", "/tmp/t"), pair("RUSTFLAGS", "-g")];
+        let (sent, steps) = kept_runs(&[of_a, of_b, &in_turn], &env);
+        let said = |step: &cache::Step| -> Vec<(String, String)> {
+            let platform = step.platform.iter();
+            let of_clippy = platform.filter(|(name, _)| name.starts_with("clippy_"));
+            of_clippy.cloned().collect()
+        };
+
+        for (sent, step) in sent.iter().zip(&steps).take(2) {
+            let selection = sent["placement"]["clippy_selection_key"].as_str();
+            let selection = selection.expect("one selection");
+            let dir = format!("/tmp/t-clippy/{selection}");
+            shows!(sent, {
+                "env": [["CARGO_TARGET_DIR", dir], ["RUSTFLAGS", "-g"]],
+                "placement": {"clippy_clean_target_required": false}
+            });
+            assert_eq!(step.env[0].1, dir);
+            assert_eq!(said(step), [pair("clippy_selection_key", selection)]);
+        }
+        let placement = &sent[2]["placement"];
+        shows!(placement, {"clippy_clean_target_required": true});
+        assert!(placement.get("clippy_selection_key").is_none());
+        assert!(steps[2].env[0].1.starts_with("/tmp/t-clippy/isolated-"));
+        assert_eq!(
+            said(&steps[2]),
+            [pair("clippy_clean_target_required", "true")]
+        );
+
+        for (one, other) in [(0, 1), (0, 2), (1, 2)] {
+            let (one, other) = (&steps[one], &steps[other]);
+            assert_ne!(one.env[0], other.env[0]);
+            assert_ne!(said(one), said(other));
+            // Not by the words of their commands alone.
+            let same_words = cache::Step {
+                argv: other.argv.clone(),
+                ..one.clone()
+            };
+            assert_ne!(key(&same_words), key(other));
+        }
     }
 }
