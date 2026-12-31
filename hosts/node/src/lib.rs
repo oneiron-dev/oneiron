@@ -1894,6 +1894,7 @@ impl Host {
 
             let mut bulk_iter = bulk_owed.into_iter().peekable();
             let mut bulk_sent = false;
+            let mut bulk_refused = false;
             while let Some(frame) = bulk_iter.peek() {
                 let frame_len = frame.len();
                 if !self.path.bulk_outbound_fits(*peer, frame_len) {
@@ -1906,6 +1907,7 @@ impl Host {
                     .unwrap_or_else(|| bulk_piece_key(frame));
                 // The port consumes the frame even on refusal. Keep the original until accepted.
                 if let Err(refusal) = self.path.send_bulk_keyed(me, *peer, key, frame.clone()) {
+                    bulk_refused = true;
                     if !has_interactive && self.path.bulk_outbound_fits(*peer, frame_len) {
                         handed.back_off(now, doubled(pause_ms));
                         sent.push((*peer, Err(refusal)));
@@ -1920,6 +1922,9 @@ impl Host {
                 self.owed.entry(*peer).or_default().extend(bulk_iter);
             }
             if !has_interactive && bulk_sent {
+                if !bulk_refused {
+                    (handed.pause_ms, handed.retry_at) = (0, 0);
+                }
                 sent.push((*peer, Ok(0)));
             }
         }
@@ -2647,6 +2652,85 @@ mod tests {
         );
         assert_eq!(host.owed[&peer], owed[2..]);
         assert!(host.handed[&peer].pause_ms > 0);
+        assert!(host.handed[&peer].retry_at > 0);
+        assert_eq!(
+            host.handed[&peer].next_try(host.gate.seq()),
+            Some(Moment(host.handed[&peer].retry_at))
+        );
+        machine.later(host.carriage.first_pause_ms);
+        wire.lanes().refuse_after = None;
+        assert_eq!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false),
+            [(peer, Ok(0))]
+        );
+        assert!(host.owed.is_empty());
+        assert_eq!(host.handed[&peer].pause_ms, 0);
+        assert_eq!(host.handed[&peer].retry_at, 0);
+        assert_eq!(host.handed[&peer].next_try(host.gate.seq()), None);
+    }
+
+    #[test]
+    fn iroh_wireup_bulk_only_accept_clears_pause_and_subsequent_refusal_keeps_backoff() {
+        let machine = proofs_host::Machine::new();
+        let wire = Wire::default();
+        let mut host = wire.host(&machine);
+        let peer = MachineId::of(&[b"peer"]);
+        host.meet(peer);
+        let at = host.gate.seq();
+        host.handed.entry(peer).or_default().applied = Some(at);
+
+        // 1. Piece-only refusal sets pause_ms > 0 and retry_at > 0.
+        let piece_a = frame::piece(b"a", b"1");
+        host.owed.insert(peer, vec![piece_a.clone()]);
+        wire.lanes().refuse_after = Some(0);
+        let refused = host.carry_out(Carry::All, &mut Vec::new(), &|| false);
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].0 == peer && refused[0].1.is_err());
+        assert_eq!(host.owed[&peer], [piece_a]);
+        assert_eq!(host.handed[&peer].pause_ms, host.carriage.first_pause_ms);
+        assert!(host.handed[&peer].retry_at > 0);
+        assert_eq!(
+            host.handed[&peer].next_try(at),
+            Some(Moment(host.handed[&peer].retry_at))
+        );
+        host.owed.entry(peer).or_default().push(word(1, 1, true));
+        assert!(!host.has_few_for(peer, host.clock.now()));
+        host.owed.get_mut(&peer).unwrap().pop();
+
+        // 2. Subsequent accepted piece-only retry clears pause_ms and retry_at.
+        machine.later(host.carriage.first_pause_ms);
+        wire.lanes().refuse_after = None;
+        assert_eq!(
+            host.carry_out(Carry::All, &mut Vec::new(), &|| false),
+            [(peer, Ok(0))]
+        );
+        assert!(host.owed.is_empty());
+        assert_eq!(host.handed[&peer].pause_ms, 0);
+        assert_eq!(host.handed[&peer].retry_at, 0);
+        assert_eq!(host.handed[&peer].next_try(at), None);
+        host.owed.insert(peer, vec![word(1, 1, true)]);
+        assert!(host.has_few_for(peer, host.clock.now()));
+        host.owed.remove(&peer);
+
+        // 3. If frame 1 succeeds and frame 2 is refused in the same piece-only pass,
+        // backoff from frame 2 is preserved and starts fresh from first_pause_ms.
+        let piece_b = frame::piece(b"b", b"2");
+        let piece_c = frame::piece(b"c", b"3");
+        host.owed
+            .insert(peer, vec![piece_b.clone(), piece_c.clone()]);
+        let already_sent = wire.lanes().bulk.len();
+        wire.lanes().refuse_after = Some(already_sent + 1);
+        let partial = host.carry_out(Carry::All, &mut Vec::new(), &|| false);
+        assert!(partial.iter().any(|(p, r)| *p == peer && r.is_err()));
+        assert_eq!(wire.lanes().bulk.len(), already_sent + 1);
+        assert_eq!(wire.lanes().bulk[already_sent].1, piece_b);
+        assert_eq!(host.owed[&peer], [piece_c]);
+        assert_eq!(host.handed[&peer].pause_ms, host.carriage.first_pause_ms);
+        assert!(host.handed[&peer].retry_at > 0);
+        assert_eq!(
+            host.handed[&peer].next_try(at),
+            Some(Moment(host.handed[&peer].retry_at))
+        );
     }
 
     #[test]
