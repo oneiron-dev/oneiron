@@ -967,6 +967,7 @@ fn holds_policy_power(
     } else {
         f.role_table()
     };
+    let pause_after = crate::core_body::pause_after_in_force(view, facts.tables, &chain);
     [&powers::ASSIGN_ROLE, &powers::GIVE]
         .into_iter()
         .any(|power| {
@@ -984,7 +985,16 @@ fn holds_policy_power(
                 allowed.under.iter().any(|under| {
                     matches!(
                         under.basis.grant().and_then(|id| f.grant.grant(&id)),
-                        Some((grant, core_grant::GrantState::Standing)) if !grant.kind.is_proposal()
+                        Some((grant, core_grant::GrantState::Standing))
+                            if !grant.kind.is_proposal()
+                                && core_gate_read::judge::grant_chain_not_paused_with_view(
+                                    f,
+                                    view,
+                                    grant,
+                                    &pause_after,
+                                    facts.times.recording,
+                                )
+                                .is_ok()
                     )
                 })
             })
@@ -1018,7 +1028,8 @@ fn write_mode_row(
     let changer = Changer {
         person: me.person,
         kind: me.kind,
-        is_owner: me.is_owner || holds(&core_checkin::powers::LOOSEN_GUARD),
+        is_owner: me.is_owner,
+        loosens_guard: me.is_owner || holds(&core_checkin::powers::LOOSEN_GUARD),
         policy_holder: me.is_owner
             || holds_policy_power(cx, view, facts, reach)
             || holds(&core_checkin::powers::WRITE_POLICY_ROW),

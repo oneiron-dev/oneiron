@@ -130,19 +130,30 @@ pub(super) fn judge_call(
                     "changing another person's names needs people.rename_others: every Owner holds it, and an Owner may give it to anyone",
                 )
             };
-            let power = super::judge_power_under(
+            let vault = core_vault::log::log_place();
+            let mut power = super::judge_power_under(
                 read,
                 verb,
                 &RENAME_OTHERS,
-                Reach::At(input.place),
+                Reach::Vault,
                 actor,
                 for_whom,
-                &input.place,
+                &vault,
             )
-            .map_err(|_| refused())?;
+            .map_err(|r| {
+                if r.word == core_grant::words::PAUSED {
+                    r
+                } else {
+                    refused()
+                }
+            })?;
             if !is_granted_power(&power, holder) {
                 return Err(refused());
             }
+            // Keep `input.place` on `Power.place` so GA-4 `effect_of(..., &power.place)` at hold
+            // matches `effect_of(..., &judged.input.place)` on resume, while preserving vault reach,
+            // vault chain, and vault role table on `power`.
+            power.place = input.place;
             Ok(power)
         }
     }
@@ -220,9 +231,10 @@ pub(super) fn recheck_at_write(
             Ok(allowed)
         }
         (RenameStanding::Granted(holder), false) => {
+            let vault = core_vault::log::log_place();
             if judged.owner != CORE
                 || judged.power.place != judged.input.place
-                || judged.power.reach != Reach::At(judged.power.place)
+                || judged.power.reach != Reach::Vault
                 || !is_granted_power(&judged.power, holder)
             {
                 return Err(ended(
@@ -230,13 +242,20 @@ pub(super) fn recheck_at_write(
                         .into(),
                 ));
             }
+            let vault_chain = ParentChain::alone(vault);
+            let vault_role_table = super::role_table_in_force(read, &vault_chain).map_err(|r| {
+                ended(format!(
+                    "people.rename_others role table was not live at the write ({}): {}",
+                    r.word, r.why
+                ))
+            })?;
             let verdict = super::judge_all_with_max_hops(
                 read,
                 &judged.power.asked,
                 &RENAME_OTHERS,
-                &judged.power.reach,
-                role_table,
-                chain,
+                &Reach::Vault,
+                &vault_role_table,
+                &vault_chain,
             );
             let allowed = match verdict {
                 Verdict::Yes(a) => a,
@@ -247,7 +266,7 @@ pub(super) fn recheck_at_write(
                     )));
                 }
             };
-            super::not_paused(read, &allowed, chain).map_err(|r| {
+            super::not_paused(read, &allowed, &vault_chain).map_err(|r| {
                 ended(format!(
                     "people.rename_others was not live at the write ({}): {}",
                     r.word, r.why

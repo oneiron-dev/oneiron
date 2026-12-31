@@ -4548,7 +4548,15 @@ fn port_facts<'a>(
                     read,
                     &f.actor.holder(),
                     &core_pack::verbs::ACCEPT_UPGRADE_POWER,
-                ),
+                )
+                && f.for_whom.is_none_or(|fw| {
+                    fw == f.actor.holder()
+                        || crate::judge::holds_act_power_at_vault(
+                            read,
+                            &fw,
+                            &core_pack::verbs::ACCEPT_UPGRADE_POWER,
+                        )
+                }),
         }),
         owners: Box::new(move || read.folded.owners().iter().map(|owner| owner.0).collect()),
         cover: f

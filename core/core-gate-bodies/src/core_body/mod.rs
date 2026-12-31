@@ -87,10 +87,7 @@ pub(crate) fn caller_holds_power(
     let descriptor = core_grant::verb_of_act_power(power)
         .and_then(|verb| facts.act_power_descriptor(&verb))
         .filter(|desc| desc.branch_power() == power);
-    let pause_after = descriptor
-        .as_ref()
-        .map(|_| pause_after_in_force(view, facts.tables, &chain))
-        .unwrap_or(core_decls::setting::Value::Absent);
+    let pause_after = pause_after_in_force(view, facts.tables, &chain);
     let last_use_of = |id: &core_grant::GrantId| core_grant::access::last_use_of(view, id);
     let proved_owner = facts.grant_basis().is_direct_owner();
     let holds = |holder: &core_decls::grant::Holder| match &descriptor {
@@ -135,10 +132,17 @@ pub(crate) fn caller_holds_power(
         ) {
             core_grant::Verdict::Yes(allowed) => allowed.under.iter().all(|u| match u.basis {
                 core_grant::Basis::Owner(_) => proved_owner,
-                core_grant::Basis::Grant(id) => f
-                    .grant
-                    .grant(&id)
-                    .is_some_and(|(g, _)| !g.kind.is_proposal()),
+                core_grant::Basis::Grant(id) => f.grant.grant(&id).is_some_and(|(g, _)| {
+                    !g.kind.is_proposal()
+                        && core_gate_read::judge::grant_chain_not_paused_with_view(
+                            f,
+                            view,
+                            g,
+                            &pause_after,
+                            facts.times.recording,
+                        )
+                        .is_ok()
+                }),
                 _ => false,
             }),
             core_grant::Verdict::No(_) => false,

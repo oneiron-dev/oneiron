@@ -62,6 +62,7 @@ fn member_lacking_power_gets_identical_verdicts_for_human_and_agent() {
                     person: who,
                     kind,
                     is_owner: false,
+                    loosens_guard: false,
                     policy_holder: false,
                     parent_of: Vec::new(),
                 };
@@ -147,6 +148,7 @@ fn policy_holder_lands_loosening_and_clear_for_human_and_agent_alike() {
             person: who,
             kind,
             is_owner: false,
+            loosens_guard: false,
             policy_holder: true,
             parent_of: Vec::new(),
         };
@@ -277,20 +279,23 @@ fn judge_row_change_verdict_is_invariant_under_person_kind() {
     let changers: Vec<(Changer, Changer)> = [false, true]
         .into_iter()
         .flat_map(|is_owner| {
-            [false, true].into_iter().flat_map(move |policy_holder| {
-                [Vec::new(), vec![child]].into_iter().map(move |parent_of| {
-                    let human = Changer {
-                        person: actor,
-                        kind: PersonKind::Human,
-                        is_owner,
-                        policy_holder,
-                        parent_of: parent_of.clone(),
-                    };
-                    let agent = Changer {
-                        kind: PersonKind::Agent,
-                        ..human.clone()
-                    };
-                    (human, agent)
+            [false, true].into_iter().flat_map(move |loosens_guard| {
+                [false, true].into_iter().flat_map(move |policy_holder| {
+                    [Vec::new(), vec![child]].into_iter().map(move |parent_of| {
+                        let human = Changer {
+                            person: actor,
+                            kind: PersonKind::Human,
+                            is_owner,
+                            loosens_guard,
+                            policy_holder,
+                            parent_of: parent_of.clone(),
+                        };
+                        let agent = Changer {
+                            kind: PersonKind::Agent,
+                            ..human.clone()
+                        };
+                        (human, agent)
+                    })
                 })
             })
         })

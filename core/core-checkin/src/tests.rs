@@ -384,8 +384,20 @@ fn a_guarded_act_asks_whatever_verb_reaches_it() {
 #[test]
 fn an_owner_row_loosens_a_guarded_act_for_one_project_never_the_vault() {
     let owner1 = person("owner1");
-    let owner = Changer { person: owner1, kind: PersonKind::Human, is_owner: true, policy_holder: true, parent_of: Vec::new() };
-    let admin = Changer { person: person("human1"), is_owner: false, ..owner.clone() };
+    let owner = Changer {
+        person: owner1,
+        kind: PersonKind::Human,
+        is_owner: true,
+        loosens_guard: true,
+        policy_holder: true,
+        parent_of: Vec::new(),
+    };
+    let admin = Changer {
+        person: person("human1"),
+        is_owner: false,
+        loosens_guard: false,
+        ..owner.clone()
+    };
     let loosen = |at: Reach| {
         let about = Subject::Effect(effects::ERASE);
         let whom = Whom::Role(roles::DEPUTY);
@@ -426,7 +438,14 @@ fn an_owner_row_loosens_a_guarded_act_for_one_project_never_the_vault() {
 #[test]
 fn only_an_owner_can_loosen_world_widening_by_project_row() {
     let owner1 = person("owner1");
-    let owner = Changer { person: owner1, kind: PersonKind::Human, is_owner: true, policy_holder: true, parent_of: Vec::new() };
+    let owner = Changer {
+        person: owner1,
+        kind: PersonKind::Human,
+        is_owner: true,
+        loosens_guard: true,
+        policy_holder: true,
+        parent_of: Vec::new(),
+    };
     let about = Subject::Effect(effects::WORLD_WIDENING);
     let at = Reach::At(project_place("p1"));
     let row = ModeRow {
@@ -439,7 +458,11 @@ fn only_an_owner_can_loosen_world_widening_by_project_row() {
     };
     let d = shipped_role_defaults();
     let change = RowChange::Put(row.clone());
-    let not_owner = Changer { is_owner: false, ..owner.clone() };
+    let not_owner = Changer {
+        is_owner: false,
+        loosens_guard: false,
+        ..owner.clone()
+    };
     assert!(matches!(
         judge_row_change(&change, None, &not_owner, &d),
         ChangeVerdict::Refused(r) if r.word == words::OWNER_ONLY
@@ -453,6 +476,130 @@ fn only_an_owner_can_loosen_world_widening_by_project_row() {
         decide_for(&a, &agent, &yes(), &mode, None, 1),
         Decision::Go(GoBasis::NeverAsk { bypassed_by: vec![row.id] })
     );
+}
+
+#[test]
+fn loosens_guard_alone_authorizes_only_single_place_owner_loosening_and_clears() {
+    let d = shipped_role_defaults();
+    let loosener_id = person("loosener");
+    let owner_id = person("owner1");
+    let child_id = person("child1");
+    let other_id = person("other1");
+    let loosener = Changer {
+        person: loosener_id,
+        kind: PersonKind::Agent,
+        is_owner: false,
+        loosens_guard: true,
+        policy_holder: false,
+        parent_of: vec![child_id],
+    };
+    let project = Reach::At(project_place("p1"));
+
+    let erase = Subject::Effect(effects::ERASE);
+    let own_author = Author::OwnerLoosening(loosener_id);
+    let own_loosen = ModeRow {
+        id: mode_row_id(&erase, &project, &Whom::Everyone, &own_author),
+        about: erase.clone(),
+        at: project,
+        whom: Whom::Everyone,
+        mode: Mode::AskWhenUnsure,
+        author: own_author,
+    };
+    assert_eq!(
+        judge_row_change(&RowChange::Put(own_loosen.clone()), None, &loosener, &d),
+        ChangeVerdict::Lands
+    );
+    assert_eq!(
+        judge_row_change(&RowChange::Clear(own_loosen.id), Some(&own_loosen), &loosener, &d),
+        ChangeVerdict::Lands
+    );
+    let owner_author = Author::OwnerLoosening(owner_id);
+    let owners_loosen = ModeRow {
+        id: mode_row_id(&erase, &project, &Whom::Everyone, &owner_author),
+        about: erase.clone(),
+        at: project,
+        whom: Whom::Everyone,
+        mode: Mode::NeverAsk,
+        author: owner_author,
+    };
+    assert_eq!(
+        judge_row_change(&RowChange::Clear(owners_loosen.id), Some(&owners_loosen), &loosener, &d),
+        ChangeVerdict::Lands
+    );
+
+    let vault_loosen = ModeRow {
+        id: mode_row_id(&erase, &Reach::Vault, &Whom::Everyone, &own_author),
+        about: erase.clone(),
+        at: Reach::Vault,
+        whom: Whom::Everyone,
+        mode: Mode::AskWhenUnsure,
+        author: own_author,
+    };
+    assert!(matches!(
+        judge_row_change(&RowChange::Put(vault_loosen), None, &loosener, &d),
+        ChangeVerdict::Refused(r) if r.word == words::NEVER_THE_VAULT
+    ));
+
+    let send = Subject::Class(classes::OUTBOUND_SEND);
+    let ph_author = Author::PolicyHolder(loosener_id);
+    for (about, at, mode) in [
+        (send.clone(), Reach::Vault, Mode::NeverAsk),
+        (send.clone(), project, Mode::NeverAsk),
+        (erase.clone(), Reach::Vault, Mode::AlwaysAsk),
+        (erase, project, Mode::AlwaysAsk),
+    ] {
+        let ph = ModeRow {
+            id: mode_row_id(&about, &at, &Whom::Everyone, &ph_author),
+            about,
+            at,
+            whom: Whom::Everyone,
+            mode,
+            author: ph_author,
+        };
+        assert!(matches!(
+            judge_row_change(&RowChange::Put(ph), None, &loosener, &d),
+            ChangeVerdict::Refused(r) if r.word == words::NOT_A_POLICY_HOLDER
+        ));
+    }
+
+    for author in [
+        Author::PolicyHolder(owner_id),
+        Author::Parent(loosener_id),
+        Author::Itself(other_id),
+        Author::StopAsking(owner_id),
+    ] {
+        let whom = Whom::Person(child_id);
+        let row = ModeRow {
+            id: mode_row_id(&send, &Reach::Vault, &whom, &author),
+            about: send.clone(),
+            at: Reach::Vault,
+            whom,
+            mode: Mode::AlwaysAsk,
+            author,
+        };
+        assert!(matches!(
+            judge_row_change(&RowChange::Clear(row.id), Some(&row), &loosener, &d),
+            ChangeVerdict::Asks(r) if r.word == words::LOOSENING_OWN_ROW
+        ));
+    }
+
+    let parent_author = Author::Parent(loosener_id);
+    let parent_tight = ModeRow {
+        id: mode_row_id(&send, &Reach::Vault, &Whom::Person(child_id), &parent_author),
+        about: send,
+        at: Reach::Vault,
+        whom: Whom::Person(child_id),
+        mode: Mode::AlwaysAsk,
+        author: parent_author,
+    };
+    let parent_loose = ModeRow {
+        mode: Mode::NeverAsk,
+        ..parent_tight.clone()
+    };
+    assert!(matches!(
+        judge_row_change(&RowChange::Put(parent_loose), Some(&parent_tight), &loosener, &d),
+        ChangeVerdict::Asks(r) if r.word == words::LOOSENING_OWN_ROW
+    ));
 }
 
 #[test]
@@ -1054,8 +1201,19 @@ fn a_policy_holders_loosening_of_a_row_lands_for_agent_and_human_alike() {
         mode,
         author,
     };
-    let agent = Changer { person: person("dep"), kind: PersonKind::Agent, is_owner: false, policy_holder: true, parent_of: Vec::new() };
-    let human = Changer { person: person("human1"), kind: PersonKind::Human, ..agent.clone() };
+    let agent = Changer {
+        person: person("dep"),
+        kind: PersonKind::Agent,
+        is_owner: false,
+        loosens_guard: false,
+        policy_holder: true,
+        parent_of: Vec::new(),
+    };
+    let human = Changer {
+        person: person("human1"),
+        kind: PersonKind::Human,
+        ..agent.clone()
+    };
     let by_agent = judge_row_change(&RowChange::Put(vault_row(Author::PolicyHolder(agent.person), Mode::NeverAsk)), None, &agent, &d);
     assert_eq!(by_agent, ChangeVerdict::Lands);
     let tighter = judge_row_change(&RowChange::Put(vault_row(Author::PolicyHolder(agent.person), Mode::AlwaysAsk)), None, &agent, &d);
@@ -1063,7 +1221,14 @@ fn a_policy_holders_loosening_of_a_row_lands_for_agent_and_human_alike() {
     let by_human = judge_row_change(&RowChange::Put(vault_row(Author::PolicyHolder(human.person), Mode::NeverAsk)), None, &human, &d);
     assert_eq!(by_human, ChangeVerdict::Lands);
     // One's own row: tightening lands, loosening is a proposal to a holder.
-    let member1 = Changer { person: person("member1"), kind: PersonKind::Human, is_owner: false, policy_holder: false, parent_of: Vec::new() };
+    let member1 = Changer {
+        person: person("member1"),
+        kind: PersonKind::Human,
+        is_owner: false,
+        loosens_guard: false,
+        policy_holder: false,
+        parent_of: Vec::new(),
+    };
     let own = |mode| {
         let author = Author::Itself(member1.person);
         let whom = Whom::Person(member1.person);

@@ -4969,11 +4969,14 @@ pub fn pause_after(read: &ReadState, chain: &ParentChain) -> Result<Value, Refus
 }
 
 /// Checks `core_grant::access::paused` on `grant` and (if `grant` is a `Delegate`) every parent
-/// along its full Delegate parent chain (cycle-safe walk, never truncated at depth 8).
-fn grant_chain_not_paused(
-    read: &ReadState,
+/// along its full Delegate parent chain (cycle-safe walk, never truncated at depth 8), reading
+/// `last_use` rows from `view` against the `recording` clock.
+pub fn grant_chain_not_paused_with_view(
+    folded: &crate::folded::Folded,
+    view: &dyn core_rows::store::View,
     grant: &core_grant::Grant,
     after: &Value,
+    recording: Moment,
 ) -> Result<(), Refusal> {
     if after.as_int().is_none() {
         return Ok(());
@@ -4981,7 +4984,15 @@ fn grant_chain_not_paused(
     let mut visited = BTreeSet::new();
     let mut cur = grant;
     loop {
-        grant_not_paused(read, cur, after)?;
+        if core_grant::access::is_app_or_agent(&cur.holder, &folded.people) {
+            core_grant::access::paused(
+                cur,
+                core_grant::access::last_use_of(view, &cur.id),
+                after,
+                &folded.people,
+                recording,
+            )?;
+        }
         if !cur.kind.is_delegate() || !visited.insert(cur.id) {
             break;
         }
@@ -4991,12 +5002,28 @@ fn grant_chain_not_paused(
         if visited.contains(&parent_id) {
             break;
         }
-        let Some((parent, _)) = read.folded.grant.grant(&parent_id) else {
+        let Some((parent, _)) = folded.grant.grant(&parent_id) else {
             break;
         };
         cur = parent;
     }
     Ok(())
+}
+
+/// Checks `core_grant::access::paused` on `grant` and (if `grant` is a `Delegate`) every parent
+/// along its full Delegate parent chain (cycle-safe walk, never truncated at depth 8).
+fn grant_chain_not_paused(
+    read: &ReadState,
+    grant: &core_grant::Grant,
+    after: &Value,
+) -> Result<(), Refusal> {
+    grant_chain_not_paused_with_view(
+        &read.folded,
+        &read.snapshot,
+        grant,
+        after,
+        read.times.recording,
+    )
 }
 
 /// [`not_paused`] with the pause's value in force already read.

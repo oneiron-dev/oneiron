@@ -570,9 +570,12 @@ pub fn standing_row(rows: &ModeRows, act: &Act, actor: &Actor, chain: &ParentCha
 pub struct Changer {
     pub person: PersonId,
     pub kind: PersonKind,
-    /// An Owner, or a holder of the Grant power that loosens a guard (`crate::powers::LOOSEN_GUARD`, which an Owner
-    /// gives): who writes and takes back explicit loosening rows and loosens a child's row again.
+    /// Strictly an Owner of the vault.
     pub is_owner: bool,
+    /// An Owner, or a holder of `crate::powers::LOOSEN_GUARD` (which an Owner gives): authorizes
+    /// ONLY single-place `Author::OwnerLoosening` writes and clearing `Author::OwnerLoosening`
+    /// rows — never `Author::PolicyHolder` writes, clearing other rows, or loosening `Parent`.
+    pub loosens_guard: bool,
     /// Holds the policy power for the act the row is about (ARCH-0082 `#changing-title`): an Owner, or a holder of
     /// `crate::powers::WRITE_POLICY_ROW` by a Grant an Owner gave.
     pub policy_holder: bool,
@@ -622,8 +625,8 @@ fn refused(word: Name, why: &str) -> ChangeVerdict {
 }
 
 /// Who may make which change of a row (ARCH-0082 `#changing-title`): decided by the power held
-/// (`is_owner`, `policy_holder`, `parent_of`), never by whether the changer is human or agent.
-/// `replaced` is the row the change replaces or clears, as read.
+/// (`is_owner`, `loosens_guard`, `policy_holder`, `parent_of`), never by whether the changer is
+/// human or agent. `replaced` is the row the change replaces or clears, as read.
 pub fn judge_row_change(
     change: &RowChange,
     replaced: Option<&ModeRow>,
@@ -635,8 +638,12 @@ pub fn judge_row_change(
         RowChange::Clear(_) => {
             let Some(old) = replaced else { return ChangeVerdict::Lands };
             return match old.author {
-                // Taking back an Owner's loosening tightens: free for the Owner who wrote it or any Owner.
-                Author::OwnerLoosening(p) if changer.is_owner || p == changer.person => ChangeVerdict::Lands,
+                // Taking back a loosening tightens: free for the writer, Owner, or `checkin.loosen_guard`.
+                Author::OwnerLoosening(p)
+                    if changer.is_owner || changer.loosens_guard || p == changer.person =>
+                {
+                    ChangeVerdict::Lands
+                }
                 Author::OwnerLoosening(_) => refused(words::OWNER_ONLY, "a loosening row is taken back by the one who wrote it, an Owner, or a holder of checkin.loosen_guard"),
                 _ if changer.is_owner || changer.policy_holder => ChangeVerdict::Lands,
                 _ => ChangeVerdict::Asks(Refusal::new(words::LOOSENING_OWN_ROW, "clearing a row loosens it: it is a proposal to a holder")),
@@ -653,7 +660,7 @@ pub fn judge_row_change(
     let looser_than_before = replaced.is_some_and(|old| row.mode < old.mode);
     match row.author {
         Author::OwnerLoosening(p) => {
-            if !changer.is_owner || p != changer.person {
+            if !(changer.is_owner || changer.loosens_guard) || p != changer.person {
                 return refused(
                     words::OWNER_ONLY,
                     "an explicit loosening row is written by an Owner or a holder of checkin.loosen_guard (an Owner may give it to anyone), in their own name",

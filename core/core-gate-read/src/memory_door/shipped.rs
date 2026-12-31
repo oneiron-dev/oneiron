@@ -65,10 +65,10 @@ impl ActMemory<'_> {
     /// the texts a pack keeps for the Owners (`pack.power.accept_upgrade`), as the Gate proved its actor: every Owner,
     /// and anyone an Owner gave it to, a person or an agent.
     fn actor_decides_owners_texts(&self) -> bool {
-        let (Some(facts), Some(writer)) = (&self.1, self.0.writer()) else {
+        let Some(facts) = &self.1 else {
             return false;
         };
-        !facts.by_a_body && (facts.decides_owners_texts || facts.owners.contains(&writer.id))
+        !facts.by_a_body && facts.decides_owners_texts
     }
 
     fn may_choose(&self, shipped: &ShippedFile) -> Result<(), Refusal> {
