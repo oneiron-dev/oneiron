@@ -1,6 +1,4 @@
-//! The sentences of the brief's section 6 that can pass on the core as it stands, one test each, named as the
-//! sentence. Sentences 3, 5, 6, 7, 8 and 9 are NOT PASSED (the pack's NOTES.md names the need of
-//! each); a test named `pin_of_s<n>` holds the safe side of a sentence that is NOT PASSED.
+//! The sentences of the brief's section 6, with the run lifecycle in `telemetry`.
 
 use crate::set_up::*;
 use core_gate::core_body::part_a::setting::SET;
@@ -88,10 +86,7 @@ fn s4_a_deadline_of_1_ms_returns_partial_and_a_reader_budget_of_none_returns_ski
     );
 }
 
-/// Sentence 5 is NOT PASSED: its first half passes here (the core lets a hook after a read enqueue its own work, the
-/// answer to RANK-N1): after a close, a reopen and a tick, one run row stands for each earlier ask, keyed by the run
-/// id its reply named, and no stored row of the run table holds a word of a question or of a row. Its second half,
-/// `recall.prune` at its cadence and `recall.runs.keep_for`, is not built.
+/// Sentence 5: the first half. The retention and outcome checks are in `telemetry`.
 #[test]
 fn s5_first_half_after_close_reopen_and_tick_one_run_row_stands_for_each_ask_and_holds_no_word() {
     let mut vault = opened();

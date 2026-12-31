@@ -39,9 +39,11 @@ pub const FLOOR_WEAK: i64 = 30;
 pub const FLOOR_STRONG: i64 = 50;
 /// The entry of a map key that holds the value for anything the map does not name.
 pub const DEFAULT_ENTRY: &str = "default";
-/// `recall.capture.runs` by default: OFF (the brief's section 2 says on) until `recall.prune` and
-/// `recall.runs.keep_for` are built, so that no run row is written that nothing prunes or drops.
+/// `recall.prune`, `recall.runs.keep_for` and `recall.prune.every` are available. Capture stays
+/// off by default until Decision D6 permits `recall.keep_run` to enqueue work after a held-row read.
 pub const CAPTURE_RUNS: bool = false;
+/// Days of local history retained by `recall.prune` unless the caller overrides it.
+pub const RUNS_KEEP_FOR: i64 = 30;
 /// The value of `recall.reader_budget` that skips ranked search.
 pub const NO_SEARCH: &str = "none";
 /// The two values of `recall.inside_default`: an ask that names no place looks wherever its asker reads (the default), or
@@ -77,6 +79,8 @@ pub fn declaration() -> Declaration {
     // guarded effect, and a second try writes the same row again.
     d.kinds = vec![
         KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
+            .stays_on_one_machine(RUN_ROWS_STAY),
+        KindDecl::new(kinds::OUTCOME, kinds::TABLE_OUTCOME, Shape::Table)
             .stays_on_one_machine(RUN_ROWS_STAY),
         plan_kind(),
         // No reader rule: the rows go to this pack's body only, which answers a read by the record they name or not at
@@ -114,21 +118,32 @@ pub fn declaration() -> Declaration {
         .into(),
     };
     d.words = Words {
-        purposes: [crate::RUN_PURPOSE, crate::PLAN_PURPOSE, crate::PLAN_VERSION_PURPOSE]
-            .map(|purpose| Name::new(purpose.as_str()))
-            .to_vec(),
+        purposes: [
+            crate::RUN_PURPOSE,
+            crate::OUTCOME_PURPOSE,
+            crate::PLAN_PURPOSE,
+            crate::PLAN_VERSION_PURPOSE,
+        ]
+        .map(|purpose| Name::new(purpose.as_str()))
+        .to_vec(),
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        // Whoever may ask may keep a plan, a question and the calibration of a vector space; a delegate (the resident
-        // agent's role) asks too.
+        // Anyone who can ask can also report on or drop a run. Only the Steward preset includes
+        // pruning a whole place; the Owner already has every power.
         role_presets: [MEMBER, STEWARD, DELEGATE]
-            .map(|role| RolePreset {
-                role,
-                powers: [
-                    reads(),
-                    vec![verbs::PLAN_SAVE, verbs::QUESTION_PUT, verbs::FLOOR_CALIBRATE],
-                ]
-                .concat(),
+            .map(|role| {
+                let mut powers = reads();
+                powers.extend([
+                    verbs::PLAN_SAVE,
+                    verbs::QUESTION_PUT,
+                    verbs::FLOOR_CALIBRATE,
+                    verbs::OUTCOME_PUT,
+                    verbs::RUN_DROP,
+                ]);
+                if role == STEWARD {
+                    powers.push(verbs::PRUNE);
+                }
+                RolePreset { role, powers }
             })
             .to_vec(),
     };
@@ -154,9 +169,9 @@ pub(crate) fn question_kind(kind: Name) -> KindDecl {
     }
 }
 
-/// What a person of the vault may ask: a search, a step, the saved plans, and each arm by itself.
+/// The reads shared by all three presets, including a run's explanation and each arm by itself.
 fn reads() -> Vec<Name> {
-    [verbs::ASK, verbs::PREWARM, verbs::STEP, verbs::PLAN_GET]
+    [verbs::ASK, verbs::PREWARM, verbs::STEP, verbs::PLAN_GET, verbs::EXPLAIN]
         .into_iter()
         .chain(arms::ALL)
         .collect()
@@ -180,6 +195,27 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let arms = arms::ALL.map(|name| read(name, form::ARM_ASKED, form::ARM_ROWS));
     let record = VerbDecl::write(verbs::RUN_RECORD, form::RUN_WORK, form::RUN_ROW, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_RUN_ROWS]);
     let record = VerbDecl { callers: Callers::CoreOnly, ..record };
+    let explain = VerbDecl {
+        place: PlaceFrom::Input,
+        answer_not_kept: true,
+        ..VerbDecl::read(verbs::EXPLAIN, form::EXPLAIN_ARGS, form::EXPLAIN_REPLY)
+    };
+    let telemetry = [
+        (verbs::OUTCOME_PUT, form::OUTCOME_PUT_ARGS, form::OUTCOME_PUT_DONE),
+        (verbs::RUN_DROP, form::RUN_DROP_ARGS, form::RUN_DROP_DONE),
+        (verbs::PRUNE, form::PRUNE_ARGS, form::PRUNE_DONE),
+    ]
+    .map(|(name, input, output)| VerbDecl {
+        place: PlaceFrom::Input,
+        ..VerbDecl::write(
+            name,
+            input,
+            output,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[EFFECT_RUN_ROWS],
+        )
+    });
     let save = VerbDecl::write(
         verbs::PLAN_SAVE,
         form::PLAN_SAVE_ARGS,
@@ -232,7 +268,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         .into_iter()
         .chain([prewarm])
         .chain(arms)
-        .chain([record, save, plans, question, calibrate])
+        .chain([record, explain, save, plans, question, calibrate])
+        .chain(telemetry)
         .chain(entries)
         .collect()
 }
@@ -255,6 +292,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::BLEND_WEIGHTS, seed_weights()),
         key(keys::DECAY_ACCESS, access_today()),
         key(keys::CAPTURE_RUNS, Value::Bool(CAPTURE_RUNS)),
+        key(keys::RUNS_KEEP_FOR, Value::Int(RUNS_KEEP_FOR)),
+        key(keys::PRUNE_EVERY, Value::Int(24)),
         key(keys::INSIDE_DEFAULT, Value::Name(Name::new(EVERYTHING))),
     ]
 }

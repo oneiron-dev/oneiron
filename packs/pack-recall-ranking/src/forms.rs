@@ -36,6 +36,14 @@ pub mod names {
     pub const REPLY: Name = Name::new("recall.form.reply");
     pub const RUN_WORK: Name = Name::new("recall.form.run_work");
     pub const RUN_ROW: Name = Name::new("recall.form.run_row");
+    pub const OUTCOME_PUT_ARGS: Name = Name::new("recall.form.outcome_put_args");
+    pub const OUTCOME_PUT_DONE: Name = Name::new("recall.form.outcome_put_done");
+    pub const EXPLAIN_ARGS: Name = Name::new("recall.form.explain_args");
+    pub const EXPLAIN_REPLY: Name = Name::new("recall.form.explain_reply");
+    pub const RUN_DROP_ARGS: Name = Name::new("recall.form.run_drop_args");
+    pub const RUN_DROP_DONE: Name = Name::new("recall.form.run_drop_done");
+    pub const PRUNE_ARGS: Name = Name::new("recall.form.prune_args");
+    pub const PRUNE_DONE: Name = Name::new("recall.form.prune_done");
     pub const PLAN_SAVE_ARGS: Name = Name::new("recall.form.plan_save_args");
     pub const PLAN_SAVED: Name = Name::new("recall.form.plan_saved");
     pub const PLAN_GET_ARGS: Name = Name::new("recall.form.plan_get_args");
@@ -104,7 +112,99 @@ pub struct RunWork {
 pub struct RunRow {
     pub run: Id,
     pub act: Id,
-    pub at: core_pack_api::rows::scope::Moment,
+    pub at: Moment,
+    /// Omitted when false so an older stored row still has its exact canonical bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "read_sealed")]
+    pub sealed: bool,
+}
+
+/// The named stored form defaults a missing field. A postcard reply to the old work
+/// ends just before this flag; a present but invalid byte must not unseal a run.
+fn read_sealed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    match bool::deserialize(from) {
+        Err(e) if e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() => Ok(false),
+        result => result,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeKind {
+    Used,
+    Ignored,
+    Retracted,
+    Corrected,
+}
+
+/// A report names keys, never a question or the text of an answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomePutArgs {
+    pub run: Id,
+    pub kind: OutcomeKind,
+    pub used: Vec<RowKey>,
+    pub ignored: Vec<RowKey>,
+    pub target_outcome: Option<Id>,
+}
+
+/// A retraction is itself an outcome; the earlier report remains in the run's history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeRow {
+    pub outcome: Id,
+    pub run: Id,
+    pub kind: OutcomeKind,
+    pub used: Vec<RowKey>,
+    pub ignored: Vec<RowKey>,
+    pub target_outcome: Option<Id>,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomePutDone {
+    pub outcome: Id,
+    pub run: Id,
+    pub kind: OutcomeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainArgs {
+    pub run: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunExplained {
+    pub run: Id,
+    pub act: Id,
+    pub at: Moment,
+    /// In outcome id order.
+    pub outcomes: Vec<OutcomeRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainReply {
+    pub shown: Option<RunExplained>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDropArgs {
+    pub run: Id,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDropDone {
+    pub dropped: bool,
+    pub outcomes_dropped: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneArgs {
+    /// Whole days, or the value of `recall.runs.keep_for`.
+    pub keep_for: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneDone {
+    pub runs_dropped: u32,
+    pub outcomes_dropped: u32,
 }
 
 /// `recall.step`: one step of an agent's own loop on the handle the last step answered. The handle is the
@@ -258,6 +358,14 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ArmFinds>(names::ARM_ROWS);
     w.form::<RunWork>(names::RUN_WORK);
     w.form::<RunRow>(names::RUN_ROW);
+    w.form::<OutcomePutArgs>(names::OUTCOME_PUT_ARGS);
+    w.form::<OutcomePutDone>(names::OUTCOME_PUT_DONE);
+    w.form::<ExplainArgs>(names::EXPLAIN_ARGS);
+    w.form::<ExplainReply>(names::EXPLAIN_REPLY);
+    w.form::<RunDropArgs>(names::RUN_DROP_ARGS);
+    w.form::<RunDropDone>(names::RUN_DROP_DONE);
+    w.form::<PruneArgs>(names::PRUNE_ARGS);
+    w.form::<PruneDone>(names::PRUNE_DONE);
     w.form::<PlanSaveArgs>(names::PLAN_SAVE_ARGS);
     w.form::<PlanSaved>(names::PLAN_SAVED);
     w.form::<PlanGetArgs>(names::PLAN_GET_ARGS);

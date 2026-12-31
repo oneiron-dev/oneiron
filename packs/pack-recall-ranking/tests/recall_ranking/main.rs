@@ -19,6 +19,7 @@ mod reads;
 mod replaced;
 mod set_up;
 mod step;
+mod telemetry;
 mod two_plans_one_verdict;
 mod vectors;
 mod walk;

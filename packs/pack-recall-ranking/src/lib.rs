@@ -71,6 +71,10 @@ pub mod verbs {
     /// The entry of the pack's one kind of work, of the same name: it writes the run row of an ask
     /// (`forms::RunWork` in, `forms::RunRow` out). Only the core calls it, with the bytes the hook gave.
     pub const RUN_RECORD: Name = Name::new("recall.run.record");
+    pub const OUTCOME_PUT: Name = Name::new("recall.outcome.put");
+    pub const EXPLAIN: Name = Name::new("recall.explain");
+    pub const RUN_DROP: Name = Name::new("recall.run.drop");
+    pub const PRUNE: Name = Name::new("recall.prune");
     /// A plan kept for whoever asks by it, or another version of one: `forms::PlanSaveArgs` in, `forms::PlanSaved` out.
     pub const PLAN_SAVE: Name = Name::new("recall.plan.save");
     /// The plans kept here, one of them, or the one an effort ships with: `forms::PlanGetArgs` in, `forms::Plans` out.
@@ -121,17 +125,19 @@ pub mod experiment {
     pub const COMPARE_BYTES: Name = Name::new("experiment.form.compare_bytes");
 }
 
-/// The published kinds and the pack's private calibration table.
+/// The published kinds and the pack's private outcome and calibration tables.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     pub use forms_recall_ranking::kinds::*;
+    pub const OUTCOME: Name = Name::new("recall.outcome");
+    pub const TABLE_OUTCOME: Name = OUTCOME;
     pub const FLOOR_PROBE: Name = Name::new("recall.floor_probe");
     pub const TABLE_FLOOR_PROBE: Name = FLOOR_PROBE;
 }
 
 /// The hook after `recall.ask` that enqueues one piece of the work `recall.run.record`: the ask's act id only.
 pub const HOOK_KEEP_RUN: Name = Name::new("recall.keep_run");
-/// The effect of the work: rows of the pack's own table `recall.run`.
+/// Local telemetry only: `recall.run` and `recall.outcome`.
 pub const EFFECT_RUN_ROWS: Name = Name::new("recall.run_rows");
 /// The effect of `recall.plan.save`: a record of the kind `recall.plan`, and rows of the pack's own table
 /// `recall.plan_index`.
@@ -149,6 +155,9 @@ pub const PLAN_VERSION_PURPOSE: core_pack_api::base::fingerprint::Purpose =
     core_pack_api::base::fingerprint::Purpose::new("recall.plan.version");
 /// The purpose of a run's id, made from the ask's act id.
 pub const RUN_PURPOSE: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("recall.run");
+/// An outcome's id binds the act reporting it to one run.
+pub const OUTCOME_PURPOSE: core_pack_api::base::fingerprint::Purpose =
+    core_pack_api::base::fingerprint::Purpose::new("recall.outcome");
 
 /// The id of the run of the ask whose act is `act`: the reply names it, the run row is keyed by it.
 pub fn run_of(act: core_pack_api::base::Id) -> core_pack_api::base::Id {
@@ -191,9 +200,12 @@ pub mod keys {
     pub const DECAY_ACCESS: Name = Name::new("recall.decay.access");
     /// The five weights of the blend in thousandths: relevance, recency, salience, confidence, gravity.
     pub const BLEND_WEIGHTS: Name = Name::new("recall.blend.w");
-    /// Whether an ask that is not skipped keeps a run row and names its run id. Off by default until `recall.prune`
-    /// and `recall.runs.keep_for` exist: no run row is written that nothing would ever prune.
+    /// Whether an ask that is not skipped keeps a run row and names its run id.
     pub const CAPTURE_RUNS: Name = Name::new("recall.capture.runs");
+    /// How many whole days of local runs to keep.
+    pub const RUNS_KEEP_FOR: Name = Name::new("recall.runs.keep_for");
+    /// Cadence for callers of `recall.prune`, in whole hours (at least one).
+    pub const PRUNE_EVERY: Name = Name::new("recall.prune.every");
 }
 
 /// The words a receipt or a refusal of this pack ends in.
@@ -212,6 +224,8 @@ pub mod words {
     pub const UNKNOWN_FORM: Name = Name::new("recall.unknown_form");
     /// A step's handle that does not read, or a step that needs one with none.
     pub const NO_SUCH_HANDLE: Name = Name::new("recall.no_such_handle");
+    /// No run open to outcomes here, whether missing, elsewhere or sealed.
+    pub const NO_SUCH_RUN: Name = Name::new("recall.no_such_run");
     /// A deadline of zero milliseconds, an input past a ceiling of the code, an entry of `recall.floor` that does not
     /// read, or a question to keep that asks nothing or names no row that is given here.
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
@@ -235,10 +249,11 @@ pub mod words {
     pub const SPAN_UNFIT: Name = Name::new("recall.span_unfit");
     pub const PROBE_COLLAPSED: Name = Name::new("recall.probe_collapsed");
     pub const PROBE_INVERTED: Name = Name::new("recall.probe_inverted");
-    pub const ERRORS: [Name; 9] = [
+    pub const ERRORS: [Name; 10] = [
         UNKNOWN_EFFORT,
         UNKNOWN_FORM,
         NO_SUCH_HANDLE,
+        NO_SUCH_RUN,
         INPUT_REFUSED,
         PLAN_UNFIT,
         STEP_NOT_RUN,

@@ -161,3 +161,62 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+#[test]
+fn b11_run_history_presets_and_retention_defaults() {
+    use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER, STEWARD};
+    use core_pack_api::decls::setting::Value;
+
+    let d = declaration();
+    for role in [MEMBER, DELEGATE, STEWARD] {
+        let preset = d.words.role_presets.iter().find(|p| p.role == role).unwrap();
+        for verb in [verbs::EXPLAIN, verbs::OUTCOME_PUT, verbs::RUN_DROP] {
+            assert!(preset.powers.contains(&verb));
+        }
+        assert_eq!(preset.powers.contains(&verbs::PRUNE), role == STEWARD);
+    }
+    let default = |name| &d.keys.iter().find(|k| k.name == name).unwrap().default;
+    assert_eq!(default(keys::RUNS_KEEP_FOR), &Value::Int(30));
+    assert_eq!(default(keys::PRUNE_EVERY), &Value::Int(24));
+}
+
+mod run_bytes {
+    use crate::forms::RunRow;
+    use core_pack_api::base::Id;
+    use core_pack_api::rows::{form, scope::Moment};
+    use proptest::prelude::*;
+
+    #[derive(serde::Serialize)]
+    struct BeforeSeals {
+        run: Id,
+        act: Id,
+        at: Moment,
+    }
+
+    proptest! {
+        #[test]
+        fn b11_old_run_bytes_are_open_and_only_a_valid_seal_extends_them(
+            seed in any::<[u8; 32]>(),
+            time in any::<u64>(),
+            invalid in 2..=u8::MAX,
+        ) {
+            let act = Id::of(crate::RUN_PURPOSE, &[&seed]);
+            let run = crate::run_of(act);
+            let at = Moment(time);
+            let old = BeforeSeals { run, act, at };
+            let open = RunRow { run, act, at, sealed: false };
+            let stored = form::encode(&old).unwrap();
+            let mut wire = postcard::to_allocvec(&old).unwrap();
+            prop_assert_eq!(form::decode::<RunRow>(&stored).unwrap(), open.clone());
+            prop_assert_eq!(postcard::from_bytes::<RunRow>(&wire).unwrap(), open.clone());
+            prop_assert_eq!(postcard::to_allocvec(&open).unwrap(), wire.clone());
+            wire.push(invalid);
+            prop_assert!(postcard::from_bytes::<RunRow>(&wire).is_err());
+            let sealed = RunRow { sealed: true, ..open };
+            let stored = form::encode(&sealed).unwrap();
+            let wire = postcard::to_allocvec(&sealed).unwrap();
+            prop_assert_eq!(form::decode::<RunRow>(&stored).unwrap(), sealed.clone());
+            prop_assert_eq!(postcard::from_bytes::<RunRow>(&wire).unwrap(), sealed);
+        }
+    }
+}

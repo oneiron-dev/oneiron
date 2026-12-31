@@ -11,6 +11,7 @@ mod program_step;
 mod render;
 mod run_plan;
 mod step;
+mod telemetry;
 mod two_plans;
 mod walk;
 #[cfg(test)]
@@ -56,6 +57,18 @@ impl CompiledBody for RecallBody {
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
+        if *name == verbs::OUTCOME_PUT {
+            return telemetry::outcome_put(cx, view, decode(&frame.args)?);
+        }
+        if *name == verbs::EXPLAIN {
+            return telemetry::explain(cx, view, decode(&frame.args)?);
+        }
+        if *name == verbs::RUN_DROP {
+            return telemetry::run_drop(cx, view, decode(&frame.args)?);
+        }
+        if *name == verbs::PRUNE {
+            return telemetry::prune(cx, view, decode(&frame.args)?);
+        }
         if *name == verbs::PREWARM {
             let status = prewarm_draft(cx, view, core, &decode(&frame.args)?)?;
             return Ok(Answer {
@@ -265,7 +278,12 @@ fn record_run(cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
     use core_pack_api::rows::store::{Draft, RowKey};
     let work: crate::forms::RunWork = postcard::from_bytes(&core_pack_api::WorkTry::read(input)?.bytes).map_err(|e| refused(words::INPUT_REFUSED, format!("the run's work does not read: {e}")))?;
     let run = crate::run_of(work.act);
-    let row = crate::forms::RunRow { run, act: work.act, at: cx.at };
+    let row = crate::forms::RunRow {
+        run,
+        act: work.act,
+        at: cx.at,
+        sealed: false,
+    };
     let draft = Draft::in_form(RowKey::new(crate::kinds::TABLE_RUN, run.to_stored().to_vec()), crate::kinds::RUN, cx.place.clone(), &row).map_err(|e| refused(words::INPUT_REFUSED, format!("the run row does not encode: {e:?}")))?;
     let output = postcard::to_allocvec(&row).map_err(|e| refused(words::INPUT_REFUSED, format!("the run row does not encode: {e}")))?;
     Ok(Answer { output, batch: Batch::new().put(draft), ..Answer::default() })
