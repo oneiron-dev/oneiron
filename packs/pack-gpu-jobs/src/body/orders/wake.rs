@@ -18,8 +18,10 @@ use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{ActInput, Answer, InnerCall};
 use serde::{Deserialize, Serialize};
 
-// Guarded talk.wake.read, in postcard order. Consume even the outcome references;
-// do not accept a plain WakeLine or an unknown extension as a guarded read.
+// Guarded talk.wake.read, in postcard order: pack-talk's `GuardedWake` and the `WakeLine` in it,
+// field by field. Postcard names no field, so one left out here misreads all that follow it.
+// Consume even the outcome references; do not accept a plain WakeLine or an unknown extension
+// as a guarded read.
 #[derive(Deserialize)]
 struct Clock {
     gap_s: u64,
@@ -27,6 +29,21 @@ struct Clock {
     deadline_s: u64,
     control: String,
     token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WakePing {
+    _turn: Id,
+    _author: Id,
+    _owner: bool,
+    _at: Moment,
+}
+
+#[derive(Deserialize)]
+struct WakeTurn {
+    _turn: Id,
+    _thread: Option<Id>,
+    _message: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +55,9 @@ struct Line {
     clock: Option<Clock>,
     _watch_ids: Vec<Id>,
     entry: Option<String>,
+    _pings: Vec<WakePing>,
+    _turns: Vec<WakeTurn>,
+    _stop_turn: Option<Id>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -430,7 +450,11 @@ pub(in super::super) fn current(call: &Call, id: Id, order: &OrderRow) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pack_talk::{forms, placed};
+    use proofs_host::seats::id;
     use proptest::prelude::*;
+
+    const WIN: [&str; 5] = ["order", "key", "machine", "generation", "session"];
 
     fn sample_wake(revision: Id, control: String, prior: u64, token: String) -> Wake {
         Wake {
@@ -442,6 +466,131 @@ mod tests {
             token,
             entry: "kit-1".into(),
             workload: Id::of(purposes::WAKE_ORDER, &[b"workload"]),
+        }
+    }
+
+    fn due_wake() -> Wake {
+        sample_wake(id("revision"), "control".into(), 3, "token".into())
+    }
+
+    fn win() -> placed::Win {
+        let [order, key, machine, generation, session] = WIN.map(id);
+        placed::Win {
+            order,
+            key,
+            machine,
+            generation,
+            session,
+        }
+    }
+
+    /// The answer pack-talk itself writes when `want` is due: its last fields empty, or all
+    /// `filled`. Its own types with every field named, so a field it adds stops this build.
+    fn answer_of_talk(
+        want: &Wake,
+        active: Option<placed::Win>,
+        filled: bool,
+    ) -> placed::GuardedWake {
+        let ping = forms::WakePing {
+            turn: id("ping"),
+            author: id("peer"),
+            owner: true,
+            at: Moment(1_700_000_000_000),
+        };
+        let turn = forms::WakeTurn {
+            turn: id("turn"),
+            thread: Some(id("thread")),
+            message: Some(id("message")),
+        };
+        let ended = placed::Outcome::Ended {
+            started_ms: 1,
+            ended_ms: 2,
+            empty_tree: true,
+            complete: true,
+            turn: Some(id("last turn")),
+            repo: Some("repo".into()),
+        };
+        let recorded = |outcome| {
+            filled.then_some(placed::OutcomeRef {
+                win: win(),
+                outcome,
+                finished_at: Moment(3),
+            })
+        };
+        placed::GuardedWake {
+            line: forms::WakeLine {
+                line: "due now: a timer".into(),
+                taken: false,
+                rows: 7,
+                takes: want.prior,
+                clock: Some(forms::WakeClock {
+                    gap_s: 2,
+                    per_hour: 4,
+                    deadline_s: 37,
+                    stop_revision: want.control.clone(),
+                    due_token: Some(want.token.clone()),
+                }),
+                watch_ids: vec![id("watch")],
+                entry: Some(want.entry.clone()),
+                pings: filled.then_some(ping).into_iter().collect(),
+                turns: filled.then_some(turn).into_iter().collect(),
+                stop_turn: filled.then(|| id("stop")),
+            },
+            binding: placed::Binding {
+                room: want.room,
+                lead: want.lead,
+                carrier: id("carrier"),
+                workload: want.workload,
+                authority: id("authority"),
+            },
+            revision: want.revision,
+            admitted: active.is_none(),
+            active,
+            last_complete: recorded(ended),
+            last_failure: recorded(placed::Outcome::Unknown),
+        }
+    }
+
+    #[test]
+    fn a_guarded_answer_is_read_whole_with_and_without_pings_turns_and_a_stop() {
+        let want = due_wake();
+        let route = Route {
+            room: want.room,
+            lead: want.lead,
+            carrier: id("carrier"),
+            workload: want.workload,
+            authority: id("authority"),
+        };
+        for filled in [false, true] {
+            for active in [None, Some(win())] {
+                let free = active.is_none();
+                let bytes = encode(&answer_of_talk(&want, active, filled));
+                let seen = exact::<Guarded>(&bytes).expect("talk's own answer reads");
+                assert!(seen.route == route);
+                assert_eq!(seen.revision, want.revision);
+                assert_eq!(seen.admitted, free);
+                assert_eq!(seen.active, active.map(|_| WIN.map(id)));
+                assert_eq!(seen.line.entry.as_ref(), Some(&want.entry));
+                assert_eq!(seen.cutoff(&want), free.then_some(37_000));
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_a_cut_and_an_extended_answer_are_refused() {
+        let refused = |bytes: &[u8]| {
+            let word = exact::<Guarded>(bytes).err().map(|refusal| refusal.word);
+            assert_eq!(word, Some(words::INVALID_BINDING), "{} bytes", bytes.len());
+        };
+        for filled in [false, true] {
+            let answer = answer_of_talk(&due_wake(), None, filled);
+            refused(&encode(&answer.line));
+            let mut bytes = encode(&answer);
+            for end in 0..bytes.len() {
+                refused(&bytes[..end]);
+            }
+            bytes.push(0);
+            refused(&bytes);
         }
     }
 
