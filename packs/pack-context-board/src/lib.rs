@@ -7,6 +7,7 @@
 mod body;
 mod declaration;
 pub mod delta;
+pub mod drift;
 mod fork_layout;
 pub mod forms;
 pub mod frame;
@@ -18,6 +19,10 @@ mod tests;
 
 pub use body::{BoardBody, count_tokens};
 pub use declaration::{VERSION, declaration};
+pub use drift::{
+    CitationVerdict, DriftEvent, DriftOptions, DriftReport, LiveSource, Lockfile, SourceLock,
+    compute_drift, render_drift_append, verify_citations_fresh,
+};
 
 /// Every form this pack's declaration names, once each, with its Rust type
 /// (the FormWalker seam): [`forms::walk`].
