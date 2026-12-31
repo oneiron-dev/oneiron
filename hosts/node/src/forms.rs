@@ -1,5 +1,6 @@
 //! Text forms at the door (the host's door, run 2, piece 2a): a verb's arguments typed as JSON reach the Gate as the
-//! postcard bytes of the Rust form its declaration names, and a done call's output comes back as that form's JSON.
+//! postcard bytes of a walked Rust form or as UTF-8 JSON for a sandboxed verb's declared shape.
+//! A done call's output comes back as that form's JSON.
 //!
 //! The host walks the core's forms (`core_gate_bodies::forms::all`) and each linked pack's (`Opening::forms`) once at
 //! open, over the FormWalker seam, and keeps for each form name the step from JSON text to bytes and back. A verb's
@@ -20,8 +21,8 @@
 
 use core_base::Id;
 use core_base::register::Name;
-use core_pack_api::Declaration;
 use core_pack_api::forms::FormWalker;
+use core_pack_api::{BodyForm, Declaration};
 use core_replica::copies::OpenForms;
 use core_rows::memory::{ClaimBody, EdgeBody, EntityBody, RecordBody, TABLE_EDGE};
 use core_rows::scope::Place;
@@ -30,9 +31,11 @@ use model_ids::ModelIds;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
+mod declared;
 mod field_help;
 mod model_ids;
 mod setting_help;
@@ -188,6 +191,7 @@ pub struct Forms {
     typed: BTreeMap<Name, Typed>,
     bytes: BTreeSet<Name>,
     verbs: BTreeMap<Name, (Name, Name)>,
+    declared: Arc<RwLock<declared::Registry>>,
     /// The open form of each kind of row this host reads, by the kind's name.
     kinds: BTreeMap<Name, OpenBody>,
     /// The short references this host's models are shown; none unless the host hands them in.
@@ -346,25 +350,61 @@ impl Forms {
     /// declaration and of `compiled`.
     pub fn of(core: &Declaration, compiled: &[Declaration], walks: &[WalkForms]) -> Forms {
         let mut forms = Forms::walked(walks);
-        for verb in core
-            .verbs
-            .iter()
-            .chain(compiled.iter().flat_map(|d| &d.verbs))
-        {
-            forms
-                .verbs
-                .insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
-        }
-        for kind in core
-            .kinds
-            .iter()
-            .chain(compiled.iter().flat_map(|d| &d.kinds))
-        {
-            if let Some(open) = open_form_of(kind) {
-                forms.kinds.insert(kind.name.clone(), open);
+        for decl in std::iter::once(core).chain(compiled) {
+            if !matches!(decl.body, BodyForm::Sandboxed { .. }) {
+                for verb in &decl.verbs {
+                    forms
+                        .verbs
+                        .insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
+                }
+            }
+            forms.register_declaration(decl);
+            for kind in &decl.kinds {
+                if let Some(open) = open_form_of(kind) {
+                    forms.kinds.insert(kind.name.clone(), open);
+                }
             }
         }
         forms
+    }
+
+    /// Publish a pack's declared shapes and its sandboxed verbs to every clone.
+    /// A compiled verb still needs its walked codec: its wire is not JSON.
+    pub fn register_declaration(&self, decl: &Declaration) {
+        if decl.forms.is_empty() && !matches!(decl.body, BodyForm::Sandboxed { .. }) {
+            return;
+        }
+        let mut registry = self.declared.write().unwrap();
+        for form in &decl.forms {
+            if !self.typed.contains_key(&form.name) && !self.bytes.contains(&form.name) {
+                registry
+                    .shapes
+                    .insert(form.name.clone(), form.shape.clone());
+            }
+        }
+        if matches!(decl.body, BodyForm::Sandboxed { .. }) {
+            for verb in &decl.verbs {
+                if !self.verbs.contains_key(&verb.name) {
+                    registry
+                        .verbs
+                        .insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
+                }
+            }
+        }
+    }
+
+    // Walking a Rust form can call other verbs. Drop the registry lock first.
+    fn verb_forms(&self, verb: &Name) -> Option<Cow<'_, (Name, Name)>> {
+        if let Some(pair) = self.verbs.get(verb) {
+            return Some(Cow::Borrowed(pair));
+        }
+        self.declared
+            .read()
+            .unwrap()
+            .verbs
+            .get(verb)
+            .cloned()
+            .map(Cow::Owned)
     }
 
     /// The core's forms and the forms of the packs `walks` lists, each walked once, with no verb and no kind: what a
@@ -405,7 +445,7 @@ impl Forms {
 
     /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
     /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
-    /// walked no such form. The forms of Setting's two writes also say which keys are about claims, and show one
+    /// knows no such form. Setting's two writes also name the keys about claims and show one
     /// whole call ([`setting_help`]). Numbers say their units ([`unit_help`]) and selected fields
     /// say what to give them ([`field_help`]).
     pub fn schema(&self, form: &Name) -> Option<Value> {
@@ -414,7 +454,10 @@ impl Forms {
                 serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}),
             );
         }
-        let fields = self.type_schema(form)?.clone();
+        let Some(fields) = self.type_schema(form) else {
+            return self.declared.read().unwrap().schema(form);
+        };
+        let fields = fields.clone();
         let fields = setting_help::annotated(form, fields);
         let fields = unit_help::annotated(form, fields);
         let fields = field_help::annotated(form, fields);
@@ -492,6 +535,16 @@ impl Forms {
         self.args_in_view(verb, text, from_input, false)
     }
 
+    /// [`Forms::args`] with the model view requested by the caller.
+    pub fn model_args(
+        &self,
+        verb: &Name,
+        text: &str,
+        from_input: Option<&str>,
+    ) -> Option<Result<Vec<u8>, NotTheForm>> {
+        self.args_in_view(verb, text, from_input, true)
+    }
+
     pub(crate) fn args_in_view(
         &self,
         verb: &Name,
@@ -499,7 +552,8 @@ impl Forms {
         from_input: Option<&str>,
         model: bool,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
-        let (form, _) = self.verbs.get(verb)?;
+        let pair = self.verb_forms(verb)?;
+        let form = &pair.0;
         if self.bytes.contains(form) {
             return Some(raw_bytes(text).map_err(|why| NotTheForm {
                 verb: verb.clone(),
@@ -508,7 +562,13 @@ impl Forms {
                 wants: None,
             }));
         }
-        let typed = self.typed.get(form)?;
+        let Some(typed) = self.typed.get(form) else {
+            return self
+                .declared
+                .read()
+                .unwrap()
+                .args(verb, form, serde_json::from_str(text));
+        };
         let refused = |why: String, at: (String, Value)| NotTheForm {
             verb: verb.clone(),
             form: form.clone(),
@@ -532,7 +592,7 @@ impl Forms {
             && verb.as_str() == "codemode.execute"
             && let Some(fields) = value.as_object_mut()
         {
-            fields.insert("model_ids".into(), Value::Bool(true));
+            fields.entry("model_ids").or_insert(Value::Bool(true));
         }
         let taken = typed
             .take(&self.model, &value)
@@ -551,22 +611,26 @@ impl Forms {
     /// A done call's output as the JSON of `verb`'s output form, when this host reads that form; each row it holds
     /// with its body in its kind's open form.
     pub fn output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
-        let (_, form) = self.verbs.get(verb)?;
-        if self.bytes.contains(form) {
-            return Some(Value::String(core_base::hex::encode(bytes)));
-        }
-        self.typed_output(verb, self.typed.get(form)?, bytes, false)
+        self.output_in_view(verb, bytes, false)
     }
 
     /// [`Forms::output`] as a model reads it: each id and each whole place that has a short reference
     /// ([`Forms::with_model_ids`], [`Forms::with_model_places`]) shown as that reference, in the bodies of opened
     /// rows too. All else, words that spell an id or a reference among it, is what [`Forms::output`] gives.
     pub fn model_output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
-        let (_, form) = self.verbs.get(verb)?;
-        if self.model.is_empty() || self.bytes.contains(form) {
-            return self.output(verb, bytes);
+        self.output_in_view(verb, bytes, !self.model.is_empty())
+    }
+
+    fn output_in_view(&self, verb: &Name, bytes: &[u8], model: bool) -> Option<Value> {
+        let pair = self.verb_forms(verb)?;
+        let form = &pair.1;
+        if self.bytes.contains(form) {
+            return Some(Value::String(core_base::hex::encode(bytes)));
         }
-        self.typed_output(verb, self.typed.get(form)?, bytes, true)
+        if let Some(typed) = self.typed.get(form) {
+            return self.typed_output(verb, typed, bytes, model);
+        }
+        self.declared.read().unwrap().output(verb, form, bytes)
     }
 
     fn typed_output(&self, verb: &Name, typed: &Typed, bytes: &[u8], model: bool) -> Option<Value> {
@@ -596,8 +660,10 @@ impl Forms {
     }
 
     pub(crate) fn typed_model_output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
-        let (_, output) = self.verbs.get(verb)?;
-        self.typed.get(output)?;
+        let pair = self.verb_forms(verb)?;
+        if self.bytes.contains(&pair.1) {
+            return None;
+        }
         self.model_output(verb, bytes)
     }
 
@@ -608,13 +674,36 @@ impl Forms {
         serde_json::from_value(value.clone()).map_err(|e| said(&e.to_string(), &value, unknown).0)
     }
 
-    /// Typed call bindings from the verb table and the walked forms, in ascending verb name.
-    /// Emitted only when both forms were walked as typed forms and neither form is bytes.
+    /// Every verb with two typed forms, walked or declared, in ascending verb name.
     pub fn rpc_bindings(&self) -> Vec<RpcFormBinding> {
-        self.verbs
+        let extra: Vec<_> = self
+            .declared
+            .read()
+            .unwrap()
+            .verbs
             .keys()
+            .cloned()
+            .collect();
+        let mut bindings: Vec<_> = self
+            .verbs
+            .keys()
+            .chain(&extra)
             .filter_map(|verb| self.rpc_binding(verb))
-            .collect()
+            .collect();
+        if !extra.is_empty() {
+            bindings.sort_unstable_by(|a, b| a.verb.cmp(&b.verb));
+        }
+        bindings
+    }
+
+    fn sandbox_rpc(&self, verb: &Name) -> Option<(Name, Name)> {
+        let registry = self.declared.read().unwrap();
+        let pair = registry.verbs.get(verb)?;
+        let known = |form: &Name| {
+            !self.bytes.contains(form)
+                && (self.typed.contains_key(form) || registry.shapes.contains_key(form))
+        };
+        (known(&pair.0) && known(&pair.1)).then(|| pair.clone())
     }
 
     /// The same eligibility rule for discovery and calls. Only discovery owns schemas.
@@ -633,7 +722,16 @@ impl Forms {
 
     /// The projected binding of `verb`, or `None` when [`Self::rpc_bindings`] would not emit it.
     pub fn rpc_binding(&self, verb: &Name) -> Option<RpcFormBinding> {
-        let binding = self.rpc_forms(verb)?;
+        let Some(binding) = self.rpc_forms(verb) else {
+            let (input, output) = self.sandbox_rpc(verb)?;
+            return Some(RpcFormBinding {
+                verb: verb.clone(),
+                input_schema: self.schema(&input)?,
+                output_schema: self.schema(&output)?,
+                input,
+                output,
+            });
+        };
         Some(RpcFormBinding {
             verb: verb.clone(),
             input: binding.input.clone(),
@@ -643,15 +741,23 @@ impl Forms {
         })
     }
 
-    /// Postcard bytes of `args` as `verb`'s typed input. `None`: that verb does not project.
+    /// Wire bytes of `args` as `verb`'s typed input. `None`: that verb does not project.
     /// A refused conversion or a stray field is `Some(Err)`. No bytes-field convenience.
     pub fn rpc_request_bytes(
         &self,
         verb: &Name,
         mut args: Value,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
-        let binding = self.rpc_forms(verb)?;
-        let typed = binding.input_form;
+        let input;
+        let (form, typed) = if let Some(binding) = self.rpc_forms(verb) {
+            (binding.input, binding.input_form)
+        } else {
+            input = self.sandbox_rpc(verb)?.0;
+            let Some(typed) = self.typed.get(&input) else {
+                return self.declared.read().unwrap().args(verb, &input, Ok(args));
+            };
+            (&input, typed)
+        };
         canonical_setting_key(verb, &mut args);
         if let Err(refused) = self.questions_written_out(verb, &mut args, false) {
             return Some(Err(refused));
@@ -659,15 +765,18 @@ impl Forms {
         let schema = typed.fields();
         let taken = typed
             .take(&self.model, &args)
-            .map_err(|not| refused_form(verb, binding.input, not.why, not.at));
-        Some(stray_or_bytes(verb, binding.input, &args, schema, taken))
+            .map_err(|not| refused_form(verb, form, not.why, not.at));
+        Some(stray_or_bytes(verb, form, &args, schema, taken))
     }
 
     /// JSON of `verb`'s typed output for `bytes`, rows opened as [`Forms::output`] opens them.
     /// `None`: the verb does not project, or the bytes are not that form. No hex fallback.
     pub fn rpc_result_value(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
-        let binding = self.rpc_forms(verb)?;
-        self.typed_output(verb, binding.output_form, bytes, false)
+        if let Some(binding) = self.rpc_forms(verb) {
+            return self.typed_output(verb, binding.output_form, bytes, false);
+        }
+        self.sandbox_rpc(verb)?;
+        self.output(verb, bytes)
     }
 }
 
@@ -884,6 +993,121 @@ mod tests {
 
     fn forms() -> Forms {
         Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
+    }
+
+    #[test]
+    fn up4_declared_form_shapes_produce_schemas_validate_json_and_roundtrip() {
+        use core_pack_api::{ContentHash, FieldDecl, FormDecl, FormShape as S, VerbDecl, Version};
+
+        const ECHO: Name = Name::new("example.echo");
+        const FORM: Name = Name::new("example.message");
+        const CHOICE: Name = Name::new("example.choice");
+        let field = |name: &str, shape| FieldDecl {
+            name: name.into(),
+            shape,
+        };
+        let mut pack = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
+        pack.body = BodyForm::Sandboxed {
+            code: ContentHash::of(b"finish(JSON.parse(input))"),
+        };
+        pack.verbs.push(VerbDecl::read(ECHO, FORM, FORM));
+        pack.forms = vec![
+            FormDecl {
+                name: FORM,
+                shape: S::Record(vec![
+                    field("pair", S::Tuple(vec![S::U8, S::Bool])),
+                    field(
+                        "items",
+                        S::Map {
+                            key: Box::new(S::Text),
+                            value: Box::new(S::List(Box::new(S::Form(CHOICE)))),
+                        },
+                    ),
+                    field("next", S::Optional(Box::new(S::Form(FORM)))),
+                ]),
+            },
+            FormDecl {
+                name: CHOICE,
+                shape: S::OneOf(vec![field("Empty", S::Nothing), field("Data", S::Bytes)]),
+            },
+        ];
+        let core = core_gate::tables::core_decl().unwrap();
+        let forms = Forms::of(&core, std::slice::from_ref(&pack), &[]);
+        let schema = forms.schema(&FORM).unwrap();
+        assert_eq!(schema["required"], json!(["pair", "items"]));
+        assert_eq!(
+            schema["properties"]["pair"]["prefixItems"][0]["maximum"],
+            255
+        );
+        let choices = &schema["properties"]["items"]["additionalProperties"]["items"]["oneOf"];
+        assert_eq!(choices[0]["enum"], json!(["Empty"]));
+        let binding = forms.rpc_binding(&ECHO).unwrap();
+        assert_eq!(binding.input_schema, schema);
+        assert!(forms.rpc_bindings().contains(&binding));
+
+        let call = json!({"pair":[255,true], "items":{"a":["Empty", {"Data":[0,255]}]}});
+        let bytes = serde_json::to_vec(&call).unwrap();
+        let pretty = serde_json::to_string_pretty(&call).unwrap();
+        assert_eq!(forms.args(&ECHO, &pretty, None), Some(Ok(bytes.clone())));
+        assert_eq!(
+            forms.model_args(&ECHO, &pretty, None),
+            Some(Ok(bytes.clone()))
+        );
+        assert_eq!(
+            forms.rpc_request_bytes(&ECHO, call.clone()),
+            Some(Ok(bytes.clone()))
+        );
+        assert_eq!(forms.output(&ECHO, &bytes), Some(call.clone()));
+        assert_eq!(forms.model_output(&ECHO, &bytes), Some(call.clone()));
+        assert_eq!(forms.rpc_result_value(&ECHO, &bytes), Some(call.clone()));
+        assert!(forms.output(&ECHO, b"not json").is_none());
+        for bad in [
+            json!({"items":{}}),
+            json!({"pair":[-1,true], "items":{}}),
+            json!({"pair":[0,1], "items":{}}),
+            json!({"pair":[0,true], "items":{"a":[{"Data":[256]}]}}),
+            json!({"pair":[0,true], "items":{}, "next":{"pair":[1,false],"items":{},"extra":1}}),
+        ] {
+            let not = forms
+                .args(&ECHO, &bad.to_string(), None)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!((not.verb, not.form), (ECHO, FORM));
+        }
+        for reference in [FORM, Name::new("example.missing")] {
+            pack.forms[0].shape = S::Form(reference);
+            forms.register_declaration(&pack);
+            assert!(forms.schema(&FORM).is_some());
+            assert!(forms.args(&ECHO, "null", None).unwrap().is_err());
+        }
+    }
+
+    #[test]
+    fn up4_model_args_preserves_explicit_model_ids_false_and_defaults_when_omitted() {
+        use core_pack_api::{FormDecl, FormShape, VerbDecl, Version};
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Execute {
+            #[serde(default)]
+            model_ids: bool,
+        }
+        const EXECUTE: Name = Name::new("codemode.execute");
+        const INPUT: Name = Name::new("codemode.input");
+        let mut pack = Declaration::new(Name::new("codemode"), Version::new(1, 0, 0));
+        pack.body = BodyForm::Compiled;
+        pack.verbs.push(VerbDecl::read(EXECUTE, INPUT, INPUT));
+        // A declared shape cannot replace the walked Rust form.
+        pack.forms.push(FormDecl {
+            name: INPUT,
+            shape: FormShape::Text,
+        });
+        let forms = Forms::of(&pack, &[], &[|forms| forms.form::<Execute>(INPUT)]);
+        let flag = |text| {
+            let bytes = forms.model_args(&EXECUTE, text, None).unwrap().unwrap();
+            postcard::from_bytes::<Execute>(&bytes).unwrap().model_ids
+        };
+        assert!(!flag(r#"{"model_ids":false}"#));
+        assert!(flag("{}"));
     }
 
     #[test]

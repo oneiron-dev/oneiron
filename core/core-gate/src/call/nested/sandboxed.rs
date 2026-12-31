@@ -6,7 +6,7 @@ use crate::types::ReadState;
 use crate::verbs::PinnedSource;
 use core_base::register::{Name, Refusal};
 use core_pack_api::runner::{self, ImportAnswer, RunnerResume, RunnerStart, RunnerStep};
-use core_pack_api::{ActInput, Answer, ContentHash, CoreCalls, InnerCall, PortCall, VerbDecl};
+use core_pack_api::{ActInput, Answer, ContentHash, CoreCalls, PortCall, VerbDecl};
 
 // A pack start must be distinguishable from every Code Mode text input, including
 // JSON that looks like a call. The tag cannot start UTF-8. It conveys no authority.
@@ -44,7 +44,7 @@ impl GateCalls<'_> {
             runner::FENCE_JS_IN_PROGRAM,
             imports,
         );
-        let mut step = self.sandbox_step(runner::START, &start.encode())?;
+        let (mut step, mut trap) = self.sandbox_step(runner::START, &start.encode())?;
         loop {
             match step {
                 RunnerStep::Done { output } => {
@@ -54,10 +54,14 @@ impl GateCalls<'_> {
                     });
                 }
                 RunnerStep::Trapped { word } => {
-                    return Err(Refusal::new(
-                        word,
-                        format!("the sandboxed body of {} stopped", verb.name),
-                    ));
+                    let mut why = format!("the sandboxed body of {} stopped", verb.name);
+                    if let Some(detail) = trap.map(runner::TrapText::into_bytes)
+                        && !detail.is_empty()
+                    {
+                        why.push_str(": ");
+                        why.push_str(&String::from_utf8_lossy(&detail));
+                    }
+                    return Err(Refusal::new(word, why));
                 }
                 RunnerStep::OutOfBudget { setting } => {
                     return Err(Refusal::new(
@@ -85,9 +89,6 @@ impl GateCalls<'_> {
                         ..ActInput::default()
                     };
                     let inner = self.call_verb(&import, &frame.encode());
-                    if let InnerCall::Refused(why) = inner {
-                        return Err(why);
-                    }
                     let import_answer = match ImportAnswer::from_inner_call(inner) {
                         Ok(answer) => answer,
                         Err(held) => return Ok(Answer::waiting_on(held)),
@@ -97,20 +98,25 @@ impl GateCalls<'_> {
                         step: number,
                         import_answer,
                     };
-                    step = self.sandbox_step(runner::RESUME, &resume.encode())?;
+                    (step, trap) = self.sandbox_step(runner::RESUME, &resume.encode())?;
                 }
             }
         }
     }
 
-    fn sandbox_step(&self, operation: Name, request: &[u8]) -> Result<RunnerStep, Refusal> {
+    fn sandbox_step(
+        &self,
+        operation: Name,
+        request: &[u8],
+    ) -> Result<(RunnerStep, Option<runner::TrapText>), Refusal> {
         let call = PortCall::new(runner::PORT, operation);
-        let answer = self.call_port(&call, request, None).answered()?;
-        RunnerStep::read(&answer).ok_or_else(|| {
+        let (answer, trap) = runner::with_trap_text(|| self.call_port(&call, request, None));
+        let step = RunnerStep::read(&answer.answered()?).ok_or_else(|| {
             Refusal::new(
                 crate::words::INPUT_UNREADABLE,
                 "unreadable sandbox runner step",
             )
-        })
+        })?;
+        Ok((step, trap))
     }
 }

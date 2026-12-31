@@ -91,7 +91,7 @@ mod tests {
         params["id_view"] = json!("model");
         assert_eq!(frame(params.clone()), expected(true));
         params["args"]["model_ids"] = json!(false);
-        assert_eq!(frame(params.clone()), expected(true));
+        assert_eq!(frame(params.clone()), expected(false));
         params["args_raw"] = json!("ab12");
         let raw = ActInput {
             args: vec![0xab, 0x12],
