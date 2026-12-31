@@ -3043,6 +3043,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-swarm-history"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-decls",
+ "core-gate",
+ "core-rows",
+ "forms-artifacts",
+ "forms-dispatch",
+ "forms-experiment-loop",
+ "forms-talk",
+ "pack-agent-dispatch",
+ "pack-artifacts",
+ "pack-experiment-loop",
+ "pack-recall-ranking",
+ "pack-talk",
+ "pack-tasks",
+ "proofs-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hqc-kem"
 version = "0.1.0-rc.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

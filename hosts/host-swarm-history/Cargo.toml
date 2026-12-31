@@ -1,0 +1,33 @@
+[package]
+name = "host-swarm-history"
+description = "Read-only swarm-history timeline projector: joins Gate receipts, talk turns, dispatch wakes and runs, artifact versions and experiment verdicts (actual engine read types) into one deterministic causal snapshot stream for the Time Travel lens. Writes nothing, reads no clock, does no I/O."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-base = { workspace = true }
+core-decls = { workspace = true }
+core-gate = { workspace = true }
+core-rows = { workspace = true }
+forms-artifacts = { path = "../../packs/forms-artifacts" }
+forms-dispatch = { path = "../../packs/forms-dispatch" }
+forms-experiment-loop = { path = "../../packs/forms-experiment-loop" }
+forms-talk = { path = "../../packs/forms-talk" }
+serde = { workspace = true }
+
+[dev-dependencies]
+pack-agent-dispatch = { path = "../../packs/pack-agent-dispatch" }
+pack-artifacts = { path = "../../packs/pack-artifacts" }
+pack-experiment-loop = { path = "../../packs/pack-experiment-loop" }
+pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
+pack-talk = { path = "../../packs/pack-talk" }
+pack-tasks = { path = "../../packs/pack-tasks" }
+proofs-host = { workspace = true }
+serde_json = { workspace = true }
