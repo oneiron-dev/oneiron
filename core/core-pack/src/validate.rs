@@ -65,6 +65,7 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
 /// verbs carries that as data (`VerbEntry::holds_on_silence`).
 pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
+    check_lineage(decl)?;
     let prefixes = own_prefixes(decl);
     let pack = &decl.name;
     let not_own = |sort: &str, name: &Name| {
@@ -853,6 +854,26 @@ fn paths_overlap(a: &str, b: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Lineage is a set of pins, not names: two revisions of one pack may be merged.
+pub(crate) fn check_lineage(decl: &Declaration) -> Result<(), Refusal> {
+    let unfit = |why: &str| Refusal::new(words::LINEAGE_UNFIT, format!("{}: {why}", decl.name));
+    if decl.parents.len() > 2 {
+        return Err(unfit("a declaration can have at most two parents"));
+    }
+    if matches!(decl.parents.as_slice(), [a, b] if a == b) {
+        return Err(unfit("the same parent pin is listed twice"));
+    }
+    for parent in &decl.parents {
+        if is_reserved(&parent.name) {
+            return Err(unfit("a parent cannot have a reserved pack name"));
+        }
+        if parent.name == decl.name && parent.version == decl.version {
+            return Err(unfit("a pack cannot be its own parent at the same version"));
+        }
+    }
+    Ok(())
 }
 
 fn check_intent_and_brings(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {

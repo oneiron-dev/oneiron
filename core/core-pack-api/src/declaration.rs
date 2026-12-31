@@ -1425,6 +1425,10 @@ pub struct Declaration {
     /// Omitted when empty so declarations without one keep their exact serialized bytes and pin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brings: Vec<Pin>,
+    /// Lineage pins of the parent pack(s) this declaration split from (1) or merged from (2) (B19 / UP-9).
+    /// Omitted when empty so declarations without parents keep their exact serialized bytes and pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<Pin>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -1516,6 +1520,7 @@ impl Declaration {
             fence_policy: None,
             intent: None,
             brings: Vec::new(),
+            parents: Vec::new(),
         }
     }
 
@@ -1565,6 +1570,7 @@ impl Declaration {
         d.replaces.sort();
         d.switches_off.sort();
         d.brings.sort();
+        d.parents.sort();
         d.kinds.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.kinds {
             k.erased_with.sort();
@@ -1929,5 +1935,47 @@ mod fence_policy_tests {
         assert_eq!(decoded_some.fence_policy.as_ref(), Some(&policy));
         assert_eq!(decoded_some.encode(), bytes_some);
         assert_eq!(decoded_some.pin(), with_policy.pin());
+    }
+}
+
+#[test]
+fn b19_declaration_parents_omits_empty_bytes_and_round_trips_two_parents() {
+    let version = Version::new(1, 0, 0);
+    let mut pack = Declaration::new(Name::new("inbox"), version);
+    pack.intent = Some("Read incoming mail.".into());
+    let mut split = pack.clone();
+    split
+        .parents
+        .push(Declaration::new(Name::new("mail"), version).pin());
+
+    // Recreate the old named record independently of the empty-field omission rule.
+    // Once the pin is removed there are no binary fields in this example.
+    let mut old = serde_json::to_value(&split).unwrap();
+    old.as_object_mut().unwrap().remove("parents").unwrap();
+    let before = form::encode(&old).unwrap();
+    let bytes = pack.encode();
+    assert_eq!(bytes, before);
+    assert!(!bytes.windows(b"parents".len()).any(|w| w == b"parents"));
+    assert_eq!(
+        pack.pin(),
+        Pin {
+            name: pack.name.clone(),
+            version,
+            hash: ContentHash::of(&before),
+        }
+    );
+    assert_eq!(Declaration::decode(&before).unwrap(), pack);
+
+    let mut merged = split.clone();
+    merged
+        .parents
+        .push(Declaration::new(Name::new("alerts"), version).pin());
+    let pin = merged.pin();
+    merged.parents.reverse();
+    assert_eq!(pin, merged.pin());
+    for decl in [split, merged] {
+        let decoded = Declaration::decode_pinned(&decl.encode(), &decl.pin().hash).unwrap();
+        assert_eq!(decoded, decl.canonical());
+        assert_eq!(decoded.pin(), decl.pin());
     }
 }

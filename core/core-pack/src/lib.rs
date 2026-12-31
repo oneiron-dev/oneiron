@@ -34,6 +34,7 @@ pub mod files;
 pub mod hooks;
 pub mod manifest;
 pub mod members;
+pub mod merge;
 pub mod organ;
 pub mod removal;
 pub mod room_binding;
@@ -227,6 +228,10 @@ pub mod words {
     /// A declared room binding or bound verb does not fit its shape (not a plain table, not a write/read verb, or
     /// mismatched event shape).
     pub const ROOM_BINDING: Name = Name::new("pack.room_binding");
+    /// A split or merge names invalid parents or does not pin the declarations being audited.
+    pub const LINEAGE_UNFIT: Name = Name::new("pack.lineage_unfit");
+    /// The proposed declaration exceeds its parents' capabilities and needs Owner approval.
+    pub const MERGE_WIDENED: Name = Name::new("pack.merge_widened");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
@@ -238,6 +243,7 @@ pub mod words {
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
         BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, WRITTEN_APART_UNFIT,
         KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY, CARRY_NOT_ADMITTED, ROOM_BINDING,
+        LINEAGE_UNFIT, MERGE_WIDENED,
     ];
 }
 

@@ -1279,3 +1279,233 @@ fn validate_refuses_a_write_that_names_no_effect_it_can_reach() {
     d.verbs[1].effects.clear();
     refused_with(validate(&d), words::WRITE_WITHOUT_EFFECT);
 }
+
+#[test]
+fn b19_validate_accepts_one_or_two_parents_and_rejects_three_duplicate_or_self_parent() {
+    let mut child = notes();
+    let first = child.pin();
+    child.version.major += 1;
+    let own = child.pin();
+    child.parents.push(first.clone());
+    validate(&child).unwrap();
+    child.parents.push(mail(first.version).pin());
+    validate(&child).unwrap();
+    child
+        .parents
+        .push(Declaration::new(n("calendar"), first.version).pin());
+    refused_with(validate(&child), words::LINEAGE_UNFIT);
+
+    let mut revision = notes();
+    revision.intent = Some("Collect brief notes.".into());
+    child.parents = vec![first.clone(), revision.pin()];
+    validate(&child).unwrap();
+    revision.version.minor += 1;
+    child.parents[1] = revision.pin();
+    validate(&child).unwrap();
+    child.parents[1] = first;
+    refused_with(validate(&child), words::LINEAGE_UNFIT);
+    child.parents = vec![own];
+    refused_with(validate(&child), words::LINEAGE_UNFIT);
+    for reserved in [CORE, NOTION] {
+        child.parents[0].name = reserved;
+        refused_with(validate(&child), words::LINEAGE_UNFIT);
+    }
+}
+
+#[test]
+fn b19_audit_merge_passes_non_widening_pack_and_bundle_merge_and_flags_every_widening() {
+    use merge::{MergeWidening::*, audit_merge, require_non_widening_merge};
+
+    let version = Version::new(1, 0, 0);
+    let a = mail(version);
+    let mut b = notes();
+    b.grant_asked.powers.insert(n("notes.read"));
+    b.hears.push(n("notes.note"));
+    b.ports_filled.push(n("notes.index"));
+    b.body = BodyForm::Sandboxed {
+        code: ContentHash::of(b"notes"),
+    };
+    b.hooks.push(HookDecl {
+        name: n("notes.audit"),
+        at: HookAt::After(VerbSelector {
+            verbs: vec![VerbPattern::Under(n("notes"))],
+            keys: vec![],
+        }),
+        outcomes: vec![OutcomeKind::Redact],
+        ..a.hooks[0].clone()
+    });
+    let mut pack = a.clone();
+    pack.version.major += 1;
+    pack.parents = vec![b.pin(), a.pin()];
+    pack.grant_asked.powers.extend(b.grant_asked.powers.clone());
+    pack.hears.extend(b.hears.clone());
+    pack.ports_filled = b.ports_filled.clone();
+    pack.hooks[0].at = HookAt::After(VerbSelector {
+        verbs: vec![VerbPattern::Exact(n("mail.message.send"))],
+        keys: vec![],
+    });
+    let audit = audit_merge(&[&a, &b], &pack).unwrap();
+    assert!(audit.non_widening && audit.widened.is_empty() && !audit.requires_owner_approval);
+    require_non_widening_merge(&[&b, &a], &pack).unwrap();
+    refused_with(audit_merge(&[], &pack), words::LINEAGE_UNFIT);
+    refused_with(audit_merge(&[&a, &b, &a], &pack), words::LINEAGE_UNFIT);
+    refused_with(audit_merge(&[&a, &a], &pack), words::LINEAGE_UNFIT);
+    let mut wrong = pack.clone();
+    wrong.parents[0].hash = a.pin().hash;
+    refused_with(
+        require_non_widening_merge(&[&a, &b], &wrong),
+        words::LINEAGE_UNFIT,
+    );
+
+    pack.grant_asked.powers.insert(n("notes.erase"));
+    pack.verbs.push(VerbDecl::read(
+        n("mail.copy"),
+        n("mail.query"),
+        n("mail.list"),
+    ));
+    let send = &mut pack.verbs[0];
+    send.access = Access::Write {
+        class: n("checkin.class.other"),
+        undo: Undo::Unstated,
+    };
+    send.effects.push(n("mail.erase"));
+    send.callers = Callers::SubjectOwn;
+    // Redaction over notes does not admit redaction over mail.
+    pack.hooks[0].outcomes.push(OutcomeKind::Redact);
+    pack.hears.push(n("calendar.event"));
+    pack.ports_filled.push(n("calendar.index"));
+    pack.ports_offered.push(PortDecl::new(
+        n("mail.export"),
+        n("mail.query"),
+        n("mail.list"),
+    ));
+    let audit = audit_merge(&[&a, &b], &pack).unwrap();
+    assert!(!audit.non_widening && audit.requires_owner_approval);
+    assert_eq!(
+        audit.widened,
+        [
+            GrantAskedPower(n("notes.erase")),
+            VerbPower {
+                verb: n("mail.copy"),
+                power: n("mail.copy")
+            },
+            VerbGuardedEffect {
+                verb: n("mail.message.send"),
+                effect: n("mail.erase")
+            },
+            VerbClass {
+                verb: n("mail.message.send"),
+                class: n("checkin.class.other")
+            },
+            VerbCallers {
+                verb: n("mail.message.send")
+            },
+            HookAdded {
+                name: n("mail.audit")
+            },
+            HeardKindAdded(n("calendar.event")),
+            PortOfferedAdded(n("mail.export")),
+            PortFilledAdded(n("calendar.index")),
+        ]
+    );
+    pack.verbs.reverse();
+    assert_eq!(audit_merge(&[&b, &a], &pack).unwrap(), audit);
+    refused_with(
+        require_non_widening_merge(&[&a, &b], &pack),
+        words::MERGE_WIDENED,
+    );
+
+    let mut left = Declaration::new(n("inbox"), version);
+    left.brings.push(a.pin());
+    let mut right = Declaration::new(n("scratch"), version);
+    right.brings.push(b.pin());
+    let mut bundle = Declaration::new(n("desk"), version);
+    bundle.parents = vec![right.pin(), left.pin()];
+    bundle.brings = vec![a.pin(), b.pin()];
+    require_non_widening_merge(&[&left, &right], &bundle).unwrap();
+    let mut split = Declaration::new(n("pad"), version);
+    split.parents = vec![right.pin()];
+    split.brings = right.brings.clone();
+    require_non_widening_merge(&[&right], &split).unwrap();
+    split.brings[0].hash = notes().pin().hash;
+    split.brings.push(a.pin());
+    split.body = BodyForm::Sandboxed {
+        code: ContentHash::of(b"code"),
+    };
+    let audit = audit_merge(&[&right], &split).unwrap();
+    assert_eq!(
+        audit.widened,
+        [
+            BringAdded(n("mail")),
+            BringAdded(n("notes")),
+            BodyFormEscalated {
+                from: "None".into(),
+                to: "Sandboxed".into()
+            },
+        ]
+    );
+    refused_with(
+        require_non_widening_merge(&[&right], &split),
+        words::MERGE_WIDENED,
+    );
+}
+
+#[test]
+fn b19_detect_overlapping_packs_finds_shared_intent_and_shared_brings_deterministically() {
+    use merge::{OverlapReason::*, detect_overlapping_packs};
+
+    let version = Version::new(1, 0, 0);
+    let mut a = Declaration::new(n("alpha"), version);
+    let mut b = Declaration::new(n("beta"), version);
+    let mut c = Declaration::new(n("gamma"), version);
+    a.intent = Some("Read FILES-v2x, files in THE and for with from that this".into());
+    b.intent = Some("Share v2X/files".into());
+    c.intent = Some("Read files".into());
+    let calendar = Declaration::new(n("calendar"), version).pin();
+    let mail = mail(version).pin();
+    let mut note = notes().pin();
+    a.brings = vec![note.clone(), mail.clone()];
+    note.version.major += 1;
+    b.brings = vec![note, calendar.clone(), mail];
+    c.brings = vec![calendar];
+
+    let pairs = detect_overlapping_packs(&[&c, &a, &b], 500_000);
+    assert_eq!(pairs, detect_overlapping_packs(&[&b, &c, &a], 500_000));
+    let names: Vec<_> = pairs
+        .iter()
+        .map(|p| (p.pack_a.name.as_str(), p.pack_b.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [("alpha", "beta"), ("alpha", "gamma"), ("beta", "gamma")]
+    );
+    assert_eq!(pairs[0].pack_a, a.pin());
+    assert_eq!(pairs[0].pack_b, b.pin());
+    assert_eq!(
+        pairs[0].reasons,
+        [
+            SharedIntent {
+                shared_tokens: vec!["files".into(), "v2x".into()],
+                jaccard_ppm: 500_000
+            },
+            SharedBrings {
+                shared_packs: vec![n("mail"), n("notes")]
+            },
+        ]
+    );
+    assert_eq!(
+        pairs[1].reasons,
+        [SharedIntent {
+            shared_tokens: vec!["files".into(), "read".into()],
+            jaccard_ppm: 666_666,
+        }]
+    );
+    assert_eq!(
+        pairs[2].reasons,
+        [SharedBrings {
+            shared_packs: vec![n("calendar")]
+        }]
+    );
+    assert!(detect_overlapping_packs(&[&a, &c], 666_667).is_empty());
+    assert_eq!(detect_overlapping_packs(&[&b, &c], 0), pairs[2..]);
+}
