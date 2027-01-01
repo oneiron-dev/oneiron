@@ -1,13 +1,11 @@
-//! Theme face and capability verbs: `themes.read`, `themes.avatar.add`,
-//! `themes.avatar.remove`, `themes.avatar.pick`, `themes.can_paint`, and `themes.can_draft`.
-
 use super::{
-    Act, StoredAvatar, StoredFace, StoredPick, StoredTheme, avatar_key, output, pick_key, theme_key,
+    Act, StoredAvatar, StoredFace, StoredPick, StoredTheme, avatar_key, compare_enclosing,
+    no_visible_theme, output, pick_key, put, theme_key,
 };
 use crate::check::normalize_label;
 use crate::forms::{
-    AbleOutput, Avatar, AvatarAddArgs, AvatarAddOutput, AvatarPickArgs, AvatarPickOutput,
-    AvatarRemoveArgs, AvatarRemoveOutput, ReadOutput, ThemeRefArgs, stock_theme_id,
+    Avatar, AvatarAddArgs, AvatarAddOutput, AvatarPickArgs, AvatarPickOutput, AvatarRemoveArgs,
+    AvatarRemoveOutput, ReadOutput, ThemeRefArgs, WornFace, WornLayer, WornSpare, stock_theme_id,
     stock_theme_row,
 };
 use crate::{kinds, words};
@@ -15,67 +13,106 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, RowKey};
+use core_pack_api::rows::store::{Batch, RowKey};
 
-/// Purpose used to derive each avatar's unique identifier from its creating act.
+use std::collections::{BTreeMap, BTreeSet};
+
 const AVATAR_ID_PURPOSE: Purpose = Purpose::new("themes.avatar");
 
 impl Act<'_> {
-    /// `themes.read`: read one theme together with its visible avatars (picture faces carry `place`).
+    fn avatars(
+        &self,
+        visible: impl Fn(Place) -> bool,
+        include_theme: impl Fn(Id) -> bool,
+    ) -> Vec<(Place, StoredAvatar)> {
+        let mut rows: Vec<_> = self
+            .rows::<StoredAvatar>(kinds::AVATAR, visible)
+            .filter(|(_, av)| include_theme(av.theme))
+            .collect();
+        rows.sort_by_key(|(_, av)| (av.created_at, av.avatar));
+        rows
+    }
+
+    pub(super) fn worn_faces(&self, layers: &[WornLayer]) -> (Vec<WornFace>, Vec<WornSpare>) {
+        let mut seen = BTreeSet::new();
+        let top: Vec<_> = layers
+            .iter()
+            .rev()
+            .map(|layer| layer.theme.theme)
+            .filter(|theme| seen.insert(*theme))
+            .collect();
+        let enclosing = |place| self.cx.place.is_inside(&place);
+        let avatars = self.avatars(enclosing, |theme| seen.contains(&theme));
+        let mut picks: Vec<_> = self
+            .rows::<StoredPick>(kinds::PICK, enclosing)
+            .filter(|(_, pick)| seen.contains(&pick.theme))
+            .collect();
+        picks.sort_by(|(at, a), (bt, b)| {
+            compare_enclosing(*bt, *at).then_with(|| b.picked_at.cmp(&a.picked_at))
+        });
+
+        // The first eligible face wins: higher layers before lower, then
+        // explicit picks before assigned defaults within the same layer.
+        let mut faces = BTreeMap::new();
+        let mut spares = Vec::new();
+        for theme in top {
+            let mut choose = |who, (place, av): &(Place, StoredAvatar)| {
+                faces.entry(who).or_insert_with(|| WornFace {
+                    who,
+                    theme,
+                    avatar: av.avatar,
+                    face: av.face.to_read_face(*place),
+                });
+            };
+            for (_, pick) in picks.iter().filter(|(_, p)| p.theme == theme) {
+                if let Some(entry) = avatars.iter().find(|(_, av)| {
+                    av.theme == theme
+                        && av.avatar == pick.avatar
+                        && av.who.is_none_or(|who| who == pick.who)
+                }) {
+                    choose(pick.who, entry);
+                }
+            }
+            for entry @ (place, av) in avatars.iter().filter(|(_, av)| av.theme == theme) {
+                match av.who {
+                    Some(who) => choose(who, entry),
+                    None => spares.push(WornSpare {
+                        theme,
+                        avatar: av.avatar,
+                        face: av.face.to_read_face(*place),
+                    }),
+                }
+            }
+        }
+        (faces.into_values().collect(), spares)
+    }
+
     pub(super) fn read(&self, args: ThemeRefArgs) -> Result<Answer, Refusal> {
         let (theme_row, include_children) = if args.theme == stock_theme_id() {
             (stock_theme_row(), false)
         } else {
-            let Some(row) = self.view.get(&theme_key(args.theme)) else {
-                return Err(Refusal::new(
-                    words::NO_SUCH_THEME,
-                    "no theme with that id is visible at this place",
-                ));
-            };
+            let row = self
+                .view
+                .get(&theme_key(args.theme))
+                .ok_or_else(no_visible_theme)?;
             let enclosing = self.cx.place.is_inside(&row.place);
             let inside = row.place.is_inside(&self.cx.place);
             if row.kind != kinds::THEME || (!enclosing && !inside) {
-                return Err(Refusal::new(
-                    words::NO_SUCH_THEME,
-                    "no theme with that id is visible at this place",
-                ));
+                return Err(no_visible_theme());
             }
-            let stored: StoredTheme = row.read_in_form().map_err(|_| {
-                Refusal::new(
-                    words::NO_SUCH_THEME,
-                    "no theme with that id is visible at this place",
-                )
-            })?;
-            (stored.to_row(), inside && !enclosing)
+            let stored: StoredTheme = row.read_in_form().map_err(|_| no_visible_theme())?;
+            (stored.into_row(), inside && !enclosing)
         };
 
-        let mut avatars: Vec<(Place, StoredAvatar)> = self
-            .view
-            .scan(&kinds::AVATAR, &[])
-            .into_iter()
-            .filter_map(|(_, row)| {
-                if row.kind != kinds::AVATAR {
-                    return None;
-                }
-                let visible = if include_children {
-                    row.place.is_inside(&self.cx.place)
-                } else {
-                    self.cx.place.is_inside(&row.place)
-                };
-                if !visible {
-                    return None;
-                }
-                let av: StoredAvatar = row.read_in_form().ok()?;
-                (av.theme == args.theme).then_some((row.place, av))
-            })
-            .collect();
-        avatars.sort_by(|(_, a), (_, b)| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.avatar.to_stored().cmp(&b.avatar.to_stored()))
-        });
-
-        let avatars = avatars
+        let visible = |place: Place| {
+            if include_children {
+                place.is_inside(&self.cx.place)
+            } else {
+                self.cx.place.is_inside(&place)
+            }
+        };
+        let avatars = self
+            .avatars(visible, |theme| theme == args.theme)
             .into_iter()
             .map(|(av_place, av)| Avatar {
                 avatar: av.avatar,
@@ -95,9 +132,8 @@ impl Act<'_> {
         ))
     }
 
-    /// `themes.avatar.add`: attach a member avatar (`who: Some`) or spare (`who: None`) to a theme.
     pub(super) fn avatar_add(&self, args: AvatarAddArgs) -> Result<Answer, Refusal> {
-        self.require_active_theme(args.theme)?;
+        self.active_theme_at(args.theme, self.cx.place)?;
         let Some(face) = args.face else {
             return Err(Refusal::new(
                 words::BAD_FACE,
@@ -113,21 +149,19 @@ impl Act<'_> {
             label: normalize_label(args.label),
             created_at: self.cx.at,
         };
-        let draft = Draft::in_form(avatar_key(avatar), kinds::AVATAR, self.cx.place, &stored)
-            .expect("plain data");
-        Ok(output(&AvatarAddOutput { avatar }, Batch::new().put(draft)))
+        Ok(output(
+            &AvatarAddOutput { avatar },
+            put(avatar_key(avatar), self.cx.place, &stored),
+        ))
     }
 
-    /// `themes.avatar.remove`: delete an avatar inside `self.cx.place` and clear picks pointing to it.
     pub(super) fn avatar_remove(&self, args: AvatarRemoveArgs) -> Result<Answer, Refusal> {
         let key = avatar_key(args.avatar);
-        let Some(row) = self.view.get(&key) else {
-            return Err(Refusal::new(
-                words::NO_SUCH_AVATAR,
-                "no avatar with that id is inside this place",
-            ));
-        };
-        if row.kind != kinds::AVATAR || !row.place.is_inside(&self.cx.place) {
+        if self
+            .view
+            .get(&key)
+            .is_none_or(|row| row.kind != kinds::AVATAR || !row.place.is_inside(&self.cx.place))
+        {
             return Err(Refusal::new(
                 words::NO_SUCH_AVATAR,
                 "no avatar with that id is inside this place",
@@ -139,10 +173,10 @@ impl Act<'_> {
             if pick_row.kind != kinds::PICK || !pick_row.place.is_inside(&self.cx.place) {
                 continue;
             }
-            if let Ok(pick) = pick_row.read_in_form::<StoredPick>() {
-                if pick.avatar == args.avatar {
-                    batch = batch.delete(RowKey::new(kinds::PICK, raw_key));
-                }
+            if let Ok(pick) = pick_row.read_in_form::<StoredPick>()
+                && pick.avatar == args.avatar
+            {
+                batch = batch.delete(RowKey::new(kinds::PICK, raw_key));
             }
         }
 
@@ -155,27 +189,19 @@ impl Act<'_> {
         ))
     }
 
-    /// `themes.avatar.pick`: choose an avatar (member's own or spare) as `who`'s active face in `theme`.
     pub(super) fn avatar_pick(&self, args: AvatarPickArgs) -> Result<Answer, Refusal> {
-        self.require_active_theme(args.theme)?;
-        let Some(row) = self.view.get(&avatar_key(args.avatar)) else {
-            return Err(Refusal::new(
-                words::NO_SUCH_AVATAR,
-                "no avatar with that id is visible at this place",
-            ));
-        };
-        if row.kind != kinds::AVATAR || !self.cx.place.is_inside(&row.place) {
-            return Err(Refusal::new(
-                words::NO_SUCH_AVATAR,
-                "no avatar with that id is visible at this place",
-            ));
-        }
-        let avatar: StoredAvatar = row.read_in_form().map_err(|_| {
-            Refusal::new(
-                words::NO_SUCH_AVATAR,
-                "no avatar with that id is visible at this place",
-            )
-        })?;
+        self.active_theme_at(args.theme, self.cx.place)?;
+        let avatar = self
+            .view
+            .get(&avatar_key(args.avatar))
+            .filter(|row| row.kind == kinds::AVATAR && self.cx.place.is_inside(&row.place))
+            .and_then(|row| row.read_in_form::<StoredAvatar>().ok())
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::NO_SUCH_AVATAR,
+                    "no avatar with that id is visible at this place",
+                )
+            })?;
         if avatar.theme != args.theme {
             return Err(Refusal::new(
                 words::AVATAR_MISMATCH,
@@ -195,30 +221,14 @@ impl Act<'_> {
             avatar: args.avatar,
             picked_at: self.cx.at,
         };
-        let draft = Draft::in_form(
-            pick_key(self.cx.place, args.theme, args.who),
-            kinds::PICK,
-            self.cx.place,
-            &stored,
-        )
-        .expect("plain data");
+        let key = pick_key(self.cx.place, args.theme, args.who);
         Ok(output(
             &AvatarPickOutput {
                 theme: args.theme,
                 who: args.who,
                 avatar: args.avatar,
             },
-            Batch::new().put(draft),
+            put(key, self.cx.place, &stored),
         ))
-    }
-
-    /// `themes.can_paint`: image generation routing is not wired yet, so answers `able: false`.
-    pub(super) fn can_paint(&self) -> Result<Answer, Refusal> {
-        Ok(output(&AbleOutput::default(), Batch::new()))
-    }
-
-    /// `themes.can_draft`: theme drafting routing is not wired yet, so answers `able: false`.
-    pub(super) fn can_draft(&self) -> Result<Answer, Refusal> {
-        Ok(output(&AbleOutput::default(), Batch::new()))
     }
 }
