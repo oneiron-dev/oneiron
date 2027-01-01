@@ -1,29 +1,22 @@
 // PORTED FROM crates/oneiron/src/gpu_line/claim/allocation.rs @ fc850abbb26 (REWRITE: the issuer named per line and its generation, LN1; allocation.rs carries no FIX comment).
-//! The issuer of a line: the one machine that writes the holds of one generation (step 3, 1.11,
-//! the last row and LN-1, LN-7; ARCH-0084 8.7; ARCH-0085 section 0, I7).
-//!
-//! The issuer and its generation are data on the line ([`LineRow`]) and on each generation's
-//! count ([`CountRow::issuer`]). Whether this machine is that issuer is judged from values handed
-//! in: this machine's id and Machine's part of the folded state. A machine that is not the issuer
-//! gets the request back as data, to be asked of the issuer; the path between machines is the
-//! Gate's and Replica's.
+//! A generation has one issuer. A different machine returns a request for the issuer's
+//! Gate to judge against its own store (LN-1, LN-7).
 
 use crate::hold::HoldRequest;
 use crate::rows::{
-    CountRow, LineRow, as_seen, count_draft, count_key, line_draft, line_key, load_count, load_line, overflow,
-    unreadable,
+    CountRow, LineRow, TABLE_COUNT, as_seen, count_draft, count_key, line_draft, line_key,
+    load_count, load_line, overflow, unreadable,
 };
 use crate::{LineId, words};
 use core_base::fingerprint::Id;
-use core_machine::{MachineId, MachinePart};
 use core_base::register::{Life, Refusal, Row};
+use core_machine::{MachineId, MachinePart};
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Expected, View};
+use core_rows::store::{Batch, Expected, Row as StoredRow, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The states of one generation of a line (step 3, 1.11: "a line's issuer is machine A" and
-/// "issuer is B").
+/// The states of one generation of a line (step 3, 1.11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IssuerStage {
     /// No line yet.
@@ -77,7 +70,7 @@ pub fn issuer_is(issuer: MachineId, here: &ThisMachine) -> Result<IssuerIs, Refu
     Ok(if issuer == here.machine { IssuerIs::ThisMachine } else { IssuerIs::Another(issuer) })
 }
 
-/// The check: this machine is the issuer of `line` in `generation` (LN-1).
+/// Requires this machine to issue `generation` of `line` (LN-1).
 pub fn check_issuer(view: &dyn View, line: &LineId, generation: u64, here: &ThisMachine) -> Result<(), Refusal> {
     let (_, count) = load_count(view, line, generation)?;
     must_be_here(count.issuer, here)
@@ -146,7 +139,6 @@ pub fn open_line(view: &dyn View, here: &ThisMachine, spec: &LineSpec, opened_by
     let line = LineId::of(&[&opened_by.to_stored()]);
     let issuer = spec
         .issuer
-        // Card T13: the home in force (the pick; with none, the machine that made the vault while it is in).
         .or_else(|| here.machines.effective_home())
         .ok_or_else(|| Refusal::new(words::NO_ISSUER, "no issuer is named and the vault has no home machine"))?;
     issuer_is(issuer, here)?;
@@ -155,13 +147,46 @@ pub fn open_line(view: &dyn View, here: &ThisMachine, spec: &LineSpec, opened_by
     }
     ISSUER_LIFE.go(IssuerStage::NoLine, IssuerMove::OpenLine, IssuerStage::Issuing)?;
     let row = LineRow { line, payer: spec.payer, unit: spec.unit.clone(), place: spec.place, issuer, generation: 1 };
-    let count = CountRow { line, generation: 1, issuer, held: 0, spent: 0, out: BTreeSet::new() };
-    let batch = Batch::new()
-        .expect(line_key(&line), Expected::Absent)
-        .expect(count_key(&line, 1), Expected::Absent)
-        .put(line_draft(&row))
-        .put(count_draft(&count, row.place));
-    Ok((line, batch))
+    let batch = Batch::new().expect(line_key(&line), Expected::Absent);
+    Ok((line, begin_generation(batch, &line, &row)))
+}
+
+fn begin_generation(batch: Batch, line: &LineId, row: &LineRow) -> Batch {
+    let count = CountRow {
+        line: *line,
+        generation: row.generation,
+        issuer: row.issuer,
+        held: 0,
+        spent: 0,
+        out: BTreeSet::new(),
+    };
+    batch
+        .expect(count_key(line, row.generation), Expected::Absent)
+        .put(line_draft(row))
+        .put(count_draft(&count, row.place))
+}
+
+fn generation_counts(
+    view: &dyn View,
+    line: &LineId,
+) -> impl Iterator<Item = Result<(StoredRow, CountRow), Refusal>> {
+    view.scan(&TABLE_COUNT, &line.0.to_stored()).into_iter().map(|(_, row)| {
+        let count = row.read().ok_or_else(|| unreadable("a count row of the line"))?;
+        Ok((row, count))
+    })
+}
+
+fn require_settled(view: &dyn View, line: &LineId) -> Result<(), Refusal> {
+    for prior in generation_counts(view, line) {
+        let (_, count) = prior?;
+        if count.held > 0 || !count.out.is_empty() {
+            return Err(Refusal::new(
+                words::HOLDS_OUT,
+                format!("generation {} of the line still has {} holds out", count.generation, count.out.len()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Moves a line's issuer to `to`: an Owner's act (judged at the Gate). The line gets the next
@@ -187,23 +212,12 @@ pub fn move_issuer(
         .expect(line_key(line), as_seen(Some(&line_row_seen)))
         .expect(count_key(line, line_row.generation), as_seen(Some(&current_seen)));
     match basis {
-        // TRIAL[line-11]: the table's "an Owner" moves the issuer; built: the move is applied on the old issuer, the only way rows alone stop it in the same write.
-        HandOnBasis::EndOfGeneration => {
+        // TRIAL[line-11]: applying on the old issuer stops it in the same write.
+        HandOnBasis::EndOfGeneration | HandOnBasis::EveryHoldSettled => {
             must_be_here(line_row.issuer, here)?;
             batch = batch.and(crate::cut::may_hand_on(view, line)?);
-        }
-        HandOnBasis::EveryHoldSettled => {
-            must_be_here(line_row.issuer, here)?;
-            // Frozen and compared first: from here on one writer only may be enabled, by its own proof.
-            batch = batch.and(crate::cut::may_hand_on(view, line)?);
-            for (_, row) in view.scan(&crate::rows::TABLE_COUNT, &line.0.to_stored()) {
-                let count: CountRow = row.read().ok_or_else(|| unreadable("a count row of the line"))?;
-                if count.held > 0 || !count.out.is_empty() {
-                    return Err(Refusal::new(
-                        words::HOLDS_OUT,
-                        format!("generation {} of the line still has {} holds out", count.generation, count.out.len()),
-                    ));
-                }
+            if basis == HandOnBasis::EveryHoldSettled {
+                require_settled(view, line)?;
             }
         }
         HandOnBasis::IssuerRemoved => {
@@ -219,26 +233,22 @@ pub fn move_issuer(
                     "the issuer of a removed machine's line is moved on the machine that takes it over",
                 ));
             }
-            // TRIAL[line-6]: the removed issuer's generations pass to the new issuer by rows; a row the old one wrote before its removal and that arrives later meets them.
-            for (_, row) in view.scan(&crate::rows::TABLE_COUNT, &line.0.to_stored()) {
-                let mut count: CountRow = row.read().ok_or_else(|| unreadable("a count row of the line"))?;
-                if count.issuer == line_row.issuer {
-                    let key = count_key(line, count.generation);
-                    if count.generation != line_row.generation {
-                        batch = batch.expect(key, as_seen(Some(&row)));
-                    }
-                    count.issuer = to;
-                    batch = batch.put(count_draft(&count, line_row.place));
+            // TRIAL[line-6]: a late row from the removed issuer meets the transferred generation.
+            for prior in generation_counts(view, line) {
+                let (row, mut count) = prior?;
+                if count.issuer != line_row.issuer {
+                    continue;
                 }
+                if count.generation != line_row.generation {
+                    batch = batch.expect(count_key(line, count.generation), as_seen(Some(&row)));
+                }
+                count.issuer = to;
+                batch = batch.put(count_draft(&count, line_row.place));
             }
         }
     }
     ISSUER_LIFE.go(IssuerStage::Issuing, IssuerMove::MoveIssuer, IssuerStage::HandedOn)?;
     let generation = line_row.generation.checked_add(1).ok_or_else(overflow)?;
     let next = LineRow { issuer: to, generation, ..line_row };
-    let count = CountRow { line: *line, generation, issuer: to, held: 0, spent: 0, out: BTreeSet::new() };
-    Ok(batch
-        .expect(count_key(line, generation), Expected::Absent)
-        .put(line_draft(&next))
-        .put(count_draft(&count, next.place)))
+    Ok(begin_generation(batch, line, &next))
 }

@@ -1,17 +1,9 @@
-//! The one book of a line while its writer is switched, and the evidence a switch brings in (row
-//! seat-one-book-across-the-switch).
+//! Switching a line's writer requires a frozen book. The cut records imported
+//! events once, alongside the changed count. Owed work can exceed today's cap
+//! and the book stays closed until the entire cut lands.
 //!
-//! A line under a switch has a book. While that book is not open nothing new is held on the line
-//! ([`crate::hold`] reads it in the same view), and its issuer hands it to nobody. Only a frozen
-//! book takes an amount that is already out past today's cap ([`import_exposure`]): what is owed
-//! is written, never left out so that the line may open. Each event of the old book or of a
-//! provider leaves one row, keyed by its source and its own id alone, in the commit that changed
-//! the count ([`land`]); the same id with other bytes is refused. The book counts the events of
-//! its cut that are still owed, so a cut that landed in part opens nothing ([`open_book`]).
-//!
-//! These rows only ever CLOSE a line. Whether the old writer is fenced is not known here: a copy
-//! that was restored brings its own rows back with it. The Gate compares a proof from outside the
-//! vault at every decision (`core_gate::switch`).
+//! A restored copy brings its own rows back with it. Only the Gate can establish
+//! that the old writer is fenced, with evidence from outside the vault.
 
 use crate::hold::{HoldStage, already_out};
 use crate::issuer::{ThisMachine, must_be_here};
@@ -219,7 +211,6 @@ fn draft(book: &BookRow, place: Place) -> Draft {
     Draft::of(book_key(&book.line), KIND_BOOK, place, book)
 }
 
-/// The line of a book on its issuer, and the book as this view shows it.
 fn load(
     view: &dyn View,
     here: &ThisMachine,
@@ -299,25 +290,16 @@ pub fn begin_cut(
         return Ok(Batch::new());
     }
     let stage = BOOK_LIFE.go(book.stage, BookMove::Import, BookStage::Frozen)?;
-    let cut = Some(cut);
-    Ok(pinned(view, line).put(draft(
-        &BookRow {
-            stage,
-            cut,
-            owed,
-            ..book
-        },
-        row.place,
-    )))
+    let next = BookRow { stage, cut: Some(cut), owed, ..book };
+    Ok(pinned(view, line).put(draft(&next, row.place)))
 }
 
 /// Keeps the events of one entry of the cut, for the commit that also changes its count: the
 /// evidence, and that many events fewer owed. An event that is here already writes nothing; the
 /// same id with other bytes, or for another line, is refused.
 pub fn land(view: &dyn View, here: &ThisMachine, events: &[CutRow]) -> Result<Batch, Refusal> {
-    let mut batch = Batch::new();
     let Some(first) = events.first() else {
-        return Ok(batch);
+        return Ok(Batch::new());
     };
     let (row, book) = load(view, here, &first.line)?;
     let mut fresh = Vec::new();
@@ -334,7 +316,7 @@ pub fn land(view: &dyn View, here: &ThisMachine, events: &[CutRow]) -> Result<Ba
         }
     }
     if fresh.is_empty() {
-        return Ok(batch);
+        return Ok(Batch::new());
     }
     let mut book = frozen(book)?;
     BOOK_LIFE.go(book.stage, BookMove::Import, BookStage::Frozen)?;
@@ -347,7 +329,7 @@ pub fn land(view: &dyn View, here: &ThisMachine, events: &[CutRow]) -> Result<Ba
         ));
     };
     book.owed = owed;
-    batch = batch.and(pinned(view, &first.line).put(draft(&book, row.place)));
+    let mut batch = pinned(view, &first.line).put(draft(&book, row.place));
     for event in fresh {
         let key = cut_key(&event.event);
         batch = batch
@@ -403,25 +385,7 @@ pub fn open_book(
     cut: Id,
     epoch: u64,
 ) -> Result<Batch, Refusal> {
-    let (row, book) = load(view, here, line)?;
-    let book = frozen(book)?;
-    if book.cut != Some(cut) || book.owed != 0 {
-        return Err(Refusal::new(
-            words::CUT_OWED,
-            format!(
-                "{} events of the cut have not landed: a part opens nothing",
-                book.owed
-            ),
-        ));
-    }
-    turn(
-        view,
-        &row,
-        book,
-        (BookMove::Open, BookStage::Open),
-        cut,
-        epoch,
-    )
+    turn(view, here, line, (BookMove::Open, BookStage::Open), cut, epoch)
 }
 
 /// Leaves a frozen book to another writer, once it was exported and compared.
@@ -432,19 +396,25 @@ pub fn hand_back_book(
     cut: Id,
     epoch: u64,
 ) -> Result<Batch, Refusal> {
-    let (row, book) = load(view, here, line)?;
-    let by = (BookMove::HandBack, BookStage::HandedBack);
-    turn(view, &row, frozen(book)?, by, cut, epoch)
+    turn(view, here, line, (BookMove::HandBack, BookStage::HandedBack), cut, epoch)
 }
 
 fn turn(
     view: &dyn View,
-    line: &LineRow,
-    book: BookRow,
+    here: &ThisMachine,
+    line: &LineId,
     (by, to): (BookMove, BookStage),
     cut: Id,
     epoch: u64,
 ) -> Result<Batch, Refusal> {
+    let (line, book) = load(view, here, line)?;
+    let book = frozen(book)?;
+    if by == BookMove::Open && (book.cut != Some(cut) || book.owed != 0) {
+        return Err(Refusal::new(
+            words::CUT_OWED,
+            format!("{} events of the cut have not landed: a part opens nothing", book.owed),
+        ));
+    }
     if epoch <= book.epoch {
         return Err(Refusal::new(
             words::EPOCH_SPENT,
