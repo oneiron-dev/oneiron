@@ -10,9 +10,10 @@ open Trusted.MirAst Trusted.MirSemantics
 
 def num (w : IntWidth) (n : Nat) : Val := .scalar ⟨w, false, BitVec.ofNat 128 n⟩
 
-/-- A raw assignment ends at NUL, LF, CR, comma, semicolon or either brace. -/
+/-- Raw assignments use the text delimiters plus NUL for binary strings. -/
 def accepted (n : Nat) : Bool :=
-  decide (n = 0 ∨ n = 10 ∨ n = 13 ∨ n = 44 ∨ n = 59 ∨ n = 123 ∨ n = 125)
+  decide (n = 0 ∨ n = 10 ∨ n = 13 ∨ n = 38 ∨ n = 44 ∨ n = 59 ∨
+          n = 91 ∨ n = 93 ∨ n = 123 ∨ n = 125)
 
 /-- On every input the captured function terminates without panic, returns precisely this
 answer and leaves the scalar profile’s empty caller memory unchanged. -/

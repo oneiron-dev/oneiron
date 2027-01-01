@@ -25,7 +25,7 @@ termination. The inputs use the pinned x86-64 Linux target, not host-sized arith
 | `strict` | core-secret `rule.rs`, `Strictness::of` | Forward evidence wins, including ties; reverse alone gives Looser; neither gives CannotCompare. |
 | `renew` | core-secret `renewal.rs`, `renews_after_refusal` | Only status 401 with no prior forced renewal returns true. |
 | `blank` | core-secret `broker.rs`, `blank` | Exactly space, horizontal tab, CR and LF. |
-| `segment` | core-secret `scan/raw.rs`, `is_raw_segment_break_byte` | Exactly NUL, LF, CR, comma, semicolon and the two braces. |
+| `segment` | core-secret `scan/raw.rs`, `is_raw_segment_break_byte` | Exactly NUL, LF, CR, ampersand, comma, semicolon, square brackets and braces. |
 | `isguest` | hosts/node `child.rs`, `ChildPolicy::is_guest` | Both guest variants and no other policy. |
 | `disclaim` | hosts/node `child.rs`, `ChildPolicy::disclaims_responsibility` | GuestDisclaimed only. |
 | `guest` | hosts/node `child.rs`, `ChildPolicy::guest` | False selects Guest, true selects GuestDisclaimed. Neither selects Organ. |
@@ -48,7 +48,7 @@ imports or layout change. A change of MIR alone can require a new walk even when
 
 ## Controls
 
-`FAULTS` in `check.py` lists two semantic changes per root. Each is an independent substitution
+`FAULTS` in `check.py` lists the semantic changes for each root. Each is an independent substitution
 in a fresh copy with the original specification and proof. The checker requires a unique match and
 requires a Lean error in `Steps.lean` in the audit phase. A heartbeat limit, broken build or
 skipped check is not a refusal. Keep the receipts and inspect the diagnostics as well as the summary.
