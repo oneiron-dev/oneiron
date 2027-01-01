@@ -1,16 +1,8 @@
 // PORTED FROM crates/oneiron-server/src/model_artifacts/install.rs (lines 198-216 the install's order, 499-530
 // `stage`, 691-712 `check`) @ fc850abbb26; REWRITE of the life of `local.weights` (brief section 3, the design's
 // part 4)
-//! THE HASH AND THE STATE. A row of `local.weights` is `Wanted`, `Present` or `Failed`. A file counts as checked
-//! only when its length AND its SHA-256 are the pin's (the length first: the old `check`); a file that does not
-//! check ends the row `Failed` with `local.hash_mismatch` naming that file, and nothing of the pin is loaded. The
-//! row is `Present` only when EVERY pinned file was checked, in the pin's order, in ONE run of the fetch: a fetch
-//! cut by a close starts again and checks every file from its first byte (the old record went in last; a list of
-//! checked files from a cut run is trusted for nothing). A want of a pin that is present changes nothing; a want
-//! of a wanted one arms its fetch again; a want of a failed one wants it again. A drop removes the row; a want and
-//! one fetch bring the same hashes back (the key is the pin's digest).
-//! Not kept: the stamps of verified files and the reuse of an installed directory without hashing (a cache: none;
-//! the organ hashes at each fetch), the quarantine of a mismatched install (the organ's files), the token.
+//! A completed fetch must have checked every pinned file in order in a single run.
+//! Stored progress from a cut run never lets the next one skip a file.
 
 use crate::checkpoint_files::check_checkpoint_content;
 use crate::forms::{LicenceYes, ModelPin, WeightsRow, WeightsState};
@@ -68,31 +60,23 @@ pub fn next_file(row: &WeightsRow) -> Option<&crate::forms::PinnedFile> {
 /// mismatch ends the row `Failed` with `local.hash_mismatch` and that file's path.
 pub fn file_held(run: &FetchRun, path: &str, held_len: u64, held_sha256: &[u8; 32]) -> FetchRun {
     let row = &run.0;
-    // Only a run that began (`fetch_begins`) and has not failed checks files: a failed or present row is left as it
-    // is, so no hold after a mismatch can make it present.
     if row.state != WeightsState::Wanted {
         return run.clone();
     }
+    let matches = next_file(row)
+        .filter(|file| file.path == path)
+        .is_some_and(|file| sha256_bytes(&file.sha256).is_some_and(|pinned| {
+            check_checkpoint_content(held_len, held_sha256, file.bytes, &pinned).is_ok()
+        }));
     let mut next = row.clone();
-    let failed = |file: &str| WeightsState::Failed { word: words::HASH_MISMATCH.as_str().to_string(), file: Some(file.to_string()) };
-    let Some(file) = next_file(row).filter(|file| file.path == path) else {
-        // A file out of order or not of the pin is not the pinned file.
-        next.state = failed(path);
+    if matches {
+        next.checked.push(path.to_owned());
+        if next.checked.len() == next.pin.files.len() {
+            next.state = WeightsState::Present;
+        }
+    } else {
         next.checked.clear();
-        return FetchRun(next);
-    };
-    let pinned = sha256_bytes(&file.sha256);
-    match pinned.map(|pinned| check_checkpoint_content(held_len, held_sha256, file.bytes, &pinned)) {
-        Some(Ok(())) => {
-            next.checked.push(file.path.clone());
-            if next.checked.len() == next.pin.files.len() {
-                next.state = WeightsState::Present;
-            }
-        }
-        _ => {
-            next.state = failed(path);
-            next.checked.clear();
-        }
+        next.state = WeightsState::Failed { word: words::HASH_MISMATCH.to_string(), file: Some(path.to_owned()) };
     }
     FetchRun(next)
 }

@@ -1,15 +1,7 @@
 // PORTED FROM crates/oneiron-server/src/embedder/local/model_manager/revision.rs @ fc850abbb26
-//! One pin, one commit (old FIX 9489, FIX 10755, FIX 10757).
-//!
-//! A pinned revision may be a branch or a tag, which can move to other weights. Every file and the transform the vault
-//! admits are bound to ONE commit. A transform that already names a commit loads that commit again with no request,
-//! so a ref that moved keeps serving the weights the stored vectors came from. A full commit is used as it stands and
-//! binds its transform as a ref that names it does. An operator's own folder is bound to no hub commit.
-//!
-//! NO REQUEST IS PLANNED HERE. The old code asked the hub once to resolve a ref (`/api/models/{repo}/revision/{ref}`)
-//! and later warned when the ref had moved; the pack's request table holds one GET, a pinned file at a commit, so
-//! that lookup is not ported: a ref that no pinned transform resolves is refused (a pin names its commit), and so is
-//! every name that is not plain (`..` among them), an operator's folder's too: nothing reaches outside the pin.
+//! A transform that already names a commit keeps serving its original weights
+//! when the hub's branch or tag moves. An operator's folder has no hub commit.
+//! Only pinned-file GETs are available, so an unresolved ref cannot be fetched.
 
 /// Ceiling on a repository name or a revision taken from a pin row (a value the outside chose).
 pub const NAME_BYTES_AT_MOST: usize = 256;
@@ -35,7 +27,7 @@ pub enum RevisionPlan {
 
 /// Whether `revision` is a full commit id: forty lowercase hex digits.
 pub fn is_full_commit(revision: &str) -> bool {
-    revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    core_pack_api::base::hex::is_lower_hex(revision, Some(40))
 }
 
 /// One plain segment: not only dots; letters, digits, `.`, `_`, `-` only.
@@ -45,11 +37,16 @@ pub(crate) fn is_plain_segment(segment: &str) -> bool {
         && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-/// The old cache identity check: the repository is a plain `org/name` and the revision one plain segment, so neither
-/// reaches past the hub's model route.
+pub(crate) fn is_plain_repo(repo: &str) -> bool {
+    repo.split_once('/').is_some_and(|(org, name)| is_plain_segment(org) && is_plain_segment(name))
+}
+
+pub(crate) fn is_plain_path(path: &str) -> bool {
+    path.split('/').all(is_plain_segment)
+}
+
 pub fn check_plain_repo_and_revision(repo: &str, revision: &str) -> Result<(), RevisionRefusal> {
-    let repo_plain = repo.split_once('/').is_some_and(|(org, name)| is_plain_segment(org) && is_plain_segment(name));
-    if repo_plain && is_plain_segment(revision) { Ok(()) } else { Err(RevisionRefusal::NotPlain) }
+    if is_plain_repo(repo) && is_plain_segment(revision) { Ok(()) } else { Err(RevisionRefusal::NotPlain) }
 }
 
 /// The commit a vault's pinned transform names: the `;revision=<commit>` a load bound into it, when that is a full

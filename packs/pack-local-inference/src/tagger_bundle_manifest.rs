@@ -79,10 +79,7 @@ pub fn is_relative_plain_path(file: &str) -> bool {
     !file.is_empty() && Path::new(file).components().all(|component| matches!(component, Component::Normal(_)))
 }
 
-/// Whether `digest` is a full SHA-256: 64 lowercase hex digits.
-pub fn is_sha256(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
+pub use crate::weights_pin::is_sha256_hex as is_sha256;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

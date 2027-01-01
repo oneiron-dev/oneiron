@@ -16,11 +16,11 @@ use crate::exl3_frame::{
     CHAT_JSON, OutgoingFrame, SCHEMA_VERSION, TEXT_JSON, decode_payload, refusal_code,
     refusal_is_request, region as input_region,
 };
-use crate::forms::slot::{Failure, FailureClass, Message, Part, Role, SlotAnswer, SlotRequest};
+use crate::forms::slot::{Role, SlotAnswer, SlotRequest};
 use crate::organ_entry::{
-    TextFinish, TextGenerateOutcome, slot_request_to_text_generate, text_generate_to_slot_answer,
+    TextFinish, TextGenerateOutcome, parameter, text_plan, text_generate_to_slot_answer,
 };
-use crate::slot_failure::{Unserved, unserved_answer};
+use crate::slot_failure::{Unserved, unserved_answer, wrong_request};
 use core_pack_api::body::MODEL_NAME_BYTES;
 use serde::Serialize;
 use serde_json::{Map, Value as JsonValue, json};
@@ -48,32 +48,27 @@ pub struct DeviceCall {
 
 /// A message as the worker reads it, its keys in the order of the record.
 #[derive(Serialize)]
-struct ChatLine {
+struct ChatLine<'a> {
     role: &'static str,
-    content: String,
+    content: &'a str,
 }
 
 #[derive(Serialize)]
-struct Chat {
-    messages: Vec<ChatLine>,
+struct Chat<'a> {
+    messages: Vec<ChatLine<'a>>,
 }
 
 impl DeviceCall {
     /// The call of an admitted request to the model loaded as `request.model`. What this path does not carry (a
     /// tool, a part that is no text) is answered as a failure, never left out of what the model is told.
     pub fn of(request: &SlotRequest, encoding: InputEncoding) -> Result<DeviceCall, SlotAnswer> {
-        let ask = slot_request_to_text_generate(request)?;
-        let of_a_tool = |message: &Message| message.role == Role::Tool;
-        if !request.tools.is_empty() || request.messages.iter().any(of_a_tool) {
+        let ask = text_plan(request)?;
+        if !request.tools.is_empty() || ask.lines.iter().any(|(role, _)| *role == Role::Tool) {
             return Err(unserved_answer(Unserved::KindNotTaken));
         }
         let given = |name: &str| request.params.get(name);
-        let return_token_ids = given("return_token_ids")
-            .map(|raw| raw.parse::<bool>())
-            .transpose()
-            .map_err(|_| wrong_request("local.invalid_return_token_ids"))?;
-        let stream = given("stream").map_or(Ok(true), |raw| raw.parse::<bool>());
-        let stream = stream.map_err(|_| wrong_request("local.invalid_stream"))?;
+        let return_token_ids = parameter::<bool>(given("return_token_ids"), "local.invalid_return_token_ids")?;
+        let stream = parameter(given("stream"), "local.invalid_stream")?.unwrap_or(true);
         // What the caller tells the model's chat template, whether it thinks before it answers among it. A continuation
         // has no template.
         let chat_template_kwargs = given("chat_template_kwargs")
@@ -84,10 +79,7 @@ impl DeviceCall {
         // A parameter the caller did not give is not sent: the worker's own default stands.
         let params = [
             ("max_tokens", Some(json!(ask.max_tokens))),
-            (
-                "temperature",
-                given("temperature").map(|_| json!(ask.temperature)),
-            ),
+            ("temperature", ask.temperature.map(JsonValue::from)),
             ("top_k", ask.top_k.map(JsonValue::from)),
             ("top_p", ask.top_p.map(JsonValue::from)),
             ("seed", ask.seed.map(JsonValue::from)),
@@ -98,9 +90,9 @@ impl DeviceCall {
             ),
         ];
         let input = match encoding {
-            InputEncoding::TextJson => plain(&json!({ "text": ask.text })),
+            InputEncoding::TextJson => plain(&json!({ "text": ask.text() })),
             InputEncoding::ChatJson => plain(&Chat {
-                messages: request.messages.iter().map(chat_line).collect(),
+                messages: ask.lines.iter().map(|(role, text)| ChatLine { role: role_name(*role), content: text }).collect(),
             }),
         };
         Ok(DeviceCall {
@@ -158,34 +150,17 @@ impl DeviceCall {
 /// How many `token` frames more than the tokens asked for a call may hear before it is out of place.
 const SPARE_TOKEN_FRAMES: u64 = 64;
 
-fn chat_line(message: &Message) -> ChatLine {
-    let role = match message.role {
+fn role_name(role: Role) -> &'static str {
+    match role {
         Role::System => "system",
         Role::User => "user",
         Role::Assistant => "assistant",
         Role::Tool => "tool",
-    };
-    let text = |part: &Part| match part {
-        Part::Text { text, .. } => text.clone(),
-        _ => unreachable!("parts validated above"),
-    };
-    let content = message.parts.iter().map(text).collect();
-    ChatLine { role, content }
+    }
 }
 
 fn plain(value: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(value).expect("a frame is plain data")
-}
-
-/// The answer to a request that is wrong at every offer: the call ends.
-fn wrong_request(detail: &str) -> SlotAnswer {
-    SlotAnswer::Failed(Failure {
-        class: FailureClass::InvalidRequest,
-        retry_after_secs: None,
-        resets_at: Vec::new(),
-        spent: None,
-        detail: detail.into(),
-    })
 }
 
 /// How far the worker is with a call.

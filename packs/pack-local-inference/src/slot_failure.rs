@@ -1,12 +1,8 @@
 // REWRITE (brief section 6, sentence 2; model-routing's names part 1, "for a filler that ports an old transport");
 // the DROP's invariant of crates/oneiron-driver/src/supervisor/inference_worker.rs ("a call during a start waits or
 // is answered not ready")
-//! THE FAILOVER LINE. When this machine cannot serve a call, the entry ANSWERS a failure of the closed list, never
-//! refuses: a word of this pack as a refusal would end the call `model.not_confirmed` and no next offer would be
-//! tried. Every reason that leaves nothing done (not ready, no memory, a hash that does not match, a route that is
-//! not this machine, a model not present) hands on to the next offer: `NotSent`, or `RouteRefused` for a route that
-//! is not this machine's. A kind of call the model cannot take ends the call: `Unsupported`. The detail is the
-//! pack's word, never a part of the request.
+//! Local failures are slot answers. A pack-level refusal would end the walk
+//! as `model.not_confirmed` and prevent the next eligible offer being tried.
 
 use crate::forms::slot::{CallKind, Failure, FailureClass, ModelHere, SlotAnswer, SlotRequest};
 use crate::this_machine::serves_route;
@@ -53,35 +49,29 @@ pub const DONE_WITHOUT_MESSAGE: &str = "local.done_without_message";
 pub const WORKER_FAILED: &str = "local.worker_failed";
 pub const DEADLINE: &str = "local.deadline";
 
-/// The answer for a call not served: one failure of the closed list.
+fn failed(class: FailureClass, detail: impl Into<String>) -> SlotAnswer {
+    SlotAnswer::Failed(Failure { detail: detail.into(), ..Failure::of(class) })
+}
+
+pub(crate) fn wrong_request(detail: &str) -> SlotAnswer {
+    failed(FailureClass::InvalidRequest, detail)
+}
+
 pub fn unserved_answer(why: Unserved) -> SlotAnswer {
-    let (class, detail) = match why {
-        Unserved::NotReady | Unserved::NotHere => {
-            (FailureClass::NotSent, words::NOT_READY.as_str().to_string())
-        }
-        Unserved::NoMemory => (FailureClass::NotSent, words::NO_MEMORY.as_str().to_string()),
-        Unserved::HashMismatch => (
-            FailureClass::NotSent,
-            words::HASH_MISMATCH.as_str().to_string(),
-        ),
-        Unserved::NotThisMachine => (FailureClass::RouteRefused, NOT_THIS_MACHINE.to_string()),
-        Unserved::KindNotTaken => (FailureClass::Unsupported, KIND_NOT_TAKEN.to_string()),
-        Unserved::SeqBroken => (FailureClass::ServerError, STREAM_SEQ.to_string()),
-        Unserved::OpOutOfPlace => (FailureClass::ServerError, STREAM_OP.to_string()),
-        Unserved::FrameNotRead => (FailureClass::ServerError, STREAM_FRAME.to_string()),
-        Unserved::DoneWithoutMessage => {
-            (FailureClass::ServerError, DONE_WITHOUT_MESSAGE.to_string())
-        }
-        Unserved::WorkerFailed => (FailureClass::ServerError, WORKER_FAILED.to_string()),
-        Unserved::TimeSpent => (FailureClass::Timeout, DEADLINE.to_string()),
-    };
-    SlotAnswer::Failed(Failure {
-        class,
-        retry_after_secs: None,
-        resets_at: Vec::new(),
-        spent: None,
-        detail,
-    })
+    use FailureClass::{NotSent, RouteRefused, ServerError, Timeout, Unsupported};
+    match why {
+        Unserved::NotReady | Unserved::NotHere => failed(NotSent, words::NOT_READY),
+        Unserved::NoMemory => failed(NotSent, words::NO_MEMORY),
+        Unserved::HashMismatch => failed(NotSent, words::HASH_MISMATCH),
+        Unserved::NotThisMachine => failed(RouteRefused, NOT_THIS_MACHINE),
+        Unserved::KindNotTaken => failed(Unsupported, KIND_NOT_TAKEN),
+        Unserved::SeqBroken => failed(ServerError, STREAM_SEQ),
+        Unserved::OpOutOfPlace => failed(ServerError, STREAM_OP),
+        Unserved::FrameNotRead => failed(ServerError, STREAM_FRAME),
+        Unserved::DoneWithoutMessage => failed(ServerError, DONE_WITHOUT_MESSAGE),
+        Unserved::WorkerFailed => failed(ServerError, WORKER_FAILED),
+        Unserved::TimeSpent => failed(Timeout, DEADLINE),
+    }
 }
 
 /// Whether this machine may serve the request now: the route is this machine's, the model is described here,

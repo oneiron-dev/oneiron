@@ -55,16 +55,18 @@ pub enum ClaimRefusal {
     TooManyWaiting,
 }
 
-/// The claims waiting for room in one class, and the callers they belong to in the order their turns come round.
-/// Every step is a lookup in an ordered map: no scan of the queue.
+/// A caller occupies one turn, even when it has several tickets.
+#[derive(Clone, Debug)]
+struct Waiting {
+    turn: u64,
+    tickets: BTreeSet<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct ClassQueue<C> {
-    /// Each caller's waiting tickets; the smallest is the oldest.
-    by_caller: BTreeMap<C, BTreeSet<u64>>,
+    by_caller: BTreeMap<C, Waiting>,
     caller_of: BTreeMap<u64, C>,
-    /// Each caller with a waiting claim, once, by the number of its turn; the smallest turn is the front.
     turns: BTreeMap<u64, C>,
-    turn_of: BTreeMap<C, u64>,
     next_turn: u64,
 }
 
@@ -74,59 +76,44 @@ impl<C> Default for ClassQueue<C> {
             by_caller: BTreeMap::new(),
             caller_of: BTreeMap::new(),
             turns: BTreeMap::new(),
-            turn_of: BTreeMap::new(),
             next_turn: 0,
         }
     }
 }
 
 impl<C: Ord + Clone> ClassQueue<C> {
-    fn join_turns_at_the_back(&mut self, caller: &C) {
-        let turn = self.next_turn;
-        self.next_turn += 1;
-        self.turns.insert(turn, caller.clone());
-        self.turn_of.insert(caller.clone(), turn);
-    }
-
     fn enqueue(&mut self, id: u64, caller: &C) {
-        if !self.turn_of.contains_key(caller) {
-            self.join_turns_at_the_back(caller);
-        }
-        self.by_caller.entry(caller.clone()).or_default().insert(id);
+        let waiting = self.by_caller.entry(caller.clone()).or_insert_with(|| {
+            let turn = self.next_turn;
+            self.next_turn += 1;
+            self.turns.insert(turn, caller.clone());
+            Waiting { turn, tickets: BTreeSet::new() }
+        });
+        waiting.tickets.insert(id);
         self.caller_of.insert(id, caller.clone());
     }
 
-    /// The claim whose turn it is: the oldest of the caller at the front.
     fn head(&self) -> Option<u64> {
         let (_, caller) = self.turns.first_key_value()?;
-        self.by_caller.get(caller)?.first().copied()
+        self.by_caller[caller].tickets.first().copied()
     }
 
-    /// Takes claim `id` out; whether it was waiting. Its caller's turn passes to the next caller when `served` and it
-    /// was at the front, and the caller leaves the turns once it has no claim left.
+    /// Service advances a caller to the back. A withdrawal keeps its place
+    /// unless that was its last ticket.
     fn take(&mut self, id: u64, served: bool) -> bool {
         let Some(caller) = self.caller_of.remove(&id) else { return false };
-        let tickets = self.by_caller.get_mut(&caller).unwrap();
-        tickets.remove(&id);
-        let more = !tickets.is_empty();
-        if !more {
+        let waiting = self.by_caller.get_mut(&caller).expect("a ticket belongs to a waiting caller");
+        waiting.tickets.remove(&id);
+        if waiting.tickets.is_empty() {
+            self.turns.remove(&waiting.turn);
             self.by_caller.remove(&caller);
-        }
-        let at_front = self.turns.first_key_value().is_some_and(|(_, front)| *front == caller);
-        if let Some(turn) = self.turn_of.get(&caller).copied() {
-            if !more {
-                self.turns.remove(&turn);
-                self.turn_of.remove(&caller);
-            } else if served && at_front {
-                self.turns.remove(&turn);
-                self.join_turns_at_the_back(&caller);
-            }
+        } else if served {
+            self.turns.remove(&waiting.turn);
+            waiting.turn = self.next_turn;
+            self.next_turn += 1;
+            self.turns.insert(waiting.turn, caller);
         }
         true
-    }
-
-    fn waiting(&self) -> usize {
-        self.caller_of.len()
     }
 }
 
@@ -161,7 +148,7 @@ impl<C: Ord + Clone> FairClaims<C> {
 
     /// Enters a claim of `caller`'s in `class`; its ticket.
     pub fn enqueue(&mut self, class: WorkClass, caller: &C) -> Result<u64, ClaimRefusal> {
-        if self.class(class).waiting() >= WAITING_CLAIMS_AT_MOST {
+        if self.class(class).caller_of.len() >= WAITING_CLAIMS_AT_MOST {
             return Err(ClaimRefusal::TooManyWaiting);
         }
         let ticket = self.next_ticket;

@@ -1,6 +1,10 @@
 //! The declaration of the local-inference pack (brief section 2). Data only.
 
+use crate::dispatch_turns::DispatchCaps;
+use crate::engine_preference::PreferenceMargins;
 use crate::forms::names as form;
+use crate::session_planner::{ParkSettings, PlannerSettings};
+use crate::settings_read::machine_settings;
 use crate::leans_on::{FORM_NOTHING, FORM_SLOT_ANSWER, FORM_SLOT_DESCRIBED, FORM_SLOT_REQUEST, MODEL_SLOT, MODEL_SLOT_DESCRIBE, MODEL_SLOT_SERVE};
 use crate::{PACK, effects, jobs, keys, kinds, ports, verbs, words};
 use core_pack_api::base::register::Name;
@@ -27,8 +31,8 @@ pub const WEIGHTS_FILE_PATH: &str = "/*/*/resolve/*/**";
 /// The fetch's back-off, the defaults of `local.fetch.retry_first_secs` and `local.fetch.retry_longest_secs`: a job
 /// cannot read a Setting for its back-off yet, so the declaration carries the defaults (a changed key changes no
 /// retry until it can).
-pub const FETCH_RETRY_FIRST_SECS: i64 = 5;
-pub const FETCH_RETRY_LONGEST_SECS: i64 = 60;
+pub const FETCH_RETRY_FIRST_SECS: i64 = crate::settings_read::FIRST_RETRY_SECS as i64;
+pub const FETCH_RETRY_LONGEST_SECS: i64 = crate::settings_read::LONGEST_RETRY_SECS as i64;
 
 /// No standalone organ build exists yet. This sentinel is not a pin: replacing the compiled
 /// host entry requires an organ speaking `OrganRequest`/`OrganReply` with a real, non-zero
@@ -89,39 +93,43 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// Every number the old code held as a constant, with today's value as its default. All NORMAL (ruling (a)).
 fn declared_keys() -> Vec<KeyDecl> {
+    let defaults = machine_settings(&Default::default());
+    let dispatch = DispatchCaps::default();
+    let margins = PreferenceMargins::default();
+    let park = ParkSettings::default();
+    let planner = PlannerSettings::default();
     let machine = [PlaceKind::Vault, PlaceKind::Machine];
     let at_machine = |name: Name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&machine);
     let int = |name: Name, default: i64| at_machine(name, Value::Int(default));
-    let warm = Value::List(vec![Value::Text("embed".into()), Value::Text("tag".into())]);
+    let warm = Value::List(defaults.warm.into_iter().map(Value::Text).collect());
     vec![
-        at_machine(keys::ON, Value::Bool(true)),
-        at_machine(keys::IDLE_STOP, Value::Bool(false)),
+        at_machine(keys::ON, Value::Bool(defaults.on)),
+        at_machine(keys::IDLE_STOP, Value::Bool(defaults.idle_stop)),
         at_machine(keys::WARM, warm),
         KeyDecl::new(keys::UPDATE, Value::Name(Name::new("follow_season")), Value::Name(Name::new("follow_season")), CompareRule::NotComparable),
-        // The person picks and runs any model on their own machine, a research-licensed one too: no yes is asked.
+        // A missing setting permits personal use. The strictest value still asks for consent.
         KeyDecl::new(
             keys::LICENCES_NONCOMMERCIAL,
-            Value::Bool(true),
+            Value::Bool(defaults.licences_noncommercial),
             Value::Bool(false),
             CompareRule::NotComparable,
         )
         .at(&machine),
         int(keys::FETCH_RETRY_FIRST_SECS, FETCH_RETRY_FIRST_SECS),
         int(keys::FETCH_RETRY_LONGEST_SECS, FETCH_RETRY_LONGEST_SECS),
-        int(keys::DISPATCH_LIVE_STREAK_CAP, 8),
-        int(keys::DISPATCH_LIVE_BATCH_CAP, 1),
-        int(keys::DISPATCH_BULK_BATCH_CAP, 8),
-        int(keys::DISPATCH_LIVE_PENDING_CAP, 64),
-        int(keys::DISPATCH_BULK_PENDING_CAP, 64),
-        int(keys::ENGINE_PREFERRED_P50_GAIN_PERMILLE, 30),
-        int(keys::ENGINE_PREFERRED_P95_SLACK_PERMILLE, 50),
-        int(keys::SESSION_PARK_IDLE_AFTER_SECS, 300),
-        int(keys::SESSION_PARK_SWEEP_EVERY_SECS, 30),
-        int(keys::SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS, 1700),
-        int(keys::SESSION_PLANNER_BINDINGS, 4096),
-        int(keys::EMBED_FORWARD_TOKENS, 512),
-        int(keys::TRACE_CAPACITY, 1024),
+        int(keys::DISPATCH_LIVE_STREAK_CAP, dispatch.live_streak_cap as i64),
+        int(keys::DISPATCH_LIVE_BATCH_CAP, dispatch.live_batch_cap as i64),
+        int(keys::DISPATCH_BULK_BATCH_CAP, dispatch.bulk_batch_cap as i64),
+        int(keys::DISPATCH_LIVE_PENDING_CAP, dispatch.live_pending_cap as i64),
+        int(keys::DISPATCH_BULK_PENDING_CAP, dispatch.bulk_pending_cap as i64),
+        int(keys::ENGINE_PREFERRED_P50_GAIN_PERMILLE, margins.p50_gain_permille.into()),
+        int(keys::ENGINE_PREFERRED_P95_SLACK_PERMILLE, margins.p95_slack_permille.into()),
+        int(keys::SESSION_PARK_IDLE_AFTER_SECS, park.idle_after_secs as i64),
+        int(keys::SESSION_PARK_SWEEP_EVERY_SECS, defaults.park_sweep_every_secs as i64),
+        int(keys::SESSION_SNAPSHOT_MIN_FRONTIER_TOKENS, park.snapshot_min_frontier_tokens as i64),
+        int(keys::SESSION_PLANNER_BINDINGS, planner.bindings as i64),
+        int(keys::EMBED_FORWARD_TOKENS, defaults.embed_forward_tokens as i64),
+        int(keys::TRACE_CAPACITY, defaults.trace_capacity as i64),
     ]
 }

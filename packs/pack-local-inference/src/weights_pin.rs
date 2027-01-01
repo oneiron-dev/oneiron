@@ -1,19 +1,12 @@
 // PORTED FROM crates/oneiron-server/src/model_artifacts/manifest.rs (lines 19-28 the kept names, 113-213 the
 // checks) @ fc850abbb26; the hub's file address from crates/oneiron-server/src/embedder/local/model_manager.rs
 // (lines 31, 936-942)
-//! THE PIN. A pin is checked before anything is fetched: a plain model id and `org/name` repository, a full commit
-//! (never a branch or a tag, which move), at least one file, each a relative path of plain names listed once (without
-//! ASCII case), not a name the installer keeps, not executable code, with a lowercase hex SHA-256; and a licence id
-//! whose file is one of the pinned files. And THE ONE OUTSIDE REQUEST: a GET of
-//! `/<repo>/resolve/<revision>/<path>` at the declared source host, no body, for a file of the pin only.
-//! Not kept: the old `class`, `format`, `quant` and `base_models` fields (the catalogue's `model.model` row holds
-//! what a model is; a format is the organ's loader), the JSON digest (the spine fingerprints the pin's stored form).
-//! Added: ceilings of 4,096 files, 256 bytes for each part of a path, the model id, the repository and a licence id
-//! (`hub_revision::NAME_BYTES_AT_MOST`); a licence id holds no control character (it is shown in one line).
+//! A model pin authorizes GETs under one hub repository and commit.
+//! The model card and every named file must come from that same revision.
 
 use crate::checkpoint_files::CHECKPOINT_FILES_AT_MOST;
 use crate::forms::{ModelPin, PinnedFile};
-use crate::hub_revision::{NAME_BYTES_AT_MOST, is_full_commit, is_plain_segment};
+use crate::hub_revision::{NAME_BYTES_AT_MOST, is_full_commit, is_plain_path, is_plain_repo, is_plain_segment};
 
 /// What a fetch in progress names its file: `<path>.partial`. No pin may name a file ending so.
 pub const PARTIAL_SUFFIX: &str = ".partial";
@@ -52,12 +45,11 @@ pub enum PinRefusal {
     CardNotOfThePin,
 }
 
-/// Every check of the pin, in the old order.
 pub fn check_pin(pin: &ModelPin) -> Result<(), PinRefusal> {
     if !is_plain_segment(&pin.model) {
         return Err(PinRefusal::ModelNotPlain);
     }
-    if !pin.source.repo.split_once('/').is_some_and(|(org, name)| is_plain_segment(org) && is_plain_segment(name)) {
+    if !is_plain_repo(&pin.source.repo) {
         return Err(PinRefusal::RepoNotPlain);
     }
     if !is_full_commit(&pin.source.revision) {
@@ -69,7 +61,6 @@ pub fn check_pin(pin: &ModelPin) -> Result<(), PinRefusal> {
     if pin.files.len() > CHECKPOINT_FILES_AT_MOST {
         return Err(PinRefusal::TooManyFiles);
     }
-    // Listed twice, without ASCII case: one ordered set, not a scan of the earlier files per file.
     let mut seen = std::collections::BTreeSet::new();
     for file in &pin.files {
         check_file(file)?;
@@ -89,7 +80,7 @@ pub fn check_pin(pin: &ModelPin) -> Result<(), PinRefusal> {
 
 fn check_file(file: &PinnedFile) -> Result<(), PinRefusal> {
     let path = &file.path;
-    if !path.split('/').all(is_plain_segment) {
+    if !is_plain_path(path) {
         return Err(PinRefusal::PathNotPlain { path: path.clone() });
     }
     if path == RECORD_FILE || path.ends_with(PARTIAL_SUFFIX) {
@@ -111,20 +102,12 @@ fn is_executable(path: &str) -> bool {
 
 /// Sixty-four lowercase hex digits.
 pub fn is_sha256_hex(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    core_pack_api::base::hex::is_lower_hex(text, Some(64))
 }
 
-/// The pinned SHA-256 as bytes, for the comparison with the digest the spine computed of the held bytes.
+/// Digest bytes for comparison with the held file.
 pub fn sha256_bytes(text: &str) -> Option<[u8; 32]> {
-    if !is_sha256_hex(text) {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (index, pair) in text.as_bytes().chunks(2).enumerate() {
-        let digit = |byte: u8| if byte.is_ascii_digit() { byte - b'0' } else { byte - b'a' + 10 };
-        out[index] = digit(pair[0]) << 4 | digit(pair[1]);
-    }
-    Some(out)
+    core_pack_api::base::hex::decode(text)
 }
 
 /// The one outside request: the path of a GET of one file of a pin, with no body and no login. `None` for a pin that

@@ -102,17 +102,20 @@ pub fn card_licence(card: &[u8]) -> Option<String> {
         return None;
     }
     let text = std::str::from_utf8(card).ok()?;
-    let mut lines = text.lines();
+    let mut lines = text.lines().peekable();
     if lines.next()?.trim_end() != "---" {
         return None;
     }
-    let front: Vec<&str> = lines.by_ref().take_while(|line| line.trim_end() != "---").collect();
-    let closed = text.lines().nth(1 + front.len()).is_some_and(|line| line.trim_end() == "---");
-    let (at, None) = ({ let mut keys = (0..front.len()).filter(|&at| may_be_the_license_key(front[at])); (keys.next()?, keys.next()) }) else { return None };
-    let value = front[at].strip_prefix("license:")?.trim();
-    let continued = front[at + 1..].iter().find(|line| !line.trim().is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
-    let document_ended = front[..at].iter().any(|line| line.trim_end() == "..." || line.starts_with('%'));
-    if !closed || continued || document_ended || leaves_a_value_open(&front[..at]) {
+
+    // The first possible key must be literal, and the next boundary must close the card.
+    let boundary = |line: &&str| line.trim_end() == "---" || may_be_the_license_key(line);
+    let before = std::iter::from_fn(|| lines.next_if(|line| !boundary(line)));
+    if ambiguous_prefix(before) {
+        return None;
+    }
+    let value = lines.next()?.strip_prefix("license:")?.trim();
+    let mut after = lines.filter(|line| !line.trim().is_empty()).peekable();
+    if after.peek()?.starts_with([' ', '\t']) || after.find(boundary)?.trim_end() != "---" {
         return None;
     }
     let id = one_quote_pair(value).unwrap_or(value).trim();
@@ -136,12 +139,14 @@ fn may_be_the_license_key(line: &str) -> bool {
     one_quote_pair(key).map_or(key == "license", |inner| inner == "license" || (key.starts_with('"') && inner.contains('\\')))
 }
 
-/// Whether these front lines leave a quoted or flow (`[`, `{`) value open at their end, so that a YAML reader may read
-/// the next line as part of that value. A quote or bracket opens a value only where one starts: after the indentation,
-/// `: ` or `- `, and inside a flow value after `[`, `{` or `,`; a `#` there or after a space starts a comment.
-fn leaves_a_value_open(lines: &[&str]) -> bool {
+/// A document marker or an open quoted or flow value before `license:` makes its meaning ambiguous.
+/// Quotes and brackets only open values at their start. A comment starts there or after whitespace.
+fn ambiguous_prefix<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
     let (mut quote, mut depth) = (None, 0usize);
     for line in lines {
+        if line.trim_end() == "..." || line.starts_with('%') {
+            return true;
+        }
         let (mut chars, mut start, mut previous) = (line.chars().peekable(), quote.is_none(), ' ');
         while let Some(c) = chars.next() {
             match (quote, c) {
@@ -174,7 +179,7 @@ pub fn licence_line(model: &str, card_id: Option<&str>, licence: &Licence) -> St
         LicenceClass::NonCommercial => "its terms allow no use for money",
         LicenceClass::Unknown => "this build does not know its terms; read them in the pinned file",
     };
-    let named = card_id.map_or_else(|| "none named on the card".to_string(), |id| id.trim().to_string());
+    let named = card_id.map_or("none named on the card", str::trim);
     format!("{model}: licence {named} ({}), file {}: {reason}", class.as_str(), licence.file)
 }
 

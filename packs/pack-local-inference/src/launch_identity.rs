@@ -5,10 +5,7 @@
 //! of the manifest's exact bytes beside its own epoch in every answer; an answer is tied to the manifest and the
 //! epoch of the process that gave it, so a stale or foreign process never qualifies.
 //!
-//! Kept: the manifest's fields and their order (keys in name order, compact JSON), the nonce as 32 hex digits, the
-//! hello's agreement with the launch. Not kept: the random nonce (an argument: 16 bytes the spine draws), the digest
-//! of the bytes (the spine's hashing), the file written for the worker and the removal of older ones, the socket and
-//! peer checks (the organ host starts and watches the process).
+//! The host supplies the random nonce and checks the socket and peer.
 
 pub mod neon;
 
@@ -58,7 +55,7 @@ pub fn launch_manifest_bytes(manifest: &LaunchManifest<'_>) -> Vec<u8> {
 
 /// A launch nonce from 16 random bytes the caller drew: 32 lowercase hex digits.
 pub fn launch_nonce_hex(random: [u8; 16]) -> String {
-    random.iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(&random)
 }
 
 /// What a launch's build is: the digest an EXL3 worker names as its `runtime` is the SHA-256 of these bytes.

@@ -8,14 +8,17 @@
 //! fingerprint of [`pin_stored_bytes`], handed in: hashing is one place.
 
 use crate::forms::slot::{
-    CallKind, Failure, FailureClass, Finish, InputUsage, ModelHere, OutputUsage, Part, SlotAnswer,
+    CallKind, Finish, InputUsage, ModelHere, OutputUsage, Part, Role, SlotAnswer,
     SlotRequest, Usage,
 };
 use crate::served_at_home::served;
-use crate::slot_failure::Unserved;
+#[cfg(test)]
+use crate::forms::slot::{Failure, FailureClass};
 use crate::declaration::WEIGHTS_SOURCE_HOST;
 use crate::forms::{LicenceYes, ModelPin, WantAsked, WeightsNamed, WeightsRow, WeightsState, WeightsStatus};
-use crate::slot_failure::{may_serve, unserved_answer};
+use crate::slot_failure::{Unserved, may_serve, unserved_answer, wrong_request};
+use std::borrow::Cow;
+use std::num::NonZeroU64;
 use crate::weights_licence::{LicenceAnswer, admit_want, card_licence};
 use crate::weights_pin::{PinRefusal, card_path, check_pin, fetch_path};
 use crate::weights_state::{FetchRun, fetch_begins, next_file, want_again, wanted};
@@ -157,8 +160,7 @@ pub fn status(rows: &[WeightsRow]) -> WeightsStatus {
 /// that hands either is read alike. An unreadable request ends the call (`InvalidRequest`); nothing was done.
 pub fn serve_admits(request: &[u8], here: &[ModelHere]) -> Result<SlotRequest, SlotAnswer> {
     let Ok((asked, _route_name)) = postcard::take_from_bytes::<SlotRequest>(request) else {
-        let failure = Failure { class: FailureClass::InvalidRequest, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail: "local.request_unreadable".into() };
-        return Err(SlotAnswer::Failed(failure));
+        return Err(wrong_request("local.request_unreadable"));
     };
     may_serve(&asked, here).map(|()| asked).map_err(unserved_answer)
 }
@@ -193,88 +195,72 @@ pub struct TextGenerateOutcome {
     pub completion_tokens: u64,
 }
 
-fn invalid_param(detail: &str) -> SlotAnswer {
-    SlotAnswer::Failed(Failure {
-        class: FailureClass::InvalidRequest,
-        retry_after_secs: None,
-        resets_at: Vec::new(),
-        spent: None,
-        detail: detail.into(),
-    })
+/// Both device encodings validate the same text parts and sampling limits.
+/// Keep message boundaries until the caller chooses a plain or chat encoding.
+pub(crate) struct TextPlan<'a> {
+    pub lines: Vec<(Role, Cow<'a, str>)>,
+    pub temperature: Option<f64>,
+    pub top_k: Option<u32>,
+    pub top_p: Option<f64>,
+    pub max_tokens: u64,
+    pub seed: Option<u64>,
 }
 
-/// Translate an admitted `SlotRequest` into a text-only generation ask for the local runtime.
-pub fn slot_request_to_text_generate(request: &SlotRequest) -> Result<TextGenerateAsk, SlotAnswer> {
+impl TextPlan<'_> {
+    pub fn text(&self) -> String {
+        self.lines.iter().map(|(_, line)| line.as_ref()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+pub(crate) fn parameter<T: std::str::FromStr>(raw: Option<&String>, error: &str) -> Result<Option<T>, SlotAnswer> {
+    raw.map(|value| value.parse()).transpose().map_err(|_| wrong_request(error))
+}
+
+pub(crate) fn text_plan(request: &SlotRequest) -> Result<TextPlan<'_>, SlotAnswer> {
+    let unsupported = || unserved_answer(Unserved::KindNotTaken);
     if request.kind != CallKind::Generate {
-        return Err(unserved_answer(Unserved::KindNotTaken));
+        return Err(unsupported());
     }
     let mut lines = Vec::with_capacity(request.messages.len());
     for message in &request.messages {
-        let mut combined = String::new();
+        let mut line = Cow::Borrowed("");
         for part in &message.parts {
-            match part {
-                Part::Text { text, .. } => combined.push_str(text),
-                _ => return Err(unserved_answer(Unserved::KindNotTaken)),
-            }
+            let Part::Text { text, .. } = part else { return Err(unsupported()) };
+            line += text.as_str();
         }
-        lines.push(combined);
+        lines.push((message.role, line));
     }
-    let text = lines.join("\n");
-    let temperature = match request.params.get("temperature") {
-        Some(raw) => match raw.parse::<f64>() {
-            Ok(v) if v.is_finite() && v >= 0.0 => v,
-            _ => return Err(invalid_param("local.invalid_temperature")),
-        },
-        None => 0.0,
-    };
-    let top_k = match request.params.get("top_k") {
-        Some(raw) => match raw.parse::<u32>() {
-            Ok(v) => Some(v),
-            Err(_) => return Err(invalid_param("local.invalid_top_k")),
-        },
-        None => None,
-    };
-    let top_p = match request.params.get("top_p") {
-        Some(raw) => match raw.parse::<f64>() {
-            Ok(v) if v.is_finite() && v > 0.0 && v <= 1.0 => Some(v),
-            _ => return Err(invalid_param("local.invalid_top_p")),
-        },
-        None => None,
-    };
-    let provider_ceiling = std::num::NonZeroU64::new(request.limits.provider_max_output_tokens);
-    let explicit_max = request
-        .params
-        .get("max_tokens")
-        .or_else(|| request.params.get("max_output_tokens"));
-    let max_tokens = match explicit_max {
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(v) if v >= 1 => provider_ceiling.map_or(v, |cap| v.min(cap.get())),
-            _ => return Err(invalid_param("local.invalid_max_tokens")),
-        },
-        None => {
-            let model_limit = std::num::NonZeroU64::new(request.limits.max_output_tokens);
-            match (model_limit, provider_ceiling) {
-                (Some(lim), Some(prov)) => lim.get().min(prov.get()),
-                (Some(lim), None) => lim.get(),
-                (None, Some(prov)) => prov.get(),
-                (None, None) => DEFAULT_TEXT_MAX_TOKENS,
-            }
-        }
-    };
-    let seed = match request.params.get("seed") {
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(v) => Some(v),
-            Err(_) => return Err(invalid_param("local.invalid_seed")),
-        },
-        None => None,
-    };
+    let params = &request.params;
+    let temperature = parameter::<f64>(params.get("temperature"), "local.invalid_temperature")?;
+    if temperature.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        return Err(wrong_request("local.invalid_temperature"));
+    }
+    let top_k = parameter(params.get("top_k"), "local.invalid_top_k")?;
+    let top_p = parameter::<f64>(params.get("top_p"), "local.invalid_top_p")?;
+    if top_p.is_some_and(|v| !(v > 0.0 && v <= 1.0)) {
+        return Err(wrong_request("local.invalid_top_p"));
+    }
+    // Explicit limits override the model default. The provider ceiling always applies.
+    let explicit = params.get("max_tokens").or_else(|| params.get("max_output_tokens"));
+    let max_tokens = parameter::<NonZeroU64>(explicit, "local.invalid_max_tokens")?
+        .or_else(|| NonZeroU64::new(request.limits.max_output_tokens))
+        .into_iter()
+        .chain(NonZeroU64::new(request.limits.provider_max_output_tokens))
+        .min()
+        .map_or(DEFAULT_TEXT_MAX_TOKENS, NonZeroU64::get);
+    let seed = parameter(params.get("seed"), "local.invalid_seed")?;
+    Ok(TextPlan { lines, temperature, top_k, top_p, max_tokens, seed })
+}
+
+pub fn slot_request_to_text_generate(request: &SlotRequest) -> Result<TextGenerateAsk, SlotAnswer> {
+    let plan = text_plan(request)?;
     Ok(TextGenerateAsk {
-        text,
-        temperature,
-        top_k,
-        top_p,
-        max_tokens,
-        seed,
+        text: plan.text(),
+        temperature: plan.temperature.unwrap_or_default(),
+        top_k: plan.top_k,
+        top_p: plan.top_p,
+        max_tokens: plan.max_tokens,
+        seed: plan.seed,
     })
 }
 

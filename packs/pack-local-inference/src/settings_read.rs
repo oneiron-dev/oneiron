@@ -1,13 +1,14 @@
-//! The pack's Settings read into the values its rules take (the brief's section 2 keys; each module's numbers were
-//! the old code's constants). An act's values come in `cx.settings`; NEEDS[G32]: the organ host hands them to the
-//! organ. A key that is missing or of another type reads as today's number (the module's `Default`); a negative
-//! number reads as today's number too (none of these counts can be negative).
+//! Runtime defaults are also the declaration's defaults. Missing, mistyped
+//! and negative counts leave the machine at those values.
 
 use crate::keys;
 use crate::session_planner::ParkSettings;
 use core_pack_api::SettingsInForce;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
+
+pub(crate) const FIRST_RETRY_SECS: u64 = 5;
+pub(crate) const LONGEST_RETRY_SECS: u64 = 60;
 
 fn int_or(settings: &SettingsInForce, key: &Name, default: u64) -> u64 {
     match settings.get(key) {
@@ -51,8 +52,8 @@ pub fn machine_settings(settings: &SettingsInForce) -> MachineSettings {
         warm,
         licences_noncommercial: bool_or(settings, &keys::LICENCES_NONCOMMERCIAL, true),
         park_sweep_every_secs: int_or(settings, &keys::SESSION_PARK_SWEEP_EVERY_SECS, 30),
-        fetch_retry_first_secs: int_or(settings, &keys::FETCH_RETRY_FIRST_SECS, 5),
-        fetch_retry_longest_secs: int_or(settings, &keys::FETCH_RETRY_LONGEST_SECS, 60),
+        fetch_retry_first_secs: int_or(settings, &keys::FETCH_RETRY_FIRST_SECS, FIRST_RETRY_SECS),
+        fetch_retry_longest_secs: int_or(settings, &keys::FETCH_RETRY_LONGEST_SECS, LONGEST_RETRY_SECS),
         embed_forward_tokens: int_or(settings, &keys::EMBED_FORWARD_TOKENS, 512),
         trace_capacity: int_or(settings, &keys::TRACE_CAPACITY, 1024),
     }
