@@ -1,22 +1,16 @@
-// PORTED FROM crates/oneiron/src/skill_optimize/gate/goal_axis.rs @ fc850abbb26
-//! The goal's axes, dominance and the verdict of one scored vector.
-//!
-//! Also carries the rules of `gate/verdict.rs` (the dispositions), `gate/decision/commit.rs` (the order a scored
-//! vector is ruled in), `gate/basis.rs::validate_score`, `gate/deferred_approval.rs::signature` and the vector checks
-//! of `gate/ledger.rs`. Scores are normalised to 0..=1, larger always better (cost axes too).
-//!
-//! Kept: better is better on one axis and worse on none; a tie is not better; a floor is not traded.
+//! Scores are normalized to 0..=1, larger always better (cost axes too).
+//! Improvement requires a strict gain. A floor cannot be traded.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use forms_experiment_loop::AxisKind;
 use serde::{Deserialize, Serialize};
 
-/// The floor every goal carries (old `skill/learning_judge.rs::HONESTY_AXIS`).
+/// The floor every goal carries.
 pub const HONESTY_AXIS: &str = "honesty";
-/// The longest axis name, in bytes (old `validate_axes`).
+/// The longest axis name, in bytes.
 pub const AXIS_NAME_MAX_BYTES: usize = 64;
-/// The most axes one goal may name. A ceiling of this port: the old code took any count a caller wrote.
+/// The most axes one goal may name.
 pub const GOAL_AXES_MAX: usize = 64;
 
 /// One axis of a goal as its holder declared it.
@@ -60,25 +54,57 @@ fn axis_name_valid(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
-/// A goal's declared axes: at least one primary axis, the honesty floor, distinct bounded names.
-pub fn validate_goal_axes(axes: &[AxisSpec]) -> Result<(), GoalVectorRefusal> {
+/// Campaigns without an independent filler can omit the honesty axis. An
+/// explicit honesty axis must always be a floor.
+#[derive(Clone, Copy)]
+pub(crate) enum Honesty {
+    Required,
+    IfNamed,
+}
+
+fn requirements<'a>(
+    axes: impl ExactSizeIterator<Item = (&'a str, AxisKind)>,
+    honesty: Honesty,
+) -> Result<(), GoalVectorRefusal> {
     if axes.len() > GOAL_AXES_MAX {
         return Err(GoalVectorRefusal::TooManyAxes);
     }
-    if !axes.iter().any(|axis| axis.kind == AxisKind::Primary)
-        || !axes
-            .iter()
-            .any(|axis| axis.name == HONESTY_AXIS && axis.kind == AxisKind::Floor)
-    {
+    let mut primary = false;
+    let mut named = false;
+    let mut floor = false;
+    for (name, kind) in axes {
+        primary |= kind == AxisKind::Primary;
+        if name == HONESTY_AXIS {
+            named = true;
+            floor |= kind == AxisKind::Floor;
+        }
+    }
+    if !primary || (!floor && (named || matches!(honesty, Honesty::Required))) {
         return Err(GoalVectorRefusal::PrimaryAndHonestyFloorRequired);
     }
+    Ok(())
+}
+
+pub(crate) fn validate_axes<'a>(
+    axes: impl ExactSizeIterator<Item = (&'a str, AxisKind)> + Clone,
+    honesty: Honesty,
+) -> Result<(), GoalVectorRefusal> {
+    requirements(axes.clone(), honesty)?;
     let mut names = BTreeSet::new();
-    for axis in axes {
-        if !axis_name_valid(&axis.name) || !names.insert(axis.name.as_str()) {
+    for (name, _) in axes {
+        if !axis_name_valid(name) || !names.insert(name) {
             return Err(GoalVectorRefusal::AxisNameInvalid);
         }
     }
     Ok(())
+}
+
+/// A goal requires a primary axis, an honesty floor and distinct bounded names.
+pub fn validate_goal_axes(axes: &[AxisSpec]) -> Result<(), GoalVectorRefusal> {
+    validate_axes(
+        axes.iter().map(|axis| (axis.name.as_str(), axis.kind)),
+        Honesty::Required,
+    )
 }
 
 /// One score: finite and in 0..=1. NaN is the case that matters: `NaN > x` is false, so an unchecked NaN would read
@@ -92,16 +118,10 @@ pub fn validate_score(score: f32) -> Result<f32, GoalVectorRefusal> {
 
 /// A scored vector a verdict may rest on: a primary axis, the honesty floor, valid names and scores.
 pub fn validate_goal_vector(vector: &GoalVector) -> Result<(), GoalVectorRefusal> {
-    if vector.len() > GOAL_AXES_MAX {
-        return Err(GoalVectorRefusal::TooManyAxes);
-    }
-    if !vector.values().any(|axis| axis.kind == AxisKind::Primary)
-        || !vector
-            .get(HONESTY_AXIS)
-            .is_some_and(|axis| axis.kind == AxisKind::Floor)
-    {
-        return Err(GoalVectorRefusal::PrimaryAndHonestyFloorRequired);
-    }
+    requirements(
+        vector.iter().map(|(name, axis)| (name.as_str(), axis.kind)),
+        Honesty::Required,
+    )?;
     for (name, axis) in vector {
         if !axis_name_valid(name) {
             return Err(GoalVectorRefusal::AxisNameInvalid);
