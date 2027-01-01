@@ -286,7 +286,8 @@ impl GeminiStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Message, Route, limits_not_stated};
+    use crate::tests::codec_request;
+    use crate::forms::{CallKind, Message, limits_not_stated};
 
     /// Old test F14 H122 (rounds 7 to 9): a function call beside text, or content of a shape the reader cannot
     /// walk, never decodes as a finished, tool-free answer; a signed text part, a lone call and a final chunk with
@@ -320,17 +321,10 @@ mod tests {
     /// `none` is refused; a tool result must answer a call in the request; the path is after the base path.
     #[test]
     fn a_request_is_shaped_as_the_old_wire_shaped_it() {
-        let mut request = SlotRequest {
-            kind: CallKind::Generate,
-            model: "gemini-stand-in".into(),
-            route: Route { provider: "gemini".into(), codec: "gemini.generate".into(), host: None, base_path: "/v1beta".into(), login: None },
-            messages: vec![Message { role: Role::User, parts: vec![Part::Text { text: "hello".into(), signature: None }] }],
-            tools: Vec::new(),
-            params: BTreeMap::from([("max_output_tokens".to_owned(), "64".to_owned())]),
-            provider_options: BTreeMap::new(),
-            schema: None,
-            deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new(),
-        };
+        let messages = vec![crate::test_slot::message(Role::User, "hello")];
+        let mut request = codec_request(CallKind::Generate, "gemini-stand-in", "gemini", "gemini.generate", messages);
+        request.route.base_path = "/v1beta".into();
+        request.params.insert("max_output_tokens".into(), "64".into());
         let built = build_request(&request, &limits_not_stated(), false).expect("builds");
         assert_eq!(built.path, "/models/gemini-stand-in:generateContent");
         let body: Value = serde_json::from_slice(&built.body).expect("JSON");

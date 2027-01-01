@@ -19,9 +19,6 @@ use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortAnswer};
 use serde_json::Value as Json;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) struct Server<'a> {
     name: &'a str,
     pub endpoint: Endpoint,

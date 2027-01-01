@@ -361,22 +361,24 @@ mod tests {
 
     #[test]
     fn criteria_say_what_a_yes_means_and_are_the_rubric_of_any_other_form_fix_2181() {
-        let state = json!({ "criteria": { "yes_if_all": ["it is red"], "no_if_any": ["it is broken"] } });
-        let noul = build_question("Is it?", &Contract::Noul, &[], &state);
-        assert_eq!(noul["criteria"]["true"], "Every one of these holds: it is red. None of these holds: it is broken.");
-        assert_eq!(noul["instructions"], "Is it?");
-        let levels: [String; 2] = ["low".into(), "high".into()];
-        let score = build_question("How red?", &Contract::Score, &levels, &state);
-        assert_eq!(score["instructions"], "How red?\n\nCriteria:\nScore high only if all of these hold:\n- it is red\nScore low if any of these holds:\n- it is broken");
-        // Not a valid triple: the caller's own state, no rubric.
-        for bad in [json!({ "criteria": { "yes_if_all": [" "] } }), json!({ "criteria": { "other": ["x"] } }), json!({ "criteria": {} })] {
-            assert_eq!(build_question("Q", &Contract::Box, &[], &bad)["instructions"], "Q");
+        let questions = |state| {
+            let mut input = pack();
+            input.state = state;
+            input.questions[2].question["text"] = json!("How red?");
+            let wire = build_request(&input, "stand-in-model-v1", None, 1_568).unwrap();
+            serde_json::from_slice::<Value>(&wire.body).unwrap()["questions"].take()
+        };
+        let sent = questions(json!({ "criteria": { "yes_if_all": ["it is red"], "no_if_any": ["it is broken"] } }));
+        assert_eq!(sent["q0"]["criteria"]["true"], "Every one of these holds: it is red. None of these holds: it is broken.");
+        assert_eq!(sent["q0"]["instructions"], "Is it?");
+        assert_eq!(sent["q2"]["instructions"], "How red?\n\nCriteria:\nScore high only if all of these hold:\n- it is red\nScore low if any of these holds:\n- it is broken");
+        for bad in [json!({"yes_if_all":[" "]}), json!({"other":["x"]}), json!({})] {
+            assert_eq!(questions(json!({"criteria": bad}))["q3"]["instructions"], "Is it?");
         }
-        let many = json!({ "criteria": { "yes_if_all": vec!["x"; 500] } });
-        assert!(build_question("Q", &Contract::Noul, &[], &many)["criteria"]["true"].is_string());
+        let many = questions(json!({ "criteria": { "yes_if_all": vec!["x"; 500] } }));
+        assert!(many["q0"]["criteria"]["true"].is_string());
     }
 
-    /// Old test `negative_recheck_preserves_pin_and_complete_wrong_revision_is_refused`, its pin half.
     #[test]
     fn the_body_names_the_pinned_model_and_a_request_with_none_or_no_time_left_is_not_built() {
         let sent: Value = serde_json::from_slice(&build_request(&pack(), "stand-in-model-v1", Some(1_500), 1_568).unwrap().body).unwrap();

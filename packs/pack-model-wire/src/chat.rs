@@ -427,11 +427,11 @@ impl ChatStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Route, limits_not_stated};
-    use std::collections::BTreeMap;
+    use crate::tests::codec_request;
+    use crate::forms::{CallKind, limits_not_stated};
 
     fn request(messages: Vec<Message>) -> SlotRequest {
-        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
+        codec_request(CallKind::Generate, "chat-stand-in", "openai", "openai.chat", messages)
     }
 
     /// Old stream: the text, reasoning and tool fragments gather by index; a finish with usage ends the answer; a

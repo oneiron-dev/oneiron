@@ -1,5 +1,6 @@
+use crate::terminal::check_end;
 use pack_model_wire::chat::{ChatStream, parse_response};
-use pack_model_wire::forms::{FailureClass, Finish, Role, StreamEvent, Terminal, Usage};
+use pack_model_wire::forms::{FailureClass, Finish, Terminal, Usage};
 use serde_json::{Value, json};
 
 fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
@@ -13,18 +14,10 @@ fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
     let eof = stream.finish_eof().unwrap();
     assert_eq!(eof.is_empty(), expected.usage.is_some());
     events.extend(eof);
-    let Some(StreamEvent::Done { message, terminal }) = events.pop() else {
-        panic!("expected a final Done");
-    };
-    assert!(!events.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
-    assert_eq!(message.role, Role::Assistant);
-    assert_eq!(message.parts, parts);
-    assert_eq!(terminal, expected);
-
     let late = json!({"model": "late", "choices": [{"delta": {"content": "extra"}}]});
     assert!(stream.push_chunk(late).unwrap().is_empty());
     assert!(stream.finish_eof().unwrap().is_empty());
-    terminal
+    check_end(&events, parts, expected)
 }
 
 #[test]

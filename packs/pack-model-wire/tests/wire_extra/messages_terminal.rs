@@ -1,4 +1,5 @@
-use pack_model_wire::forms::{FailureClass, Finish, Role, StreamEvent, Terminal};
+use crate::terminal::check_end;
+use pack_model_wire::forms::{FailureClass, Finish, StreamEvent, Terminal};
 use pack_model_wire::messages::{MessagesStream, parse_response};
 use serde_json::{Value, json};
 
@@ -6,21 +7,12 @@ fn check_done(events: impl IntoIterator<Item = Value>, whole: Value) -> Terminal
     let mut stream = MessagesStream::new();
     for event in events {
         let emitted = stream.push_event(event).unwrap();
-        assert!(
-            !emitted
-                .iter()
-                .any(|e| matches!(e, StreamEvent::Done { .. }))
-        );
+        assert!(!emitted.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
     }
     let stop = json!({"type": "message_stop"});
     let stopped = stream.push_event(stop.clone()).unwrap();
-    let [StreamEvent::Done { message, terminal }] = stopped.as_slice() else {
-        panic!("expected one Done after the closed blocks: {stopped:?}");
-    };
+    assert_eq!(stopped.len(), 1);
     let (parts, expected) = parse_response(&whole).unwrap();
-    assert_eq!(message.role, Role::Assistant);
-    assert_eq!(message.parts, parts);
-    assert_eq!(terminal, &expected);
 
     for late in [
         stop,
@@ -29,7 +21,7 @@ fn check_done(events: impl IntoIterator<Item = Value>, whole: Value) -> Terminal
     ] {
         assert!(stream.push_event(late).unwrap().is_empty());
     }
-    expected
+    check_end(&stopped, parts, expected)
 }
 
 #[test]

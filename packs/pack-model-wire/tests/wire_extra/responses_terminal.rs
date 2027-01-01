@@ -1,6 +1,5 @@
-use pack_model_wire::forms::{
-    FailureClass, Finish, InputUsage, OutputUsage, Role, StreamEvent, Terminal, Usage,
-};
+use crate::terminal::check_end;
+use pack_model_wire::forms::{FailureClass, Finish, InputUsage, OutputUsage, StreamEvent, Terminal, Usage};
 use pack_model_wire::responses::{ResponsesStream, parse_output};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -12,28 +11,11 @@ fn matches_whole(whole: &Value, events: &[Value]) -> Terminal {
     for event in events {
         emitted.extend(stream.push_event(event).unwrap());
     }
-    let Some(StreamEvent::Done { message, terminal }) = emitted.pop() else {
-        panic!("the stream must end in Done");
-    };
-    assert!(
-        !emitted
-            .iter()
-            .any(|e| matches!(e, StreamEvent::Done { .. }))
-    );
-    assert_eq!(message.role, Role::Assistant);
-    assert_eq!(message.parts, parts);
-    assert_eq!(terminal, expected);
-
     let late = json!({"type": "response.output_text.delta", "delta": "late"});
     assert!(stream.push_event(&late).unwrap().is_empty());
-    assert!(
-        stream
-            .push_event(events.last().unwrap())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(stream.push_event(events.last().unwrap()).unwrap().is_empty());
     assert!(stream.finish_eof().unwrap().is_empty());
-    terminal
+    check_end(&emitted, parts, expected)
 }
 
 proptest! {

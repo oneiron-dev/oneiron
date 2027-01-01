@@ -664,24 +664,13 @@ impl MessagesStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Route, limits_not_stated};
+    use crate::tests::codec_request;
+    use crate::forms::{CallKind, limits_not_stated};
+
+    use crate::test_slot::message;
 
     fn request(messages: Vec<Message>) -> SlotRequest {
-        SlotRequest {
-            kind: CallKind::Generate,
-            model: "claude-stand-in".into(),
-            route: Route { provider: "anthropic".into(), codec: "anthropic.messages".into(), host: None, base_path: "/v1".into(), login: None },
-            messages,
-            tools: Vec::new(),
-            params: BTreeMap::new(),
-            provider_options: BTreeMap::new(),
-            schema: None,
-            deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new(),
-        }
-    }
-
-    fn text(role: Role, words: &str) -> Message {
-        Message { role, parts: vec![Part::Text { text: words.into(), signature: None }] }
+        codec_request(CallKind::Generate, "claude-stand-in", "anthropic", "anthropic.messages", messages)
     }
 
     fn body_of(request: &SlotRequest) -> Value {
@@ -750,7 +739,7 @@ mod tests {
     /// Setting; a response_format never reaches the wire; a schema is `output_config.format`.
     #[test]
     fn a_request_is_shaped_as_the_old_wire_shaped_it() {
-        let mut asked = request(vec![text(Role::System, "rule one"), text(Role::System, "rule two"), text(Role::User, "hello")]);
+        let mut asked = request(vec![message(Role::System, "rule one"), message(Role::System, "rule two"), message(Role::User, "hello")]);
         asked.params.insert("response_format".into(), "{}".into());
         asked.schema = Some("{\"type\":\"object\"}".into());
         let body = body_of(&asked);
@@ -764,7 +753,7 @@ mod tests {
     /// An effort asked drops the thinking options and is `output_config.effort`; `none` sends none.
     #[test]
     fn an_effort_overrides_the_thinking_options() {
-        let mut asked = request(vec![text(Role::User, "hello")]);
+        let mut asked = request(vec![message(Role::User, "hello")]);
         asked.provider_options.insert("anthropic".into(), "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}}".into());
         asked.params.insert("reasoning_effort".into(), "\"high\"".into());
         let body = body_of(&asked);
@@ -778,7 +767,7 @@ mod tests {
     /// the request's own options ask; tiers that differ take the shortest; a marked system part ends its block.
     #[test]
     fn fix_6029_cache_marks_take_the_shortest_tier_asked() {
-        let mut asked = request(vec![text(Role::System, "rule"), text(Role::User, "hello")]);
+        let mut asked = request(vec![message(Role::System, "rule"), message(Role::User, "hello")]);
         asked.provider_options.insert(HOST_OPTIONS.into(), "{\"cache_boundaries\":[{\"at\":\"message\",\"message\":0,\"part\":0},{\"at\":\"message\",\"message\":1,\"part\":0}]}".into());
         let body = body_of(&asked);
         assert_eq!(body["system"], json!([{ "type": "text", "text": "rule", "cache_control": { "type": "ephemeral" } }]));

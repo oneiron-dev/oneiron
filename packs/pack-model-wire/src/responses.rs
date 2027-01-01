@@ -738,18 +738,30 @@ mod tests {
 
     #[test]
     fn reasoning_goes_back_only_to_the_same_model_its_dated_snapshot_or_a_launch_alias_fix_7895_8292() {
-        assert!(same_model("gpt-5", "gpt-5"));
-        assert!(same_model("gpt-5-2025-08-07", "gpt-5"));
-        assert!(!same_model("gpt-5-mini", "gpt-5"));
-        assert!(!same_model("gpt-5-2025-8-07x", "gpt-5"));
-        let alias = format!("{LLAMA_ALIAS_PREFIX}{}/{}", "a".repeat(32), "0".repeat(64));
-        assert!(same_model(&alias, "qwen-local"));
-        assert!(!same_model(&format!("{alias}/"), "qwen-local"));
-        let signature = format!("{ENCRYPTED_REASONING}gpt-5\nrs_1\nsecret-blob");
-        let message = Message { role: Role::Assistant, parts: vec![Part::Reasoning { text: String::new(), signature: Some(signature), kind: ReasoningKind::Full, data: None }] };
-        assert_eq!(responses_items(&message, Some("gpt-5")).len(), 1);
-        assert!(responses_items(&message, Some("o3")).is_empty());
-        assert_eq!(items_of(&message)[0]["encrypted_content"], "secret-blob");
+        use crate::forms::CallKind;
+        use crate::tests::codec_request;
+        let alias = format!("oneiron-llama/{}/{}", "a".repeat(32), "0".repeat(64));
+        for (origin, model, kept) in [
+            ("gpt-5", "gpt-5", true),
+            ("gpt-5-2025-08-07", "gpt-5", true),
+            ("gpt-5-mini", "gpt-5", false),
+            ("gpt-5-2025-8-07x", "gpt-5", false),
+            ("gpt-5", "o3", false),
+            (&alias, "qwen-local", true),
+            (&format!("{alias}/"), "qwen-local", false),
+        ] {
+            let signature = format!("openai-reasoning\n{origin}\nrs_1\nsecret-blob");
+            let part = Part::Reasoning {
+                text: String::new(), signature: Some(signature), kind: ReasoningKind::Full, data: None,
+            };
+            let message = Message { role: Role::Assistant, parts: vec![part] };
+            assert_eq!(items_of(&message)[0]["encrypted_content"], "secret-blob");
+            let r = codec_request(CallKind::Generate, model, "openai", "openai.responses", vec![message]);
+            let sent = build_turn(&r, &r.limits, &ResponsesChain::default(), false, false).unwrap();
+            assert_eq!(sent.items.len(), usize::from(kept), "{origin} → {model}");
+            let body: Value = serde_json::from_slice(&sent.request.body).unwrap();
+            assert_eq!(body["input"], json!(sent.items));
+        }
     }
 
     #[test]
@@ -771,8 +783,8 @@ mod tests {
         assert_eq!(parse_output(&filtered).unwrap_err().class, FailureClass::ContentFiltered);
         let builtin = json!({ "status": "completed", "output": [{ "type": "web_search_call" }] });
         assert_eq!(parse_output(&builtin).unwrap_err().class, FailureClass::InvalidRequest);
-        assert_eq!(finish_of(&json!({ "status": "authored:x" }), false), Finish::Other { name: "provider:authored:x".into() });
-        assert_eq!(finish_of(&json!({ "status": "incomplete" }), false), Finish::Length);
+        let reply = json!({ "status":"incomplete", "output":[{"type":"message","content":[{"text":"hi"}]}] });
+        assert_eq!(parse_output(&reply).unwrap().1.finish, Finish::Length);
     }
 
     #[test]
