@@ -1368,7 +1368,8 @@ where
     from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
-/// `talk.read.thread`: replies under the trunk turn `thread`, oldest first.
+/// `talk.read.thread` defaults to replies under the trunk turn `thread`, oldest first, without
+/// the root. Use [`ReadThreadInput::newest_first`] to start at the newest reply instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadThreadArgs {
     pub room: Id,
@@ -1377,8 +1378,9 @@ pub struct ReadThreadArgs {
     pub rows: Option<u32>,
 }
 
-/// `talk.read.thread`'s arguments as the door and the body read them: [`ReadThreadArgs`],
-/// then optional unified catch-up inclusion of out-of-thread/trunk answers.
+/// [`ReadThreadArgs`] with optional `include_answers` and `order`. In `NewestFirst` order,
+/// `after` names a turn to continue strictly before, by `(at, turn_id)`. The visible root
+/// comes last. Use [`Self::next_page`] to keep the same order and answer selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReadThreadInput {
     pub room: Id,
@@ -1392,6 +1394,28 @@ pub struct ReadThreadInput {
     /// OldestFirst (default) pages replies forward. NewestFirst pages back through the visible root.
     #[serde(default, deserialize_with = "read_tail")]
     pub order: Option<RoomOrder>,
+}
+
+impl ReadThreadInput {
+    /// Open the newest `rows` turns of a thread in one read, newest first.
+    pub fn newest_first(room: Id, thread: Id, rows: u32) -> Self {
+        Self {
+            room,
+            thread,
+            after: None,
+            rows: Some(rows),
+            include_answers: false,
+            order: Some(RoomOrder::NewestFirst),
+        }
+    }
+
+    /// Continue from this page, or stop rather than restart when there is no cursor.
+    pub fn next_page(self, page: &ThreadPage) -> Option<Self> {
+        Some(Self {
+            after: Some(page.next_after?),
+            ..self
+        })
+    }
 }
 
 impl From<ReadThreadArgs> for ReadThreadInput {
@@ -1431,9 +1455,13 @@ impl Serialize for ReadThreadInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadPage {
     pub turns: Vec<TurnSeen>,
+    /// The last turn on this page if more follow in the requested order. Pass it as `after`
+    /// for the next page (older turns in `NewestFirst`). `None` means stop.
     pub next_after: Option<Id>,
-    /// The turns in the thread, and when the last was written.
+    /// Total visible turns across all pages of this read. In `NewestFirst` the visible root
+    /// counts as the final row: 300 visible replies plus the visible root give `count == 301`.
     pub count: u64,
+    /// When the newest visible turn in the whole list was written.
     pub last_at: Option<Moment>,
     /// The thread's last turn is no older than `talk.thread.fresh_for`: the thread shows as live.
     pub live: bool,

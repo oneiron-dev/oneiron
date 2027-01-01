@@ -19,6 +19,11 @@
   The index joins `/t/` to `/n/` by message, confirming the turns in the
   reader's view. Without the ask marker at this exact place, read the visible room instead
   (TALK-N10). No kept row or declaration changes.
+- `ReadThreadInput::newest_first(room, thread, 40)` opens the newest 40 replies in one
+  `talk.read.thread` call. In `NewestFirst` the visible root is the final row: 300 visible
+  replies plus the visible root give `count == 301`. Use `request.next_page(&page)` to read
+  older turns. A newer reply changes the count but not the cursor boundary. When `next_after`
+  is `None`, `next_page` returns `None` instead of starting over.
 
 ## A header carries its turn's thread and whom it addresses (Sat 26 Dec 2026, row a-turns-header-carries-its-thread-and-whom-it-addresses)
 - `TurnHeader`, what a read of a room with `limit` hands, carries `thread`, `answers` and `addressed_to` as the turn's

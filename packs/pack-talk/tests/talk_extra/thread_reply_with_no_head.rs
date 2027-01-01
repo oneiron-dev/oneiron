@@ -226,6 +226,33 @@ fn thread_catchup_unified_read_merges_in_thread_and_trunk_answers_with_cursor_an
         after: None,
         rows: None,
     };
+    let reverse = |lab: &mut Lab, expected: &[Id]| {
+        let mut args = ReadThreadInput::newest_first(room, root.turn, 1);
+        args.include_answers = true;
+        let mut request = Some(args);
+        let mut bytes = Vec::new();
+        for &turn in expected {
+            let ask = request.expect("older turns remain");
+            let call = lab.call(None, verbs::READ_THREAD, &ask);
+            let raw_page = done(call, &verbs::READ_THREAD).0;
+            let page: ThreadPage = decode(&raw_page);
+            assert_eq!(ids(&page), [turn]);
+            assert_eq!(page.next_after, (turn != root.turn).then_some(turn));
+            assert_eq!(
+                (page.count, page.last_at),
+                (expected.len() as u64, Some(last_at))
+            );
+            request = ask.next_page(&page);
+            bytes.push(raw_page);
+        }
+        assert!(request.is_none());
+        args.after = Some(indirect.turn);
+        assert_eq!(
+            lab.refused(None, verbs::READ_THREAD, &args),
+            words::PAGE_REFUSED
+        );
+        bytes
+    };
     let pages = |lab: &mut Lab| {
         let plain: ThreadPage = lab.done(None, verbs::READ_THREAD, &legacy);
         let old = ReadThreadInput::from(legacy);
@@ -269,6 +296,11 @@ fn thread_catchup_unified_read_merges_in_thread_and_trunk_answers_with_cursor_an
             assert_eq!(why.word, words::PAGE_REFUSED);
             assert_eq!(why.why, "cursor is not a row of this list");
         }
+        // All five forward turns, then the root.
+        let all = [
+            tied[1], tied[0], next.turn, trunk.turn, first.turn, root.turn,
+        ];
+        bytes.extend(reverse(lab, &all));
         bytes
     };
     let whole = pages(&mut lab);
@@ -276,6 +308,19 @@ fn thread_catchup_unified_read_merges_in_thread_and_trunk_answers_with_cursor_an
     lab.post(None, lab.to(&[]), "index the room");
     assert!(!lab.rows(&kinds::ROOM_INDEX).is_empty());
     assert_eq!(pages(&mut lab), whole);
+
+    // Once the second in-thread reply is erased, five turns remain including the root.
+    // Read them through the index, then without its answer marker on the same rows.
+    lab.vault
+        .erase(&turn_row_key(room, next.turn), lab.room.place);
+    let remaining = [tied[1], tied[0], trunk.turn, first.turn, root.turn];
+    let key = [conversation_row_key(room).key.as_slice(), b"/index/asks"].concat();
+    let marker = RowKey::new(kinds::ROOM_INDEX, key);
+    assert!(lab.rows(&kinds::ROOM_INDEX).contains_key(&marker));
+    let indexed = reverse(&mut lab, &remaining);
+    lab.vault.erase(&marker, lab.room.place);
+    assert!(!lab.rows(&kinds::ROOM_INDEX).contains_key(&marker));
+    assert_eq!(reverse(&mut lab, &remaining), indexed);
 }
 
 /// Record the actual scan prefixes, not just the rows that happen to be returned.

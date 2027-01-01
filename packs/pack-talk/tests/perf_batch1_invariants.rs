@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 struct ViewCounts {
     gets: BTreeMap<Name, usize>,
     scans: BTreeMap<Name, usize>,
+    message_rows: usize,
     scan_ranges: BTreeMap<Name, usize>,
     indexed: BTreeMap<Name, usize>,
     indexed_ranges: BTreeMap<Name, usize>,
@@ -94,14 +95,13 @@ impl View for CountingView<'_> {
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        *self
-            .counts
-            .lock()
-            .unwrap()
-            .scans
-            .entry(table.clone())
-            .or_insert(0) += 1;
-        self.inner.scan(table, prefix)
+        let rows = self.inner.scan(table, prefix);
+        let mut counts = self.counts.lock().unwrap();
+        *counts.scans.entry(table.clone()).or_default() += 1;
+        if *table == TABLE_MESSAGE {
+            counts.message_rows += rows.len();
+        }
+        rows
     }
 
     fn scan_range(
@@ -743,6 +743,50 @@ fn replies_turn_models_and_thread_tip_paginate_without_full_thread_decode() {
         "ask_again must load messages only for target turn, got {}: {ask_c:?}",
         ask_c.scans(&TABLE_MESSAGE)
     );
+}
+
+#[test]
+fn newest_first_opens_the_last_40_of_300_in_one_read() {
+    let mut lab = Lab::open();
+    let room = lab.room.id;
+    let thread = lab.post(None, lab.to(&[]), "root").turn;
+    let mut ids = vec![thread];
+    for _ in 0..300 {
+        let reply = reply_placing(room, thread, thread);
+        ids.push(lab.post(None, reply, "reply").turn);
+    }
+    ids.reverse();
+
+    let mut request = ReadThreadInput::newest_first(room, thread, 40);
+    assert_eq!(
+        request,
+        of_json::<ReadThreadInput>(json!({
+            "room": room, "thread": thread, "rows": 40, "order": "NewestFirst"
+        }))
+    );
+    let counts = measure_next(&lab, verbs::READ_THREAD);
+    let mut page: ThreadPage = lab.done(None, verbs::READ_THREAD, &request);
+    let turns = |page: &ThreadPage| page.turns.iter().map(|t| t.turn).collect::<Vec<_>>();
+    assert_eq!(turns(&page), ids[..40]);
+    assert_eq!(page.count, 301);
+    assert_eq!(page.next_after, Some(ids[39]));
+    let counts = counts.lock().unwrap().clone();
+    assert_eq!(counts.scans(&TABLE_TURN), 0);
+    assert_eq!(counts.message_rows, 40);
+
+    // The total grows, but the next page still starts just behind the same turn.
+    lab.post(None, reply_placing(room, thread, thread), "newer");
+    for older in ids[40..].chunks(40) {
+        request = request.next_page(&page).expect("older turns remain");
+        page = lab.done(None, verbs::READ_THREAD, &request);
+        assert_eq!(turns(&page), older);
+        assert_eq!(page.count, 302);
+        assert_eq!(
+            page.next_after,
+            older.last().copied().filter(|&id| id != thread)
+        );
+    }
+    assert!(request.next_page(&page).is_none());
 }
 
 /// A page of the main line's turn models reads each turn of the trunk once and nothing else of the room: no turn of a
