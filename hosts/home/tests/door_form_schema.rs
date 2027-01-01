@@ -1,7 +1,7 @@
-use core_pack_api::base::register::Name;
+use core_pack_api::base::{Id, register::Name};
 use host_home::linked::{STOCK_PACKS, linked};
 use host_node::door::ask;
-use host_node::forms::Forms;
+use host_node::forms::{Forms, RpcFormBinding};
 use pack_tasks::forms::names::ANSWER_ARGS;
 use proofs_host::program::{Home, said};
 use serde_json::{Value, json};
@@ -119,19 +119,23 @@ fn every_linked_pack_verb_has_walked_forms_and_valid_tool_schema() {
     );
 }
 
-/// Paths are relative to a JSON schema. A numeric component indexes a sequence,
-/// while anyOf covers nullable objects and enum payloads.
+/// SDK paths cross tuple indices, nullable fields and tagged enum payloads.
 fn field<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(schema, |at, name| {
         let within = |form: &'a Value| match name.parse::<usize>() {
             Ok(index) => form["prefixItems"].get(index).or(form.get("items")),
             Err(_) => form["properties"].get(name),
         };
-        within(at).or_else(|| at["anyOf"].as_array()?.iter().find_map(within))
+        let variants = |key: &str| at[key].as_array()?.iter().find_map(within);
+        within(at)
+            .or_else(|| variants("anyOf"))
+            .or_else(|| variants("oneOf"))
     })
 }
 
-fn check_page(name: &str, row: &Value, input: &Value, output: &Value) {
+fn check_page(forms: &Forms, form: &RpcFormBinding, row: &Value) {
+    let name = form.verb.as_str();
+    let (input, output) = (&form.input_schema, &form.output_schema);
     let kind = row["kind"].as_str().expect("SDK page kind");
     // Two verbs intentionally carry arbitrary JSON in one direction.
     if name != "talk.read.session" {
@@ -150,30 +154,71 @@ fn check_page(name: &str, row: &Value, input: &Value, output: &Value) {
             assert!(field(from, cursor).is_some(), "{name}: no output {cursor}");
         }
     }
-    if let Some(cursor) = row["inKey"].as_str() {
-        assert!(
-            name == "program.read" || field(input, cursor).is_some(),
-            "{name}: no input {cursor}"
-        );
-        for key in input["required"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if [cursor, "count", "len", "limit", "size"].contains(&key) {
-                assert!(
-                    row["first"].get(key).is_some(),
-                    "{name}: first page lacks {key}"
-                );
-            }
+    let no_args = row.get("first").is_some_and(Value::is_null);
+    assert_eq!(no_args, input["type"] == "null", "{name}");
+    let Some(cursor) = row["inKey"].as_str() else {
+        assert_eq!(kind, "once", "{name}: no input cursor");
+        return;
+    };
+    let takes_cursor = name == "program.read" || field(input, cursor).is_some();
+    assert!(takes_cursor, "{name}: no input {cursor}");
+    // The schema probe can mark a defaulted cursor after an ID as required.
+    // Both wake readers accept a real agent ID, but only one defaults its cursor.
+    if field(input, "agent").is_some() && field(output, "wakes").is_some() {
+        assert_eq!(cursor, "cursor", "{name}");
+        let mut args = row["first"].clone();
+        args["agent"] = json!(Id::default());
+        forms.rpc_request_bytes(&form.verb, args).unwrap().unwrap();
+        return;
+    }
+    let required = input["required"].as_array().into_iter().flatten();
+    for key in required.filter_map(Value::as_str) {
+        if [cursor, "count", "len", "limit", "size"].contains(&key) {
+            assert!(
+                row["first"].get(key).is_some(),
+                "{name}: first page lacks {key}"
+            );
         }
     }
-    assert_eq!(
-        row.get("first").is_some_and(Value::is_null),
-        input["type"] == "null",
-        "{name}"
-    );
+}
+
+fn check_unpaged(forms: &Forms, form: &RpcFormBinding) {
+    let name = form.verb.as_str();
+    let (input, output) = (&form.input_schema, &form.output_schema);
+    let bare_list = input["type"] == "null" && output["type"] == "array";
+    assert!(!bare_list, "missing {name}");
+    let cursors = [
+        "after",
+        "from",
+        "page",
+        "offset",
+        "cursor",
+        "handle",
+        "resume_cursor",
+        "after_seq",
+    ];
+    let has = |key| field(input, key).is_some();
+    for key in cursors.into_iter().filter(|&key| has(key)) {
+        assert!(field(output, "next").is_none(), "missing {name}");
+        assert!(field(output, "next_after").is_none(), "missing {name}");
+        // Bounds, page sizes, addresses and a shared input form are not continuations.
+        let args = match key {
+            "after" if matches!(name, "talk.read.span" | "talk.read.threads") => continue,
+            "page" if matches!(name, "skills.find" | "talk.wake.read" | "tasks.get") => continue,
+            // A conditional whole-file read may omit both range bounds.
+            "from" if has("if_none_match") && has("len") => {
+                assert_eq!(output["properties"]["bytes"]["type"], "array", "{name}");
+                assert_eq!(output["properties"]["total"]["type"], "integer", "{name}");
+                json!({"file": Id::default()})
+            }
+            // Storage policy previews take a batch supplied by the caller.
+            "page" if has("page.things") && has("page.spaces") => {
+                json!({"page":{"things":[], "spaces":[]}})
+            }
+            _ => panic!("missing {name} with cursor {key}"),
+        };
+        forms.rpc_request_bytes(&form.verb, args).unwrap().unwrap();
+    }
 }
 
 fn check_paging<'a>(forms: &Forms, packs: impl Iterator<Item = &'a core_pack_api::Declaration>) {
@@ -181,22 +226,33 @@ fn check_paging<'a>(forms: &Forms, packs: impl Iterator<Item = &'a core_pack_api
     use std::collections::BTreeMap;
 
     let mut guest = proofs_host::javascript::guest("finish(__PAGED_VERBS);");
-    let GuestStep::Done { output } = guest.step(None, &mut 0) else {
-        panic!(
-            "cannot read the SDK page catalogue: {:?}",
-            guest.trap_text()
-        )
+    let mut rows: BTreeMap<String, Value> = match guest.step(None, &mut 0) {
+        GuestStep::Done { output } => serde_json::from_slice(&output).unwrap(),
+        step => panic!("SDK page catalogue: {step:?} {:?}", guest.trap_text()),
     };
-    let mut rows: BTreeMap<String, Value> = serde_json::from_slice(&output).unwrap();
-    // A page size, a web page or a range bound can have the same name as a cursor.
-    let not_paged = [
-        "skills.find",
-        "talk.read.span",
-        "talk.read.threads",
-        "talk.wake.read",
-        "tasks.get",
-    ];
-    let cursors = ["after", "from", "page", "offset", "cursor", "handle"];
+    // A removed verb and its removed SDK row would otherwise agree.
+    for name in [
+        "app.row.query",
+        "app.stream.read",
+        "artifacts.list",
+        "artifacts.read",
+        "artifacts.serve",
+        "artifacts.tree.read",
+        "codemode.calls.read",
+        "codemode.result.read",
+        "consolidate.conflict.page",
+        "consolidate.strength.page",
+        "dispatch.inbox",
+        "extract.owed.page",
+        "fold.output.read",
+        "loop.steps",
+        "program.read",
+        "rented.gce.account.list",
+        "seatattach.wakes.take",
+        "talk.read.session",
+    ] {
+        assert!(rows.contains_key(name), "missing {name}");
+    }
     for verb in packs.flat_map(|pack| &pack.verbs) {
         let name = verb.name.as_str();
         let row = rows.remove(name);
@@ -208,29 +264,22 @@ fn check_paging<'a>(forms: &Forms, packs: impl Iterator<Item = &'a core_pack_api
             assert!(row.is_none(), "{name} has no RPC binding");
             continue;
         };
-        let (input, output) = (&form.input_schema, &form.output_schema);
         let Some(row) = row else {
-            let cursor = cursors.iter().any(|key| field(input, key).is_some());
-            let bare_list = input["type"] == "null" && output["type"] == "array";
-            assert!(
-                !bare_list && (!cursor || not_paged.contains(&name)),
-                "missing {name}"
-            );
+            check_unpaged(forms, &form);
             continue;
         };
+        let (input, output) = (&form.input_schema, &form.output_schema);
         for (schema, raw) in [(input, "program.read"), (output, "talk.read.session")] {
-            let any = schema.get("type").is_none() && schema.get("anyOf").is_none();
+            let any = ["type", "anyOf", "oneOf"]
+                .iter()
+                .all(|&key| schema.get(key).is_none());
             assert_eq!(any, name == raw, "{name}: {schema}");
         }
-        check_page(name, &row, input, output);
+        check_page(forms, &form, &row);
         for change in row["with"].as_object().into_iter().flat_map(|m| m.values()) {
             let variant = proofs_host::program::with(&row, change.clone());
-            check_page(name, &variant, input, output);
+            check_page(forms, &form, &variant);
         }
     }
-    assert!(
-        rows.is_empty(),
-        "page rows without verbs: {:?}",
-        rows.keys()
-    );
+    assert!(rows.is_empty(), "page rows without verbs: {rows:?}");
 }
