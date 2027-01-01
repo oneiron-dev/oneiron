@@ -6774,6 +6774,7 @@ version = "0.0.1"
 name = "proofs-host"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "core-checkin",
  "core-gate",
  "core-grant",
@@ -6797,6 +6798,7 @@ dependencies = [
  "proofs-harness",
  "proofs-outside-service",
  "proofs-test-client",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

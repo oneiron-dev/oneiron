@@ -776,13 +776,14 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The SHA-256 of these bytes in hex.
 pub fn sha256(bytes: &[u8]) -> String {
-    said(fed(&mut Command::new("sha256sum"), bytes))[..64].to_owned()
+    use ring::digest::{SHA256, digest};
+    hex(digest(&SHA256, bytes).as_ref())
 }
 
 /// These bytes in base64.
 pub fn base64(bytes: &[u8]) -> String {
-    // Darwin appends a newline even with wrapping disabled. The kit decodes strictly.
-    said(fed(Command::new("base64").arg("-w0"), bytes)).trim_end().to_owned()
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.encode(bytes)
 }
 
 /// The names in a folder, in order.
